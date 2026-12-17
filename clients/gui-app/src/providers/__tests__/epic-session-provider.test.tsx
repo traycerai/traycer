@@ -2681,6 +2681,7 @@ describe("<TestEpicSessionTab />", () => {
     });
     expect(seenHandles).toEqual([]);
     expect(lanes.stateStreams).toHaveLength(0);
+    expect(lanes.statusStreams).toHaveLength(0);
     expect(__getOpenEpicRegistryForTests().size()).toBe(0);
 
     // The host binds: the effect re-runs (activeHostId is a dependency) and the
@@ -3198,6 +3199,8 @@ describe("<TestEpicSessionTab />", () => {
     // `session.writeGateRole()` is writable - a role that arrives only with the
     // status snapshot. The lanes are served below so the session has one.
     const lanes = openLaneFixture();
+    // An untitled task, as a new one is: the generated title is its first.
+    lanes.sourceRoot.getMap("epic").set("title", "");
 
     render(
       <QueryClientProvider client={queryClient}>
@@ -3227,6 +3230,7 @@ describe("<TestEpicSessionTab />", () => {
       lanes.openLaneStreams(0);
       lanes.deliverLaneSnapshots(0);
     });
+    expect(seenHandles[0].store.getState().epic.title).toBe("");
 
     await act(async () => {
       // `setEpicTitle` is gone: the epic title is a WRITE COMMAND now, and its
@@ -3265,6 +3269,8 @@ describe("<TestEpicSessionTab />", () => {
     // snapshot. So the stream is captured rather than discarded, and a
     // snapshot is delivered before the write.
     const lanes = openLaneFixture();
+    // An untitled task, as a new one is: the generated title is its first.
+    lanes.sourceRoot.getMap("epic").set("title", "");
 
     render(
       <QueryClientProvider client={queryClient}>
@@ -3292,6 +3298,7 @@ describe("<TestEpicSessionTab />", () => {
       lanes.openLaneStreams(0);
       lanes.deliverLaneSnapshots(0);
     });
+    expect(seenHandles[0].store.getState().epic.title).toBe("");
 
     await act(async () => {
       // `setEpicTitle` is gone; the overlay stamp `beginEpicTitleMutation`
@@ -3443,6 +3450,7 @@ describe("<TestEpicSessionTab />", () => {
     expect(screen.getByTestId("handle-probe").dataset.ready).toBe("false");
     expect(seenHandles).toEqual([]);
     expect(lanes.stateStreams).toHaveLength(0);
+    expect(lanes.statusStreams).toHaveLength(0);
 
     await act(async () => {
       resolveClaim({ ok: true });
@@ -4842,6 +4850,7 @@ describe("<TestEpicSessionTab />", () => {
     });
     expect(isEpicParked(EPIC_ID)).toBe(false);
     expect(lanes.stateStreams[0]?.closeCount()).toBe(0);
+    expect(lanes.statusStreams[0]?.closeCount()).toBe(0);
     expect(screen.getByTestId("handle-probe").dataset.ready).toBe("true");
 
     await act(async () => {
@@ -4849,6 +4858,7 @@ describe("<TestEpicSessionTab />", () => {
     });
     expect(isEpicParked(EPIC_ID)).toBe(true);
     expect(lanes.stateStreams[0]?.closeCount()).toBe(1);
+    expect(lanes.statusStreams[0]?.closeCount()).toBe(1);
     expect(screen.getByTestId("handle-probe").dataset.ready).toBe("false");
     expect(__getOpenEpicRegistryForTests().get(EPIC_ID)).toBeNull();
 

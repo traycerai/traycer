@@ -4605,11 +4605,11 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     ).toBe(poolHandle);
     expect(legacyOpenEpicIds).toEqual([]);
 
-    const returningLegacyStreams: LaneSessionDriver[] = [];
-    installTestLaneEpicSessions(returningLegacyStreams);
+    const returningComputerLanes: LaneSessionDriver[] = [];
+    installTestLaneEpicSessions(returningComputerLanes);
     setTestEffectiveHost("host-b", true);
-    await waitFor(() => expect(returningLegacyStreams).toHaveLength(1));
-    const returningComputerStream = returningLegacyStreams[0];
+    await waitFor(() => expect(returningComputerLanes).toHaveLength(1));
+    const returningComputerStream = returningComputerLanes[0];
     act(() => serveTestLaneEpicTask(returningComputerStream));
     await waitFor(() => {
       const current = registry.peek("epic-pool-repoint");

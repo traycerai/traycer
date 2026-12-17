@@ -26,11 +26,12 @@ import {
 } from "@/lib/registries/epic-runtime-worker-factory-slot";
 import { createInProcessEpicRuntimeWorker } from "@/stores/epics/open-epic/test-support/in-process-epic-runtime-worker";
 import {
-  answeringWorkspaceContext,
   createLaneSessionDriver,
   emptyWorkspaceContext,
   laneTask,
+  type LaneSessionDriver,
 } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import { absentLaneUnaries } from "@/stores/epics/open-epic/test-support/absent-lane-unaries";
 import type { RuntimeWorkerLike } from "@/stores/epics/open-epic/runtime/worker/spawn-epic-runtime-worker";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
@@ -398,26 +399,34 @@ describe("<EpicSurface /> split isolation", () => {
   });
 
   it("keeps two live Epic bodies isolated across sessions, sidebars, canvases, hosts, and scrolling", async () => {
-    const openedEpicIds: string[] = [];
+    const drivers = new Map<string, LaneSessionDriver>();
     // A FRESH in-process worker per spawn, which is the whole point in this
     // file: the two Epic surfaces are two sessions, and one helper instance
     // owns one bridge pair and one composition - sharing it would give both
     // sessions the same runtime and quietly defeat the isolation this suite
     // exists to pin.
     __setEpicRuntimeWorkerFactoryForTests(() => {
+      // The host answers each session for its own task: the workspace context
+      // names the task whose lanes this session opened.
+      let openedTask: (epicId: string) => void = () => undefined;
+      const taskId = new Promise<string>((resolve) => {
+        openedTask = resolve;
+      });
       const driver = createLaneSessionDriver({
-        unaries: answeringWorkspaceContext(
-          emptyWorkspaceContext({
-            epicId: "epic-served",
-            title: "",
-            permissionRole: "editor",
-          }),
-        ),
+        unaries: {
+          ...absentLaneUnaries(),
+          getWorkspaceContext: () =>
+            taskId.then((epicId) =>
+              emptyWorkspaceContext({
+                epicId,
+                title: "",
+                permissionRole: "editor",
+              }),
+            ),
+        },
         onLanesOpened: (epicId) => {
-          openedEpicIds.push(epicId);
-          setTimeout(() => {
-            driver.serve(laneTask({ title: "" }));
-          }, 0);
+          drivers.set(epicId, driver);
+          openedTask(epicId);
         },
       });
       return createInProcessEpicRuntimeWorker(driver.factories).createWorker();
@@ -426,7 +435,12 @@ describe("<EpicSurface /> split isolation", () => {
     renderTwoEpicSurfaces();
 
     await waitFor(() => {
-      expect([...openedEpicIds].sort()).toEqual([EPIC_A, EPIC_B]);
+      expect([...drivers.keys()].sort()).toEqual([EPIC_A, EPIC_B]);
+    });
+    act(() => {
+      for (const driver of drivers.values()) {
+        driver.serve(laneTask({ title: "" }));
+      }
     });
 
     await waitFor(() => {

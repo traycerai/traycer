@@ -64,7 +64,10 @@ function authoritativeRecord(
   parentId: string,
 ): EpicArtifactRecord {
   if (kind === "spec") {
-    return laneArtifactRecord({ id, kind, title, parentId, revision: 2 });
+    return {
+      ...laneArtifactRecord({ id, kind, title, parentId, revision: 2 }),
+      createdManually: true,
+    };
   }
   return epicArtifactRecordSchema.parse({
     id,
