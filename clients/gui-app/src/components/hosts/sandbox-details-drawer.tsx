@@ -1,4 +1,4 @@
-import { useSandboxSetupSummary } from "@/hooks/sandboxes/use-sandbox-setup-summary";
+import { useSetupSummary } from "@/hooks/sandboxes/use-sandbox-setup-summary";
 import { SandboxCapacityWait } from "@/components/hosts/sandbox-capacity-wait";
 import type { ReactNode } from "react";
 import { toast } from "sonner";
@@ -182,10 +182,10 @@ function operationFailureMessage(
 }
 
 function SandboxDetailsSections(props: {
-  readonly list: Parameters<typeof useSandboxSetupSummary>[1];
+  readonly list: Parameters<typeof useSetupSummary>[1];
   readonly summary: SandboxSummary;
 }): ReactNode {
-  const { summary, setup } = useSandboxSetupSummary(props.summary, props.list);
+  const { summary, setup } = useSetupSummary(props.summary, props.list);
   const operation = useSandboxOperation(summary.id);
   const listCost =
     useSandboxCosts().data?.sandboxes.find(

@@ -1,4 +1,4 @@
-import { useSandboxSetupSummary } from "@/hooks/sandboxes/use-sandbox-setup-summary";
+import { useSetupSummary } from "@/hooks/sandboxes/use-sandbox-setup-summary";
 import { sandboxCapacityWait } from "@traycer-clients/shared/host-client/sandbox-control";
 import { SandboxSetupSettingsSection } from "@/components/sandbox-setup/sandbox-setup-settings";
 import { useOpenSandboxSetupDraft } from "@/hooks/sandbox-setup/use-open-sandbox-setup-draft";
@@ -1047,7 +1047,7 @@ function SandboxListRow(props: {
   readonly viewerUserId: string | null;
 }): ReactNode {
   const { configuration, viewerUserId } = props;
-  const { summary, setup } = useSandboxSetupSummary(props.summary, props.list);
+  const { summary, setup } = useSetupSummary(props.summary, props.list);
   const settings = useSandboxSettingsStatus(setup);
   const settingsItems = setup ? (settings.data?.items ?? []) : [];
   const settingsFailed = sandboxSettingsFailed(settingsItems);
