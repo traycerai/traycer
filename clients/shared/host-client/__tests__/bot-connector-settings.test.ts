@@ -9,6 +9,7 @@ import type {
   ConnectorBindingStateWrite,
   ConnectorBindingWrite,
 } from "@traycer/protocol/environment/connector-bot-settings";
+import type { ConnectorMentionUpdate } from "@traycer/protocol/environment/connector-mentions";
 import {
   botConnectorSettingsViaHttp,
   type BotConnectorSettingsRequest,
@@ -1076,5 +1077,189 @@ describe("botConnectorSettingsViaHttp trigger descriptors", () => {
     const { transport } = transportAnswering({ status: 200, text: "<html>" });
 
     expect(await call(transport, request)).toEqual({ kind: "unavailable" });
+  });
+});
+
+describe("botConnectorSettingsViaHttp mentions and workspace names", () => {
+  const LINEAR_NAME = {
+    mentionName: "Reviewer",
+    version: "00000000-0000-4000-8000-000000000001",
+    workspaceLabel: "Traycer",
+    workspaceKey: "a".repeat(64),
+    followsDisplayName: false,
+  };
+  const LINEAR_SCOPE = {
+    ...BOT,
+    provider: "linear",
+    installKey: "linear-install",
+  } as const;
+  const NAME_QUERY = { ...LINEAR_SCOPE, scopeKey: null };
+  const NAME_WRITE = {
+    ...LINEAR_SCOPE,
+    scopeKey: null,
+    mentionName: "Reviewer 2",
+    version: LINEAR_NAME.version,
+  } as const;
+
+  it("lists mention choices and preserves workspace identity metadata", async () => {
+    const mentions = [
+      {
+        provider: "linear",
+        state: "everywhere",
+        scopes: [],
+        names: [
+          {
+            installKey: LINEAR_SCOPE.installKey,
+            scopeKey: null,
+            mentionName: LINEAR_NAME.mentionName,
+            workspaceLabel: LINEAR_NAME.workspaceLabel,
+            workspaceKey: LINEAR_NAME.workspaceKey,
+            followsDisplayName: LINEAR_NAME.followsDisplayName,
+          },
+        ],
+      },
+    ];
+    const { transport, sent } = transportAnswering(json(200, { mentions }));
+
+    expect(await call(transport, { op: "mentions.list", bot: BOT })).toEqual({
+      kind: "ok",
+      answer: { op: "mentions.list", mentions },
+    });
+    expect(sent[0]?.request.method).toBe("GET");
+    expect(sent[0]?.url.pathname).toBe("/api/connector-bindings/mentions");
+    expect(Object.fromEntries(sent[0]?.url.searchParams ?? [])).toEqual(
+      BOT_QUERY,
+    );
+    expect(sent[0]?.request.body).toBeNull();
+  });
+
+  it("reads a non-GitLab name without putting a null scope in the URL", async () => {
+    const { transport, sent } = transportAnswering(json(200, LINEAR_NAME));
+
+    expect(
+      await call(transport, { op: "mention-name.get", query: NAME_QUERY }),
+    ).toEqual({
+      kind: "ok",
+      answer: { op: "mention-name.get", name: LINEAR_NAME },
+    });
+    expect(sent[0]?.request.method).toBe("GET");
+    expect(sent[0]?.url.pathname).toBe("/api/connector-bindings/mention-name");
+    expect(Object.fromEntries(sent[0]?.url.searchParams ?? [])).toEqual({
+      ...BOT_QUERY,
+      provider: "linear",
+      installKey: LINEAR_SCOPE.installKey,
+    });
+  });
+
+  it("checks and saves the exact workspace name write", async () => {
+    const check = transportAnswering(json(200, { available: true }));
+    const update = transportAnswering(
+      json(200, {
+        ...LINEAR_NAME,
+        mentionName: NAME_WRITE.mentionName,
+      }),
+    );
+
+    expect(
+      await call(check.transport, {
+        op: "mention-name.check",
+        write: NAME_WRITE,
+      }),
+    ).toEqual({
+      kind: "ok",
+      answer: { op: "mention-name.check", available: true },
+    });
+    expect(check.sent[0]?.request.method).toBe("POST");
+    expect(check.sent[0]?.url.pathname).toBe(
+      "/api/connector-bindings/mention-name/check",
+    );
+    expect(check.sent[0]?.request.body).toEqual(NAME_WRITE);
+
+    expect(
+      await call(update.transport, {
+        op: "mention-name.update",
+        write: NAME_WRITE,
+      }),
+    ).toEqual({
+      kind: "ok",
+      answer: {
+        op: "mention-name.update",
+        name: { ...LINEAR_NAME, mentionName: NAME_WRITE.mentionName },
+      },
+    });
+    expect(update.sent[0]?.request.method).toBe("PUT");
+    expect(update.sent[0]?.url.pathname).toBe(
+      "/api/connector-bindings/mention-name",
+    );
+    expect(update.sent[0]?.request.body).toEqual(NAME_WRITE);
+  });
+
+  it("updates mention scope separately from channel connection state", async () => {
+    const write: ConnectorMentionUpdate = {
+      ...BOT,
+      provider: "linear",
+      installKey: LINEAR_SCOPE.installKey,
+      scopeKeys: ["team:engineering"],
+    };
+    const mention = {
+      provider: "linear",
+      state: "narrowed",
+      scopes: [
+        { installKey: LINEAR_SCOPE.installKey, scopeKey: "team:engineering" },
+      ],
+    } as const;
+    const { transport, sent } = transportAnswering(json(200, { mention }));
+
+    expect(await call(transport, { op: "mentions.update", write })).toEqual({
+      kind: "ok",
+      answer: { op: "mentions.update", mention },
+    });
+    expect(sent[0]?.request.method).toBe("PUT");
+    expect(sent[0]?.url.pathname).toBe("/api/connector-bindings/mentions");
+    expect(sent[0]?.request.body).toEqual(write);
+  });
+
+  it.each([
+    ["taken", "CONNECTOR_MENTION_CONFLICT", { kind: "mention_taken" }],
+    ["stale", "CONNECTOR_MENTION_STALE", { kind: "stale" }],
+  ] as const)("maps a %s name check", async (_label, code, expected) => {
+    const { transport } = transportAnswering(json(409, { code }));
+
+    expect(
+      await call(transport, { op: "mention-name.check", write: NAME_WRITE }),
+    ).toEqual(expected);
+  });
+
+  it("routes GitLab name reads by the concrete project scope", async () => {
+    const query = {
+      ...BOT,
+      provider: "gitlab",
+      installKey: "gitlab-install",
+      scopeKey: "project:42",
+    } as const;
+    const { transport, sent } = transportAnswering(json(200, LINEAR_NAME));
+
+    expect(await call(transport, { op: "mention-name.get", query })).toEqual({
+      kind: "ok",
+      answer: { op: "mention-name.get", name: LINEAR_NAME },
+    });
+    expect(Object.fromEntries(sent[0]?.url.searchParams ?? [])).toEqual({
+      ...BOT_QUERY,
+      provider: "gitlab",
+      installKey: "gitlab-install",
+      scopeKey: "project:42",
+    });
+  });
+
+  it("does not send a non-GitLab name query with a workspace scope", async () => {
+    const { transport, sent } = transportAnswering(json(200, LINEAR_NAME));
+
+    expect(
+      await call(transport, {
+        op: "mention-name.get",
+        query: { ...NAME_QUERY, scopeKey: "project:42" },
+      }),
+    ).toEqual({ kind: "unavailable" });
+    expect(sent).toHaveLength(0);
   });
 });

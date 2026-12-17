@@ -38,7 +38,7 @@ async function createTelegramBot(user: UserEvent): Promise<void> {
 }
 
 describe("Channels section visibility", () => {
-  it("draws nothing, and asks for nothing else, when Slack is not offered", async () => {
+  it("draws nothing when Slack is not offered, and reads only the channel list and trigger choices", async () => {
     const server = createServer({ channels: [] });
     mount(server, EDITABLE);
 
@@ -46,6 +46,7 @@ describe("Channels section visibility", () => {
 
     expect(screen.queryByRole("region")).toBeNull();
     expect(server.requests.map((request) => request.op)).toEqual([
+      "descriptors.list",
       "channels.list",
     ]);
   });

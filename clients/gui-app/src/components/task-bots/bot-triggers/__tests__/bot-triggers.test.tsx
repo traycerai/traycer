@@ -7,7 +7,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { userEvent } from "@testing-library/user-event";
+import { userEvent, type UserEvent } from "@testing-library/user-event";
 import { useEffect, useRef } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -30,6 +30,7 @@ import type {
   ConnectorBindingWrite,
   ConnectorBotKey,
 } from "@traycer/protocol/environment/connector-bot-settings";
+import type { ConnectorTriggerDescriptors } from "@traycer/protocol/environment/connector-trigger-descriptors";
 import type { ConnectorBindingStateWrite } from "@traycer/protocol/environment/connector-bot-settings";
 import { BotTriggersSection } from "@/components/task-bots/bot-triggers/bot-triggers-section";
 import {
@@ -90,6 +91,19 @@ const PUSH_WITH_MENTION_DESCRIPTOR: ConnectorBindingSchema = {
       addressesBot: false,
       parameters: [{ key: "branch", type: "string", required: true }],
     },
+    {
+      kind: "mention",
+      label: "Mention",
+      sender: "human",
+      requiresExistingConversation: false,
+      addressesBot: true,
+      parameters: [],
+    },
+  ],
+};
+const MENTION_ONLY_DESCRIPTOR: ConnectorBindingSchema = {
+  scopeKinds: ["repo"],
+  triggers: [
     {
       kind: "mention",
       label: "Mention",
@@ -260,6 +274,7 @@ interface OptionsPage {
 
 interface ServerState {
   bindings: ConnectorBindingDetails[];
+  descriptors: ConnectorTriggerDescriptors | null;
   supportsPause: boolean;
   options: Array<{ key: string; label: string }>;
   laterOptions: Array<{ key: string; label: string }>;
@@ -427,6 +442,7 @@ function optionsListAnswer(
 function createServer(init: Partial<ServerState>): Server {
   const state: ServerState = {
     bindings: [],
+    descriptors: null,
     supportsPause: true,
     options: [
       { key: "repo:1", label: "Repo One" },
@@ -456,10 +472,12 @@ function createServer(init: Partial<ServerState>): Server {
     request: BotConnectorSettingsRequest,
   ): BotConnectorSettingsResult => {
     switch (request.op) {
-      // A server with no descriptors route: the services the harness passes
-      // in are what is offered.
       case "descriptors.list":
-        return { kind: "not_found" };
+        if (state.descriptors === null) return { kind: "not_found" };
+        return {
+          kind: "ok",
+          answer: { op: request.op, descriptors: state.descriptors },
+        };
       case "bindings.list":
         return (
           state.bindingsFailure ?? {
@@ -598,6 +616,58 @@ function readScope(client: FakeClient) {
 
 function bindingsKey(server: Server) {
   return botConnectorQueryKeys.bindings(readScope(server.client), BOT);
+}
+
+function descriptorsKey(server: Server) {
+  return botConnectorQueryKeys.descriptors(readScope(server.client), BOT);
+}
+
+function providerDescriptor(
+  provider: ConnectorTriggerDescriptors["providers"][number]["provider"],
+  bindingSchema: ConnectorBindingSchema,
+  installs: ConnectorTriggerDescriptors["providers"][number]["installs"],
+): ConnectorTriggerDescriptors["providers"][number] {
+  return { provider, bindingSchema, installs };
+}
+
+function linearDescriptors(
+  bindingSchema: ConnectorBindingSchema,
+): ConnectorTriggerDescriptors {
+  return {
+    providers: [
+      providerDescriptor("linear", bindingSchema, [
+        { installKey: "L1", accountDisplayName: "linear-workspace" },
+      ]),
+    ],
+  };
+}
+
+function githubDescriptors(
+  bindingSchema: ConnectorBindingSchema,
+): ConnectorTriggerDescriptors {
+  return {
+    providers: [
+      providerDescriptor("github", bindingSchema, [
+        { installKey: "G1", accountDisplayName: "acme-org" },
+        { installKey: "G2", accountDisplayName: "octo-org" },
+      ]),
+    ],
+  };
+}
+
+async function refreshDescriptors(
+  queryClient: QueryClient,
+  server: Server,
+  descriptors: ConnectorTriggerDescriptors,
+): Promise<void> {
+  server.state.descriptors = descriptors;
+  const reads = only(server, "descriptors.list").length;
+  await act(async () => {
+    await queryClient.invalidateQueries({ queryKey: descriptorsKey(server) });
+  });
+  await waitFor(() =>
+    expect(only(server, "descriptors.list").length).toBeGreaterThan(reads),
+  );
 }
 
 function cachedTriggers(queryClient: QueryClient, server: Server) {
@@ -879,6 +949,15 @@ async function scopeLoaded(): Promise<HTMLElement> {
   const add = screen.queryByRole("button", { name: "Add by hand" });
   if (add?.getAttribute("aria-expanded") === "false") fireEvent.click(add);
   return screen.findByRole("combobox", { name: "Scope" });
+}
+
+async function removeBinding(
+  user: UserEvent,
+  bindingId: string,
+): Promise<void> {
+  await user.click(
+    await screen.findByTestId(`bot-trigger-remove-${bindingId}`),
+  );
 }
 
 describe("Triggers section while closed", () => {
@@ -2012,6 +2091,207 @@ describe("Triggers create", () => {
 });
 
 describe("Triggers update", () => {
+  it("keeps a staged whole-row removal unavailable when the catalogue adds an addressed event before Save", async () => {
+    const server = createServer({
+      bindings: [MAIN_ONLY],
+      descriptors: linearDescriptors(PUSH_DESCRIPTOR),
+    });
+    const user = userEvent.setup();
+    const { queryClient } = renderTriggers(server, BASE);
+    await waitFor(() =>
+      expect(only(server, "descriptors.list")).toHaveLength(1),
+    );
+    await scopeLoaded();
+    await removeBinding(user, "b1");
+
+    await refreshDescriptors(
+      queryClient,
+      server,
+      linearDescriptors(PUSH_WITH_MENTION_DESCRIPTOR),
+    );
+    server.state.bindings = server.state.bindings.map((binding) =>
+      binding.id === "b1"
+        ? {
+            ...binding,
+            triggers: [
+              ...binding.triggers,
+              { kind: "mention", parameters: {} },
+            ],
+          }
+        : binding,
+    );
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: bindingsKey(server) });
+    });
+    await waitFor(() => {
+      expect(saveGateText()).toBe("blocked");
+      expect(
+        screen.getByRole("button", { name: "Discard unavailable edits" }),
+      ).toBeTruthy();
+    });
+    await user.click(saveButton());
+
+    expect(only(server, "bindings.remove")).toHaveLength(0);
+    expect(only(server, "bindings.update")).toHaveLength(0);
+  });
+
+  it("keeps a staged removal unavailable when the last ordinary definition disappears", async () => {
+    const server = createServer({
+      bindings: [MAIN_ONLY],
+      descriptors: linearDescriptors(PUSH_DESCRIPTOR),
+    });
+    const user = userEvent.setup();
+    const { queryClient } = renderTriggers(server, BASE);
+    await waitFor(() =>
+      expect(only(server, "descriptors.list")).toHaveLength(1),
+    );
+    await scopeLoaded();
+    await removeBinding(user, "b1");
+    await refreshDescriptors(
+      queryClient,
+      server,
+      linearDescriptors(MENTION_ONLY_DESCRIPTOR),
+    );
+
+    await waitFor(() => {
+      expect(saveGateText()).toBe("blocked");
+      expect(
+        screen.getByRole("button", { name: "Discard unavailable edits" }),
+      ).toBeTruthy();
+    });
+    expect(only(server, "bindings.remove")).toHaveLength(0);
+
+    await user.click(
+      screen.getByRole("button", { name: "Discard unavailable edits" }),
+    );
+    expect(saveGateText()).toBe("open");
+    expect(only(server, "bindings.remove")).toHaveLength(0);
+  });
+
+  it("rechecks the next row after an ordinary removal when a refreshed row gains an addressed event", async () => {
+    const firstRemoval = deferred();
+    const server = createServer({
+      bindings: [MAIN_ONLY, SECOND],
+      descriptors: linearDescriptors(PUSH_DESCRIPTOR),
+      removeHold: firstRemoval.promise,
+    });
+    const user = userEvent.setup();
+    const { queryClient } = renderTriggers(server, BASE);
+    await waitFor(() =>
+      expect(only(server, "descriptors.list")).toHaveLength(1),
+    );
+    await user.click(await screen.findByTestId("bot-trigger-remove-b1"));
+    await user.click(await screen.findByTestId("bot-trigger-remove-b2"));
+    await user.click(saveButton());
+    await waitFor(() =>
+      expect(only(server, "bindings.remove")).toHaveLength(1),
+    );
+
+    server.state.bindings = server.state.bindings.map((row) =>
+      row.id === "b2"
+        ? {
+            ...row,
+            triggers: [...row.triggers, { kind: "mention", parameters: {} }],
+          }
+        : row,
+    );
+    await refreshDescriptors(
+      queryClient,
+      server,
+      linearDescriptors(PUSH_WITH_MENTION_DESCRIPTOR),
+    );
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: bindingsKey(server) });
+    });
+    firstRemoval.resolve();
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("bot-triggers-save-spinner")).toBeNull();
+      expect(only(server, "bindings.remove")).toHaveLength(1);
+    });
+    expect(only(server, "bindings.remove")[0]?.query.bindingId).toBe("b1");
+    expect(server.state.bindings.some((row) => row.id === "b2")).toBe(true);
+  });
+
+  it("stops the next whole-row removal when its ordinary event definition disappears mid-save", async () => {
+    const firstRemoval = deferred();
+    const server = createServer({
+      bindings: [MAIN_ONLY, SECOND],
+      descriptors: linearDescriptors(PUSH_DESCRIPTOR),
+      removeHold: firstRemoval.promise,
+    });
+    const user = userEvent.setup();
+    const { queryClient } = renderTriggers(server, BASE);
+    await waitFor(() =>
+      expect(only(server, "descriptors.list")).toHaveLength(1),
+    );
+    await user.click(await screen.findByTestId("bot-trigger-remove-b1"));
+    await user.click(await screen.findByTestId("bot-trigger-remove-b2"));
+    await user.click(saveButton());
+    await waitFor(() =>
+      expect(only(server, "bindings.remove")).toHaveLength(1),
+    );
+
+    await refreshDescriptors(
+      queryClient,
+      server,
+      linearDescriptors(MENTION_ONLY_DESCRIPTOR),
+    );
+    firstRemoval.resolve();
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("bot-triggers-save-spinner")).toBeNull();
+      expect(only(server, "bindings.remove")).toHaveLength(1);
+    });
+    expect(only(server, "bindings.remove")[0]?.query.bindingId).toBe("b1");
+    expect(server.state.bindings.some((row) => row.id === "b2")).toBe(true);
+    expect(
+      screen.getByRole("button", { name: "Discard unavailable edits" }),
+    ).toBeTruthy();
+  });
+
+  it("blocks the next removal when descriptors become not_found with cached data", async () => {
+    const firstRemoval = deferred();
+    const server = createServer({
+      bindings: [MAIN_ONLY, SECOND],
+      descriptors: linearDescriptors(PUSH_DESCRIPTOR),
+      removeHold: firstRemoval.promise,
+    });
+    const user = userEvent.setup();
+    const queryClient = mount(server, BASE);
+    await waitFor(() =>
+      expect(only(server, "descriptors.list")).toHaveLength(1),
+    );
+    await user.click(await screen.findByTestId("bot-trigger-remove-b1"));
+    await user.click(await screen.findByTestId("bot-trigger-remove-b2"));
+    await user.click(saveButton());
+    await waitFor(() =>
+      expect(only(server, "bindings.remove")).toHaveLength(1),
+    );
+
+    server.state.descriptors = null;
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: descriptorsKey(server) });
+    });
+    await waitFor(() =>
+      expect(only(server, "descriptors.list")).toHaveLength(2),
+    );
+    expect(queryClient.getQueryData(descriptorsKey(server))).toEqual(
+      linearDescriptors(PUSH_DESCRIPTOR),
+    );
+    expect(
+      queryClient.getQueryState(descriptorsKey(server))?.isInvalidated,
+    ).toBe(true);
+    firstRemoval.resolve();
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("bot-triggers-save-spinner")).toBeNull();
+      expect(only(server, "bindings.remove")).toHaveLength(1);
+    });
+    expect(only(server, "bindings.remove")[0]?.query.bindingId).toBe("b1");
+    expect(server.state.bindings.some((row) => row.id === "b2")).toBe(true);
+  });
+
   it("edits only the shown branch and sends every other stored trigger and parameter back as read", async () => {
     const server = createServer({ bindings: [MULTI] });
     const user = userEvent.setup();
@@ -2067,9 +2347,15 @@ describe("Triggers update", () => {
   });
 
   it("blocks an edit after its last event is unchecked until the row is explicitly removed", async () => {
-    const server = createServer({ bindings: [MAIN_ONLY] });
+    const server = createServer({
+      bindings: [MAIN_ONLY],
+      descriptors: linearDescriptors(PUSH_DESCRIPTOR),
+    });
     const user = userEvent.setup();
     mount(server, BASE);
+    await waitFor(() =>
+      expect(only(server, "descriptors.list")).toHaveLength(1),
+    );
     await scopeLoaded();
 
     await user.click(screen.getByTestId("bot-trigger-kind-b1-push"));
@@ -2115,9 +2401,15 @@ describe("Triggers update", () => {
 
 describe("Triggers remove", () => {
   it("hides the row at once and sends the removal on Save", async () => {
-    const server = createServer({ bindings: [MAIN_ONLY] });
+    const server = createServer({
+      bindings: [MAIN_ONLY],
+      descriptors: linearDescriptors(PUSH_DESCRIPTOR),
+    });
     const user = userEvent.setup();
     mount(server, BASE);
+    await waitFor(() =>
+      expect(only(server, "descriptors.list")).toHaveLength(1),
+    );
     await scopeLoaded();
 
     await user.click(screen.getByRole("button", { name: "Remove" }));
@@ -2141,6 +2433,7 @@ describe("Triggers remove", () => {
     const other = { ...GITHUB_ROW, id: "other", scopeKey: "repo:2" };
     const server = createServer({
       bindings: [GITHUB_ROW, g2, other],
+      descriptors: githubDescriptors(PUSH_DESCRIPTOR),
       removeHold: hold.promise,
     });
     const user = userEvent.setup();
@@ -2148,6 +2441,9 @@ describe("Triggers remove", () => {
       ...BASE,
       services: [GITHUB, GITHUB_G2],
     });
+    await waitFor(() =>
+      expect(only(server, "descriptors.list")).toHaveLength(1),
+    );
     await user.click(await screen.findByTestId("bot-trigger-remove-g1"));
     await user.click(screen.getByTestId("bot-trigger-remove-g2"));
     fireEvent.change(
@@ -2968,10 +3264,14 @@ describe("Triggers page, save, and conflict races", () => {
     const held = deferred();
     const server = createServer({
       bindings: [MAIN_ONLY],
+      descriptors: linearDescriptors(PUSH_DESCRIPTOR),
       removeHold: held.promise,
     });
     const user = userEvent.setup();
     const queryClient = mount(server, BASE);
+    await waitFor(() =>
+      expect(only(server, "descriptors.list")).toHaveLength(1),
+    );
     await scopeLoaded();
     await user.click(screen.getByTestId("bot-trigger-remove-b1"));
     openCombobox("Scope");
@@ -3019,10 +3319,14 @@ describe("Triggers page, save, and conflict races", () => {
     const listHeld = deferred();
     const server = createServer({
       bindings: [MAIN_ONLY, SECOND],
+      descriptors: linearDescriptors(PUSH_DESCRIPTOR),
       removeHold: removeHeld.promise,
     });
     const user = userEvent.setup();
     const queryClient = mount(server, BASE);
+    await waitFor(() =>
+      expect(only(server, "descriptors.list")).toHaveLength(1),
+    );
     await screen.findByTestId("bot-trigger-param-b2-push-branch");
     await user.click(screen.getByTestId("bot-trigger-remove-b1"));
     fireEvent.change(screen.getByTestId("bot-trigger-param-b2-push-branch"), {

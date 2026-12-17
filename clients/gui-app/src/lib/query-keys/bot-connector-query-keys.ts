@@ -63,6 +63,28 @@ export const botConnectorQueryKeys = {
     options.installKey,
     options.scopeKind,
   ],
+  mentions: (
+    scope: BotConnectorReadScope,
+    bot: ConnectorBotKey,
+  ): readonly unknown[] => [
+    "bot-connector-settings",
+    "mentions",
+    ...scopeParts(scope),
+    ...botParts(bot),
+  ],
+  mentionName: (
+    scope: BotConnectorReadScope,
+    bot: ConnectorBotKey,
+    provider: string,
+    workspaceKey: string,
+  ): readonly unknown[] => [
+    "bot-connector-settings",
+    "mention-name",
+    ...scopeParts(scope),
+    ...botParts(bot),
+    provider,
+    workspaceKey,
+  ],
   channels: (
     scope: BotConnectorReadScope,
     bot: ConnectorBotKey,
@@ -144,6 +166,8 @@ function channelWrites(scope: BotConnectorReadScope, bot: ConnectorBotKey) {
 
 export const botConnectorMutationKeys = {
   updateChannel: channelWrites,
+  editMentionName: () => ["bot-connector-settings.editMentionName"] as const,
+  checkMentionName: () => ["bot-connector-settings.checkMentionName"] as const,
   claimTelegram: () => ["bot-connector-settings.claimTelegram"] as const,
   webhookWrites,
   createWebhook: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>
