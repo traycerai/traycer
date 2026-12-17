@@ -40,6 +40,7 @@ import {
   assertPoolTaskLanes,
   assertTestFixture,
   poolStatusLaneSnapshot,
+  type CapturedPoolBodyLane,
   type CapturedPoolTaskSession,
 } from "@/lib/registries/test-support/epic-session-pool-test-support";
 import {
@@ -781,9 +782,12 @@ describe("automatic return safety and progress", () => {
       });
       const candidateHandle = constructedHandles.at(-1);
       assertTestFixture(candidateHandle, "expected the manual candidate");
-      const bodyLanes = await Promise.all(
-        [progressed, stalled].map((id) => rig.computerLane(candidate, id)),
-      );
+      // One at a time: each wait runs its own async `act` under fake timers,
+      // and two overlapping scopes leave React's act depth raised for every
+      // later test in the worker.
+      const bodyLanes: CapturedPoolBodyLane[] = [];
+      for (const id of [progressed, stalled])
+        bodyLanes.push(await rig.computerLane(candidate, id));
       for (const lane of bodyLanes) {
         act(() => lane.callbacks.onConnectionStatus("open", null, null, null));
       }
