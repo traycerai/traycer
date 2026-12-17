@@ -17,15 +17,16 @@ import {
   botChannelWriteSchema,
   botChannelsResponseReaderSchema,
   botTelegramClaimAnswerReaderSchema,
-  connectorBindingAnswerReaderSchema,
-  connectorBindingListResponseReaderSchema,
+  connectorBindingDetailsAnswerReaderSchema,
+  connectorBindingDetailsListResponseReaderSchema,
   connectorBindingOptionsQuerySchema,
   connectorBindingOptionsResponseReaderSchema,
   connectorBindingRemoveQuerySchema,
+  connectorBindingStateWriteSchema,
   connectorBindingWriteSchema,
   connectorBotKeySchema,
   type ConnectorBindingOptionsResponse,
-  type ConnectorBindingRead,
+  type ConnectorBindingDetails,
   type ConnectorBotKey,
   type BotChannel,
   type ConnectedBotChannel,
@@ -86,6 +87,10 @@ export const botConnectorSettingsRequestSchema = z.discriminatedUnion("op", [
   z.strictObject({
     op: z.literal("bindings.update"),
     binding: connectorBindingWriteSchema,
+  }),
+  z.strictObject({
+    op: z.literal("bindings.state"),
+    write: connectorBindingStateWriteSchema,
   }),
   z.strictObject({
     op: z.literal("bindings.remove"),
@@ -152,16 +157,18 @@ export type BotConnectorSettingsAnswer =
     }
   | {
       readonly op: "bindings.list";
-      readonly bindings: ReadonlyArray<ConnectorBindingRead>;
+      readonly bindings: ReadonlyArray<ConnectorBindingDetails>;
+      readonly supportsPause: boolean;
     }
   | {
       readonly op: "bindings.create";
-      readonly binding: ConnectorBindingRead;
+      readonly binding: ConnectorBindingDetails;
     }
   | {
       readonly op: "bindings.update";
-      readonly binding: ConnectorBindingRead;
+      readonly binding: ConnectorBindingDetails;
     }
+  | { readonly op: "bindings.state"; readonly binding: ConnectorBindingDetails }
   | { readonly op: "bindings.remove" }
   | {
       readonly op: "channels.list";
@@ -292,6 +299,14 @@ function routeOf(request: BotConnectorSettingsRequest): RouteCall {
         query: null,
         body: request.binding,
       };
+    case "bindings.state":
+      return {
+        root: "connector-bindings",
+        method: "PUT",
+        path: "state",
+        query: null,
+        body: request.write,
+      };
     case "bindings.remove":
       return {
         root: "connector-bindings",
@@ -413,23 +428,33 @@ function answerOf(
       return parsed.success ? { op: request.op, page: parsed.data } : null;
     }
     case "bindings.list": {
-      const parsed = connectorBindingListResponseReaderSchema.safeParse(body);
+      const parsed =
+        connectorBindingDetailsListResponseReaderSchema.safeParse(body);
       if (!parsed.success) return null;
       return parsed.data.bindings.every((binding) =>
         sameBot(binding, request.bot),
       )
-        ? { op: request.op, bindings: parsed.data.bindings }
+        ? { op: request.op, ...parsed.data }
         : null;
     }
     case "bindings.create":
     case "bindings.update": {
-      const parsed = connectorBindingAnswerReaderSchema.safeParse(body);
+      const parsed = connectorBindingDetailsAnswerReaderSchema.safeParse(body);
       return parsed.success &&
         parsed.data.binding.id === request.binding.id &&
         sameBot(parsed.data.binding, request.binding)
         ? request.op === "bindings.create"
           ? { op: "bindings.create", binding: parsed.data.binding }
           : { op: "bindings.update", binding: parsed.data.binding }
+        : null;
+    }
+    case "bindings.state": {
+      const parsed = connectorBindingDetailsAnswerReaderSchema.safeParse(body);
+      return parsed.success &&
+        parsed.data.binding.id === request.write.bindingId &&
+        parsed.data.binding.paused === request.write.paused &&
+        sameBot(parsed.data.binding, request.write)
+        ? { op: request.op, binding: parsed.data.binding }
         : null;
     }
     case "bindings.remove":
@@ -504,7 +529,10 @@ function answerOf(
 }
 
 function sameBot(
-  binding: Pick<ConnectorBindingRead, "taskId" | "botOwnerKey" | "botChatId">,
+  binding: Pick<
+    ConnectorBindingDetails,
+    "taskId" | "botOwnerKey" | "botChatId"
+  >,
   bot: ConnectorBotKey,
 ): boolean {
   return (

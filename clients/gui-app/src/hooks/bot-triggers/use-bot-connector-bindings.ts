@@ -1,12 +1,10 @@
+import type { BotConnectorSettingsAnswer } from "@traycer-clients/shared/host-client/bot-connector-settings";
 import {
   queryOptions,
   useQuery,
   type UseQueryResult,
 } from "@tanstack/react-query";
-import type {
-  ConnectorBindingRead,
-  ConnectorBotKey,
-} from "@traycer/protocol/environment/connector-bot-settings";
+import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import {
   retryBotConnectorRead,
   sendBotConnectorRead,
@@ -23,17 +21,20 @@ const UNKEYED_BOT: ConnectorBotKey = {
   botChatId: "unkeyed",
 };
 
-function botBindingsQueryOptions(
+export type BotBindingsList = Extract<
+  BotConnectorSettingsAnswer,
+  { op: "bindings.list" }
+>;
+
+export function botBindingsQueryOptions(
   viewer: BotConnectorViewer,
   bot: ConnectorBotKey,
   enabled: boolean,
 ) {
-  return queryOptions<ReadonlyArray<ConnectorBindingRead>>({
+  return queryOptions<BotBindingsList>({
     queryKey: botConnectorQueryKeys.bindings(viewer, bot),
     meta: signInReadMeta(viewer.userId, null),
-    queryFn: async () =>
-      (await sendBotConnectorRead(viewer, { op: "bindings.list", bot }))
-        .bindings,
+    queryFn: () => sendBotConnectorRead(viewer, { op: "bindings.list", bot }),
     enabled: enabled && viewer.ready,
     retry: retryBotConnectorRead,
   });
@@ -45,7 +46,7 @@ function botBindingsQueryOptions(
  */
 export function useBotConnectorBindings(
   bot: ConnectorBotKey | null,
-): UseQueryResult<ReadonlyArray<ConnectorBindingRead>> {
+): UseQueryResult<BotBindingsList> {
   const keyed = bot ?? UNKEYED_BOT;
   return useQuery(
     botBindingsQueryOptions(

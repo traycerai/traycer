@@ -4,7 +4,11 @@ import type {
   EnvironmentTransportAnswer,
   EnvironmentTransportRequest,
 } from "../../environment/environment-cloud";
-import type { ConnectorBindingWrite } from "@traycer/protocol/environment/connector-bot-settings";
+import type {
+  ConnectorBindingDetails,
+  ConnectorBindingStateWrite,
+  ConnectorBindingWrite,
+} from "@traycer/protocol/environment/connector-bot-settings";
 import {
   botConnectorSettingsViaHttp,
   type BotConnectorSettingsRequest,
@@ -25,7 +29,7 @@ const BOT_QUERY = {
 };
 const STAMP = "2026-12-12T08:30:00.000Z";
 
-const BINDING: ConnectorBindingWrite = {
+const BINDING_WRITE: ConnectorBindingWrite = {
   id: "binding-1",
   provider: "slack",
   installKey: "T1",
@@ -38,6 +42,12 @@ const BINDING: ConnectorBindingWrite = {
   createdByUserId: "user-1",
   createdAt: STAMP,
   updatedAt: STAMP,
+};
+
+const BINDING: ConnectorBindingDetails = {
+  ...BINDING_WRITE,
+  paused: false,
+  origin: "manual",
 };
 
 const ENABLED_CHANNEL = {
@@ -120,22 +130,82 @@ describe("botConnectorSettingsViaHttp routes", () => {
     ).toBe("c1");
   });
 
+  it("keeps the selected Teams or Discord destination from the options answer", async () => {
+    const selectedScopeKey = "team:team-1";
+    const query = {
+      ...BOT,
+      provider: "teams",
+      installKey: "T1",
+      scopeKind: "team",
+    } as const;
+    const page = {
+      options: [{ key: selectedScopeKey, label: "Engineering" }],
+      nextCursor: null,
+      selectedScopeKey,
+    };
+    const { transport, sent } = transportAnswering(json(200, page));
+
+    expect(await call(transport, { op: "options.list", query })).toEqual({
+      kind: "ok",
+      answer: { op: "options.list", page },
+    });
+    expect(Object.fromEntries(sent[0]?.url.searchParams ?? [])).toEqual({
+      ...BOT_QUERY,
+      provider: "teams",
+      installKey: "T1",
+      scopeKind: "team",
+    });
+  });
+
   it("lists bindings by the bot's key alone", async () => {
     const { transport, sent } = transportAnswering(
-      json(200, { bindings: [{ ...BINDING, environmentId: "env-1" }] }),
+      json(200, {
+        bindings: [
+          {
+            ...BINDING_WRITE,
+            environmentId: "env-1",
+            serverNote: "ignored by the reader",
+          },
+          { ...BINDING_WRITE, id: "binding-2", origin: "chat" },
+        ],
+        supportsPause: true,
+        serverRevision: 2,
+      }),
     );
 
     const result = await call(transport, { op: "bindings.list", bot: BOT });
 
     expect(result).toEqual({
       kind: "ok",
-      answer: { op: "bindings.list", bindings: [BINDING] },
+      answer: {
+        op: "bindings.list",
+        bindings: [BINDING, { ...BINDING, id: "binding-2", origin: "chat" }],
+        supportsPause: true,
+      },
     });
     expect(sent[0]?.request.method).toBe("GET");
     expect(sent[0]?.url.pathname).toBe("/api/connector-bindings");
     expect(Object.fromEntries(sent[0]?.url.searchParams ?? [])).toEqual(
       BOT_QUERY,
     );
+  });
+
+  it("projects legacy binding rows to manual and hides pause when the server omits support", async () => {
+    const { transport } = transportAnswering(
+      json(200, {
+        bindings: [BINDING_WRITE],
+        futureField: "not part of the client contract",
+      }),
+    );
+
+    expect(await call(transport, { op: "bindings.list", bot: BOT })).toEqual({
+      kind: "ok",
+      answer: {
+        op: "bindings.list",
+        bindings: [BINDING],
+        supportsPause: false,
+      },
+    });
   });
 
   it("creates a binding with POST and the binding as the body", async () => {
@@ -145,7 +215,7 @@ describe("botConnectorSettingsViaHttp routes", () => {
 
     const result = await call(transport, {
       op: "bindings.create",
-      binding: BINDING,
+      binding: BINDING_WRITE,
     });
 
     expect(result).toEqual({
@@ -155,7 +225,7 @@ describe("botConnectorSettingsViaHttp routes", () => {
     expect(sent[0]?.request.method).toBe("POST");
     expect(sent[0]?.url.pathname).toBe("/api/connector-bindings");
     expect(sent[0]?.url.search).toBe("");
-    expect(sent[0]?.request.body).toEqual(BINDING);
+    expect(sent[0]?.request.body).toEqual(BINDING_WRITE);
     expect(sent[0]?.request.headers["Content-Type"]).toBe("application/json");
   });
 
@@ -168,7 +238,7 @@ describe("botConnectorSettingsViaHttp routes", () => {
 
     const result = await call(transport, {
       op: "bindings.update",
-      binding: BINDING,
+      binding: BINDING_WRITE,
     });
 
     expect(result).toEqual({
@@ -180,7 +250,29 @@ describe("botConnectorSettingsViaHttp routes", () => {
     });
     expect(sent[0]?.request.method).toBe("PUT");
     expect(sent[0]?.url.pathname).toBe("/api/connector-bindings");
-    expect(sent[0]?.request.body).toEqual(BINDING);
+    expect(sent[0]?.request.body).toEqual(BINDING_WRITE);
+  });
+
+  it("writes only pause state with the binding version and reads the projected row", async () => {
+    const write: ConnectorBindingStateWrite = {
+      ...BOT,
+      bindingId: BINDING.id,
+      paused: true,
+      updatedAt: STAMP,
+    };
+    const paused = { ...BINDING, paused: true };
+    const { transport, sent } = transportAnswering(
+      json(200, { binding: paused, serverRevision: 3 }),
+    );
+
+    expect(await call(transport, { op: "bindings.state", write })).toEqual({
+      kind: "ok",
+      answer: { op: "bindings.state", binding: paused },
+    });
+    expect(sent[0]?.request.method).toBe("PUT");
+    expect(sent[0]?.url.pathname).toBe("/api/connector-bindings/state");
+    expect(sent[0]?.url.search).toBe("");
+    expect(sent[0]?.request.body).toEqual(write);
   });
 
   it("removes a binding with DELETE, naming bot and binding in the query", async () => {
@@ -367,7 +459,16 @@ describe("botConnectorSettingsViaHttp routes", () => {
   it("names no environment in any route's query or body", async () => {
     const requests: BotConnectorSettingsRequest[] = [
       { op: "bindings.list", bot: BOT },
-      { op: "bindings.create", binding: BINDING },
+      { op: "bindings.create", binding: BINDING_WRITE },
+      {
+        op: "bindings.state",
+        write: {
+          ...BOT,
+          bindingId: BINDING.id,
+          paused: true,
+          updatedAt: STAMP,
+        },
+      },
       { op: "bindings.remove", query: { ...BOT, bindingId: "binding-1" } },
       { op: "channels.list", bot: BOT },
       { op: "audience.get", bot: BOT },
@@ -524,7 +625,7 @@ describe("botConnectorSettingsViaHttp answers for another subject", () => {
     for (const op of ["bindings.create", "bindings.update"] as const) {
       const { transport } = transportAnswering(json(200, { binding: answer }));
 
-      expect(await call(transport, { op, binding: BINDING })).toEqual({
+      expect(await call(transport, { op, binding: BINDING_WRITE })).toEqual({
         kind: "unavailable",
       });
     }
@@ -701,7 +802,7 @@ describe("botConnectorSettingsViaHttp malformed requests", () => {
       "a binding with a timestamp that is not a timestamp",
       {
         op: "bindings.create",
-        binding: { ...BINDING, createdAt: "yesterday" },
+        binding: { ...BINDING_WRITE, createdAt: "yesterday" },
       },
     ],
     [

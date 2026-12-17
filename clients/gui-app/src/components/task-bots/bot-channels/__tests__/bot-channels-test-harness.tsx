@@ -2,9 +2,10 @@ import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import { BotChannelsSection } from "@/components/task-bots/bot-channels/bot-channels-section";
-import type {
-  HarnessOptions,
-  Server,
+import {
+  connectRequests,
+  type HarnessOptions,
+  type Server,
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
 import {
   useBotChannelsForm,
@@ -47,7 +48,10 @@ function Harness(props: HarnessOptions): ReactNode {
       <BotChannelsSection
         form={form}
         disabled={props.saving}
-        saveDisabled={form.saveBlocked}
+        onConnect={(provider, success) => {
+          connectRequests.push(provider);
+          success();
+        }}
       />
       <span>{read}</span>
       <span>{`list ${form.channelList}`}</span>

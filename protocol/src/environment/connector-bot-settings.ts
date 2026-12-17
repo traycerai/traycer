@@ -74,6 +74,8 @@ export const connectorBindingOptionsResponseSchema = lazySchema(() =>
   z.strictObject({
     options: z.array(connectorBindingOptionSchema).max(1_000),
     nextCursor: z.string().min(1).max(2_048).nullable(),
+    /** The saved Teams or Discord destination, only on the page that lists it. */
+    selectedScopeKey: identifier.optional(),
   }),
 );
 export const connectorBindingOptionsResponseReaderSchema = lazySchema(() =>
