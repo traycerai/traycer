@@ -188,6 +188,7 @@ export class BrowserViewEntryFactory {
     let pressed: Press;
     const cancelPress = (): void => {
       if (pressed === undefined) return;
+      this.userActivation.endTilePress(entry, false);
       pressed = undefined;
       ownerWindow?.off("blur", cancelPress);
     };
@@ -198,6 +199,7 @@ export class BrowserViewEntryFactory {
     };
     const releasePress = (source: Press): void => {
       if (pressed === undefined || pressed !== source) return;
+      this.userActivation.endTilePress(entry, true);
       cancelPress();
       this.observeDesktopInput(entry, "release");
     };
@@ -227,8 +229,10 @@ export class BrowserViewEntryFactory {
           if (mouse.type === "mouseUp") return releasePress(mouse.button);
           if (mouse.type !== "mouseDown" || isButtonless(mouse)) return;
           const press = this.agentFocus.takePress(entry);
-          if (press.person) this.userActivation.activated(entry);
-          else this.userActivation.driven(entry);
+          if (press.person) {
+            this.userActivation.activated(entry);
+            this.userActivation.tileInput(entry, "press");
+          } else this.userActivation.driven(entry);
           if (!press.injected) beginPress(mouse.button);
         },
         "input-event": (_event: Event, input: InputEvent): void => {
@@ -238,8 +242,12 @@ export class BrowserViewEntryFactory {
           switch (input.type) {
             case "touchStart":
               cancelPress();
-              if (!isFromDebugger(input) && !this.isRemoteDebuggingOn())
+              if (!isFromDebugger(input) && !this.isRemoteDebuggingOn()) {
+                this.userActivation.tileInput(entry, "press");
                 beginPress("touch");
+              } else {
+                this.userActivation.clearTileGesture(entry);
+              }
               break;
             case "touchEnd":
               if (!isFromDebugger(input)) releasePress("touch");
@@ -397,7 +405,12 @@ export class BrowserViewEntryFactory {
     // surface. A popup gets its own context installed by the popups module.
     webContents.setWindowOpenHandler((details) =>
       this.popups.handleWindowOpen(
-        { surface: entry.surface, currentUrl: entry.currentUrl },
+        {
+          surface: entry.surface,
+          currentUrl: entry.currentUrl,
+          takeTileActivation: () =>
+            this.userActivation.takeTileActivation(entry),
+        },
         details,
         webContents,
       ),
@@ -585,7 +598,12 @@ export class BrowserViewEntryFactory {
     if (!isFromDebugger(input)) {
       if (!pressHeld && !input.isAutoRepeat)
         this.observeDesktopInput(entry, "keyboard");
-      if (isActivationKey(input)) this.userActivation.activated(entry);
+      if (isActivationKey(input)) {
+        this.userActivation.activated(entry);
+        this.userActivation.tileInput(entry, "key");
+      }
+    } else {
+      this.userActivation.clearTileGesture(entry);
     }
     // The guest seam runs BEFORE the macOS app-menu accelerator and is the
     // only place in the chain that knows a browser tile has focus, so the

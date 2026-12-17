@@ -949,7 +949,7 @@ export class BrowserViewManager {
     const entry = this.findExactNativeEntry(input);
     if (entry === null)
       return Promise.reject(new Error("The browser tab is unavailable."));
-    return this.userActivation.whileDriven(entry, () =>
+    return this.userActivation.whileDriven(entry, "viewport", () =>
       this.viewport.apply(entry, input).then((applied) => {
         this.emitStatus(entry);
         return applied;
@@ -1213,7 +1213,7 @@ export class BrowserViewManager {
     if (!cdpCommandDrivesGuest(command)) {
       return this.dispatchCdpToEntry(entry, input);
     }
-    return this.userActivation.whileDriven(entry, () =>
+    return this.userActivation.whileDriven(entry, "command", () =>
       this.dispatchCdpToEntry(entry, input),
     );
   }

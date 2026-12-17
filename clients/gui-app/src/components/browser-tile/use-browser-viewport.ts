@@ -25,7 +25,11 @@ import {
 import { browserSessionsCoordinatorState } from "@/lib/browser-view/sessions/browser-sessions-coordinator";
 import { browserMutationKeys } from "@/lib/query-keys/browser-mutation-keys";
 import { useBrowserViewerId } from "./use-browser-viewer-id";
-import { isWindowBackWithoutInput } from "@/lib/browser-view/tiles/window-focus-restore";
+import {
+  browserWindowHasFocus,
+  endBrowserLinkOpening,
+  isWindowBackWithoutInput,
+} from "@/lib/browser-view/tiles/window-focus-restore";
 import { toastFromHostError } from "@/lib/host-error-toast";
 import { shouldYieldPaneActivationRouteFocus } from "@/components/epic-canvas/pane-activation";
 import { usePaneFocused } from "@/components/epic-tabs/pane-visibility-context";
@@ -236,13 +240,14 @@ export function useBrowserViewport(
     // Activation can precede the first nonzero measurement. Keep it pending
     // across geometry changes without treating those changes as new activity.
     if (!input.visible) geometryRef.current = null;
+    if (!input.visible || !paneFocused) endBrowserLinkOpening(input.instanceId);
     const area = areaRef.current;
     // Pressing the page in an already visible split also focuses that pane.
     // Its press handler owns the claim so Fit cannot get ahead of the click.
     activationPending.current =
       input.visible &&
       paneFocused &&
-      document.hasFocus() &&
+      browserWindowHasFocus(input.instanceId) &&
       !(
         geometryRef.current !== null &&
         area !== null &&
@@ -251,6 +256,7 @@ export function useBrowserViewport(
   }, [
     input.visible,
     paneFocused,
+    input.instanceId,
     viewerId,
     input.hostId,
     input.sessionId,
@@ -343,7 +349,10 @@ export function useBrowserViewport(
       settling: boolean,
     ): void => {
       const previous = lastShapeReportRef.current;
-      if (reporting) activationPending.current = false;
+      if (reporting) {
+        activationPending.current = false;
+        endBrowserLinkOpening(input.instanceId);
+      }
       cancelMeasurement();
       if (reporting && opening) {
         lastReported = geometry;
@@ -384,7 +393,7 @@ export function useBrowserViewport(
       const previous = lastShapeReportRef.current?.geometry;
       const opening =
         activationPending.current &&
-        document.hasFocus() &&
+        browserWindowHasFocus(input.instanceId) &&
         !isWindowBackWithoutInput() &&
         !watchOnly;
       // Only a screen rotation can start a new phone measurement after open.
@@ -483,6 +492,7 @@ export function useBrowserViewport(
     noteOpeningClaim,
     connectionGeneration,
     paneFocused,
+    input.instanceId,
     watchOnly,
   ]);
 
@@ -724,6 +734,7 @@ interface NativeFitClaim {
 }
 
 function openingNativeFit(
+  instanceId: string,
   target: string | null,
   focused: boolean,
   watchOnly: boolean,
@@ -732,7 +743,7 @@ function openingNativeFit(
     target !== null &&
     focused &&
     !watchOnly &&
-    document.hasFocus() &&
+    browserWindowHasFocus(instanceId) &&
     !isWindowBackWithoutInput()
   );
 }
@@ -802,7 +813,7 @@ function useNativeFitClaim({
   return {
     takingFit:
       claim === undefined
-        ? openingNativeFit(target, paneFocused, watchOnly)
+        ? openingNativeFit(input.instanceId, target, paneFocused, watchOnly)
         : claim !== null,
     noteReport,
   };
