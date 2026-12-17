@@ -1539,8 +1539,7 @@ export type ToolCallSkillChange = z.infer<typeof toolCallSkillChangeSchema>;
 export const toolCallBlockSchema = lazySchema(() =>
   toolCallBlockSchemaPreSkillChange.extend({
     /**
-     * The skill change this host-written card shows, which no registered
-     * `chat.subscribe` line carries yet (`CHAT_SUBSCRIBE_SKILL_CHANGE_MINOR`).
+     * The skill change this host-written card shows (`chat.subscribe@1.61`).
      * Absent for every other call.
      */
     skillChange: toolCallSkillChangeSchema.optional(),

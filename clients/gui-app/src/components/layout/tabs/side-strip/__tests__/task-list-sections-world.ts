@@ -9,9 +9,16 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
 import { useTabsStore } from "@/stores/tabs/store";
-import { tabItemId } from "@/stores/tabs/layout";
+import {
+  tabItemId,
+  type SplitSide,
+  type StripItem,
+} from "@/stores/tabs/layout";
 import type { HeaderTab, TabRef } from "@/stores/tabs/types";
-import type { HeaderStripItem } from "@/stores/tabs/use-header-tabs";
+import type {
+  HeaderStripItem,
+  HeaderStripMember,
+} from "@/stores/tabs/use-header-tabs";
 import {
   taskListEnvironments,
   type TaskListEnvironmentOption,
@@ -50,6 +57,8 @@ export const TEAM: EnvironmentDescriptorV11 = {
 /** What the task list's mocked readers answer; a test sets it before it draws. */
 export const world = {
   environments: [] as readonly TaskListEnvironmentOption[],
+  /** Who the listing says is viewing, or `null` while it has not said. */
+  viewerId: VIEWER as string | null,
   tasks: [] as readonly unknown[],
   tabs: [] as readonly HeaderTab[],
   items: [] as readonly HeaderStripItem[],
@@ -60,12 +69,15 @@ export const world = {
   ownership: new Map<string, HostOwnerPrincipal>(),
 };
 
-export function listedTask(
+function taskLight(
   id: string,
   options: {
+    /** Who created the task, and holds the direct permission unless `grantedTo` says another. */
     readonly owner: string;
+    readonly grantedTo: string;
     readonly factory: boolean;
-    readonly team: boolean;
+    /** The environment the task names as its own, or none. */
+    readonly environment: "team" | "personal" | null;
   },
 ): ListTaskLight {
   return {
@@ -87,7 +99,7 @@ export function listedTask(
       permission: {
         role: "editor",
         accessType: "direct",
-        userId: options.owner,
+        userId: options.grantedTo,
         grantedBy: options.owner,
         grantedAt: 0,
       },
@@ -97,7 +109,14 @@ export function listedTask(
     },
     pinned: false,
     home: "cloud",
-    ...(options.team ? { ownerEnvironmentId: TEAM.environmentId } : {}),
+    ...(options.environment === null
+      ? {}
+      : {
+          ownerEnvironmentId:
+            options.environment === "team"
+              ? TEAM.environmentId
+              : PERSONAL.environmentId,
+        }),
     ...(options.factory
       ? {
           kind: "factory" as const,
@@ -105,6 +124,22 @@ export function listedTask(
         }
       : { kind: "task" as const }),
   };
+}
+
+export function listedTask(
+  id: string,
+  options: {
+    readonly owner: string;
+    readonly factory: boolean;
+    readonly team: boolean;
+  },
+): ListTaskLight {
+  return taskLight(id, {
+    owner: options.owner,
+    grantedTo: options.owner,
+    factory: options.factory,
+    environment: options.team ? "team" : null,
+  });
 }
 
 /** The viewer's own task, in Personal. */
@@ -119,6 +154,28 @@ export function inTeam(id: string): ListTaskLight {
 }
 export function sharedWithMe(id: string): ListTaskLight {
   return listedTask(id, { owner: OTHER, factory: false, team: false });
+}
+/** A team's task that someone else created. */
+export function inTeamByOther(id: string): ListTaskLight {
+  return listedTask(id, { owner: OTHER, factory: false, team: true });
+}
+/** Someone else's task with a direct permission for the viewer: in Personal, not the viewer's own. */
+export function grantedToMe(id: string): ListTaskLight {
+  return taskLight(id, {
+    owner: OTHER,
+    grantedTo: VIEWER,
+    factory: false,
+    environment: null,
+  });
+}
+/** Someone else's task that names the viewer's Personal as its environment: Personal, not the viewer's own. */
+export function inPersonalByOther(id: string): ListTaskLight {
+  return taskLight(id, {
+    owner: OTHER,
+    grantedTo: OTHER,
+    factory: false,
+    environment: "personal",
+  });
 }
 
 export function epicTab(epicId: string): HeaderTab {
@@ -154,23 +211,54 @@ export function refOf(tab: HeaderTab): TabRef {
     : { kind: "draft", id: tab.id };
 }
 
-/** `tasks` are listed and open, in strip order; the first is the open one. */
-export function openTabs(
-  tabs: readonly HeaderTab[],
+/** A split pair of two tabs, its right side focused. */
+export function splitOf(left: HeaderTab, right: HeaderTab): HeaderStripItem {
+  return {
+    kind: "split",
+    id: `item-split-${left.id}-${right.id}`,
+    focusedSide: "right",
+    left: { kind: "tab", tab: left },
+    right: { kind: "tab", tab: right },
+  };
+}
+
+function membersOf(item: HeaderStripItem): readonly HeaderTab[] {
+  if (item.kind === "tab") return [item.tab];
+  return [item.left, item.right].flatMap((member) =>
+    member.kind === "tab" ? [member.tab] : [],
+  );
+}
+
+function layoutItemOf(item: HeaderStripItem): StripItem {
+  if (item.kind === "tab") {
+    return { kind: "tab", id: item.id, ref: refOf(item.tab) };
+  }
+  const side = (member: HeaderStripMember): SplitSide =>
+    member.kind === "tab"
+      ? { kind: "tab", ref: refOf(member.tab) }
+      : { kind: "empty" };
+  return {
+    kind: "split",
+    id: item.id,
+    left: side(item.left),
+    right: side(item.right),
+    focusedSide: item.focusedSide,
+    routeBackingSide: item.focusedSide,
+    leftRatio: 0.5,
+  };
+}
+
+/** `items` are open, in strip order, and `listed` are the tasks the listing holds. */
+export function openItems(
+  items: readonly HeaderStripItem[],
   listed: readonly ListTaskLight[],
-  active: string | null,
+  activeItemId: string | null,
 ): void {
-  const activeTab = tabs.find((tab) => tab.id === active);
-  const activeItemId =
-    activeTab === undefined ? null : tabItemId(refOf(activeTab));
+  const tabs = items.flatMap(membersOf);
   world.tasks = listed;
   world.tabs = tabs;
   world.active = activeItemId;
-  world.items = tabs.map((tab) => ({
-    kind: "tab",
-    id: tabItemId(refOf(tab)),
-    tab,
-  }));
+  world.items = items;
   for (const tab of tabs) {
     if (tab.kind === "epic") {
       useEpicCanvasStore
@@ -180,15 +268,25 @@ export function openTabs(
   }
   useTabsStore.setState({
     version: 2,
-    items: tabs.map((tab) => ({
-      kind: "tab",
-      id: tabItemId(refOf(tab)),
-      ref: refOf(tab),
-    })),
+    items: items.map(layoutItemOf),
     activeItemId,
     stripOrder: tabs.map(refOf),
     systemTabs: { history: null, settings: null },
   });
+}
+
+/** `tasks` are listed and open, in strip order; `active` is the open one. */
+export function openTabs(
+  tabs: readonly HeaderTab[],
+  listed: readonly ListTaskLight[],
+  active: string | null,
+): void {
+  const activeTab = tabs.find((tab) => tab.id === active);
+  openItems(
+    tabs.map((tab) => ({ kind: "tab", id: tabItemId(refOf(tab)), tab })),
+    listed,
+    activeTab === undefined ? null : tabItemId(refOf(activeTab)),
+  );
 }
 
 export function controller(): TabStripController {
@@ -196,13 +294,7 @@ export function controller(): TabStripController {
   return {
     ...HANDLERS,
     headerItemIds: itemIds,
-    layoutItems: world.items.map((item) =>
-      item.kind === "tab"
-        ? { kind: "tab", id: item.id, ref: refOf(item.tab) }
-        : (() => {
-            throw new Error("only lone tabs here");
-          })(),
-    ),
+    layoutItems: world.items.map(layoutItemOf),
     tabs: world.tabs,
     activeItemId: world.active,
     homeTabDrawn: false,
@@ -284,15 +376,13 @@ export const ALL = taskListEnvironments(
 
 /** Puts the world and the stores the list reads back to their start. */
 export function resetWorld(): void {
+  world.viewerId = VIEWER;
   world.environments = taskListEnvironments([PERSONAL, TEAM], []);
   world.entries = new Map([
     [HOST_A, computerEntry({ kind: "user", id: VIEWER })],
   ]);
   world.ownership = new Map();
-  useSideTabStripStore.setState({
-    excludedEnvironmentIds: [],
-    foldedSectionKeys: [],
-  });
+  useSideTabStripStore.setState({ groupBy: "none", foldedSectionKeys: [] });
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   useTabsStore.setState(useTabsStore.getInitialState(), true);
   useLandingDraftStore.setState({ drafts: [], activeDraftId: null });

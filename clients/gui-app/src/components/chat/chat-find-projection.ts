@@ -1,7 +1,11 @@
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/system-sender";
 import { lexer, type MarkedToken, type Token, type Tokens } from "marked";
-import { segmentsShownInTranscript } from "@/stores/chats/hidden-transcript-notices";
+import {
+  inlineMessageFor,
+  segmentsShownInTranscript,
+  visibleErrorMessage,
+} from "@/stores/chats/hidden-transcript-notices";
 import {
   buildChatActivityTimeline,
   hidesSoleReasoningHeader,
@@ -710,7 +714,12 @@ function segmentSearchText(segment: MessageSegment): ReadonlyArray<string> {
       return todoSegmentSearchText(segment);
     case "error":
       return [
-        normalizeSearchableText([segment.message, segment.code].join(" ")),
+        normalizeSearchableText(
+          [
+            visibleErrorMessage(segment.code, segment.message),
+            segment.code,
+          ].join(" "),
+        ),
       ];
     case "compaction":
       if (segment.status === "errored" && segment.notApplied) {
@@ -851,6 +860,17 @@ function toolSegmentSearchText(segment: ToolSegment): ReadonlyArray<string> {
   // A page row paints nothing find can reach: its document is inside a
   // sandboxed frame, and the row's own chrome is `data-find-skip`.
   if (segment.artifact !== null) return [];
+  // A skill card is found as an artifact card is: its change, kind and name.
+  if (segment.skillChange !== undefined)
+    return [
+      normalizeSearchableText(
+        [
+          artifactOperationVerb(segment.skillChange.operation),
+          "skill",
+          segment.skillChange.name,
+        ].join(" "),
+      ),
+    ];
   // The same for an app row: the app is a sandboxed document too.
   if (isMcpAppToolCall(segment)) return [];
   if (segment.agentMessageSend !== null) {
@@ -936,13 +956,7 @@ function providerNoticeSegmentSearchText(
     normalizeSearchableText(
       [
         segment.title,
-        // `fallback_applied` paints its title alone (`ProviderNoticeSegment`'s
-        // `inlineMessageFor`): its message is the raw route, which its From
-        // and To detail rows already carry. Indexing it would count matches
-        // the highlighter has no text to paint.
-        segment.noticeKind === "fallback_applied"
-          ? ""
-          : (segment.message ?? ""),
+        inlineMessageFor(segment.noticeKind, segment.message ?? null) ?? "",
         ...segment.details.flatMap((detail) => [detail.label, detail.value]),
       ].join(" "),
     ),

@@ -61,7 +61,6 @@ export function Fixture(): ReactElement {
           updateViewForHost={null}
           environmentLabelForHost={null}
           composer={{
-            viewerUserId: "user-me",
             inThisTask: null,
             subLinesFor: () => [],
             tagFor: () => null,

@@ -273,9 +273,11 @@ vi.mock("@/hooks/sandboxes/use-sandbox-list-query", async (importOriginal) => {
   };
 });
 vi.mock("@/hooks/sandboxes/use-sandbox-verb-mutation", () => ({
-  useSandboxVerb: (sandboxId: string) =>
+  useSandboxVerb: (target: string | { readonly id: string }) =>
     useMutation({
-      mutationKey: sandboxMutationKeys.verb(sandboxId),
+      mutationKey: sandboxMutationKeys.verb(
+        typeof target === "string" ? target : target.id,
+      ),
       mutationFn: mocks.runVerb,
       onMutate: () => ({
         userId: useAuthStore.getState().contextMetadata?.userId ?? null,
@@ -1242,6 +1244,29 @@ describe("useStagedSandboxSend's setup line prices and names what it stages", ()
       "Last step: Resuming, reported 2:36 ago · your message waits · nothing is billed until it is awake",
     );
     expect(text).not.toContain("compute is charged while it is awake");
+  });
+
+  it("shows the confirmed capacity wait for a staged sandbox", () => {
+    stageExisting();
+    mocks.sandboxes = [
+      sandboxSummaryFixture({
+        id: "sbx-1",
+        hostId: NEW_HOST,
+        state: "resuming",
+        capacityWait: {
+          operationId: "550e8400-e29b-41d4-a716-446655440000",
+          since: Date.now() - 240_000,
+        },
+        wakeOperationId: "550e8400-e29b-41d4-a716-446655440000",
+        capacityWaitSupported: true,
+      }),
+    ];
+    mount(vi.fn());
+
+    expect(screen.getByText("Waiting for capacity")).toBeDefined();
+    expect(
+      screen.getByRole("button", { name: "Cancel and keep the draft" }),
+    ).toBeDefined();
   });
 
   it.each(["applying", "delivering"] as const)(

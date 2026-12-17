@@ -199,7 +199,6 @@ import { useConfigurationSource } from "@/components/settings/environment/config
 import { TeamProviders } from "@/components/settings/environment/team-providers";
 import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
 import { EnvironmentProviderMcpTab } from "@/components/settings/environment/environment-provider-mcp-tab";
-import { SkillsSettingsPage } from "@/components/settings/skill-store/skills-settings-page";
 import { ConfigurationSourceBoundary } from "@/components/settings/environment/configuration-source-boundary";
 import { ProvidersDeepLink } from "./providers-deep-link";
 
@@ -288,12 +287,6 @@ const VIEW_COPY: Readonly<
       "The MCP servers each coding agent can use. Yours follow you to every host; one added on this computer stays here until you add it to Personal.",
     empty: "No provider on this host supports MCP servers.",
   },
-  skills: {
-    title: "Skills",
-    description:
-      "The skills each coding agent can use. Yours follow you to every host; one added on this computer stays here.",
-    empty: "No provider on this host supports skills.",
-  },
 };
 
 /**
@@ -305,20 +298,12 @@ function localProvidersDescription(hostName: string): string {
 }
 
 /**
- * Settings > Personal > MCP servers and Skills: the Providers rail and tab
- * bodies, narrowed to that one tab.
+ * Settings > Personal > MCP servers: the Providers rail and tab bodies,
+ * narrowed to that one tab.
  */
 export function McpServersSettingsPanel(): ReactNode {
   return (
     <ProvidersPanelViewContext.Provider value="mcp-servers">
-      <ProvidersSettingsPanel />
-    </ProvidersPanelViewContext.Provider>
-  );
-}
-
-export function SkillsSettingsPanel(): ReactNode {
-  return (
-    <ProvidersPanelViewContext.Provider value="skills">
       <ProvidersSettingsPanel />
     </ProvidersPanelViewContext.Provider>
   );
@@ -503,15 +488,6 @@ export function ProvidersSettingsPanel() {
   const view = useContext(ProvidersPanelViewContext);
   if (source.kind === "pool") {
     if (view === "mcp-servers") return <EnvironmentMcpServersPage />;
-    // Keyed by the configuration, so switching to another drops the page's
-    // filter and search.
-    if (view === "skills")
-      return (
-        <SkillsSettingsPage
-          key={source.environmentId}
-          environmentId={source.environmentId}
-        />
-      );
     return (
       <ProvidersDeepLink shownHostId={null}>
         <TeamProviders key={source.environmentId} />

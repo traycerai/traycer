@@ -14,16 +14,15 @@ import { useShallow } from "zustand/react/shallow";
 import { useActiveHeaderTab } from "@/components/epic-canvas/dnd/dnd-store";
 import { VERTICAL_STRIP_AXIS } from "@/components/epic-canvas/dnd/strip-axis";
 import { useOpenIntroDrafts } from "@/components/task-bots/intro-drafts";
-import { useNewConversationTargets } from "@/components/task-bots/intro-draft-list";
+import {
+  useNewConversationTargets,
+  useNewTaskTeamId,
+} from "@/components/task-bots/intro-draft-list";
 import { NewConversationActionsHost } from "@/components/task-bots/new-conversation-actions-host";
 import { TaskCardDialogsHost } from "./task-card-status";
 import { HostLocalTasksProbes } from "./host-local-tasks-probe";
-import {
-  TaskListLoneSectionHostWord,
-  TaskListSectionHeading,
-} from "./task-list-section-heading";
-import { TaskListSectionNew } from "./task-list-section-new";
-import { useTaskListLoneSectionStore } from "./task-list-lone-section";
+import { TaskListHeader } from "./task-list-header";
+import { TaskListSectionHeading } from "./task-list-section-heading";
 import { showTaskPanel } from "@/components/task-bots/task-panel/task-panel-open";
 import {
   botsForPane,
@@ -62,7 +61,7 @@ import { HEADER_STRIP_SCROLL_TEST_ID } from "../header-strip-geometry";
 import { rowDropSide, stripDropLine } from "../strip-drop-line";
 import type { TabStripController } from "../tab-strip-controller";
 import { stripRowsOf } from "../tab-strip-rows";
-import { useStripScroller } from "../use-strip-scroller";
+import { revealSelectedMember, useStripScroller } from "../use-strip-scroller";
 import {
   dropIndicatorOf,
   type DropIndicator,
@@ -76,8 +75,7 @@ import {
 } from "./side-strip-tokens";
 import {
   groupTaskList,
-  tickedEnvironmentIds,
-  type TaskListModel,
+  type TaskListHeading,
   type TaskListSection,
 } from "./task-list-grouping";
 import { useTaskListInDrawer } from "./task-list-in-drawer";
@@ -104,17 +102,23 @@ interface RowContext {
   readonly panelExpanded: boolean;
   readonly onTogglePanel: (() => void) | null;
   readonly draggedItemId: string | null;
+  /**
+   * The rows that carry the people icon: a team's task or one shared with
+   * the person, while no environment heading says so.
+   */
+  readonly peopleMarkedIds: ReadonlySet<string>;
 }
 
 /**
- * The window's open tabs as the task list: each tab a row, in a section for
- * the environment its task is in, the section's factories first and then its
- * tasks, each in the strip's own order. Closing a tab removes its row; a
- * task opened anywhere else gets one.
+ * The window's open tabs as the task list, under its "Tasks" line: each tab a
+ * row, one flat list by default, or under a heading for each environment or
+ * for whose tasks they are, as the person groups it. A run of rows lists its
+ * factories first and then its tasks, each in the strip's own order. Closing
+ * a tab removes its row; a task opened anywhere else gets one.
  *
- * A section's factories and its tasks are each a lane of the strip's drag: a
- * row reorders among the rows of its kind in its section, and the strip order
- * it writes is the one every other tab presentation reads. The drawn order is
+ * A run's factories and its tasks are each a lane of the strip's drag: a row
+ * reorders among the rows of its kind in its run, and the strip order it
+ * writes is the one every other tab presentation reads. The drawn order is
  * published for the tab-number and next/previous shortcuts, and numbers the
  * Alt-digit badges.
  */
@@ -124,15 +128,9 @@ export function TaskList(props: {
 }): ReactNode {
   const { controller, edge } = props;
   const environments = useTaskListEnvironments();
-  const excludedEnvironmentIds = useSideTabStripStore(
-    (state) => state.excludedEnvironmentIds,
-  );
+  const groupBy = useSideTabStripStore((state) => state.groupBy);
   const foldedSectionKeys = useSideTabStripStore(
     (state) => state.foldedSectionKeys,
-  );
-  const tickedIds = useMemo(
-    () => tickedEnvironmentIds(environments, excludedEnvironmentIds),
-    [environments, excludedEnvironmentIds],
   );
   const items = useHeaderStripItems();
   const stripRows = useMemo(
@@ -140,30 +138,37 @@ export function TaskList(props: {
     [controller.headerItemIds, controller.layoutItems],
   );
   const introDrafts = useOpenIntroDrafts();
+  const newTaskTeamId = useNewTaskTeamId();
   const { rows, facts } = useTaskListRows({
     tabs: controller.tabs,
     stripRows,
     items,
     introDrafts,
+    newTaskTeamId,
     environments,
-    tickedIds,
     activeItemId: controller.activeItemId,
   });
   const openEpicIds = facts.openEpicIds;
-  const activeRow =
-    rows.find((row) => row.itemId === controller.activeItemId) ?? null;
   const model = useMemo(
     () =>
       groupTaskList({
         rows,
         environments,
         viewerId: facts.viewerId,
-        tickedIds,
-        openTaskId: activeRow?.id ?? null,
+        groupBy,
       }),
-    [activeRow?.id, environments, facts.viewerId, rows, tickedIds],
+    [environments, facts.viewerId, groupBy, rows],
   );
-  const newTargets = useNewConversationTargets(model);
+  const newTargets = useNewConversationTargets(model.environmentSections);
+  // With no viewer known every row the list files by its own say is under
+  // "Shared", which says nothing about whose it is, so none is marked.
+  const peopleMarkedIds = useMemo(
+    () =>
+      groupBy === "environment" || facts.viewerId === null
+        ? NO_ROW_IDS
+        : peopleMarkedIdsOf(model.environmentSections),
+    [facts.viewerId, groupBy, model.environmentSections],
+  );
   const needsYouPrompts = useNeedsYouPrompts(null);
   const activeEpicId = useActiveEpicId();
   const ancestries = useOpenTaskAncestries(openEpicIds);
@@ -184,11 +189,11 @@ export function TaskList(props: {
     return map;
   }, [openEpicIds, workingCounts]);
   const drawn = useMemo(
-    () => drawnSections(model, foldedSectionKeys, controller.activeItemId),
-    [controller.activeItemId, foldedSectionKeys, model],
+    () =>
+      drawnSections(model.sections, foldedSectionKeys, controller.activeItemId),
+    [controller.activeItemId, foldedSectionKeys, model.sections],
   );
   const { keys, offsets } = useMemo(() => visualOrderOf(drawn), [drawn]);
-  useLoneSectionPublished(drawn);
   useEffect(() => {
     useTabVisualOrderStore.setState({ keys });
     return () => {
@@ -223,6 +228,11 @@ export function TaskList(props: {
     itemCount: controller.headerItemIds.length,
     extraRef: setListNode,
   });
+  // A new grouping draws every row under new sections, which can carry the
+  // selected row out of view while it stays the selected one.
+  useLayoutEffect(() => {
+    if (listNode !== null) revealSelectedMember(listNode, VERTICAL_STRIP_AXIS);
+  }, [groupBy, listNode]);
   useSectionFocusKept(listNode, drawn);
   const draggedItemId = useActiveHeaderTab()?.stripItemId ?? null;
   const context: RowContext = {
@@ -236,61 +246,79 @@ export function TaskList(props: {
     panelExpanded: activeTabId !== null && panelShown,
     onTogglePanel: activeTabId === null ? null : onTogglePanel,
     draggedItemId,
+    peopleMarkedIds,
   };
   return (
-    <div
-      ref={setScrollerNode}
-      role="tablist"
-      aria-label="Open tabs"
-      aria-orientation="vertical"
-      // The task rows are non-editable chrome and dim while a layout session
-      // is live; the session's own row carries the marker that keeps it lit.
-      data-layout-passive-members
-      data-testid={HEADER_STRIP_SCROLL_TEST_ID}
-      data-strip-axis="y"
-      data-strip-edge={edge}
-      // Out of the Tab order: focus lands on its tabs, and the arrows move it.
-      tabIndex={-1}
-      onKeyDown={moveFocusByArrow}
-      className={cn(
-        SIDE_STRIP_LIST_CLASS.expanded,
-        "no-scrollbar min-h-0 flex-[0_1_auto] overflow-y-auto overscroll-y-contain [-webkit-app-region:no-drag]",
-      )}
-    >
-      <TaskListChatIndicatorScope epicIds={openEpicIds}>
-        {drawn.map((section, index) => (
-          <TaskListSectionBlock
-            key={section.key}
-            section={section}
-            first={index === 0}
-            headed={drawn.length > 1}
-            context={context}
-          />
-        ))}
-      </TaskListChatIndicatorScope>
-      <NewConversationActionsHost targets={newTargets} />
-      <TaskCardDialogsHost />
-      <HostLocalTasksProbes
-        taskIdsByHost={facts.unkindedIdsByHost}
-        userId={facts.viewerId}
+    <>
+      <TaskListHeader
+        count={rows.filter((row) => !row.draft).length}
+        onNewTask={controller.onNewTab}
       />
-    </div>
+      <div
+        ref={setScrollerNode}
+        role="tablist"
+        aria-label="Open tabs"
+        aria-orientation="vertical"
+        // The task rows are non-editable chrome and dim while a layout session
+        // is live; the session's own row carries the marker that keeps it lit.
+        data-layout-passive-members
+        data-testid={HEADER_STRIP_SCROLL_TEST_ID}
+        data-strip-axis="y"
+        data-strip-edge={edge}
+        // Out of the Tab order: focus lands on its tabs, and the arrows move it.
+        tabIndex={-1}
+        onKeyDown={moveFocusByArrow}
+        className={cn(
+          SIDE_STRIP_LIST_CLASS.expanded,
+          "no-scrollbar min-h-0 flex-[0_1_auto] overflow-y-auto overscroll-y-contain [-webkit-app-region:no-drag]",
+        )}
+      >
+        <TaskListChatIndicatorScope epicIds={openEpicIds}>
+          {drawn.map((section, index) => (
+            <TaskListSectionBlock
+              key={section.key}
+              section={section}
+              first={index === 0}
+              context={context}
+            />
+          ))}
+        </TaskListChatIndicatorScope>
+        <NewConversationActionsHost targets={newTargets} />
+        <TaskCardDialogsHost />
+        <HostLocalTasksProbes
+          taskIdsByHost={facts.unkindedIdsByHost}
+          userId={facts.viewerId}
+        />
+      </div>
+    </>
   );
+}
+
+const NO_ROW_IDS: ReadonlySet<string> = new Set();
+
+/** The rows under a team's environment or "Shared". */
+function peopleMarkedIdsOf(
+  environmentSections: readonly TaskListSection<TaskListTabRow>[],
+): ReadonlySet<string> {
+  const ids = new Set<string>();
+  for (const section of environmentSections) {
+    const kind = section.heading?.kind;
+    if (kind !== "team" && kind !== "shared") continue;
+    for (const row of [...section.factories, ...section.tasks]) ids.add(row.id);
+  }
+  return ids;
 }
 
 /**
  * A section as the list draws it: folded, only the active tab's row, so the
- * person still sees where they are. The only section is never folded: it has
- * no heading to unfold it by. Its stored fold is kept, and applies again once
- * a second section is drawn.
+ * person still sees where they are. A run under no heading is never folded:
+ * it has no heading to unfold it by.
  */
 interface DrawnSection {
   readonly key: string;
-  readonly heading: string;
-  readonly bucket: TaskListSection["bucket"];
-  readonly hostId: string | null;
+  readonly heading: TaskListHeading | null;
   readonly folded: boolean;
-  /** How many rows the section holds, drawn or not. */
+  /** How many rows the section holds, drawn or not, the draft not counted. */
   readonly count: number;
   readonly factories: readonly TaskListTabRow[];
   readonly tasks: readonly TaskListTabRow[];
@@ -299,13 +327,12 @@ interface DrawnSection {
 }
 
 function drawnSections(
-  model: TaskListModel<TaskListTabRow>,
+  sections: readonly TaskListSection<TaskListTabRow>[],
   foldedKeys: readonly string[],
   activeItemId: string | null,
 ): readonly DrawnSection[] {
-  const lone = model.sections.length === 1;
-  return model.sections.map((section) => {
-    const folded = !lone && foldedKeys.includes(section.key);
+  return sections.map((section) => {
+    const folded = section.heading !== null && foldedKeys.includes(section.key);
     const shown = (rows: readonly TaskListTabRow[]) =>
       folded ? rows.filter((row) => row.itemId === activeItemId) : rows;
     const factories = shown(section.factories);
@@ -313,10 +340,10 @@ function drawnSections(
     return {
       key: section.key,
       heading: section.heading,
-      bucket: section.bucket,
-      hostId: section.hostId,
       folded,
-      count: section.factories.length + section.tasks.length,
+      count: [...section.factories, ...section.tasks].filter(
+        (row) => !row.draft,
+      ).length,
       factories,
       tasks,
       hidden: folded
@@ -328,49 +355,20 @@ function drawnSections(
   });
 }
 
-/**
- * Publishes the list's only section, for the environment switcher's row to
- * draw its "+"; `null` while the list draws none or several, and once the list
- * is gone.
- */
-function useLoneSectionPublished(drawn: readonly DrawnSection[]): void {
-  const lone = drawn.length === 1 ? (drawn[0] ?? null) : null;
-  const key = lone?.key ?? null;
-  const heading = lone?.heading ?? null;
-  const bucket = lone?.bucket ?? null;
-  const hostId = lone?.hostId ?? null;
-  // In a layout effect, so the switcher's row draws the "+" (or drops it) in
-  // the same frame as the list draws or drops the heading.
-  useLayoutEffect(() => {
-    const section =
-      key === null || heading === null || bucket === null
-        ? null
-        : { key, heading, bucket, hostId };
-    useTaskListLoneSectionStore.setState({ section });
-    return () => {
-      if (useTaskListLoneSectionStore.getState().section === section) {
-        useTaskListLoneSectionStore.setState({ section: null });
-      }
-    };
-  }, [bucket, heading, hostId, key]);
-}
-
-/** A control of the list's sections that had focus: a "+", a fold, or a row. */
+/** A control of the list's sections that had focus: a fold, or a row. */
 interface FocusedSectionControl {
   readonly element: HTMLElement;
-  readonly kind: "new" | "fold" | "row";
+  readonly kind: "fold" | "row";
   /** The section it belongs to. */
   readonly key: string;
 }
 
 /**
- * Keeps keyboard focus in the list's controls as its sections come and go.
- * With one section its "+" is beside the switcher and it has no fold; with
- * two, each has both under its heading; and a fold that applies again can
- * hide a row. When the control that had focus goes with such a change, focus
- * moves to its section's nearest control that is drawn: the "+" for a "+" or
- * a fold, the fold for a row, else the switcher. Focus anywhere else, or
- * still on a drawn control, is left alone.
+ * Keeps keyboard focus in the list's controls as its sections come and go: a
+ * change of grouping takes the headings away or brings others, and a fold
+ * hides rows. When the control that had focus goes with such a change, focus
+ * moves to its section's fold when that is drawn, else to the "Tasks" line's
+ * plus. Focus anywhere else, or still on a drawn control, is left alone.
  */
 function useSectionFocusKept(
   list: HTMLElement | null,
@@ -393,9 +391,8 @@ function useSectionFocusKept(
   }, [list]);
   useLayoutEffect(() => {
     if (list === null) return;
-    // After the switcher's row has drawn this change too: it reads the only
-    // section from a store the list sets in a layout effect, which React
-    // renders before the task ends.
+    // Once every layout effect of this change has run, as the old focus is
+    // dropped.
     queueMicrotask(() => {
       const control = last.current;
       if (control === null || control.element.isConnected) return;
@@ -407,7 +404,7 @@ function useSectionFocusKept(
   }, [list, drawn]);
 }
 
-/** What holds the list and the switcher's row: the strip, or the phone's drawer. */
+/** What holds the list and its "Tasks" line: the strip, or the phone's drawer. */
 function focusRootOf(list: HTMLElement): HTMLElement {
   return (
     list.closest<HTMLElement>(
@@ -419,10 +416,6 @@ function focusRootOf(list: HTMLElement): HTMLElement {
 function focusedSectionControlOf(
   element: HTMLElement,
 ): FocusedSectionControl | null {
-  const add = element.closest<HTMLElement>("[data-section-new]");
-  if (add?.dataset.sectionNew !== undefined) {
-    return { element, kind: "new", key: add.dataset.sectionNew };
-  }
   const fold = element.closest<HTMLElement>("[data-section-fold]");
   if (fold?.dataset.sectionFold !== undefined) {
     return { element, kind: "fold", key: fold.dataset.sectionFold };
@@ -438,23 +431,12 @@ function replacementOf(
   root: HTMLElement,
   control: FocusedSectionControl,
 ): HTMLElement | null {
-  const ofSection = (attribute: "sectionNew" | "sectionFold") =>
-    Array.from(
-      root.querySelectorAll<HTMLElement>(
-        attribute === "sectionNew"
-          ? "[data-section-new]"
-          : "[data-section-fold]",
-      ),
-    ).find((element) => element.dataset[attribute] === control.key) ?? null;
-  const order =
-    control.kind === "row"
-      ? [ofSection("sectionFold"), ofSection("sectionNew")]
-      : [ofSection("sectionNew"), ofSection("sectionFold")];
+  const fold = Array.from(
+    root.querySelectorAll<HTMLElement>("[data-section-fold]"),
+  ).find((element) => element.dataset.sectionFold === control.key);
   return (
-    order.find((element) => element !== null) ??
-    root.querySelector<HTMLElement>(
-      '[data-testid="task-list-environment-switcher"]',
-    )
+    fold ??
+    root.querySelector<HTMLElement>('[data-testid="task-list-new-task"]')
   );
 }
 
@@ -475,16 +457,14 @@ function visualOrderOf(sections: readonly DrawnSection[]): {
 }
 
 /**
- * One environment's section, as the task sidebar draws its stacked
- * sections: a header that folds it and starts something in it, then its
- * factories and its tasks, each a drag lane of its own. A line parts it from
- * the section above. The only section has no header (`headed` false): its
- * "+" is in the environment switcher's row.
+ * One run of the list's rows, as the task sidebar draws its stacked
+ * sections: a header that folds it, unless it is drawn under no heading, then
+ * its factories and its tasks, each a drag lane of its own. A line parts it
+ * from the section above.
  */
 function TaskListSectionBlock(props: {
   readonly section: DrawnSection;
   readonly first: boolean;
-  readonly headed: boolean;
   readonly context: RowContext;
 }): ReactNode {
   const { section, context } = props;
@@ -494,12 +474,17 @@ function TaskListSectionBlock(props: {
       className={cn(
         "flex flex-col gap-0.5",
         !props.first && "mt-1 border-t border-border/60",
+        // A run with no heading (the draft below the environments) keeps the
+        // room a heading's row gives the others below the line.
+        !props.first && section.heading === null && "pt-1.5",
       )}
     >
-      {props.headed ? (
-        <TaskListSectionHeader section={section} context={context} />
-      ) : (
-        <TaskListLoneSectionHostWord hostId={section.hostId} />
+      {section.heading === null ? null : (
+        <TaskListSectionHeader
+          section={section}
+          heading={section.heading}
+          context={context}
+        />
       )}
       <TaskListLaneRows
         rows={section.factories}
@@ -516,11 +501,12 @@ function TaskListSectionBlock(props: {
 }
 
 /**
- * A section's header: its fold, which carries its name and count, its mark
- * while folded, and its "+".
+ * A section's header: its fold, which carries its name and count, and its
+ * mark while folded.
  */
 function TaskListSectionHeader(props: {
   readonly section: DrawnSection;
+  readonly heading: TaskListHeading;
   readonly context: RowContext;
 }): ReactNode {
   const { section, context } = props;
@@ -534,12 +520,10 @@ function TaskListSectionHeader(props: {
   // Folded, the header's mark stands for its rows, and describes the toggle.
   const marked = needsYou || working;
   const box = useTaskListInDrawer()
-    ? DRAWER_SECTION_HEADER_BOX
-    : STRIP_SECTION_HEADER_BOX;
+    ? DRAWER_SECTION_HEADER_CLASS
+    : STRIP_SECTION_HEADER_CLASS;
   return (
-    <div
-      className={cn("flex shrink-0 items-center gap-1 ps-1.5 pe-1", box.row)}
-    >
+    <div className={cn("flex shrink-0 items-center gap-1 ps-1.5 pe-1", box)}>
       <button
         type="button"
         className="flex h-full min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-sm text-start outline-none focus-visible:ring-2 focus-visible:ring-ring"
@@ -561,12 +545,7 @@ function TaskListSectionHeader(props: {
             )}
           />
         </span>
-        <TaskListSectionHeading
-          heading={section.heading}
-          bucket={section.bucket}
-          hostId={section.hostId}
-          count={section.count}
-        />
+        <TaskListSectionHeading heading={props.heading} count={section.count} />
       </button>
       {marked ? (
         <span className="flex shrink-0 items-center px-1">
@@ -578,29 +557,13 @@ function TaskListSectionHeader(props: {
           />
         </span>
       ) : null}
-      <TaskListSectionNew section={section} buttonClassName={box.add} />
     </div>
   );
 }
 
-/** A section header's classes: on its row, and on its "+". */
-interface SectionHeaderBox {
-  readonly row: string;
-  readonly add: string;
-}
-
-const STRIP_SECTION_HEADER_BOX: SectionHeaderBox = {
-  row: "h-9",
-  add: "size-6",
-};
-/**
- * In the phone's drawer, a 34px row 6px below what is above it, its "+"
- * 30px so it stays inside the row's line.
- */
-const DRAWER_SECTION_HEADER_BOX: SectionHeaderBox = {
-  row: "mt-1.5 h-8.5",
-  add: "size-7.5",
-};
+/** A section header's row. In the phone's drawer, 34px, 6px below what is above it. */
+const STRIP_SECTION_HEADER_CLASS = "h-9";
+const DRAWER_SECTION_HEADER_CLASS = "mt-1.5 h-8.5";
 
 /**
  * One lane's rows: a section's factories, or its tasks. A tab dragged inside
@@ -696,6 +659,7 @@ function TaskListRowItem(props: {
       panelExpanded={isActive ? context.panelExpanded : false}
       onTogglePanel={isActive ? context.onTogglePanel : null}
       listHostId={context.listHostId}
+      peopleMark={context.peopleMarkedIds.has(row.id)}
     />
   );
 }

@@ -135,6 +135,7 @@ function renderTool(
           mcpApp={null}
           feedbackDraft={null}
           sandbox={null}
+          skillChange={null}
           error={null}
           agentMessageSend={null}
           managedCommand={null}

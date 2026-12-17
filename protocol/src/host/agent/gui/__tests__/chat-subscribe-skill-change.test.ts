@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { hostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import { chatSubscribeV160 } from "@traycer/protocol/host/agent/gui/subscribe";
 import {
+  CHAT_SUBSCRIBE_SKILL_CHANGE_MINOR,
   projectChatServerFrameForVersion,
   type ProjectedChatSubscribeServerFrame,
 } from "@traycer/protocol/host/agent/gui/chat-frame-compat";
@@ -33,10 +33,10 @@ function mixedRow(): Record<string, unknown> {
 }
 
 describe("chat.subscribe skill-change stamp negotiation", () => {
-  // No line carries the stamp yet, so the latest line is the newest peer there is.
+  // The newest line that does not carry the stamp.
   const latest = {
     major: 1,
-    minor: hostStreamRpcRegistry["chat.subscribe"][1].latestMinor,
+    minor: CHAT_SUBSCRIBE_SKILL_CHANGE_MINOR - 1,
   } as const;
 
   it("drops the card of a changed skill from snapshot chat, tail and range, keeping a call whose stamp is absent or undefined", () => {

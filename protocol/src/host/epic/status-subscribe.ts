@@ -782,7 +782,7 @@ export type EpicStatusSubscribeServerFrameV12 = z.infer<
  * The floor the host must clear before sending either.
  *
  * 1.3 is unreleased: no release tag speaks it, so its frame still grows in
- * place (an exempt entry's `kind`, `sortsChats`, `progress`). If `main` reaches its own 1.3 first, this
+ * place (an exempt entry's `kind`, unchecked reasons, `progress`). If `main` reaches its own 1.3 first, this
  * line is renumbered above main's at the merge, and this floor moves with
  * it. Once a released host speaks 1.3, a new field needs a new minor, a strip
  * below it and a `COMPATIBILITY.md` entry.
@@ -801,6 +801,16 @@ export const epicChatMigrationChatSchema = lazySchema(() =>
   }),
 );
 export type EpicChatMigrationChat = z.infer<typeof epicChatMigrationChatSchema>;
+
+/** Only an unreachable restore can be retried by the person opening this chat. */
+const epicChatMigrationUncheckedChatSchema = lazySchema(() =>
+  epicChatMigrationChatSchema.extend({
+    reason: z.enum(["no-evidence", "unreachable", "team"]),
+  }),
+);
+export type EpicChatMigrationUncheckedChat = z.infer<
+  typeof epicChatMigrationUncheckedChatSchema
+>;
 
 /**
  * An exempt chat, with the kind it was made as: a held file stores no kind,
@@ -887,17 +897,11 @@ const epicChatMigrationCountSchema = lazySchema(() =>
  *   format, or while a run is labelling;
  * - `exemptChatIds`: chats created while the file is held, which work at once,
  *   each with the kind it was made as where the host states it;
- * - `uncheckedChatIds`: chats a run could not label (Try again applies);
+ * - `uncheckedChatIds`: chats without a verified label and why;
  * - `setAsideChatIds`: chats whose stored data could not be converted.
  *
- * ## Whether this host sorts its chats
- *
- * `sortsChats: false` says this host never labels its chats (a team computer
- * or a team sandbox): its chats with no kind keep the powers they had, as far
- * as nothing above names them or says they are being updated. `true` says it
- * does. Absent, from a host before this field, reads as `true`. Stated on
- * every frame, and restated when the host's plane changes. The host still
- * refuses whatever it refuses, whatever a frame a client holds says.
+ * On team computers there is no run. Each visible chat without a kind
+ * is named unchecked with reason `team`, even on a runId 0 frame.
  */
 const epicStatusSubscribeChatMigrationResultFrameSchemaV13 = lazySchema(() =>
   z.object({
@@ -906,7 +910,7 @@ const epicStatusSubscribeChatMigrationResultFrameSchemaV13 = lazySchema(() =>
     /** Matched to the snapshot's `chatMigrationGeneration`, never ordered. */
     generation: z.string().min(1),
     seq: z.number().int().nonnegative(),
-    /** 0 only on the empty payload; a real run starts at 1. */
+    /** 0 when there has been no run; a real run starts at 1. */
     runId: z.number().int().nonnegative(),
     /** The run only rechecks chats that already could not be checked. */
     quiet: z.boolean(),
@@ -915,7 +919,7 @@ const epicStatusSubscribeChatMigrationResultFrameSchemaV13 = lazySchema(() =>
     reason: epicChatMigrationReasonSchema.nullable(),
     kindlessAreUpdating: z.boolean(),
     exemptChatIds: z.array(epicChatMigrationExemptChatSchema),
-    uncheckedChatIds: z.array(epicChatMigrationChatSchema),
+    uncheckedChatIds: z.array(epicChatMigrationUncheckedChatSchema),
     setAsideChatIds: z.array(epicChatMigrationChatSchema),
     counts: z.object({
       labelled: epicChatMigrationCountSchema,
@@ -924,7 +928,6 @@ const epicStatusSubscribeChatMigrationResultFrameSchemaV13 = lazySchema(() =>
       /** This host's chats with no kind on a file still in its old format. */
       waiting: epicChatMigrationCountSchema,
     }),
-    sortsChats: z.boolean().optional(),
     /**
      * How many of the task's old chats on this host are updated, of how
      * many, across this host process's runs: `total` the chats any run listed

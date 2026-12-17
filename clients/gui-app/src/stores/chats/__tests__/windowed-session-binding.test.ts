@@ -1,3 +1,4 @@
+import { NO_EXCHANGE_PEERS } from "@/components/courier/courier-bot-exchanges";
 import { assistantTurnKey } from "@traycer/protocol/persistence/chat-transcript/fork-boundary";
 import {
   openChatRangeResponseSchema,
@@ -19315,6 +19316,7 @@ describe("passive follow repair for hidden bot rows", () => {
             store.getState();
           const messages = model.result.current;
           const drawn = projectCourierTranscript({
+            exchangePeers: NO_EXCHANGE_PEERS,
             messages,
             judgingApprovalIds: new Set(),
           });
@@ -19881,6 +19883,7 @@ describe("passive follow repair for hidden bot rows", () => {
               store.getState();
             const rendered = model.result.current;
             const visible = projectCourierTranscript({
+              exchangePeers: NO_EXCHANGE_PEERS,
               messages: rendered,
               judgingApprovalIds: new Set(),
             });

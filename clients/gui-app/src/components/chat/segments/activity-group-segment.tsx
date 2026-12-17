@@ -498,6 +498,7 @@ function ActivityChildRow(props: ActivityChildRowProps) {
           feedbackDraft={segment.feedbackDraft}
           connectorProposal={segment.connectorProposal}
           sandbox={segment.sandbox ?? null}
+          skillChange={segment.skillChange ?? null}
           variant="row"
           headerFindUnitId={
             segment.agentMessageSend === null ? headerFindUnitId : null

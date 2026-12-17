@@ -339,12 +339,6 @@ describe("a new task's Start a factory idea (real editor)", () => {
     if (intro !== null) {
       useLandingDraftStore.getState().setDraftIntro(draftId, {
         kind: intro,
-        environment: {
-          id: "personal",
-          bucket: "personal",
-          ownerId: null,
-          hostId: null,
-        },
         badgeColor: null,
         openedAt: 1,
         accountId: null,

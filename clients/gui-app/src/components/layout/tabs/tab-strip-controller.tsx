@@ -143,7 +143,7 @@ export function useTabStripController(): TabStripController {
   const onSetTaskPinned = useTaskPinDispatch(taskPinnedStates);
 
   const onNewTab = useCallback(() => {
-    startNewTask({ replace: false, environmentId: null });
+    startNewTask({ replace: false });
   }, []);
 
   const onHomeTab = useCallback(() => {

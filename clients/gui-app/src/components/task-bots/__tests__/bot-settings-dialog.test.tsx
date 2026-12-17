@@ -72,8 +72,8 @@ import type { OpenedStoreForTest } from "@/stores/epics/open-epic/test-support/o
 /**
  * The bot settings dialog, on a host that supports the run-settings methods: a
  * bot has no memory, and its model is changed below the composer, so the dialog
- * reads and writes neither. Name, Description, Mascot, the bot's Channels and
- * who can message it are what it holds.
+ * reads and writes neither. Name, Description, Mascot, Skills, the bot's
+ * Channels and who can message it are what it holds.
  */
 
 const spineRef = vi.hoisted<{ value: HostClient<HostRpcRegistry> | null }>(
@@ -427,7 +427,7 @@ describe("a bot's settings dialog, with no Memory field", () => {
     );
   });
 
-  it("holds Name, Description, Mascot, Channels and who can message the bot, in that order, and no other field", async () => {
+  it("holds Name, Description, Mascot, Skills, Channels and who can message the bot, in that order, and no other field", async () => {
     // Signed in, so the Channels section draws.
     signIn(OWNER_ID);
     onTestFinished(signOut);
@@ -444,6 +444,7 @@ describe("a bot's settings dialog, with no Memory field", () => {
       "Name",
       "Description",
       "Mascot",
+      "Skills",
       "Channels",
       "Who can message",
     ]);

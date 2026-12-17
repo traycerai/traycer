@@ -1,3 +1,5 @@
+import { sandboxCapacityWait } from "@traycer-clients/shared/host-client/sandbox-control";
+import { WAITING_FOR_CAPACITY } from "@/lib/sandboxes/sandbox-strings";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import {
   hostSandboxStateWord,
@@ -230,5 +232,7 @@ function unknownSandboxLine(name: string): string {
 function movingSandboxLine(
   state: Extract<ChatSandboxState, { readonly kind: "moving" }>,
 ): string {
+  if (sandboxCapacityWait(state.sandbox) !== null)
+    return `${state.sandbox.displayName} · ${WAITING_FOR_CAPACITY}`;
   return `${hostSandboxStateWord(state.state)} ${state.sandbox.displayName} · pending`;
 }

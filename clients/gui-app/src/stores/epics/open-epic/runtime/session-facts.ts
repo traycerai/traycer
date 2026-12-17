@@ -86,11 +86,9 @@ export interface EpicSessionFacts {
    */
   transportStatus(): StreamConnectionStatus;
   /**
-   * The write-gating role - the SNAPSHOT-derived one, never the early-meta
-   * projection. The early role is the host's view of cloud
-   * `epic.permission.role` and can disagree with the snapshot's (which factors
-   * in team memberships), so letting it gate writes would fail closed for a
-   * team-derived owner and fail open for a stale-cached editor.
+   * Last admitted document role, for retaining local edits. A reconnect
+   * can suspend task actions and sends while this role is still held.
+   * Revocation clears it. Early metadata never establishes it.
    */
   permissionRole(): PermissionRole | null;
   /**
@@ -106,7 +104,8 @@ export interface EpicSessionFacts {
    * to the displayed role on @1 because they happen in the ~8s before its
    * snapshot lands, where refusing everything would silently drop a legitimate
    * owner's edits. On lanes, both roles come from the status stream; workspace
-   * context never supplies a provisional role.
+   * context never supplies a provisional role. While either lane is
+   * pending the action gate returns null.
    */
   writeGateRole(): PermissionRole | null;
   isWritableRole(): boolean;

@@ -107,12 +107,6 @@ describe("parseLandingDraft", () => {
       content: { type: "doc" },
       intro: {
         kind: "factory",
-        environment: {
-          id: "personal",
-          bucket: "personal",
-          ownerId: null,
-          hostId: null,
-        },
         badgeColor: "green",
         openedAt: 5,
         accountId: "user-1",

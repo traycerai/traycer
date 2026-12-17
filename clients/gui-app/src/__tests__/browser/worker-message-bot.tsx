@@ -189,7 +189,7 @@ const CHATS = [
     title: "Fix the login redirect",
     hostId: HOST_ID,
     userId: OWNER_ID,
-    chatKind: "agent",
+    chatKind: REASON === "unchecked" ? undefined : "agent",
     parentId: RELEASE_ID,
     createdAt: NOW - 100_000,
     updatedAt: NOW - 50_000,
@@ -200,6 +200,32 @@ SESSION.store.setState({
     allIds: CHATS.map((chat) => chat.id),
     byId: Object.fromEntries(CHATS.map((chat) => [chat.id, chat])),
   },
+  ...(REASON === "unchecked"
+    ? {
+        chatMigration: {
+          generation: "generation-1",
+          seq: 1,
+          result: {
+            runId: 1,
+            quiet: false,
+            outcome: "done",
+            reason: null,
+            kindlessAreUpdating: false,
+            exemptChatIds: [],
+            uncheckedChatIds: [
+              {
+                ownerUserId: OWNER_ID,
+                chatId: WORKER_ID,
+                reason: "unreachable",
+              },
+            ],
+            setAsideChatIds: [],
+            counts: { labelled: 0, unchecked: 1, setAside: 0, waiting: 0 },
+          },
+          lastFinished: null,
+        },
+      }
+    : {}),
 });
 
 const VIEW_TAB_ID = useEpicCanvasStore.getState().openEpicTab(EPIC_ID, "Task");
@@ -359,10 +385,6 @@ function surfaceProps(): ChatLowerInteractionSurfacesProps {
       editChangesWorkspace: false,
       editFoldersBlocked: false,
       value: { status: "running", items: [] },
-      resumeRequested: false,
-      keepPausedRequested: false,
-      onPause: () => null,
-      onResume: () => null,
       onEdit: sampleNoop,
       onCancel: sampleNoop,
       onAbortSteer: sampleNoop,
@@ -371,6 +393,7 @@ function surfaceProps(): ChatLowerInteractionSurfacesProps {
       onStopAllBackgroundItems: () => null,
       onStopBackgroundSession: () => null,
       onReorder: sampleNoop,
+      onLegacyResume: null,
       onSteerNow: sampleNoop,
     },
     composer: {

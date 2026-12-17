@@ -2,6 +2,7 @@ import {
   CHAT_SUBSCRIBE_EXTERNAL_MESSAGE_MINOR,
   CHAT_SUBSCRIBE_CONNECTOR_PROPOSAL_MINOR,
   CHAT_SUBSCRIBE_REPLY_NEXT_STEPS_MINOR,
+  CHAT_SUBSCRIBE_SKILL_CHANGE_MINOR,
 } from "./agent/gui/chat-subscribe-connector-minors";
 import { CHAT_SUBSCRIBE_HELD_RECORDS_MINOR } from "./agent/gui/chat-subscribe-held-records";
 import { epicSetTaskKindV10 } from "./epic/task-kind";
@@ -59,6 +60,7 @@ import {
   chatSubscribeV158,
   chatSubscribeV159,
   chatSubscribeV160,
+  chatSubscribeV161,
 } from "./agent/gui/subscribe";
 import type { RequiredHostMethodVersion } from "../host-transport/remote/rpc-types";
 import { chatPrestartRuntimeV10 } from "./agent/gui/prestart-runtime";
@@ -710,13 +712,7 @@ import {
   managedCommandViewV10,
 } from "@traycer/protocol/host/managed-command/contracts";
 import {
-  hostAgentCreateFromRemoteSenderV10,
-  hostAgentCreateFromRemoteSenderV11,
-  hostAgentCreateFromRemoteSenderV12,
   hostAgentCreateFromRemoteSenderV13,
-  hostAgentCreateFromRemoteSenderUpgradeV10ToV11,
-  hostAgentCreateFromRemoteSenderUpgradeV11ToV12,
-  hostAgentCreateFromRemoteSenderUpgradeV12ToV13,
   hostFileCopyCancelV10,
   hostFileCopyStartV10,
   hostFileCopyStatusV10,
@@ -5920,10 +5916,10 @@ export const AGENT_FORK_SPEED_REQUIRED_HOST_VERSION: RequiredHostMethodVersion =
     version: { major: 1, minor: 1 },
   };
 
-export const HOST_AGENT_CREATE_SERVICE_TIER_REQUIRED_HOST_VERSION: RequiredHostMethodVersion =
+export const HOST_AGENT_CREATE_SENDER_TASK_REQUIRED_HOST_VERSION: RequiredHostMethodVersion =
   {
     method: "host.agent.createFromRemoteSender",
-    version: { major: 1, minor: 1 },
+    version: { major: 1, minor: 3 },
   };
 
 export const PROVIDERS_LIST_ANTIGRAVITY_CLI_REQUIRED_HOST_VERSION: RequiredHostMethodVersion =
@@ -12452,24 +12448,9 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
     1: {
       latestMinor: 3,
       versions: {
-        0: {
-          contract: hostAgentCreateFromRemoteSenderV10,
-          upgradeFromPreviousVersion: null,
-        },
-        1: {
-          contract: hostAgentCreateFromRemoteSenderV11,
-          upgradeFromPreviousVersion:
-            hostAgentCreateFromRemoteSenderUpgradeV10ToV11,
-        },
-        2: {
-          contract: hostAgentCreateFromRemoteSenderV12,
-          upgradeFromPreviousVersion:
-            hostAgentCreateFromRemoteSenderUpgradeV11ToV12,
-        },
         3: {
           contract: hostAgentCreateFromRemoteSenderV13,
-          upgradeFromPreviousVersion:
-            hostAgentCreateFromRemoteSenderUpgradeV12ToV13,
+          upgradeFromPreviousVersion: null,
         },
       },
       downgradePathsFromLatest: {},
@@ -17457,7 +17438,7 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
   ...HOST_STREAM_RPC_REGISTRY_OTHER_DEFINITION,
   "chat.subscribe": {
     1: {
-      latestMinor: CHAT_SUBSCRIBE_HELD_RECORDS_MINOR,
+      latestMinor: CHAT_SUBSCRIBE_SKILL_CHANGE_MINOR,
       versions: {
         0: {
           contract: chatSubscribeV10,
@@ -17723,6 +17704,10 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
         // `range` (a request without `held` gets every record whole).
         [CHAT_SUBSCRIBE_HELD_RECORDS_MINOR]: {
           contract: chatSubscribeV160,
+        },
+        // @1.61: a host-written card's `skillChange` (no such card below).
+        [CHAT_SUBSCRIBE_SKILL_CHANGE_MINOR]: {
+          contract: chatSubscribeV161,
         },
       },
     },

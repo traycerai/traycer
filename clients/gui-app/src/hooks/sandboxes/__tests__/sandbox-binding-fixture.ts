@@ -1,25 +1,23 @@
 import type { StagedSandboxRunDeps } from "@/lib/sandboxes/staged-sandbox-run";
 import { vi, type Mock } from "vitest";
-import type { ChosenSignIn } from "@/lib/auth/auth-service";
+import type { AuthService, ChosenSignIn } from "@/lib/auth/auth-service";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type { TeamEnvironmentFetchResult } from "@traycer-clients/shared/host-client/sandbox-secrets";
 import type {
   SandboxAutomationFetchResult,
   SandboxAutomationOpenFetchResult,
+  SandboxCancelWakeFetchResult,
   SandboxControlFailure,
   SandboxCreateFetchResult,
   SandboxFetchResult,
   SandboxListFetchResult,
-  SandboxLifecycleVerbFetchResult,
   SandboxVerbFetchResult,
 } from "@traycer-clients/shared/host-client/sandbox-control";
 import type {
   SandboxAutomationOpenTarget,
   SandboxCreateRequest,
-  SandboxLifecycleVerb,
   SandboxPatchRequest,
-  SandboxVerbGesture,
 } from "@traycer/protocol/host/sandbox-control";
 
 type ListSandboxes = () => Promise<SandboxListFetchResult>;
@@ -27,12 +25,7 @@ type GetSandbox = (sandboxId: string) => Promise<SandboxFetchResult>;
 type CreateSandbox = (
   request: SandboxCreateRequest,
 ) => Promise<SandboxCreateFetchResult>;
-type RunSandboxVerb = (
-  sandboxId: string,
-  verb: SandboxLifecycleVerb,
-  gesture: SandboxVerbGesture | null,
-  timeoutMs: number,
-) => Promise<SandboxLifecycleVerbFetchResult>;
+type RunSandboxVerb = AuthService["runSandboxVerb"];
 type GetSandboxAutomation = (
   environmentId: string | null,
 ) => Promise<SandboxAutomationFetchResult>;
@@ -55,6 +48,13 @@ type StagedSandboxAuth = StagedSandboxRunDeps["auth"];
 export interface FakeSandboxAuth extends StagedSandboxAuth {
   readonly chosenSignIn: () => ChosenSignIn;
   readonly signInCurrent: (chosen: ChosenSignIn) => boolean;
+  readonly supportsCapacityWait: Mock<() => boolean>;
+  readonly cancelSandboxWake: Mock<
+    (
+      sandboxId: string,
+      operationId: string,
+    ) => Promise<SandboxCancelWakeFetchResult>
+  >;
   /** `null` is a build that can reach the control plane; a string is why not. */
   readonly getTeamEnvironment: Mock<
     (teamId: string) => Promise<TeamEnvironmentFetchResult>
@@ -104,6 +104,13 @@ export function createFakeSandboxBinding(): FakeSandboxBinding {
       signInCurrent: (chosen) =>
         chosen.accountGeneration === signIn.accountGeneration &&
         chosen.userId === userId(),
+      supportsCapacityWait: vi.fn(() => false),
+      cancelSandboxWake: vi.fn<
+        (
+          sandboxId: string,
+          operationId: string,
+        ) => Promise<SandboxCancelWakeFetchResult>
+      >(() => Promise.resolve({ kind: "ok" })),
       getAccountGeneration: () => 0,
       getSandboxCatalogue: () =>
         Promise.resolve({ kind: "ok", catalogue: { providers: [] } }),

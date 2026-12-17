@@ -1385,7 +1385,7 @@ describe("<EpicSidebarColumn /> panel task header", () => {
     expect(screen.queryByTestId("epic-sidebar-task-header-rename")).toBeNull();
   });
 
-  it("keeps a sent task's pencil drawn enabled while its role has not followed the snapshot", () => {
+  it("never draws a sent task's pencil enabled while its role is pending, and enables it when the role arrives", () => {
     const handle = buildEditableTitleSession([], null);
     useAuthStore.setState({
       status: "signed-in",
@@ -1420,10 +1420,16 @@ describe("<EpicSidebarColumn /> panel task header", () => {
 
     renderColumnWithSession(handle);
 
-    expect(
-      screen.getByTestId("epic-sidebar-task-header-rename").dataset
-        .retainEnabledAppearance,
-    ).toBe("true");
+    const pending = screen.getByTestId("epic-sidebar-task-header-rename");
+    expect(pending).toHaveProperty("disabled", true);
+    expect(pending.dataset.retainEnabledAppearance).toBeUndefined();
+
+    act(() => {
+      handle.store.setState({ permissionRole: "owner" });
+    });
+    const granted = screen.getByTestId("epic-sidebar-task-header-rename");
+    expect(granted).toHaveProperty("disabled", false);
+    expect(granted.dataset.retainEnabledAppearance).toBeUndefined();
   });
 
   it("keeps an open panel title draft when a queued task-title write makes the field busy", async () => {

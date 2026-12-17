@@ -2150,7 +2150,9 @@ describe("useEpicRouteSynchronization", () => {
           { ...settledBotChat("bot-old"), updatedAt: 1 },
         ],
         result: {
-          uncheckedChatIds: [{ ownerUserId: "user-1", chatId: "bot-new" }],
+          uncheckedChatIds: [
+            { ownerUserId: "user-1", chatId: "bot-new", reason: "no-evidence" },
+          ],
         },
         cloudListed: false,
         later: null,
@@ -2168,7 +2170,9 @@ describe("useEpicRouteSynchronization", () => {
         result: {},
         cloudListed: true,
         later: {
-          uncheckedChatIds: [{ ownerUserId: "user-1", chatId: "main" }],
+          uncheckedChatIds: [
+            { ownerUserId: "user-1", chatId: "main", reason: "no-evidence" },
+          ],
         },
         check: (botsPane) => {
           expect(botsPane).toEqual(["main"]);
@@ -2185,7 +2189,9 @@ describe("useEpicRouteSynchronization", () => {
         ],
         result: {
           setAsideChatIds: [{ ownerUserId: "user-1", chatId: "set-aside" }],
-          uncheckedChatIds: [{ ownerUserId: "user-1", chatId: "child" }],
+          uncheckedChatIds: [
+            { ownerUserId: "user-1", chatId: "child", reason: "no-evidence" },
+          ],
         },
         cloudListed: true,
         later: null,
@@ -2402,7 +2408,11 @@ describe("useEpicRouteSynchronization", () => {
         };
         holdMigrationResult({
           uncheckedChatIds: [
-            { ownerUserId: "user-1", chatId: "cloud-unchecked" },
+            {
+              ownerUserId: "user-1",
+              chatId: "cloud-unchecked",
+              reason: "no-evidence",
+            },
           ],
         });
 
@@ -2458,7 +2468,9 @@ describe("useEpicRouteSynchronization", () => {
         },
         cloudListed: false,
         later: {
-          uncheckedChatIds: [{ ownerUserId: "user-1", chatId: "bot-1" }],
+          uncheckedChatIds: [
+            { ownerUserId: "user-1", chatId: "bot-1", reason: "no-evidence" },
+          ],
         },
         check: (botsPane) => {
           expect(botsPane).toEqual(["bot-1"]);
@@ -2549,6 +2561,7 @@ describe("useEpicRouteSynchronization", () => {
               createdAt: 1,
               updatedAt: 2,
               userId: "env_team",
+              chatKind: "bot",
               ownedByViewer: true,
               hostId: owner.hostId,
               isTitleEditedByUser: false,
@@ -2610,6 +2623,7 @@ describe("useEpicRouteSynchronization", () => {
               createdAt: 1,
               updatedAt: 2,
               userId: "env_team",
+              chatKind: "bot",
               ownedByViewer: true,
               hostId: owner.hostId,
               isTitleEditedByUser: false,

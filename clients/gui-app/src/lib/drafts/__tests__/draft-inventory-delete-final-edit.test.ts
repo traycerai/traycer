@@ -64,12 +64,6 @@ const COMPLETE_FILE: JsonContent = {
 
 const MARKER: LandingDraftIntro = {
   kind: "task",
-  environment: {
-    id: "team-1",
-    bucket: "team",
-    ownerId: "team-1",
-    hostId: null,
-  },
   badgeColor: null,
   openedAt: 1,
   accountId: null,

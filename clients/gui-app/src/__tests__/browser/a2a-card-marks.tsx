@@ -116,6 +116,7 @@ function SentCard(props: {
       mcpApp={null}
       feedbackDraft={null}
       sandbox={null}
+      skillChange={null}
       error={null}
       agentMessageSend={{
         receiverAgentId: props.receiverAgentId,

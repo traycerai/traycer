@@ -143,6 +143,7 @@ function sendElement(options: SendOptions): ReactNode {
       mcpApp={null}
       feedbackDraft={null}
       sandbox={null}
+      skillChange={null}
       agentMessageReceipt={null}
       agentMessageDelivery={options.delivery ?? null}
       isStreaming={options.isStreaming ?? false}

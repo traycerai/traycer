@@ -756,10 +756,6 @@ function surfaceProps(state: DockState): ChatLowerInteractionSurfacesProps {
         status: "running",
         items: state.queue ? [QUEUED_PROMPT] : [],
       },
-      resumeRequested: false,
-      keepPausedRequested: false,
-      onPause: () => null,
-      onResume: () => null,
       onEdit: sampleNoop,
       onCancel: sampleNoop,
       onAbortSteer: sampleNoop,
@@ -768,6 +764,7 @@ function surfaceProps(state: DockState): ChatLowerInteractionSurfacesProps {
       onStopAllBackgroundItems: () => null,
       onStopBackgroundSession: () => null,
       onReorder: sampleNoop,
+      onLegacyResume: null,
       onSteerNow: sampleNoop,
     },
     composer: {

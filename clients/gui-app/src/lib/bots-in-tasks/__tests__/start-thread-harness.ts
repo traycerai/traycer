@@ -366,7 +366,13 @@ async function bootApp(createChat: CreateChatAnswer): Promise<App> {
               reason: null,
               kindlessAreUpdating: false,
               exemptChatIds: [],
-              uncheckedChatIds: [{ ownerUserId: OWNER_ID, chatId: BOT_ID }],
+              uncheckedChatIds: [
+                {
+                  ownerUserId: OWNER_ID,
+                  chatId: BOT_ID,
+                  reason: "no-evidence",
+                },
+              ],
               setAsideChatIds: [],
               counts: { labelled: 0, unchecked: 1, setAside: 0, waiting: 0 },
             },

@@ -91,12 +91,6 @@ function makeDraft(): string {
   useLandingDraftStore.getState().createDraftWithId(id, null);
   useLandingDraftStore.getState().setDraftIntro(id, {
     kind: "task",
-    environment: {
-      id: "personal",
-      bucket: "personal",
-      ownerId: null,
-      hostId: null,
-    },
     badgeColor: null,
     openedAt: 1,
     accountId: null,

@@ -79,12 +79,6 @@ it("a row both marked and synced, reloaded, takes a newer remote edit and keeps 
   useLandingDraftStore.getState().setResumeDraft(ID);
   useLandingDraftStore.getState().setDraftIntro(ID, {
     kind: "task",
-    environment: {
-      id: "personal",
-      bucket: "personal",
-      ownerId: null,
-      hostId: null,
-    },
     badgeColor: null,
     openedAt: 1,
     accountId: null,

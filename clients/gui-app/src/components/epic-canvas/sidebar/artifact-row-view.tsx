@@ -66,7 +66,7 @@ export function ArtifactRowView(props: ArtifactRowViewProps): ReactNode {
   );
 }
 
-function ArtifactRowChevron(props: {
+export function ArtifactRowChevron(props: {
   readonly hasChildren: boolean;
   readonly expanded: boolean;
   readonly onToggle: (event: MouseEvent<HTMLSpanElement>) => void;

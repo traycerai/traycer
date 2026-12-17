@@ -36,9 +36,8 @@ import {
 } from "@/lib/bots-in-tasks/test-support/negotiated-methods";
 
 // A chat with no stated kind takes no person's message until its own host says
-// it is open, in the tile a person types into. The person's own new chat, a
-// labelled chat and a team computer's chat stay open; a chat read-only is read
-// closed to open only, never open to closed.
+// it is open, in the tile a person types into. New chats created here and chats with a committed
+// bot or thread kind remain open.
 
 const NEUTRAL_NOTICE = "This bot is read-only until Traycer has checked it.";
 const UPDATING_NOTICE = "This bot is read-only until its update finishes.";
@@ -379,7 +378,7 @@ describe("a chat made in this window onto a computer that runs an older Traycer"
   });
 });
 
-describe("a chat that a team computer's host never sorts", () => {
+describe("a kind-less chat owned by a person or a team computer", () => {
   async function openKindless(ownerUserId: string): Promise<string> {
     renderChatTile();
     await waitForOpenConversation();
@@ -389,47 +388,29 @@ describe("a chat that a team computer's host never sorts", () => {
     return chatHost;
   }
 
-  it.each([
-    ["a person's", OWNER],
-    ["an environment's", "env_team"],
-  ])(
-    "on the lane host, owned by %s, is closed until the lane says it never sorts chats, then open",
-    async (_owner, ownerUserId) => {
+  it.each([OWNER, "env_team"])(
+    "on the lane host, owned by %s, is closed until its host says otherwise, and says it is being updated under an update",
+    async (ownerUserId) => {
       await openKindless(ownerUserId);
       expect(sendBox()).toBeNull();
 
       setResult({});
       expect(sendBox()).toBeNull();
 
-      setResult({ sortsChats: false });
-
-      expect(sendBox()).not.toBeNull();
-      expect(screen.queryByText(UPDATING_NOTICE)).toBeNull();
-      expect(screen.queryByText(NEUTRAL_NOTICE)).toBeNull();
-    },
-  );
-
-  it.each([OWNER, "env_team"])(
-    "on the lane host, owned by %s, stays closed with an update under way, and says it is being updated",
-    async (ownerUserId) => {
-      await openKindless(ownerUserId);
-
-      setResult({ sortsChats: false, kindlessAreUpdating: true });
-
+      setResult({ kindlessAreUpdating: true });
       expect(sendBox()).toBeNull();
       expect(screen.getByText(UPDATING_NOTICE)).not.toBeNull();
     },
   );
 
-  it("owned by an environment on another computer than the task's own is open, whatever the lane says", async () => {
+  it("owned by an environment on another computer than the task's own is closed, not ready, with nothing keeping it open", async () => {
     await openKindless("env_team");
     act(() => {
       handleHostIds.set(liveHandle(), "host-after-repoint");
     });
     setResult({ kindlessAreUpdating: true });
 
-    expect(sendBox()).not.toBeNull();
-    expect(screen.queryByText(UPDATING_NOTICE)).toBeNull();
-    expect(screen.queryByText(NEUTRAL_NOTICE)).toBeNull();
+    expect(sendBox()).toBeNull();
+    expect(screen.getByText(NEUTRAL_NOTICE)).not.toBeNull();
   });
 });
