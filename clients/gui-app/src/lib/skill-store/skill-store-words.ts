@@ -1,10 +1,12 @@
 import { toast } from "sonner";
-import type {
-  Author,
-  SkillInUse,
-  SkillOwner,
-  SkillPlace,
-  WaitingChange,
+import {
+  isNewSkill,
+  type Author,
+  type ListedSkill,
+  type SkillInUse,
+  type SkillOwner,
+  type SkillPlace,
+  type WaitingChange,
 } from "./skill-store-answers";
 
 /**
@@ -70,12 +72,52 @@ export function authorWhere(author: Author): string | null {
   return "A deleted account.";
 }
 
-/** The bell's line under a waiting change's skill: who asked, and for what. */
-export function requestLine(change: WaitingChange): string {
+/**
+ * A waiting change as its line names it: what it does first, then who asked,
+ * with the one task or bot it applies to when it applies to only one.
+ */
+export interface RequestWords {
+  /** New skill, Change, Where it applies, Removal, or Traycer's Update. */
+  readonly action: string;
+  /** Who asked, then "in <task>" or "for <bot>": "Release bot · for Docs bot". */
+  readonly from: string;
+}
+
+export function requestWords(
+  skill: ListedSkill,
+  change: WaitingChange,
+): RequestWords {
+  const [only] = change.places;
+  const taskOrBot =
+    change.places.length === 1 &&
+    (only.kind === "factory" || only.kind === "bot")
+      ? only
+      : null;
   const who = authorName(change.by);
-  return change.gone
-    ? `${who} wants to remove it`
-    : `${who} wants to change it`;
+  return {
+    action: requestAction(skill, change),
+    from:
+      taskOrBot === null
+        ? who
+        : `${who} · ${taskOrBot.kind === "bot" ? "for" : "in"} ${taskOrBotName(taskOrBot)}`,
+  };
+}
+
+function requestAction(skill: ListedSkill, change: WaitingChange): string {
+  if (change.by.traycer) return "Update";
+  if (isNewSkill(skill)) return "New skill";
+  if (change.gone) return "Removal";
+  // Where it applies only when that is all it changes: a change of both, or
+  // of neither, reads as a Change.
+  return change.changes.places && !change.changes.text
+    ? "Where it applies"
+    : "Change";
+}
+
+/** The bell's line under a waiting change's skill. */
+export function requestLine(skill: ListedSkill, change: WaitingChange): string {
+  const { action, from } = requestWords(skill, change);
+  return `${action} · ${from}`;
 }
 
 export interface PlaceWords {

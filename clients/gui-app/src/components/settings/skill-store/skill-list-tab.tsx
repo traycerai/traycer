@@ -28,6 +28,7 @@ import {
   authorName,
   authorWhere,
   reachesWholeEnvironment,
+  requestWords,
 } from "@/lib/skill-store/skill-store-words";
 import { skillsPickName, type SkillsPick } from "@/lib/skill-store/skills-pick";
 import { cn } from "@/lib/utils";
@@ -504,7 +505,7 @@ export function ChangedBy(props: {
     <TooltipWrapper label={said} side="top" sideOffset={undefined} align="end">
       <span className="flex min-w-0 items-center text-ui-xs whitespace-nowrap text-muted-foreground">
         <span aria-hidden className="flex min-w-0 items-center">
-          <AuthorName author={props.by} />
+          <AuthorName author={props.by} words={authorName(props.by)} />
           <span className="shrink-0 tabular-nums">&nbsp;·&nbsp;{age}</span>
         </span>
         <span className="sr-only">{said}</span>
@@ -513,14 +514,20 @@ export function ChangedBy(props: {
   );
 }
 
-/** An author's name, with the bot mark when an agent, a bot or its worker, made it. */
-function AuthorName(props: { readonly author: Author }): ReactNode {
+/**
+ * Words led by an author's name, with the bot mark before them when an agent,
+ * a bot or its worker, made it. A long one is cut at its end.
+ */
+function AuthorName(props: {
+  readonly author: Author;
+  readonly words: string;
+}): ReactNode {
   return (
     <span className="flex min-w-0 items-center gap-0.5">
       {authorIsAgent(props.author) ? (
         <Bot className="size-3 shrink-0" aria-hidden />
       ) : null}
-      <span className="min-w-0 truncate">{authorName(props.author)}</span>
+      <span className="min-w-0 truncate">{props.words}</span>
     </span>
   );
 }
@@ -582,6 +589,7 @@ function WaitingLineRow(props: {
 }): ReactNode {
   const age = useCompactRelativeTime(props.change.at);
   const name = skillName(props.skill);
+  const words = requestWords(props.skill, props.change);
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 px-3 py-1.5">
       <span className="flex min-w-0 max-w-full flex-1 flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
@@ -596,14 +604,12 @@ function WaitingLineRow(props: {
         >
           <span className="truncate">{name}</span>
         </Button>
-        {props.skill.shared === null ? (
-          <span className="text-ui-xs text-muted-foreground">new</span>
-        ) : null}
-        {/* Not truncated: a long name takes the line and this drops under it,
-            instead of shrinking to nothing beside a name that will not shrink. */}
-        <span className="flex max-w-full items-center text-muted-foreground wrap-anywhere">
-          <AuthorName author={props.change.by} />
-          &nbsp;· {age}
+        {/* A long name takes the line and this drops under it. Cut at the
+            end of who asked, so what the change does and when always show. */}
+        <span className="flex max-w-full min-w-0 items-center text-muted-foreground">
+          <span className="shrink-0">{words.action}&nbsp;·&nbsp;</span>
+          <AuthorName author={props.change.by} words={words.from} />
+          <span className="shrink-0">&nbsp;· {age}</span>
         </span>
       </span>
       {props.skill.reviewer ? (
