@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { normalizeConnectorMentionName } from "./connector-mention-text";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 
 export const connectorMentionProviderSchema = lazySchema(() =>
@@ -12,12 +13,136 @@ const narrow = lazySchema(() =>
   }),
 );
 
+// One name per covered project at the GitLab install binding read limit.
+export const CONNECTOR_MENTION_NAMES_LIMIT = 2_000;
+export const connectorMentionNameSchema = lazySchema(() =>
+  z.string().min(1).max(1024),
+);
+
+const workspaceKey = lazySchema(() => z.string().regex(/^[0-9a-f]{64}$/iu));
+const workspaceLabel = lazySchema(() =>
+  z.string().refine((label) => label.trim().length > 0),
+);
+const projectScope = lazySchema(() =>
+  identifier.regex(/^project:[1-9][0-9]*$/u),
+);
+
+// In Unicode mode the surrogate range matches only unpaired code units.
+// Reject line breaks before a draft is trimmed, including at either edge.
+const singleLine = lazySchema(() =>
+  z.string().refine((name) => !/[\r\n\u2028\u2029\ud800-\udfff]/u.test(name)),
+);
+
+/** An assignment is evidence. Never repair it while reading or comparing it. */
+export const connectorAssignedMentionNameSchema = lazySchema(() =>
+  singleLine.refine(
+    (name) =>
+      name.length > 0 &&
+      name.length <= 500 &&
+      name === normalizeConnectorMentionName(name),
+  ),
+);
+
+const editableName = lazySchema(() =>
+  singleLine
+    .transform(normalizeConnectorMentionName)
+    .pipe(connectorAssignedMentionNameSchema),
+);
+
+const nameTarget = {
+  taskId: identifier,
+  botOwnerKey: identifier,
+  botChatId: identifier,
+  provider: connectorMentionProviderSchema,
+  installKey: identifier,
+};
+
+export const connectorMentionNameQuerySchema = lazySchema(() =>
+  z
+    .strictObject({ ...nameTarget, scopeKey: projectScope.optional() })
+    .refine(
+      (target) =>
+        (target.provider === "gitlab") === (target.scopeKey !== undefined),
+    )
+    .transform((target) => ({ ...target, scopeKey: target.scopeKey ?? null })),
+);
+export type ConnectorMentionNameQuery = z.infer<
+  typeof connectorMentionNameQuerySchema
+>;
+
+export const connectorMentionNameUpdateSchema = lazySchema(() =>
+  z
+    .strictObject({
+      ...nameTarget,
+      scopeKey: projectScope.nullish(),
+      mentionName: editableName,
+      version: z.uuid(),
+    })
+    .refine(
+      (target) => (target.provider === "gitlab") === (target.scopeKey != null),
+    )
+    .transform((target) => ({ ...target, scopeKey: target.scopeKey ?? null })),
+);
+export type ConnectorMentionNameUpdate = z.infer<
+  typeof connectorMentionNameUpdateSchema
+>;
+
+export const connectorMentionNameResponseSchema = lazySchema(() =>
+  z.strictObject({
+    mentionName: connectorAssignedMentionNameSchema,
+    version: z.uuid(),
+    workspaceLabel,
+    workspaceKey,
+    followsDisplayName: z.boolean(),
+  }),
+);
+export type ConnectorMentionNameResponse = z.infer<
+  typeof connectorMentionNameResponseSchema
+>;
+
+export const connectorMentionNameCheckResponseSchema = lazySchema(() =>
+  z.strictObject({ available: z.literal(true) }),
+);
+export type ConnectorMentionNameCheckResponse = z.infer<
+  typeof connectorMentionNameCheckResponseSchema
+>;
+
+/** A conflict uses the workspace label already read by the editor. */
+export const CONNECTOR_MENTION_CONFLICT = "CONNECTOR_MENTION_CONFLICT";
+export const CONNECTOR_MENTION_STALE = "CONNECTOR_MENTION_STALE";
+
+export const connectorMentionCopyNameSchema = lazySchema(() =>
+  z
+    .strictObject({
+      installKey: identifier,
+      scopeKey: identifier.nullable(),
+      mentionName: connectorMentionNameSchema,
+      workspaceKey: workspaceKey.optional(),
+      workspaceLabel: workspaceLabel.optional(),
+      followsDisplayName: z.boolean().optional(),
+    })
+    .refine((name) => {
+      const grouped = name.workspaceKey !== undefined;
+      return (
+        (name.workspaceLabel !== undefined) === grouped &&
+        (name.followsDisplayName !== undefined) === grouped &&
+        (!grouped ||
+          connectorAssignedMentionNameSchema.safeParse(name.mentionName)
+            .success)
+      );
+    }),
+);
+
 /** A narrowed provider can have no scopes on any current installation.
  * Only the editor can choose where to enable it again. */
 export const connectorMentionChoiceSchema = lazySchema(() =>
   z.strictObject({
     provider: connectorMentionProviderSchema,
     state: z.enum(["everywhere", "narrowed", "removed"]),
+    names: z
+      .array(connectorMentionCopyNameSchema)
+      .max(CONNECTOR_MENTION_NAMES_LIMIT)
+      .optional(),
     scopes: z
       .array(z.strictObject({ installKey: identifier, scopeKey: identifier }))
       .max(128),

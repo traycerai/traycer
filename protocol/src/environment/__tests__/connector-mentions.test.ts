@@ -1,28 +1,73 @@
 import { describe, expect, it } from "vitest";
 import {
   connectorMentionChoiceSchema,
+  connectorMentionNameCheckResponseSchema,
+  connectorMentionNameQuerySchema,
+  connectorMentionNameResponseSchema,
+  connectorMentionNameUpdateSchema,
   connectorMentionUpdateSchema,
 } from "../connector-mentions";
 
+const NAME_VERSION = "01890a5d-ac96-774b-bcce-b302099a8057";
+const NAME_BOT = {
+  taskId: "task-1",
+  botOwnerKey: "owner-1",
+  botChatId: "bot-chat-1",
+  installKey: "install-1",
+};
+const CONSISTENT_NAME_CASES = [
+  { label: "501 ASCII units", mentionName: "x".repeat(501), valid: false },
+  { label: "trailing newline", mentionName: "Reviewer\n", valid: false },
+  { label: "tab spacing", mentionName: "Reviewer\tTwo", valid: false },
+  { label: "leading spacing", mentionName: " Reviewer", valid: false },
+  { label: "double spacing", mentionName: "Reviewer  Two", valid: false },
+  { label: "500 canonical units", mentionName: "x".repeat(500), valid: true },
+] as const;
+
 describe("connector mention choices", () => {
-  it("accepts provider state and install-keyed scopes", () => {
-    expect(
-      connectorMentionChoiceSchema.parse({
-        provider: "github",
-        state: "narrowed",
-        scopes: [
-          { installKey: "primary", scopeKey: "repo:42" },
-          { installKey: "secondary", scopeKey: "repo:99" },
-        ],
-      }),
-    ).toEqual({
+  it("accepts per-install names and keeps names optional for older responses", () => {
+    const choice = {
       provider: "github",
       state: "narrowed",
       scopes: [
         { installKey: "primary", scopeKey: "repo:42" },
         { installKey: "secondary", scopeKey: "repo:99" },
       ],
-    });
+    };
+    const name = {
+      installKey: "primary",
+      scopeKey: null,
+      mentionName: "Reviewer 2",
+    };
+    const workspaceKey = "a".repeat(64);
+    const workspaceLabel = "Review workspace";
+    const followsDisplayName = false;
+    for (const value of [
+      choice,
+      { ...choice, names: [name] },
+      {
+        ...choice,
+        names: [{ ...name, mentionName: "x".repeat(501) }],
+      },
+      {
+        ...choice,
+        names: [{ ...name, workspaceKey, workspaceLabel, followsDisplayName }],
+      },
+    ])
+      expect(connectorMentionChoiceSchema.parse(value)).toEqual(value);
+    for (const partial of [
+      { workspaceKey },
+      { workspaceLabel },
+      { workspaceKey, workspaceLabel },
+      { followsDisplayName: false },
+    ]) {
+      expect(
+        connectorMentionChoiceSchema.safeParse({
+          ...choice,
+          names: [{ ...name, ...partial }],
+        }).success,
+      ).toBe(false);
+    }
   });
 
   it("accepts GitHub per-install updates and rejects them for other providers", () => {
@@ -67,5 +112,202 @@ describe("connector mention choices", () => {
         scopeKeys: ["all", "team:team-1"],
       }).success,
     ).toBe(false);
+  });
+});
+
+describe("connector workspace mention names", () => {
+  it("requires a concrete project only for GitLab queries", () => {
+    const linear = { ...NAME_BOT, provider: "linear" };
+    const gitlab = { ...NAME_BOT, provider: "gitlab" };
+    const project = { ...gitlab, scopeKey: "project:42" };
+    expect(connectorMentionNameQuerySchema.parse(linear)).toEqual({
+      ...linear,
+      scopeKey: null,
+    });
+    expect(connectorMentionNameQuerySchema.parse(project)).toEqual(project);
+    for (const query of [
+      gitlab,
+      ...["project:0", "project:01", "project:+1", "42"].map((scopeKey) => ({
+        ...gitlab,
+        scopeKey,
+      })),
+      { ...linear, scopeKey: "project:42" },
+      { ...linear, scopeKey: null },
+      { ...linear, extra: true },
+    ])
+      expect(
+        connectorMentionNameQuerySchema.safeParse(query).success,
+        JSON.stringify(query),
+      ).toBe(false);
+  });
+
+  it("normalizes names and validates version, scope, and UTF-16 length", () => {
+    const base = {
+      ...NAME_BOT,
+      provider: "github",
+      version: NAME_VERSION,
+    };
+    expect(
+      connectorMentionNameUpdateSchema.parse({
+        ...base,
+        mentionName: "  Reviewer\t  Two  ",
+      }),
+    ).toEqual({ ...base, scopeKey: null, mentionName: "Reviewer Two" });
+    for (const [draft, normalized] of [
+      ["\tReviewer\tTwo ", "Reviewer Two"],
+      [" Reviewer", "Reviewer"],
+      ["Reviewer  Two", "Reviewer Two"],
+    ] as const) {
+      expect(
+        connectorMentionNameUpdateSchema.parse({
+          ...base,
+          mentionName: draft,
+        }).mentionName,
+      ).toBe(normalized);
+    }
+    expect(
+      connectorMentionNameUpdateSchema.parse({
+        ...base,
+        scopeKey: null,
+        mentionName: "x".repeat(500),
+      }).mentionName,
+    ).toHaveLength(500);
+    expect(
+      connectorMentionNameUpdateSchema.parse({
+        ...base,
+        scopeKey: null,
+        mentionName: "😀".repeat(250),
+      }).mentionName,
+    ).toHaveLength(500);
+    expect(
+      connectorMentionNameUpdateSchema.parse({
+        ...NAME_BOT,
+        provider: "gitlab",
+        scopeKey: "project:42",
+        version: NAME_VERSION,
+        mentionName: "Reviewer",
+      }),
+    ).toMatchObject({ provider: "gitlab", scopeKey: "project:42" });
+
+    for (const mentionName of [
+      "x".repeat(501),
+      "😀".repeat(251),
+      "Review\nName",
+      "Review\rName",
+      "Review\u2028Name",
+      "Review\u2029Name",
+      "Review\n",
+      "   \t  ",
+      String.fromCharCode(0xd800),
+    ]) {
+      expect(
+        connectorMentionNameUpdateSchema.safeParse({
+          ...base,
+          scopeKey: null,
+          mentionName,
+        }).success,
+        JSON.stringify(mentionName),
+      ).toBe(false);
+    }
+    for (const invalid of [
+      { scopeKey: "project:42" },
+      { version: "not-a-uuid" },
+      { provider: "gitlab", scopeKey: null },
+      { provider: "gitlab" },
+      { extra: true },
+    ]) {
+      expect(
+        connectorMentionNameUpdateSchema.safeParse({
+          ...base,
+          mentionName: "Reviewer",
+          ...invalid,
+        }).success,
+        JSON.stringify(invalid),
+      ).toBe(false);
+    }
+  });
+
+  it("validates a workspace name response and its opaque workspace key", () => {
+    const response = {
+      mentionName: "Reviewer 2",
+      version: NAME_VERSION,
+      workspaceLabel: "Review workspace",
+      workspaceKey: "a".repeat(64),
+      followsDisplayName: false,
+    };
+    expect(connectorMentionNameResponseSchema.parse(response)).toEqual(
+      response,
+    );
+    for (const invalid of [
+      { workspaceKey: "a".repeat(63) },
+      { workspaceKey: "g".repeat(64) },
+      { workspaceLabel: " " },
+      { version: "not-a-uuid" },
+      { extra: true },
+    ]) {
+      expect(
+        connectorMentionNameResponseSchema.safeParse({
+          ...response,
+          ...invalid,
+        }).success,
+        JSON.stringify(invalid),
+      ).toBe(false);
+    }
+    expect(
+      connectorMentionNameResponseSchema.safeParse({
+        mentionName: "Reviewer 2",
+        version: NAME_VERSION,
+        workspaceLabel: "Review workspace",
+        workspaceKey: "a".repeat(64),
+      }).success,
+    ).toBe(false);
+  });
+
+  it.each(CONSISTENT_NAME_CASES)(
+    "validates grouped Copy and editor responses for $label",
+    ({ mentionName, valid }) => {
+      const workspaceName = {
+        installKey: "install-1",
+        scopeKey: null,
+        mentionName,
+        workspaceKey: "a".repeat(64),
+        workspaceLabel: "Workspace",
+        followsDisplayName: false,
+      };
+      const choice = {
+        provider: "github",
+        state: "everywhere",
+        names: [workspaceName],
+        scopes: [],
+      };
+      expect(connectorMentionChoiceSchema.safeParse(choice).success).toBe(
+        valid,
+      );
+
+      const response = {
+        mentionName,
+        version: NAME_VERSION,
+        workspaceLabel: "Workspace",
+        workspaceKey: "a".repeat(64),
+        followsDisplayName: false,
+      };
+      expect(
+        connectorMentionNameResponseSchema.safeParse(response).success,
+      ).toBe(valid);
+    },
+  );
+
+  it("accepts only the strict read-only name-check response", () => {
+    expect(
+      connectorMentionNameCheckResponseSchema.parse({ available: true }),
+    ).toEqual({ available: true });
+    for (const value of [
+      { available: false },
+      { available: true, extra: true },
+    ]) {
+      expect(
+        connectorMentionNameCheckResponseSchema.safeParse(value).success,
+      ).toBe(false);
+    }
   });
 });
