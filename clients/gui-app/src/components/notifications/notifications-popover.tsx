@@ -32,21 +32,29 @@ import {
 } from "@/hooks/notifications/use-notification-feed-items";
 import { NeedsYouItem } from "@/components/notifications/needs-you-item";
 import { SkillChangeLineItem } from "@/components/notifications/skill-change-line-item";
-import { SkillReviewItem } from "@/components/notifications/skill-review-item";
+import {
+  SkillReviewEnvironmentItem,
+  SkillReviewItem,
+} from "@/components/notifications/skill-review-item";
 import {
   openSkill,
   openSkillActivity,
+  openSkillsNeedsApproval,
 } from "@/components/settings/skill-store/open-skills-page";
 import { PERSONAL_CONFIGURATION_ID } from "@/lib/settings-environment-pages";
+import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
 import {
   skillChangeFeedId,
   useSkillChangeLines,
   type SkillChangeLine,
 } from "@/stores/notifications/skill-change-lines-store";
 import {
-  skillReviewFeedId,
+  skillReviewRowFeedId,
+  skillReviewRows,
   useSkillReviewRequests,
+  type SkillReviewEnvironmentRow,
   type SkillReviewRequest,
+  type SkillReviewRow,
 } from "@/stores/notifications/skill-review-requests-store";
 import {
   useNeedsYouItems,
@@ -389,6 +397,10 @@ export function NotificationsPopover(
   // No notification row stands for a skill request, so the center draws
   // them under Needs you too, where the drawer draws its prompts.
   const skillRequests = useSkillReviewRequests();
+  const skillRows = useMemo(
+    () => skillReviewRows(skillRequests),
+    [skillRequests],
+  );
   const skillChangeLines = useSkillChangeLines();
   const allAttentionIds = useAttentionNotificationIds();
   const allRecentIds = useRecentNotificationIds();
@@ -509,12 +521,12 @@ export function NotificationsPopover(
   const orderedFeedIds = useMemo(
     () => [
       ...needsYouItems.map((item) => item.row.feedId),
-      ...skillRequests.map(skillReviewFeedId),
+      ...skillRows.map(skillReviewRowFeedId),
       ...skillChangeLines.map(skillChangeFeedId),
       ...attentionIds,
       ...recentIds,
     ],
-    [needsYouItems, skillRequests, skillChangeLines, attentionIds, recentIds],
+    [needsYouItems, skillRows, skillChangeLines, attentionIds, recentIds],
   );
   const {
     scrollRef: feedScrollRef,
@@ -698,15 +710,18 @@ export function NotificationsPopover(
   const handleReview = useCallback(
     (request: SkillReviewRequest) => {
       onNavigate();
-      openSkill(
-        {
-          environmentId: request.environmentId,
-          name: request.environmentName,
-          personal: request.configurationId === PERSONAL_CONFIGURATION_ID,
-        },
-        request.skill.skillId,
-        { kind: "review", version: request.change.version },
-      );
+      openSkill(skillsEnvironmentOf(request), request.skill.skillId, {
+        kind: "review",
+        version: request.change.version,
+      });
+    },
+    [onNavigate],
+  );
+
+  const handleReviewEnvironment = useCallback(
+    (row: SkillReviewEnvironmentRow) => {
+      onNavigate();
+      openSkillsNeedsApproval(skillsEnvironmentOf(row.latest));
     },
     [onNavigate],
   );
@@ -714,11 +729,7 @@ export function NotificationsPopover(
   const handleOpenSkillChanges = useCallback(
     (line: SkillChangeLine) => {
       onNavigate();
-      openSkillActivity({
-        environmentId: line.environmentId,
-        name: line.environmentName,
-        personal: line.configurationId === PERSONAL_CONFIGURATION_ID,
-      });
+      openSkillActivity(skillsEnvironmentOf(line));
     },
     [onNavigate],
   );
@@ -844,9 +855,11 @@ export function NotificationsPopover(
               needsYou={
                 <NeedsYouGroup
                   items={needsYouItems}
-                  skillRequests={skillRequests}
+                  skillRequestCount={skillRequests.length}
+                  skillRows={skillRows}
                   onActivate={handleActivate}
                   onReview={handleReview}
+                  onReviewEnvironment={handleReviewEnvironment}
                 />
               }
               skillChanges={
@@ -1379,18 +1392,33 @@ function useWithoutNeedsYouRows(
   }, [feedIds, items]);
 }
 
+/** The environment a bell row about skills names, as the Skills page picks it. */
+function skillsEnvironmentOf(
+  row: SkillReviewRequest | SkillChangeLine,
+): SkillsPickEnvironment {
+  return {
+    environmentId: row.environmentId,
+    name: row.environmentName,
+    personal: row.configurationId === PERSONAL_CONFIGURATION_ID,
+  };
+}
+
 /**
  * The first group: every prompt waiting on the person in the Notifications
- * drawer, and in the drawer and the center alike each skill change waiting
- * for their decision. Not drawn while nothing waits.
+ * drawer, and in the drawer and the center alike the skill changes waiting
+ * for their decision, several skills in one environment as one row. Not
+ * drawn while nothing waits.
  */
 function NeedsYouGroup(props: {
   readonly items: ReadonlyArray<NeedsYouItemData>;
-  readonly skillRequests: readonly SkillReviewRequest[];
+  /** Every waiting change, also those an environment's row stands for: the count says each. */
+  readonly skillRequestCount: number;
+  readonly skillRows: readonly SkillReviewRow[];
   readonly onActivate: (row: MergedNotificationRow) => void;
   readonly onReview: (request: SkillReviewRequest) => void;
+  readonly onReviewEnvironment: (row: SkillReviewEnvironmentRow) => void;
 }): ReactNode {
-  const count = props.items.length + props.skillRequests.length;
+  const count = props.items.length + props.skillRequestCount;
   if (count === 0) return null;
   return (
     <section data-testid="needs-you-group" className="flex flex-col px-4 pt-3">
@@ -1405,13 +1433,21 @@ function NeedsYouGroup(props: {
             onActivate={props.onActivate}
           />
         ))}
-        {props.skillRequests.map((request) => (
-          <SkillReviewItem
-            key={skillReviewFeedId(request)}
-            request={request}
-            onReview={props.onReview}
-          />
-        ))}
+        {props.skillRows.map((row) =>
+          row.kind === "request" ? (
+            <SkillReviewItem
+              key={skillReviewRowFeedId(row)}
+              request={row.request}
+              onReview={props.onReview}
+            />
+          ) : (
+            <SkillReviewEnvironmentItem
+              key={skillReviewRowFeedId(row)}
+              row={row}
+              onReview={props.onReviewEnvironment}
+            />
+          ),
+        )}
       </div>
     </section>
   );

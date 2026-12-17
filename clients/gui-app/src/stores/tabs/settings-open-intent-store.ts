@@ -44,13 +44,18 @@ export interface SettingsOpenIntent {
   readonly act: number;
   /** A skill the Skills page opens: itself, its History at a version, or a waiting change's review ({@link armSkillReviewOpenIntent}). */
   readonly review: SkillReviewAsked | null;
-  /** An environment whose Skills page opens on Activity ({@link armSkillActivityOpenIntent}). */
-  readonly activity: SkillActivityAsked | null;
+  /** An environment whose Skills page opens at a place in it ({@link armSkillPageOpenIntent}). */
+  readonly page: SkillPageAsked | null;
 }
 
-/** The bell's changed-without-approval line: the environment it is about. */
-export interface SkillActivityAsked {
+/**
+ * A bell row about an environment as a whole: its changed-without-approval
+ * line opens the environment's Skills page on Activity, and several skills
+ * waiting there open it on the Needs approval list.
+ */
+export interface SkillPageAsked {
   readonly environmentId: string;
+  readonly opens: "activity" | "needs approval";
 }
 
 /**
@@ -114,7 +119,7 @@ export function armSettingsOpenIntent(opts: OpenSettingsModalOpts): void {
       hostId,
       act,
       review: null,
-      activity: null,
+      page: null,
     },
     lastId: id,
   });
@@ -138,18 +143,18 @@ export function armSkillReviewOpenIntent(review: SkillReviewAsked): void {
       hostId: null,
       act,
       review,
-      activity: null,
+      page: null,
     },
     lastId: id,
   });
 }
 
 /**
- * Records that the Skills page of `activity`'s environment opens on its
- * Activity tab, replacing whatever an earlier open left. Armed and counted as
- * a review is ({@link armSkillReviewOpenIntent}).
+ * Records that the Skills page of `page`'s environment opens where `page`
+ * says, replacing whatever an earlier open left. Armed and counted as a
+ * review is ({@link armSkillReviewOpenIntent}).
  */
-export function armSkillActivityOpenIntent(activity: SkillActivityAsked): void {
+export function armSkillPageOpenIntent(page: SkillPageAsked): void {
   const id = useSettingsOpenIntentStore.getState().lastId + 1;
   const act = useSettingsEnvironmentPickStore.getState().startFollow();
   useSettingsOpenIntentStore.setState({
@@ -161,27 +166,35 @@ export function armSkillActivityOpenIntent(activity: SkillActivityAsked): void {
       hostId: null,
       act,
       review: null,
-      activity,
+      page,
     },
     lastId: id,
   });
 }
 
+/** An open of the Skills page at a place in it, with the id of the intent that asked. */
+export interface SkillPageOpen {
+  readonly id: number;
+  readonly opens: SkillPageAsked["opens"];
+}
+
 /**
- * The id of the Activity open asked of the Skills page showing
- * `environmentId`, while it is still the person's newest act.
+ * The open asked of the Skills page showing `environmentId`, while it is
+ * still the person's newest act.
  */
-export function useSkillActivityAsked(environmentId: string): number | null {
+export function useSkillPageAsked(
+  environmentId: string,
+): SkillPageOpen | null {
   const intent = useSettingsOpenIntent("skills");
   const acts = useSettingsEnvironmentPickStore((state) => state.acts);
   if (
     intent === null ||
-    intent.activity === null ||
-    intent.activity.environmentId !== environmentId ||
+    intent.page === null ||
+    intent.page.environmentId !== environmentId ||
     intent.act !== acts
   )
     return null;
-  return intent.id;
+  return { id: intent.id, opens: intent.page.opens };
 }
 
 /** A skill or review the bell or a skill card asked the Skills page to open, with the act that asked. */
@@ -217,7 +230,7 @@ export function skillReviewStillAsked(intent: SkillReviewIntent): boolean {
 }
 
 /**
- * A skill, a review or an Activity open asked of the Skills page belongs to
+ * A skill, a review or a page open asked of the Skills page belongs to
  * the Settings visit that went to Skills for it. Moving that visit to another
  * section, or on a phone back to the list of sections (`null`), ends it,
  * before a configuration still being read could hand its Skills page the ask:
@@ -234,7 +247,7 @@ export function useSkillReviewEndsWithSkills(
       const { intent } = useSettingsOpenIntentStore.getState();
       if (
         intent !== null &&
-        (intent.review !== null || intent.activity !== null)
+        (intent.review !== null || intent.page !== null)
       )
         acknowledgeSettingsOpenIntent(intent.id);
     }

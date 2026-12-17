@@ -51,3 +51,52 @@ export function useSkillReviewRequests(): readonly SkillReviewRequest[] {
 export function skillReviewFeedId(request: SkillReviewRequest): string {
   return `skill-review:${request.skill.skillId}:${request.change.version}`;
 }
+
+/** An environment where more than one skill waits, drawn as one row of the Needs you group. */
+export interface SkillReviewEnvironmentRow {
+  readonly kind: "environment";
+  /** How many skills wait there. */
+  readonly skills: number;
+  /** The newest request there, for where it is, who asked and when. */
+  readonly latest: SkillReviewRequest;
+}
+
+/** A row of the Needs you group for skills: one request, or an environment's several. */
+export type SkillReviewRow =
+  | { readonly kind: "request"; readonly request: SkillReviewRequest }
+  | SkillReviewEnvironmentRow;
+
+/**
+ * The Needs you group's rows for `requests`, newest first as they are. An
+ * environment where more than one skill waits is one row, where its newest
+ * request would be. A skill waiting alone keeps its own row, one for each
+ * change of it.
+ */
+export function skillReviewRows(
+  requests: readonly SkillReviewRequest[],
+): SkillReviewRow[] {
+  const skillsIn = new Map<string, Set<string>>();
+  for (const request of requests) {
+    const skills = skillsIn.get(request.environmentId) ?? new Set<string>();
+    skills.add(request.skill.skillId);
+    skillsIn.set(request.environmentId, skills);
+  }
+  const rows: SkillReviewRow[] = [];
+  const drawn = new Set<string>();
+  for (const request of requests) {
+    const skills = skillsIn.get(request.environmentId)?.size ?? 1;
+    if (skills === 1) rows.push({ kind: "request", request });
+    else if (!drawn.has(request.environmentId)) {
+      drawn.add(request.environmentId);
+      rows.push({ kind: "environment", skills, latest: request });
+    }
+  }
+  return rows;
+}
+
+/** The id the feed's Up and Down keys reach a row by. */
+export function skillReviewRowFeedId(row: SkillReviewRow): string {
+  return row.kind === "request"
+    ? skillReviewFeedId(row.request)
+    : `skill-review-environment:${row.latest.environmentId}`;
+}

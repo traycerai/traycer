@@ -52,7 +52,7 @@ import {
   type ShownOverList,
 } from "./skill-open-selection";
 import { RemovedSkillDialog, SkillDialog } from "./skill-dialog";
-import { useAskedActivity } from "./use-asked-activity";
+import { useAskedPage } from "./use-asked-page";
 import { SkillChangeReviewDialog } from "./skill-change-review-dialog";
 import { useSkillWriteOnItsWay } from "@/hooks/skill-store/use-skill-store-writes";
 import { sayChangedWhileLooking } from "@/lib/skill-store/skill-store-words";
@@ -110,12 +110,18 @@ export function SkillsForPick(props: {
   // Deleted keeps the search.
   const [search, setSearch] = useState("");
   const [tab, setTab] = useState("skills");
+  // Held only until the person moves to another tab or pick, so a later
+  // return to Skills does not pull them back to the list.
+  const [needsApprovalAsked, setNeedsApprovalAsked] = useState<number | null>(
+    null,
+  );
   const pickKey = skillsPickKey(props.pick);
   const [shownPick, setShownPick] = useState(pickKey);
   if (shownPick !== pickKey) {
     setShownPick(pickKey);
     setSearch("");
     setTab("skills");
+    setNeedsApprovalAsked(null);
   }
   const {
     open,
@@ -135,9 +141,12 @@ export function SkillsForPick(props: {
     currentDeleted,
     setTab,
   });
-  // The bell's line moves to Activity as a press on its tab does.
-  const activityOpen = useAskedActivity(environmentId, () => {
-    setTab("activity");
+  // A bell row about the environment moves to its tab as a press on the tab
+  // does: Activity for the changed-without-approval line, Skills for several
+  // skills waiting, whose Needs approval list then comes into view.
+  const pageOpen = useAskedPage(environmentId, (asked) => {
+    setTab(asked.opens === "activity" ? "activity" : "skills");
+    setNeedsApprovalAsked(asked.opens === "needs approval" ? asked.id : null);
     clearReview();
     setOpen(null);
   });
@@ -158,6 +167,7 @@ export function SkillsForPick(props: {
         value={tab}
         onValueChange={(value) => {
           setTab(value);
+          setNeedsApprovalAsked(null);
           if (value !== "skills") clearReview();
           setOpen(null);
         }}
@@ -195,6 +205,7 @@ export function SkillsForPick(props: {
             onPick={props.onPick}
             onOpen={openManually}
             onOpenSkill={openSkill}
+            needsApprovalAsked={needsApprovalAsked}
           />
         </TabsContent>
         <TabsContent value="deleted">
@@ -209,7 +220,7 @@ export function SkillsForPick(props: {
         </TabsContent>
         <TabsContent value="activity">
           <ActivityTab
-            key={activityOpen}
+            key={pageOpen?.opens === "activity" ? pageOpen.id : null}
             pick={props.pick}
             listing={listing}
             onOpen={openManually}
