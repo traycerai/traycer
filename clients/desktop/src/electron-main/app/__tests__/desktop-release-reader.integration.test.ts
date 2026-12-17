@@ -13,7 +13,7 @@ import { gzipSync } from "node:zlib";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Mock } from "vitest";
 import type { AppAdapter } from "electron-updater/out/AppAdapter";
 import { ElectronHttpExecutor } from "electron-updater/out/electronHttpExecutor";
@@ -35,6 +35,8 @@ interface FixtureState {
     readonly query: string;
     readonly range: string | null;
     readonly authorization: string | null;
+    /** Milliseconds from the case's start to the request's arrival. */
+    readonly atMs: number;
   }>;
   readonly assets: Map<string, Buffer>;
   readonly manifests: Map<string, string>;
@@ -105,6 +107,36 @@ const originalStagingToken = process.env.TRAYCER_STAGING_RELEASE_TOKEN;
 const originalFetch = globalThis.fetch;
 let fixtureServer: Server | null = null;
 let fixtureDirectory: string | null = null;
+// The running case's fixture and updater, for its failure report. Cleared as
+// the next case starts, since Vitest reports a failure after `afterEach`.
+let caseStartedAtMs = 0;
+let caseFixture: FixtureState | null = null;
+let caseUpdater: typeof import("../updater") | null = null;
+
+// A timeout alone does not say where a case was. A failed case prints how far
+// the updater got and each request the fixture answered, with when it arrived,
+// which tells a case stuck on one step from a case slow throughout. `status` is
+// null until the updater has loaded, and `requests` until the fixture server
+// has started. A passing case prints nothing.
+beforeEach(({ onTestFailed }) => {
+  caseStartedAtMs = performance.now();
+  caseFixture = null;
+  caseUpdater = null;
+  onTestFailed(() => {
+    console.error(
+      "desktop release reader: the failed case's updater and requests",
+      JSON.stringify({
+        afterMs: Math.round(performance.now() - caseStartedAtMs),
+        status: caseUpdater?.getAppUpdateSnapshot().status ?? null,
+        requests:
+          caseFixture?.requests.map(
+            (request) =>
+              `+${request.atMs}ms ${request.origin}${request.path}${request.query}${request.range === null ? "" : ` ${request.range}`}`,
+          ) ?? null,
+      }),
+    );
+  });
+});
 
 afterEach(async () => {
   fixtureServer?.closeAllConnections();
@@ -1335,6 +1367,7 @@ async function loadRealUpdater(
     },
   );
   const updater = await import("../updater");
+  caseUpdater = updater;
   autoUpdater.logger = {
     info: () => undefined,
     warn: () => undefined,
@@ -1352,6 +1385,7 @@ async function loadRealUpdater(
 async function startFixtureServer(
   state: FixtureState,
 ): Promise<{ serverUrl: string; stop: () => Promise<void> }> {
+  caseFixture = state;
   fixtureServer = createServer((request, response) => {
     void routeRequest(state, request, response);
   });
@@ -1392,6 +1426,7 @@ async function routeRequest(
       typeof request.headers.authorization === "string"
         ? request.headers.authorization
         : null,
+    atMs: Math.round(performance.now() - caseStartedAtMs),
   });
   if (
     path === "/repos/traycerai/traycer-internal" &&
