@@ -377,7 +377,7 @@ function chosenFolder(files: FileList | null): Given | null {
     file,
     segments: file.webkitRelativePath.split("/"),
   }));
-  const name = chosen[0]?.segments[0];
+  const name = chosen.at(0)?.segments[0];
   if (name === undefined) return null;
   const kept = chosen.filter(
     ({ segments }) => !segments.slice(1).some(isLeftOut),
