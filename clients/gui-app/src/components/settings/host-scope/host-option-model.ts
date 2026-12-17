@@ -7,6 +7,7 @@ import {
   isSandboxAsleep,
   sandboxCapacityWait,
 } from "@traycer-clients/shared/host-client/sandbox-control";
+import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import { isRemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import {
   formatPlatform,
@@ -475,9 +476,20 @@ export function hostOptionKindLabel(host: HostScopeOption): string {
  * Frozen is a condition shown beside the lifecycle, never in its place.
  */
 export function sandboxStateWord(sandbox: HostScopeSandbox): string {
-  if (sandbox.summary !== null && sandboxCapacityWait(sandbox.summary) !== null)
-    return WAITING_FOR_CAPACITY;
+  if (sandboxWaitingForCapacity(sandbox) !== null) return WAITING_FOR_CAPACITY;
   return hostSandboxStateWord(sandbox.state);
+}
+
+/**
+ * The summary of a sandbox waiting for capacity, only while the list row is
+ * the lifecycle's source: once the registry speaks for it, the row is older.
+ */
+export function sandboxWaitingForCapacity(
+  sandbox: HostScopeSandbox,
+): SandboxSummary | null {
+  const { summary } = sandbox;
+  if (summary === null || sandbox.lifecycleFromRegistry === true) return null;
+  return sandboxCapacityWait(summary) === null ? null : summary;
 }
 
 /**

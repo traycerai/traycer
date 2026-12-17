@@ -109,6 +109,12 @@ export interface HostScopeSandbox {
   readonly frozen: boolean;
   readonly summary: SandboxSummary | null;
   /**
+   * The state and frozen above came from the registry because the list's
+   * latest read failed: the summary is older than they are, so what it says
+   * of the lifecycle (a wait for capacity) is not current.
+   */
+  readonly lifecycleFromRegistry?: true;
+  /**
    * The registry, directory or control plane identifies this as a team
    * sandbox. Decides the card's team lines and whether a wake asks first.
    */
@@ -318,6 +324,9 @@ function scopeSandboxRow(
     state,
     frozen: isSandboxFrozenInEffect(state, frozen),
     summary,
+    ...(listFailed && summary !== null
+      ? { lifecycleFromRegistry: true as const }
+      : {}),
     ...ownership,
   };
 }

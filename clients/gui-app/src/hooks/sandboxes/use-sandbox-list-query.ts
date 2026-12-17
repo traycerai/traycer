@@ -43,34 +43,51 @@ export function sandboxListReadSequence(
   return listReadStarts.get(data)?.sequence ?? null;
 }
 
-/**
- * Records the row a lifecycle verb's answer carried as the server's answer for
- * that sandbox, `destroyed` included: the row stays until the next list read
- * replaces the list, and that read does not contain it. A list that has not
- * been read is left alone, and so is a cached row the server moved on from
- * since. The list's read time is kept as it was, so this write neither marks
- * the list freshly read nor outranks a read that failed after it.
- */
-export function recordSandboxRowAnswer(
+function sandboxRowAnswerUpdate(
   client: QueryClient,
   queryKey: readonly unknown[],
   row: SandboxSummary,
-): void {
+): {
+  readonly previous: SandboxListResponse;
+  readonly updatedAt: number;
+} | null {
   const previous = client.getQueryData<SandboxListResponse | null>(queryKey);
   const state = client.getQueryState(queryKey);
   if (previous === undefined || previous === null || state === undefined)
-    return;
+    return null;
   const cached = previous.sandboxes.find((item) => item.id === row.id);
   if (cached === undefined || cached.lastTransitionAt > row.lastTransitionAt)
-    return;
+    return null;
+  return { previous, updatedAt: state.dataUpdatedAt };
+}
+
+/**
+ * Records the row a lifecycle verb's answer carried as the server's answer for
+ * that sandbox, `destroyed` included: the row stays until the next list read
+ * replaces the list, and that read does not contain it. Any list read already
+ * in flight is cancelled first so a response sent before this answer cannot
+ * land afterwards and put the older row back. A list that has not been read is
+ * left alone, and so is a cached row the server moved on from since. The list's
+ * read time is kept as it was, so this write neither marks the list freshly
+ * read nor outranks a read that failed after it.
+ */
+export async function recordSandboxRowAnswer(
+  client: QueryClient,
+  queryKey: readonly unknown[],
+  row: SandboxSummary,
+): Promise<void> {
+  if (sandboxRowAnswerUpdate(client, queryKey, row) === null) return;
+  await client.cancelQueries({ queryKey, exact: true });
+  const current = sandboxRowAnswerUpdate(client, queryKey, row);
+  if (current === null) return;
   const next: SandboxListResponse = {
-    sandboxes: previous.sandboxes.map((item) =>
+    sandboxes: current.previous.sandboxes.map((item) =>
       item.id === row.id ? row : item,
     ),
   };
-  const provenance = listReadStarts.get(previous);
+  const provenance = listReadStarts.get(current.previous);
   if (provenance !== undefined) listReadStarts.set(next, provenance);
-  client.setQueryData(queryKey, next, { updatedAt: state.dataUpdatedAt });
+  client.setQueryData(queryKey, next, { updatedAt: current.updatedAt });
 }
 
 export function sandboxListQueryOptions(

@@ -1,4 +1,3 @@
-import { sandboxCapacityWait } from "@traycer-clients/shared/host-client/sandbox-control";
 import { HostPickerRefreshControl } from "@/components/settings/host-scope/host-refresh-buttons";
 import { SandboxCapacityWait } from "@/components/hosts/sandbox-capacity-wait";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
@@ -43,6 +42,7 @@ import {
   AVAILABLE_HOST_ROW_SURFACE_STATE,
   hostOptionStatusWord,
   hostOptionUpdateBadge,
+  sandboxWaitingForCapacity,
   type HostPickIntent,
 } from "@/components/settings/host-scope/host-option-model";
 import { HOST_SWITCHER_LIST_ATTRIBUTE } from "@/components/settings/host-scope/host-switcher-portal";
@@ -773,10 +773,12 @@ function HostSwitcherMenu(
         }}
         renderAction={(choice) => {
           const row = byId.get(choice.hostId);
-          const summary = row?.host.sandbox?.summary;
-          return row?.surfaceState.kind !== "inert" &&
-            summary &&
-            sandboxCapacityWait(summary) !== null ? (
+          const sandbox = row?.host.sandbox;
+          const summary =
+            sandbox === undefined || sandbox === null
+              ? null
+              : sandboxWaitingForCapacity(sandbox);
+          return row?.surfaceState.kind !== "inert" && summary !== null ? (
             <SandboxCapacityWait summary={summary} actionOnly />
           ) : null;
         }}

@@ -1,6 +1,6 @@
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import type { ReactNode } from "react";
+import { useEffect, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AuthEra } from "@traycer-clients/shared/auth/request-context-provider";
 import type { HostListResponse } from "@traycer/protocol/host/host-status";
@@ -13,6 +13,7 @@ import { RefreshIconButton } from "@/components/refresh-icon-button";
 import {
   useHostPickerRefresh,
   useSandboxListRefresh,
+  type StatusRefresh,
 } from "@/hooks/host/use-host-status-refresh";
 import { useRegisteredHosts } from "@/hooks/auth/use-registered-hosts-query";
 import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
@@ -195,12 +196,28 @@ describe("the host status refresh button", () => {
   });
 
   it("does not cancel a read already in flight when it refreshes", async () => {
-    const { binding, fetchRegisteredHosts, queryClient } = setup();
+    const { binding, directory, fetchRegisteredHosts, queryClient } = setup();
     const inFlight = Promise.withResolvers<SandboxListFetchResult>();
     binding.auth.listSandboxes.mockReturnValueOnce(inFlight.promise);
+    let handle: StatusRefresh | undefined;
+    function PickerWithHandle(): ReactNode {
+      useRegisteredHosts();
+      useSandboxList();
+      const refresh = useHostPickerRefresh();
+      useEffect(() => {
+        handle = refresh;
+      }, [refresh]);
+      return refresh === undefined ? null : (
+        <RefreshIconButton
+          label="Refresh hosts"
+          onRefresh={refresh.onRefresh}
+          refreshing={refresh.refreshing}
+        />
+      );
+    }
     render(
       <QueryClientProvider client={queryClient}>
-        <Picker />
+        <PickerWithHandle />
       </QueryClientProvider>,
     );
     const button = await screen.findByRole("button", {
@@ -209,10 +226,28 @@ describe("the host status refresh button", () => {
     await vi.waitFor(() =>
       expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(1),
     );
-    await vi.waitFor(() => expect(fetchRegisteredHosts).toHaveBeenCalled());
-    act(() => button.click());
+    await vi.waitFor(() =>
+      expect(
+        queryClient.getQueryState(
+          authQueryKeys.registeredHosts(binding.auth, VIEWER),
+        )?.fetchStatus,
+      ).toBe("idle"),
+    );
+    expect((button as HTMLButtonElement).disabled).toBe(true);
+    if (handle === undefined)
+      throw new Error("Picker refresh handle did not mount");
+    const refreshDone = handle.onRefresh();
+    await vi.waitFor(() => {
+      expect(directory.refresh).toHaveBeenCalledTimes(1);
+      expect(fetchRegisteredHosts).toHaveBeenCalledTimes(2);
+    });
     expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(1);
-    act(() => inFlight.resolve(EMPTY_LIST));
+    act(() => {
+      inFlight.resolve(EMPTY_LIST);
+      directory.finish();
+    });
+    await act(() => refreshDone);
+    expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(1);
   });
 
   it("re-reads only the sandbox list on the Sandboxes page", async () => {

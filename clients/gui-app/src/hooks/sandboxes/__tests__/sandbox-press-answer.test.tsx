@@ -703,6 +703,86 @@ describe("a destroy the server answers with its row", () => {
     ).toEqual(["destroyed"]);
     expect(chipWord()).toBe("Destroyed");
   });
+
+  it.each(["verb", "card", "batch"] as const)(
+    "cancels a pre-answer list read so its late response does not overwrite the %s answer",
+    async (mode) => {
+      const harness = setup();
+      const resting = mode === "batch" ? "suspended" : "awake";
+      const nextState = mode === "verb" ? "suspending" : "destroying";
+      const nextWord = mode === "verb" ? "Suspending" : "Destroying";
+      harness.binding.auth.listSandboxes.mockResolvedValue(listed(resting));
+      harness.fetchRegisteredHosts.mockResolvedValue(registry("awake"));
+      await harness.mount("live");
+
+      // A list read begins before the press answers and stays in flight until
+      // after the press writes its row.
+      const staleRead = heldRequest<SandboxListFetchResult>();
+      harness.binding.auth.listSandboxes.mockImplementationOnce(staleRead.send);
+      void harness.queryClient.refetchQueries({
+        queryKey: harness.listKey,
+        exact: true,
+      });
+      await staleRead.started;
+
+      if (mode === "batch") {
+        // The batch re-reads the list directly before it destroys; the settle
+        // read queues behind that one.
+        harness.binding.auth.listSandboxes.mockResolvedValueOnce(
+          listed(resting),
+        );
+      }
+      const held = holdSettleReads(harness);
+      if (mode === "verb") {
+        harness.binding.auth.runSandboxVerb.mockResolvedValueOnce(
+          answered(nextState, false),
+        );
+      } else {
+        harness.binding.auth.destroySandbox.mockResolvedValueOnce({
+          kind: "ok",
+          settled: false,
+          sandbox: testRow(nextState),
+        });
+      }
+      const row = testRow(resting);
+      const { done } = await startPress(async () => {
+        if (mode === "verb") await actions().verb("suspend");
+        else if (mode === "card") await actions().destroy();
+        else
+          await actions().batch({
+            startedBy: VIEWER,
+            targets: [
+              { sandboxId: row.id, hostId: row.hostId, name: row.displayName },
+            ],
+          });
+      }, Promise.resolve());
+      await act(async () => {
+        await done;
+        await Promise.all([held.list.started, held.registered.started]);
+      });
+
+      // The older list read now resolves with the pre-press state. Because it
+      // was cancelled before the write, it must not replace the answered row.
+      await act(async () => {
+        staleRead.answer(listed(resting));
+        await Promise.resolve();
+      });
+      expect(
+        harness.queryClient.getQueryData<SandboxListResponse>(harness.listKey)
+          ?.sandboxes[0],
+      ).toMatchObject({ state: nextState });
+      expect(chipWord()).toBe(nextWord);
+      expect(taskWord()).toBe(nextWord);
+      expect(currentCards[0]?.state).toBe(nextState);
+
+      await act(async () => {
+        held.list.answer(listed(nextState));
+        held.registered.answer(registry("awake"));
+        await harness.settleReads(harness.listKey, harness.registryKey);
+      });
+      expect(chipWord()).toBe(nextWord);
+    },
+  );
 });
 
 describe("the host picker", () => {
@@ -720,7 +800,7 @@ describe("the host picker", () => {
 describe("recordSandboxRowAnswer", () => {
   const key = ["answer-test"] as const;
 
-  it("replaces one row and keeps the list's read stamp", () => {
+  it("replaces one row and keeps the list's read stamp", async () => {
     const client = new QueryClient();
     const first = testRow("awake");
     const other = sandboxSummaryFixture({ id: "other", hostId: "other-host" });
@@ -728,18 +808,18 @@ describe("recordSandboxRowAnswer", () => {
       sandboxes: [first, other],
     });
     const next = { ...first, state: "suspending" as const };
-    recordSandboxRowAnswer(client, key, next);
+    await recordSandboxRowAnswer(client, key, next);
     expect(client.getQueryData<SandboxListResponse>(key)?.sandboxes).toEqual([
       next,
       other,
     ]);
   });
 
-  it("keeps a destroyed answer's row until the next list read, and the surfaces that count rows skip it", () => {
+  it("keeps a destroyed answer's row until the next list read, and the surfaces that count rows skip it", async () => {
     const client = new QueryClient();
     const first = testRow("awake");
     client.setQueryData<SandboxListResponse>(key, { sandboxes: [first] });
-    recordSandboxRowAnswer(client, key, { ...first, state: "destroyed" });
+    await recordSandboxRowAnswer(client, key, { ...first, state: "destroyed" });
     const list = client.getQueryData<SandboxListResponse>(key);
     expect(list?.sandboxes.map((row) => row.state)).toEqual(["destroyed"]);
     expect(list === undefined ? null : listedSandboxRows(list)).toEqual([]);
@@ -768,7 +848,10 @@ describe("recordSandboxRowAnswer", () => {
     const before = client.getQueryState(key);
     expect(before?.errorUpdatedAt).toBeGreaterThan(before?.dataUpdatedAt ?? 0);
 
-    recordSandboxRowAnswer(client, key, { ...first, state: "suspending" });
+    await recordSandboxRowAnswer(client, key, {
+      ...first,
+      state: "suspending",
+    });
 
     const after = client.getQueryState(key);
     expect(after?.dataUpdatedAt).toBe(before?.dataUpdatedAt);
@@ -780,15 +863,15 @@ describe("recordSandboxRowAnswer", () => {
     ).toEqual(["suspending", "awake"]);
   });
 
-  it("leaves a list that was not read, a row it lacks and a newer cached row alone", () => {
+  it("leaves a list that was not read, a row it lacks and a newer cached row alone", async () => {
     const client = new QueryClient();
     const row = testRow("awake");
-    recordSandboxRowAnswer(client, key, row);
+    await recordSandboxRowAnswer(client, key, row);
     expect(client.getQueryData(key)).toBeUndefined();
     const list = { sandboxes: [row] };
     client.setQueryData<SandboxListResponse>(key, list);
-    recordSandboxRowAnswer(client, key, { ...row, id: "absent" });
-    recordSandboxRowAnswer(client, key, {
+    await recordSandboxRowAnswer(client, key, { ...row, id: "absent" });
+    await recordSandboxRowAnswer(client, key, {
       ...row,
       state: "suspending",
       lastTransitionAt: row.lastTransitionAt - 1,

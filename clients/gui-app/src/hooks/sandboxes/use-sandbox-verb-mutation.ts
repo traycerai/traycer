@@ -134,7 +134,7 @@ export function useSandboxVerb(
             // The server's own row, from the answer to this press, never a
             // guess. It belongs to the account that pressed.
             if (result.sandbox !== undefined && signedInUserId() === startedFor)
-              recordSandboxRowAnswer(
+              await recordSandboxRowAnswer(
                 queryClient,
                 sandboxQueryKeys.list(auth, startedFor),
                 result.sandbox,
