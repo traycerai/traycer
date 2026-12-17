@@ -19,4 +19,5 @@ export const historyOverlayModule: SystemOverlayModule<"history"> = {
       input.value.length > 0
     );
   },
+  promotion: null,
 };

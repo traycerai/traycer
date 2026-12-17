@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   splitConnectionManifest,
   SERVES_EVERY_INSTALLED_MAJOR,
+  isRpcErrorCode,
 } from "@traycer/protocol/framework/index";
 import { check } from "@traycer/protocol/framework/compatibility-checker";
 import type { ConnectionManifest } from "@traycer/protocol/framework/ws-protocol";
@@ -56,7 +57,7 @@ describe("epic.createChat rides the optional channel", () => {
     );
     expect(split.optionalManifest["epic.createChat"]).toEqual({
       major: 1,
-      minor: 7,
+      minor: 8,
     });
     expect(split.manifest["epic.createChat"]).toBeUndefined();
   });
@@ -224,5 +225,159 @@ describe("epicCreateChatUpgradeV10ToV11.upgradeRequest", () => {
     expect(epicCreateChatUpgradeV10ToV11.upgradeResponse(response)).toBe(
       response,
     );
+  });
+});
+
+describe("epic.createChat@1.8 first-send contract", () => {
+  const versions = hostRpcRegistry["epic.createChat"][1].versions;
+  const previous = versions[7].contract;
+  const { requestSchema, responseSchema } = versions[8].contract;
+  const manifestV17: ConnectionManifest = {
+    "epic.createChat": { major: 1, minor: 7 },
+  };
+  const manifestV18: ConnectionManifest = {
+    "epic.createChat": { major: 1, minor: 8 },
+  };
+
+  const FULL_SETTINGS = {
+    harnessId: "claude",
+    model: "claude-opus-4-6",
+    permissionMode: "supervised",
+    reasoningEffort: "high",
+    serviceTier: null,
+    agentMode: "epic",
+    profileId: null,
+    ultracode: false,
+  } as const;
+  const OPENING = {
+    messageId: "msg-1",
+    clientActionId: "act-1",
+    content: { type: "doc", content: [] },
+    sender: { type: "user", userId: "user-1" },
+    accountContext: { type: "PERSONAL" },
+    sentFromHostId: "host-1",
+  } as const;
+  const BASE = {
+    epicId: "epic-1",
+    parentId: null,
+    hostId: "host-1",
+    title: "Thread",
+    chatId: "chat-thread-1",
+    thread: { botChatId: "bot-1", anchorMessageId: "block-1", anchorAt: 123 },
+  } as const;
+  const MASK_ALL_FALSE = {
+    harnessId: false,
+    model: false,
+    permissionMode: false,
+    reasoningEffort: false,
+    serviceTier: false,
+    agentMode: false,
+    profileId: false,
+    ultracode: false,
+  } as const;
+
+  it("negotiates both ways with 1.7 peers", () => {
+    for (const side of ["host", "client"] as const) {
+      expect(check(hostRpcRegistry, manifestV18, manifestV17, side)).toEqual({
+        ok: true,
+      });
+      expect(check(hostRpcRegistry, manifestV17, manifestV18, side)).toEqual({
+        ok: true,
+      });
+    }
+  });
+
+  it("upgrades a 1.7 request unchanged, with no mask and no invented settings", () => {
+    const v17 = previous.requestSchema.parse({
+      ...BASE,
+      settings: FULL_SETTINGS,
+      initialMessage: { ...OPENING, settings: FULL_SETTINGS },
+    });
+    const upgraded = versions[8].upgradeFromPreviousVersion.upgradeRequest(v17);
+    expect(requestSchema.parse(upgraded)).toStrictEqual(v17);
+  });
+
+  it("rejects a null, incomplete or non-boolean mask", () => {
+    for (const overrideMask of [
+      null,
+      { harnessId: false, model: true },
+      { ...MASK_ALL_FALSE, model: null },
+      { ...MASK_ALL_FALSE, ultracode: "false" },
+    ]) {
+      expect(requestSchema.safeParse({ ...BASE, overrideMask }).success).toBe(
+        false,
+      );
+    }
+  });
+
+  it("keeps partial settings partial in both slots without synthesizing defaults", () => {
+    const overrideMask = {
+      ...MASK_ALL_FALSE,
+      model: true,
+      reasoningEffort: true,
+      ultracode: true,
+    };
+    const parsed = requestSchema.parse({
+      ...BASE,
+      settings: { model: "claude-opus-4-6" },
+      overrideMask,
+      initialMessage: {
+        ...OPENING,
+        settings: { reasoningEffort: null, ultracode: false },
+      },
+    });
+    expect(parsed.overrideMask).toEqual(overrideMask);
+    expect(parsed.settings).toEqual({ model: "claude-opus-4-6" });
+    expect(parsed.initialMessage?.settings).toEqual({
+      reasoningEffort: null,
+      ultracode: false,
+    });
+  });
+
+  it("accepts omitted and null settings in both slots", () => {
+    const omitted = requestSchema.parse({
+      ...BASE,
+      overrideMask: MASK_ALL_FALSE,
+      initialMessage: OPENING,
+    });
+    expect(omitted.settings).toBeUndefined();
+    expect(omitted.initialMessage?.settings).toBeUndefined();
+
+    const nulled = requestSchema.parse({
+      ...BASE,
+      settings: null,
+      overrideMask: MASK_ALL_FALSE,
+      initialMessage: { ...OPENING, settings: null },
+    });
+    expect(nulled.settings).toBeNull();
+    expect(nulled.initialMessage?.settings).toBeNull();
+  });
+
+  it("rejects an invalid value inside partial settings", () => {
+    for (const settings of [{ model: "" }, { ultracode: "yes" }]) {
+      expect(requestSchema.safeParse({ ...BASE, settings }).success).toBe(
+        false,
+      );
+    }
+  });
+
+  it("resolves each outcome on @1.8 responses and strips it for 1.7 peers", () => {
+    for (const resolution of ["created", "appended", "reopened"] as const) {
+      const winner = { chatId: "chat-winner", initialTurnStarted: true };
+      const v18 = responseSchema.parse({ ...winner, resolution });
+      expect(v18.resolution).toBe(resolution);
+      expect(previous.responseSchema.parse(v18)).toEqual(winner);
+    }
+  });
+
+  it("recognizes the four first-send refusal error codes", () => {
+    for (const code of [
+      "THREAD_WORKSPACE_PENDING",
+      "ANCHOR_NOT_FOUND",
+      "THREAD_BOT_INVALID",
+      "NATIVE_THREADS_UNAVAILABLE",
+    ]) {
+      expect(isRpcErrorCode(code)).toBe(true);
+    }
   });
 });

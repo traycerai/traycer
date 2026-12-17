@@ -12,7 +12,7 @@ import {
   type HostRpcRegistry,
 } from "@traycer/protocol/host/index";
 import { guiHarnessOptionSchema } from "@traycer/protocol/host/agent/gui/unary-schemas";
-import type { CreateChatRequestV16 } from "@traycer/protocol/host/epic/unary-schemas";
+import type { CreateChatRequestV18 } from "@traycer/protocol/host/epic/unary-schemas";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import {
@@ -61,7 +61,7 @@ export function listedCloneComputer(hostId: string, viewer: string) {
     refreshForEra: () => Promise.resolve([entry]),
     invalidateInFlightRefresh: () => undefined,
   };
-  const requests: CreateChatRequestV16[] = [];
+  const requests: CreateChatRequestV18[] = [];
   const retried = Promise.withResolvers<void>();
   let retryTransport: IHostMessenger<HostRpcRegistry> | null = null;
   let holdCatalog: (() => Promise<void>) | null = null;

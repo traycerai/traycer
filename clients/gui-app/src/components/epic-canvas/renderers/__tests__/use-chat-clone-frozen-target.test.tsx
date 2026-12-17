@@ -17,6 +17,7 @@ import {
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
+import type { ChatRunSettingsOverrideValues } from "@traycer/protocol/host/epic/unary-schemas";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import {
   hostRpcRegistry,
@@ -129,7 +130,7 @@ const DIRECTORY = {
 interface ReachedCreate {
   readonly hostId: string;
   readonly forked: boolean;
-  readonly settings: ChatRunSettings | null;
+  readonly settings: ChatRunSettingsOverrideValues | null;
 }
 
 /** Every create request each computer was sent, and a promise for the

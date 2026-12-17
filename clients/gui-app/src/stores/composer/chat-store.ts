@@ -490,6 +490,8 @@ export interface ArtifactOperationSegment {
   artifactId: string;
   title: string | null;
   change: ArtifactSegmentChange | null;
+  /** When the block last changed: its latest edit, for the day it is drawn in. */
+  changedAt: number;
 }
 
 /**

@@ -24,7 +24,7 @@ export default function ConnectorSettingsVisit(props: VisitProps): ReactNode {
   return (
     <BotEditorOverlay
       wide
-      title={`Settings › Environment › Connectors`}
+      title="Settings › Connectors"
       onClose={() => onReturn(false)}
     >
       <div className="flex min-w-0 items-center gap-2">
@@ -64,7 +64,7 @@ function BotConnectorTarget(
   )
     return (
       <div role="alert">
-        Environment unavailable{" "}
+        Connectors unavailable{" "}
         <Button variant="outline" size="sm" onClick={placement.retry}>
           Retry
         </Button>
@@ -88,7 +88,7 @@ function VisitEnvironment(
   if (list.isError || entry === undefined)
     return (
       <div role="alert">
-        Environment unavailable{" "}
+        Connectors unavailable{" "}
         <Button size="sm" variant="outline" onClick={() => void list.refetch()}>
           Retry
         </Button>
