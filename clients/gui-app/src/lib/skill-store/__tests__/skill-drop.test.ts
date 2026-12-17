@@ -240,6 +240,75 @@ describe("a SKILL.md whose plain name or description YAML cannot read", () => {
       ]),
     ).toEqual({ kind: "not-a-skill", label: "SKILL.md" });
   });
+
+  it.each([
+    ["description: ~", "name: deploy-steps\ndescription: ~"],
+    ["description: null", "name: deploy-steps\ndescription: null"],
+    ["description: true", "name: deploy-steps\ndescription: true"],
+    [
+      "a description that is only a comment",
+      "name: deploy-steps\ndescription: # TODO fill in",
+    ],
+    ["name: 123", "name: 123\ndescription: Ships a release."],
+  ])(
+    "refuses front matter YAML reads but the store refuses, rather than quoting it into a string: %s",
+    (_label, frontMatterLines) => {
+      expect(
+        readSkillDrop([
+          {
+            kind: "file",
+            name: "SKILL.md",
+            bytes: bytes(`---\n${frontMatterLines}\n---\nBody\n`),
+          },
+        ]),
+      ).toEqual({ kind: "not-a-skill", label: "SKILL.md" });
+    },
+  );
+
+  it("refuses a description line followed by a comment, and a name key with no space after the colon", () => {
+    const descriptionWithComment = bytes(
+      "---\nname: deploy-steps\ndescription: Use when: shipping # internal note\n---\nBody\n",
+    );
+    const nameWithoutSpace = bytes(
+      "---\nname:deploy-steps\ndescription: Use when: shipping\n---\nBody\n",
+    );
+
+    expect(
+      readSkillDrop([
+        { kind: "file", name: "SKILL.md", bytes: descriptionWithComment },
+      ]),
+    ).toEqual({ kind: "not-a-skill", label: "SKILL.md" });
+    expect(
+      readSkillDrop([
+        { kind: "file", name: "SKILL.md", bytes: nameWithoutSpace },
+      ]),
+    ).toEqual({ kind: "not-a-skill", label: "SKILL.md" });
+  });
+
+  it("keeps a leading byte-order mark in the stored file", () => {
+    const byteOrderMark = Uint8Array.of(0xef, 0xbb, 0xbf);
+    const stored = (text: string): Uint8Array =>
+      Uint8Array.of(...byteOrderMark, ...bytes(text));
+
+    const result = expectSkill(
+      readSkillDrop([
+        {
+          kind: "file",
+          name: "SKILL.md",
+          bytes: stored(
+            "---\nname: deploy-steps\ndescription: Use when: shipping\n---\nBody\n",
+          ),
+        },
+      ]),
+    );
+
+    expect(result.description).toBe("Use when: shipping");
+    expect(result.files[0].bytes).toEqual(
+      stored(
+        '---\nname: "deploy-steps"\ndescription: "Use when: shipping"\n---\nBody\n',
+      ),
+    );
+  });
 });
 
 describe("refused drops", () => {
