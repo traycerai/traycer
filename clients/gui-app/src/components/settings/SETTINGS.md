@@ -3200,7 +3200,7 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
   satisfying `ANTIGRAVITY_CLI_PICKER_REQUIRED_HOST_VERSIONS` (`providers.list@10.17`,
   `providers.setSelection@2.4`, `providers.addCustomPath@2.2`,
   `providers.removeCustomPath@2.2`, `providers.ensurePack@1.1`) manage the `agy`
-  CLI (`antigravity-cli` pack, PATH `agy`, and verified custom `agy >= 1.5.23`
+  CLI (`antigravity-cli` pack, PATH `agy`, and verified custom `agy >= 1.5.31`
   paths stored under `antigravityCli` without affecting `agy_acp_server`), and
   retry targets only `antigravity-cli`; on older hosts or team computers that
   button stays HELD (disabled, the reason as its tooltip). The rail + config area fills the
