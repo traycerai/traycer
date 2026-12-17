@@ -58,6 +58,18 @@ const KIND_FILTERS: readonly SettingsSegmentedOption<SkillPlacesKind>[] = [
 ];
 
 /**
+ * A kind with nothing in it, before anything is typed: "Clear search and
+ * filters" could only undo the kind just chosen, so the list says there are
+ * none yet instead of "No matches". Environments always holds the person's
+ * own, so it is never empty.
+ */
+const NOTHING_OF_KIND_YET: Readonly<Partial<Record<SkillPlacesKind, string>>> =
+  {
+    tasks: "No tasks yet.",
+    bots: "No bots yet.",
+  };
+
+/**
  * What the Skills page shows skills for, and the picker that changes it: one
  * search, run on the server, across the environments the person belongs to
  * and the tasks and bots they can open.
@@ -209,6 +221,8 @@ function SkillsPickerPanel({
       />
       <PlaceList
         places={places}
+        query={query}
+        kind={kind}
         pick={pick}
         onPick={onPick}
         onClear={() => {
@@ -225,6 +239,9 @@ function SkillsPickerPanel({
 
 function PlaceList(props: {
   readonly places: UseInfiniteQueryResult<SkillPlacesPages>;
+  /** The search the list was asked for, after its debounce. */
+  readonly query: string;
+  readonly kind: SkillPlacesKind;
   readonly pick: SkillsPick;
   readonly onPick: (pick: SkillsPick) => void;
   readonly onClear: () => void;
@@ -237,6 +254,14 @@ function PlaceList(props: {
     return <Loading />;
   }
   const rows = places.data.pages.flatMap((page) => page.rows);
+  const nothingYet =
+    props.query === "" ? NOTHING_OF_KIND_YET[props.kind] : undefined;
+  if (rows.length === 0 && nothingYet !== undefined)
+    return (
+      <p role="status" className="py-4 text-center text-muted-foreground">
+        {nothingYet}
+      </p>
+    );
   if (rows.length === 0)
     return (
       <div className="flex flex-col items-center gap-2.5 py-4">
