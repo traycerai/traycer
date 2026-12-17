@@ -13,6 +13,7 @@ import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory
 import {
   CHAT_RECORD_PUBLIC_ID_LIST_MINOR,
   type ChatRecordSummaryV18,
+  type ListChatRecordsResponseV113,
 } from "@traycer/protocol/host/epic/chat-records";
 import type {
   RecordListRecencyPatch,
@@ -80,27 +81,55 @@ function reconnectCounter(store: StoreApi<OpenEpicState>): {
   return counter;
 }
 
-// How many times a read that sent a stamp was answered in an arm only a read
-// with `select` receives, per store. Part of the same facts, so no tab of the
-// task sends a stamp it held before such an answer: the tabs share the store
-// and the list's cache entry, and a retry may leave from any of them. A read
-// that sent no stamp does not count, so a host that keeps answering that way
+// Answers a whole read cannot receive, per store: how many have dropped the
+// task's stamps, and whether one has dropped them since a whole answer was
+// last applied under the facts as they stood. The count is part of the same
+// facts, so no tab of the task sends a stamp it held before such an answer,
+// whichever tab's read it answered: the tabs share the store and the list's
+// cache entry, and a retry may leave from any of them. Only the first such
+// answer after an applied one counts, so a peer that keeps answering this way
 // moves the facts once, not on every failure.
-const wrongArmAnswersByStore = new WeakMap<StoreApi<OpenEpicState>, number>();
+const malformedAnswersByStore = new WeakMap<
+  StoreApi<OpenEpicState>,
+  { readonly count: number; readonly countedSinceApply: boolean }
+>();
 
-/** Fails a whole read answered in `kind`, counting it when it sent a stamp. */
-function failWholeReadAnsweredWith(
-  kind: string,
+type WholeReadAnswer = Extract<
+  ListChatRecordsResponseV113,
+  { kind: "snapshot" | "unchanged" }
+>;
+
+/**
+ * Fails a whole read answered as it cannot be: in an arm only a read with
+ * `select` receives, or `unchanged` to a read that sent no stamp, which only a
+ * snapshot answers. The first such answer since a whole answer was applied
+ * drops every tab's stamp.
+ */
+function assertWholeReadAnswer(
+  response: ListChatRecordsResponseV113,
   store: StoreApi<OpenEpicState> | null,
-  requestContext: { readonly sentStamp: boolean } | null | undefined,
-): never {
-  if (store !== null && requestContext?.sentStamp === true) {
-    wrongArmAnswersByStore.set(
-      store,
-      (wrongArmAnswersByStore.get(store) ?? 0) + 1,
-    );
+  sentStamp: boolean,
+): asserts response is WholeReadAnswer {
+  if (response.kind === "snapshot") return;
+  if (response.kind === "unchanged" && sentStamp) return;
+  const held = store === null ? undefined : malformedAnswersByStore.get(store);
+  if (store !== null && held?.countedSinceApply !== true) {
+    malformedAnswersByStore.set(store, {
+      count: (held?.count ?? 0) + 1,
+      countedSinceApply: true,
+    });
   }
-  throw new Error(`epic.listChatRecords answered a whole read with "${kind}".`);
+  throw new Error(
+    `epic.listChatRecords answered a whole read that ${sentStamp ? "sent" : "sent no"} stamp with "${response.kind}".`,
+  );
+}
+
+/** A whole answer was applied under the facts as they stand. */
+function rearmMalformedAnswerCount(store: StoreApi<OpenEpicState>): void {
+  const held = malformedAnswersByStore.get(store);
+  if (held?.countedSinceApply === true) {
+    malformedAnswersByStore.set(store, { ...held, countedSinceApply: false });
+  }
 }
 
 // The facts the list's latest request left under, per store, or the facts a
@@ -439,7 +468,7 @@ export function useEpicSyncChatRecords(
         invalidationsByHost.get(invalidationKey(hostId)) ?? 0,
         reconnects?.count ?? 0,
         listVersionKey(hostId),
-        store === null ? 0 : (wrongArmAnswersByStore.get(store) ?? 0),
+        store === null ? 0 : (malformedAnswersByStore.get(store)?.count ?? 0),
       ].join(":"),
     [hostId, reconnects, store],
   );
@@ -516,17 +545,20 @@ export function useEpicSyncChatRecords(
       };
     },
     mapResponse: ({ response, requestContext }) => {
-      // This read sends no `select`, so only the whole list's arms answer it.
-      // Any other arm fails the read as a malformed answer does: none of its
-      // rows or its stamp is applied, the list is not marked complete, and
-      // once the retries are spent the list reads as failed. Rows applied
-      // from earlier answers stay; the rows a session carried from the one it
-      // replaced, shown only until its first answer, retire then, as on any
-      // failed read. An answer to a read that sent a stamp moves the facts,
-      // so no tab sends one again until a whole answer is applied.
-      if (response.kind !== "snapshot" && response.kind !== "unchanged") {
-        failWholeReadAnsweredWith(response.kind, store, requestContext);
-      }
+      // This read sends no `select`, so only the whole list's arms answer it,
+      // and `unchanged` only when it sent a stamp. Any other answer fails the
+      // read as a malformed one does: none of its rows or its stamp is
+      // applied, the list is not marked complete, and once the retries are
+      // spent the list reads as failed. Rows applied from earlier answers
+      // stay; the rows a session carried from the one it replaced, shown only
+      // until its first answer, retire then, as on any failed read. The facts
+      // move, so no tab sends a stamp again until a snapshot asked for after
+      // the answer is applied.
+      assertWholeReadAnswer(
+        response,
+        store,
+        requestContext?.sentStamp === true,
+      );
       nextRecordAnswerSequence += 1;
       const context = requestContext ?? null;
       return {
@@ -740,6 +772,8 @@ export function useEpicSyncChatRecords(
         answer.snapshotFacts !== readSnapshotFacts()
       ) {
         void refetchOnEdge.current?.();
+      } else {
+        rearmMalformedAnswerCount(store);
       }
     }
     store.getState().markChatRecordListAuthoritative();
