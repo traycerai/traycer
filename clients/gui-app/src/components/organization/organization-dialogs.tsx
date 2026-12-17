@@ -5,6 +5,7 @@ import { useWritePress, type WritePress } from "@/hooks/use-write-press";
 import { organizationKeys } from "@/lib/query-keys/organization-query-keys";
 import { useId, useRef, useState, type ReactNode, type RefObject } from "react";
 import { Copy, MoreHorizontal, Pencil, Plus, Trash2, X } from "lucide-react";
+import { labelNameKey } from "@traycer/protocol/host/organization/label-name";
 import type {
   LabelDefinition,
   TaskLabel,
@@ -215,11 +216,11 @@ function LabelEditor(props: {
   const source = props.editor.kind === "create" ? null : props.editor.label;
   const [name, setName] = useState(source?.name ?? "");
   const [color, setColor] = useState(source?.color ?? LABEL_COLORS[1].value);
-  const normalized = name.trim().toLocaleLowerCase();
+  const key = labelNameKey(name.trim());
   const catalog = useOrganizationView((view) => view?.catalog, Object.is);
   const collision = catalog?.find(
     (l) =>
-      l.name.toLocaleLowerCase() === normalized &&
+      labelNameKey(l.name) === key &&
       (props.editor.kind !== "edit" ||
         l.labelId !== props.editor.label.labelId),
   );
