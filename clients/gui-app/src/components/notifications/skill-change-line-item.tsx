@@ -33,7 +33,10 @@ export function SkillChangeLineItem(props: {
       data-testid="skill-change-line"
       className="relative flex items-start gap-2.5 py-2.5 pr-4 pl-6 hover:bg-foreground/6 has-[:focus-visible]:bg-foreground/6 active:press-scrim pointer-coarse:touch-chrome"
     >
-      <span aria-hidden className="absolute inset-y-0 left-0 w-0.5 bg-primary" />
+      <span
+        aria-hidden
+        className="absolute inset-y-0 left-0 w-0.5 bg-primary"
+      />
       <span
         aria-hidden
         className="flex size-6 shrink-0 items-center justify-center"

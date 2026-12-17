@@ -83,44 +83,44 @@ function ReviewRow(props: {
   return (
     // Inset from the feed's divided slot, so the pressable card floats in it.
     <div className="px-2 py-1">
-    <button
-      ref={button}
-      type="button"
-      data-testid={props.testId}
-      data-notification-id={props.feedId}
-      data-notification-departing={leaving ? "" : undefined}
-      aria-disabled={leaving}
-      aria-labelledby={labelId}
-      aria-describedby={detailId}
-      onClick={leaving ? undefined : props.onReview}
-      className="group flex w-full min-w-0 flex-col items-start gap-2 rounded-lg px-2.5 py-2 text-left outline-none hover:bg-foreground/5 focus-visible:bg-foreground/5 focus-visible:ring-1 focus-visible:ring-ring/50 focus-visible:ring-inset active:press-scrim"
-    >
-      <span id={detailId} className="flex w-full min-w-0 items-start gap-2">
-        <span
-          aria-hidden
-          className="mt-1.5 size-1.5 shrink-0 rounded-full bg-info"
-        />
-        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <span className="truncate text-ui-sm font-medium text-foreground">
-            {props.title}
-          </span>
-          <span className="truncate text-ui-xs text-muted-foreground">
-            {props.detail}
-          </span>
-        </span>
-        <span className="shrink-0 pt-0.5 text-ui-xs text-muted-foreground tabular-nums">
-          {age}
-        </span>
-      </span>
-      {/* Drawn as the board's Review button, under the row's title: the dot
-          and its gap in. The row around it is what presses. */}
-      <span
-        id={labelId}
-        className="ms-3.5 inline-flex h-6 items-center rounded-sm bg-primary px-2 text-ui-xs font-medium text-primary-foreground group-hover:bg-primary/90"
+      <button
+        ref={button}
+        type="button"
+        data-testid={props.testId}
+        data-notification-id={props.feedId}
+        data-notification-departing={leaving ? "" : undefined}
+        aria-disabled={leaving}
+        aria-labelledby={labelId}
+        aria-describedby={detailId}
+        onClick={leaving ? undefined : props.onReview}
+        className="group flex w-full min-w-0 flex-col items-start gap-2 rounded-lg px-2.5 py-2 text-left outline-none hover:bg-foreground/5 focus-visible:bg-foreground/5 focus-visible:ring-1 focus-visible:ring-ring/50 focus-visible:ring-inset active:press-scrim"
       >
-        Review
-      </span>
-    </button>
+        <span id={detailId} className="flex w-full min-w-0 items-start gap-2">
+          <span
+            aria-hidden
+            className="mt-1.5 size-1.5 shrink-0 rounded-full bg-info"
+          />
+          <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+            <span className="truncate text-ui-sm font-medium text-foreground">
+              {props.title}
+            </span>
+            <span className="truncate text-ui-xs text-muted-foreground">
+              {props.detail}
+            </span>
+          </span>
+          <span className="shrink-0 pt-0.5 text-ui-xs text-muted-foreground tabular-nums">
+            {age}
+          </span>
+        </span>
+        {/* Drawn as the board's Review button, under the row's title: the dot
+          and its gap in. The row around it is what presses. */}
+        <span
+          id={labelId}
+          className="ms-3.5 inline-flex h-6 items-center rounded-sm bg-primary px-2 text-ui-xs font-medium text-primary-foreground group-hover:bg-primary/90"
+        >
+          Review
+        </span>
+      </button>
     </div>
   );
 }

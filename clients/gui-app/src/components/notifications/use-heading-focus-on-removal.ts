@@ -12,8 +12,7 @@ export function useHeadingFocusOnRemoval(
   useLayoutEffect(() => {
     const element = ref.current;
     return () => {
-      if (element === null || !element.contains(document.activeElement))
-        return;
+      if (element === null || !element.contains(document.activeElement)) return;
       const heading = element
         .closest("[data-notification-center]")
         ?.querySelector<HTMLElement>("[data-notification-center-heading]");
