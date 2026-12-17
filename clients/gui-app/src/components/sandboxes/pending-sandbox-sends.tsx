@@ -1544,11 +1544,22 @@ function usePendingSandboxRowFacts(
       });
   }, [sendId, sandboxId, row, identityMatches, sandboxList.data, mountedAt]);
   const held = setup.useSandboxSetupHeld(row, sandboxList, null);
-  const known = identityMatches && !(row && held && setup.needsSetup(row));
+  const stage = useStagedSandbox(pendingSendSurfaceKey(sendId ?? ""));
+  const stale = held || missingGuest(row, stage);
+  const known = identityMatches && !(row && stale && setup.needsSetup(row));
   return {
     ...pendingSandboxRowProjection(send, row, observation, known),
     refetch,
   };
+}
+
+function missingGuest(row: SandboxSummary | null, stage: StagedSandbox | null) {
+  if (row?.guestConfigured !== null || stage?.failure?.kind !== "settings")
+    return false;
+  if (stage.createdSandboxId !== row.id || stage.createdHostId !== row.hostId)
+    return false;
+  const guest = sandboxSettingsEvidence([], false).notApplied;
+  return stage.failure.steps?.notApplied.some((s) => guest.includes(s));
 }
 
 /** A row's identity and decoded provenance must both admit its visible projection. */
@@ -1648,14 +1659,18 @@ function useWatchedSandboxRow(
   useEffect(() => {
     const items = settings.isError ? undefined : settings.data?.items;
     if (!row.ready || !items || !sandboxSettingsFailed(items)) return;
-    if (
-      stage?.failure?.kind !== "settings" ||
-      readStagedSandbox(surfaceKey) !== stage
-    )
-      return;
-    const proof = setup.setupFor(stage.createdHostId ?? "")?.proof;
-    if (!row.row || !proof?.has(row.row) || proof.has(stage.failure)) return;
-    const failure = { ...stage.failure, steps: sandboxSettingsSteps(items) };
+    if (!stage || !row.row || readStagedSandbox(surfaceKey) !== stage) return;
+    const proof = setup.setupFor(row.row.hostId)?.proof;
+    if (!proof?.has(row.row)) return;
+    if (stage.failure) {
+      if (stageBlocker(stage) !== "settings" || proof.has(stage.failure))
+        return;
+    } else if (stage.phase !== "handoff") return;
+    const failure: StagedSandboxFailure = {
+      kind: "settings",
+      code: "SBX-0520",
+      steps: sandboxSettingsSteps(items),
+    };
     proof.add(failure);
     useStagedSandboxStore.getState().report(surfaceKey, { failure });
   }, [settings.data, settings.isError, row.ready, row.row, stage, surfaceKey]);

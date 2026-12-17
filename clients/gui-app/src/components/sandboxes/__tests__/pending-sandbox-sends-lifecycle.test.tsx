@@ -1342,43 +1342,56 @@ describe("a send whose created sandbox stalled on settings, on a host with only 
     items: [{ kind: "variable", status: "failed" }],
   } as const;
 
-  it("offline evidence restores Retry applying on a current failed receipt", async () => {
-    seed({
-      ...SEEDED,
-      send: SEND_BY_KIND.chat,
-      phase: "creating",
-      created: true,
-    });
-    useStagedSandboxStore
-      .getState()
-      .report(SURFACE, { failure: { kind: "settings", code: "SBX-0520" } });
-    const failed = sandboxSummaryFixture({
-      id: SANDBOX_ID,
-      hostId: SANDBOX_HOST,
-      state: "awake",
-      guestConfigured: false,
-    });
-    mocks.listSandboxes.mockResolvedValue(listAnswers([failed]));
-    answerSandboxRows([failed], FRESH);
-    answerHost(SANDBOX_HOST, CODEX_READY);
-    observeSandboxSetup([offlineSandboxHost(SANDBOX_HOST)], new Set());
-    mount();
-    await screen.findByTestId("pending-sandbox-sends");
-    await settleAsyncWork();
-    expect(screen.queryByTestId("sandbox-setup-retry-applying")).toBeNull();
-    act(() =>
-      observeSandboxSetup([sandboxHostEntry(SANDBOX_HOST, null)], new Set()),
-    );
-    mocks.settingsStatus = ENVIRONMENT_FAILED;
-    const answer = setupAnswers();
-    await answer({ ...failed, guestConfigured: true }, FRESH + 1);
-    expect(
-      screen.queryByTestId("sandbox-setup-retry-applying"),
-      "current receipt lost remedy",
-    ).not.toBeNull();
-    expect(createChatCalls()).toEqual([]);
-    expect(mocks.wake).not.toHaveBeenCalled();
-  });
+  it.each([
+    ["offline evidence", "creating"],
+    ["cold return", "handoff"],
+  ] as const)(
+    "%s restores Retry applying on a current failed receipt in %s",
+    async (_scenario, phase) => {
+      seed({
+        ...SEEDED,
+        send: SEND_BY_KIND.chat,
+        phase,
+        created: true,
+      });
+      if (phase === "creating")
+        useStagedSandboxStore
+          .getState()
+          .report(SURFACE, { failure: { kind: "settings", code: "SBX-0520" } });
+      const failed = sandboxSummaryFixture({
+        id: SANDBOX_ID,
+        hostId: SANDBOX_HOST,
+        state: "awake",
+        guestConfigured: false,
+      });
+      mocks.listSandboxes.mockResolvedValue(listAnswers([failed]));
+      answerSandboxRows([failed], FRESH);
+      answerHost(SANDBOX_HOST, CODEX_READY);
+      observeSandboxSetup([offlineSandboxHost(SANDBOX_HOST)], new Set());
+      mount();
+      await screen.findByTestId("pending-sandbox-sends");
+      await settleAsyncWork();
+      expect(screen.queryByTestId("sandbox-setup-retry-applying")).toBeNull();
+      if (phase === "handoff")
+        expect(readStagedSandbox(SURFACE)?.failure).toBeNull();
+      act(() =>
+        observeSandboxSetup([sandboxHostEntry(SANDBOX_HOST, null)], new Set()),
+      );
+      mocks.settingsStatus = ENVIRONMENT_FAILED;
+      const answer = setupAnswers();
+      await answer({ ...failed, guestConfigured: true }, FRESH + 1);
+      expect(
+        screen.queryByTestId("sandbox-setup-retry-applying"),
+        "current receipt lost remedy",
+      ).not.toBeNull();
+      expect(readStagedSandbox(SURFACE)?.failure).toMatchObject({
+        kind: "settings",
+        steps: { notApplied: ["Variables"] },
+      });
+      expect(createChatCalls()).toEqual([]);
+      expect(mocks.wake).not.toHaveBeenCalled();
+    },
+  );
 
   async function mountStalled(
     guestConfigured: boolean | null,
@@ -2324,6 +2337,75 @@ describe("an unclaimed send at its handoff whose sandbox is frozen or unconfigur
     ["unconfigured", { guestConfigured: false }, /retry applying/i],
   ] as const;
 
+  it.each(["chat", "terminal"] as const)(
+    "cold return keeps a rehydrated %s on the original pair through a null guest report",
+    async (kind) => {
+      seed({ ...SEEDED, send: SEND_BY_KIND[kind] });
+      const failure = {
+        kind: "settings",
+        code: "settings",
+        steps: { applied: [], notApplied: ["Sandbox setup"] },
+      } as const;
+      useStagedSandboxStore.getState().report(SURFACE, { failure });
+      await reloadPendingSandboxStores();
+      expect(readStagedSandbox(SURFACE)?.failure).toEqual(failure);
+      expect(useSetupAfter.getState().size).toBe(0);
+      const answer = setupAnswers();
+      const row = sandboxSummaryFixture({
+        id: SANDBOX_ID,
+        hostId: SANDBOX_HOST,
+        guestConfigured: null,
+      });
+      observeSandboxSetup([offlineSandboxHost(SANDBOX_HOST)], new Set());
+      observeSandboxSetup([sandboxHostEntry(SANDBOX_HOST, null)], new Set());
+      await answer(row, FRESH);
+      answerHost(SANDBOX_HOST, CODEX_READY);
+      mount();
+      await settleAsyncWork();
+      expect(createChatCalls(), "rehydrated guest released chat").toEqual([]);
+      expect(
+        mocks.openTile,
+        "rehydrated guest opened terminal",
+      ).not.toHaveBeenCalled();
+      expect(readStagedSandbox(SURFACE)?.failure).toEqual(failure);
+      await answer({ ...row, guestConfigured: true }, FRESH + 1);
+      if (kind === "chat") await waitForCreateChats(1);
+      else await waitFor(() => expect(mocks.openTile).toHaveBeenCalledTimes(1));
+      await settleAsyncWork();
+      expect(createChatCalls()).toHaveLength(kind === "chat" ? 1 : 0);
+      expect(mocks.openTile).toHaveBeenCalledTimes(kind === "chat" ? 0 : 1);
+      expect(mocks.wake).not.toHaveBeenCalled();
+      expect(mocks.createSandbox).not.toHaveBeenCalled();
+    },
+  );
+
+  it("admits an unreported legacy guest after a settings-only failure", async () => {
+    seed(SEEDED);
+    useStagedSandboxStore.getState().report(SURFACE, {
+      failure: {
+        kind: "settings",
+        code: "SBX-0520",
+        steps: { applied: [], notApplied: ["Variables"] },
+      },
+    });
+    await reloadPendingSandboxStores();
+    const answer = setupAnswers();
+    observeSandboxSetup([offlineSandboxHost(SANDBOX_HOST)], new Set());
+    observeSandboxSetup([sandboxHostEntry(SANDBOX_HOST, null)], new Set());
+    await answer(
+      sandboxSummaryFixture({
+        id: SANDBOX_ID,
+        hostId: SANDBOX_HOST,
+        guestConfigured: null,
+      }),
+      FRESH,
+    );
+    answerHost(SANDBOX_HOST, CODEX_READY);
+    mount();
+    await waitForCreateChats(1);
+    expect(createChatCalls()).toHaveLength(1);
+  });
+
   it.each(
     (["chat", "fork"] as const).flatMap((kind) =>
       BLOCKERS.map(
@@ -2375,16 +2457,19 @@ describe("an unclaimed send at its handoff whose sandbox is frozen or unconfigur
         usePendingSandboxSendStore.getState().sends[SEND_ID],
       ).toBeDefined();
 
-      // Repaired: a fresh awake row without the blocker resumes it, once.
+      const awake = sandboxSummaryFixture({
+        id: SANDBOX_ID,
+        hostId: SANDBOX_HOST,
+        state: "awake",
+      });
+      if (label === "unconfigured") {
+        answerSandboxRows([awake], FRESH + 1);
+        await settleAsyncWork();
+        expect(createChatCalls()).toEqual([]);
+      }
       answerSandboxRows(
-        [
-          sandboxSummaryFixture({
-            id: SANDBOX_ID,
-            hostId: SANDBOX_HOST,
-            state: "awake",
-          }),
-        ],
-        FRESH + 1,
+        [{ ...awake, guestConfigured: label === "unconfigured" ? true : null }],
+        FRESH + 2,
       );
       await waitForCreateChats(1);
       expect(createChatCalls()).toHaveLength(1);

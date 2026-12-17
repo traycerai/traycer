@@ -100,3 +100,86 @@ it("offline evidence starts with a dead lease alone and survives directory omiss
   await read(true);
   expect(useSetupAfter.getState().has(hostId)).toBe(false);
 });
+
+function guestReads(hostId: string) {
+  const client = new QueryClient();
+  return (guestConfigured: boolean | null) =>
+    client.fetchQuery(
+      sandboxListQueryOptions(
+        {
+          listSandboxes: () =>
+            Promise.resolve({
+              kind: "ok" as const,
+              response: {
+                sandboxes: [sandboxSummaryFixture({ hostId, guestConfigured })],
+              },
+            }),
+        },
+        null,
+        true,
+      ),
+    );
+}
+
+it.each([true, null])(
+  "cold return holds a first dead lease after an earlier %s guest",
+  async (guestConfigured) => {
+    const hostId = "missed-edge";
+    const read = guestReads(hostId);
+    await read(guestConfigured);
+    observeSandboxSetup([], new Set([hostId]));
+    const data = await read(false);
+    const view = renderHook(() =>
+      useSandboxSetupHeld(data?.sandboxes[0], { data, isError: false }, null),
+    );
+    expect(view.result.current, "dead lease admitted guest failure").toBe(
+      "held",
+    );
+    act(() => observeSandboxSetup([sandboxHostEntry(hostId, null)], new Set()));
+    expect(view.result.current).toBe("held");
+    view.unmount();
+  },
+);
+
+it.each(["superseded", "cancelled", "cancelled older", "removed"] as const)(
+  "cold return rejects a %s list before it can erase a newer guest failure",
+  async (mode) => {
+    const hostId = "ordered-guest";
+    const row = sandboxSummaryFixture({ hostId, guestConfigured: false });
+    const read = guestReads(hostId);
+    const oldClient = new QueryClient();
+    const pending = Promise.withResolvers<void>();
+    const options = sandboxListQueryOptions(
+      {
+        listSandboxes: async () => {
+          await pending.promise;
+          return {
+            kind: "ok" as const,
+            response: {
+              sandboxes:
+                mode === "removed" ? [] : [{ ...row, guestConfigured: true }],
+            },
+          };
+        },
+      },
+      null,
+      true,
+    );
+    if (mode === "cancelled") await read(false);
+    const old = oldClient.fetchQuery(options).catch(() => null);
+    if (mode !== "superseded")
+      await oldClient.cancelQueries({ queryKey: options.queryKey });
+    if (mode !== "cancelled") await read(false);
+    pending.resolve();
+    await old;
+    await Promise.resolve();
+    const data = await read(null);
+    const view = renderHook(() =>
+      useSandboxSetupHeld(data?.sandboxes[0], { data, isError: false }, null),
+    );
+    expect(view.result.current, "obsolete response erased guest failure").toBe(
+      "held",
+    );
+    view.unmount();
+  },
+);

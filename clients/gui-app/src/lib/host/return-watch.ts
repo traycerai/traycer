@@ -232,7 +232,7 @@ export function observeSandboxSetup(
   const next = new Map(setup.useSetupAfter.getState());
   const since = setup.sandboxListReadBoundary();
   for (const host of dead)
-    if (next.has(host) && !hasReadyRemoteSession(host))
+    if (!hasReadyRemoteSession(host))
       next.set(host, { ...next.get(host), since, proof: null });
   for (const entry of entries) {
     if (!isRemoteHostDirectoryEntry(entry) || !entry.sandbox) continue;

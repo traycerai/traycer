@@ -50,10 +50,12 @@ export function sandboxListQueryOptions(
   return queryOptions<SandboxListResponse | null>({
     queryKey: sandboxQueryKeys.list(auth, userId),
     meta: signInReadMeta(userId, null),
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       const sentAt = Date.now();
       const sequence = setup.nextListRead();
       const result = await auth.listSandboxes();
+      if (signal.aborted || sequence !== setup.sandboxListReadBoundary())
+        return null;
       if (result.kind === "ok") {
         listReadStarts.set(result.response, { sentAt, sequence });
         const owner = useAuthStore.getState().contextMetadata?.userId ?? null;
