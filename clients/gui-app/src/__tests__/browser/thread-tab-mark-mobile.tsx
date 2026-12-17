@@ -11,6 +11,7 @@ import {
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
@@ -283,8 +284,11 @@ window.__threadMarkProbe = {
     const canvas = useEpicCanvasStore.getState().canvasByTabId[TAB_ID];
     if (canvas === undefined)
       throw new Error("the task's canvas is not seeded");
-    return Object.values(canvas.tilesByInstanceId).flatMap((ref) =>
-      ref?.type === "chat-draft" ? [ref.name] : [],
+    return collectPanes(canvas.root).flatMap((pane) =>
+      pane.tabInstanceIds.flatMap((instanceId) => {
+        const ref = canvas.tilesByInstanceId[instanceId];
+        return ref?.type === "chat-draft" ? [ref.name] : [];
+      }),
     );
   },
   openTileIds: () => {

@@ -1099,6 +1099,18 @@ describe("recovering a later edit after the sent chat's row arrives", () => {
     );
 
     expect(await images.getImageBytes(hash)).toEqual(bytes);
+    const { readComposerDraftSnapshot } =
+      await import("@/stores/composer/composer-draft-store");
+    expect(
+      readComposerDraftSnapshot({ epicId: EPIC, chatId: draft.chatId })
+        .browserAnnotations,
+    ).toEqual([
+      expect.objectContaining({
+        annotationId: "annotation-1",
+        imageHash: hash,
+      }),
+    ]);
+    expect((await stored(r, draft)).issue).toBeNull();
   });
 
   it("is safe to run again once it has completed", async () => {
@@ -1197,5 +1209,179 @@ describe("a send the host answers with a mismatch", () => {
     expect(
       readComposerDraftSnapshot({ epicId: EPIC, chatId: EXISTING }).content,
     ).not.toEqual(doc("my words"));
+  });
+
+  it("preserves a same-task mismatch while its row is missing or unowned, then transfers once an owned row arrives", async () => {
+    const r = await rig();
+    const draft = await typed(r, THREAD_TARGET, "my words");
+
+    await mismatchedTo(r, draft, { epicId: EPIC, chatId: EXISTING });
+
+    const pending = await stored(r, draft);
+    expect(pending.destination).toBeNull();
+    expect(pending.issue).toMatchObject({ code: "mismatch", retryable: false });
+    expect(pending.transfer).toEqual({ epicId: EPIC, chatId: EXISTING });
+    expect(r.store.keepClosedDraft(pending)).toBe(true);
+    await r.store.closeChatDraft(USER, draft.id);
+    expect(await r.store.readChatDraft(USER, draft.id)).toBeDefined();
+
+    const { newEmptyEpicSession } =
+      await import("@/stores/epics/open-epic/test-support/empty-epic-session");
+    const { chatRow } = await import("./start-thread-harness");
+    const { readComposerDraftSnapshot } =
+      await import("@/stores/composer/composer-draft-store");
+    const epic = newEmptyEpicSession(EPIC, HOST).handle;
+    const state = epic.store.getState();
+    state.applyChatRecords(
+      [
+        chatRow(BOT, {}, HOST),
+        {
+          ...chatRow(
+            EXISTING,
+            { chatKind: "thread", threadOf: BOT, parentChatId: BOT },
+            HOST,
+          ),
+          ownerUserId: "someone-else",
+          origin: "foreign" as const,
+        },
+      ],
+      state.peekChatIngestSeq(),
+    );
+
+    await r.send.recoverChatDraft(await stored(r, draft), null);
+    expect(
+      readComposerDraftSnapshot({ epicId: EPIC, chatId: EXISTING }).content,
+    ).not.toEqual(doc("my words"));
+    expect(await stored(r, draft)).toMatchObject({
+      destination: null,
+      transfer: { epicId: EPIC, chatId: EXISTING },
+    });
+
+    state.applyChatRecords(
+      [
+        {
+          ...chatRow(
+            EXISTING,
+            { chatKind: "thread", threadOf: BOT, parentChatId: BOT },
+            HOST,
+          ),
+          ownerUserId: USER,
+          origin: "own" as const,
+        },
+      ],
+      state.peekChatIngestSeq(),
+    );
+
+    await r.send.recoverChatDraft(await stored(r, draft), null);
+    expect(
+      readComposerDraftSnapshot({ epicId: EPIC, chatId: EXISTING }).content,
+    ).toEqual(doc("my words"));
+    expect(await stored(r, draft)).toMatchObject({
+      destination: EXISTING,
+      transfer: null,
+      issue: null,
+    });
+  });
+
+  it("transfers a cross-task mismatch without replacing destination, keeping transfer pending until recoverable", async () => {
+    const OTHER_EPIC = "other-task";
+    const LATER = "later-thread";
+    const r = await rig();
+    const { newEmptyEpicSession } =
+      await import("@/stores/epics/open-epic/test-support/empty-epic-session");
+    const { chatRow } = await import("./start-thread-harness");
+    const { readComposerDraftSnapshot, useComposerDraftStore } =
+      await import("@/stores/composer/composer-draft-store");
+    const otherEpic = newEmptyEpicSession(OTHER_EPIC, HOST).handle;
+    const otherState = otherEpic.store.getState();
+    otherState.applyChatRecords(
+      [
+        chatRow(BOT, {}, HOST),
+        chatRow(
+          EXISTING,
+          { chatKind: "thread", threadOf: BOT, parentChatId: BOT },
+          HOST,
+        ),
+      ].map((row) => ({ ...row, ownerUserId: USER })),
+      otherState.peekChatIngestSeq(),
+    );
+
+    const immediate = await typed(r, THREAD_TARGET, "first cross words");
+    await mismatchedTo(r, immediate, { epicId: OTHER_EPIC, chatId: EXISTING });
+
+    expect(
+      readComposerDraftSnapshot({ epicId: OTHER_EPIC, chatId: EXISTING })
+        .content,
+    ).toEqual(doc("first cross words"));
+    expect(await stored(r, immediate)).toMatchObject({
+      destination: null,
+      transfer: null,
+      issue: { code: "mismatch", retryable: false },
+    });
+
+    const deferred = await typed(r, THREAD_TARGET, "second cross words");
+    await mismatchedTo(r, deferred, { epicId: OTHER_EPIC, chatId: LATER });
+
+    const pending = await stored(r, deferred);
+    expect(pending.destination).toBeNull();
+    expect(pending.transfer).toEqual({ epicId: OTHER_EPIC, chatId: LATER });
+    expect(r.store.keepClosedDraft(pending)).toBe(true);
+
+    otherState.applyChatRecords(
+      [
+        {
+          ...chatRow(
+            LATER,
+            { chatKind: "thread", threadOf: BOT, parentChatId: BOT },
+            HOST,
+          ),
+          ownerUserId: USER,
+          origin: "own" as const,
+        },
+      ],
+      otherState.peekChatIngestSeq(),
+    );
+    useComposerDraftStore
+      .getState()
+      .setSnapshot(
+        { epicId: OTHER_EPIC, chatId: LATER },
+        doc("occupied"),
+        null,
+      );
+
+    await r.send.recoverChatDraft(await stored(r, deferred), null);
+    expect(
+      readComposerDraftSnapshot({ epicId: OTHER_EPIC, chatId: LATER }).content,
+    ).toEqual(doc("occupied"));
+    expect((await stored(r, deferred)).transfer).toEqual({
+      epicId: OTHER_EPIC,
+      chatId: LATER,
+    });
+
+    const occupiedDraftId = readComposerDraftSnapshot({
+      epicId: OTHER_EPIC,
+      chatId: LATER,
+    }).draftId;
+    useComposerDraftStore
+      .getState()
+      .clearDraft({ epicId: OTHER_EPIC, chatId: LATER });
+    if (occupiedDraftId !== null) {
+      useComposerDraftStore
+        .getState()
+        .fenceAndDetachSubmittedDraft(
+          { epicId: OTHER_EPIC, chatId: LATER },
+          occupiedDraftId,
+          null,
+        );
+    }
+    await r.send.recoverChatDraft(await stored(r, deferred), null);
+
+    expect(
+      readComposerDraftSnapshot({ epicId: OTHER_EPIC, chatId: LATER }).content,
+    ).toEqual(doc("second cross words"));
+    expect(await stored(r, deferred)).toMatchObject({
+      destination: null,
+      transfer: null,
+    });
   });
 });

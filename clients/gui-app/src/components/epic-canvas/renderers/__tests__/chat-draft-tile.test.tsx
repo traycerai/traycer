@@ -1,4 +1,5 @@
 import "fake-indexeddb/auto";
+import { File as NodeFile } from "node:buffer";
 import { IDBFactory } from "fake-indexeddb";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -15,10 +16,13 @@ import type {
   CreateChatRequestV18,
   CreateChatResponseV18,
 } from "@traycer/protocol/host/epic/unary-schemas";
-import {
-  hostRpcRegistry,
-  type HostRpcRegistry,
+import type { DraftsPutBlobResponseV12 } from "@traycer/protocol/host/drafts/schemas";
+import type {
+  GuiAgentModelOption,
+  GuiHarnessOption,
+  HostRpcRegistry,
 } from "@traycer/protocol/host/index";
+import { hostRpcRegistry } from "@traycer/protocol/host/index";
 import { resetHostConnectionRegistryForTest } from "@traycer-clients/shared/host-client/host-connection-registry";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { NO_SERVING_PEER_DECISION } from "@traycer-clients/shared/host-client/host-rpc-routing";
@@ -86,6 +90,9 @@ import {
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { profileResponse } from "@/components/settings/environment/__tests__/team-chat-auto-archive-test-support";
 import { AuthService } from "@/lib/auth/auth-service";
+import { invalidateChatRunSettings } from "@/hooks/chats/use-chat-run-settings-query";
+import { buildChatRunSettings } from "@/lib/composer/chat-run-settings";
+import { sha256Hex } from "@/lib/composer/landing-image-store";
 import { HostDirectoryService } from "@/lib/host/host-directory-service";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { HostRuntimeContext } from "@/lib/host/runtime";
@@ -103,11 +110,15 @@ import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
 import { RunnerHostContext } from "@/providers/runner-host-context";
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { commitSelection } from "@/stores/composer/commit-selection";
+import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { ChatDraftTileRef } from "@/stores/epics/canvas/types";
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import {
+  changeChatDraft,
   createChatDraft,
   editChatDraft,
   readChatDraft,
@@ -148,6 +159,7 @@ function doc(text: string): JsonContent {
 interface MountedTileRig {
   readonly draft: ChatDraft;
   readonly messenger: MockHostMessenger<HostRpcRegistry>;
+  readonly queryClient: QueryClient;
   readonly dispose: () => void;
 }
 
@@ -155,9 +167,8 @@ let locks: FakeWebLocks | null = null;
 let mountedRig: MountedTileRig | null = null;
 
 async function mountDraftTile(
-  buildPatch: (
-    created: ChatDraft,
-  ) => Partial<Pick<ChatDraft, "content" | "overrides" | "overrideMask">>,
+  prepareDraft: (created: ChatDraft) => Promise<void>,
+  extraRows: ReadonlyArray<ChatProjection>,
   handlers: MockHandlerMap<HostRpcRegistry>,
 ): Promise<MountedTileRig> {
   vi.stubGlobal("fetch", () => Promise.resolve(profileResponse(USER)));
@@ -242,6 +253,7 @@ async function mountDraftTile(
   runtime.start();
   recordNegotiatedHostManifest(HOST, {
     "epic.createChat": { major: 1, minor: 8, supportedMajors: [1] },
+    "drafts.putBlob": { major: 1, minor: 2, supportedMajors: [1] },
   });
   const binding: HostRuntimeBinding<HostRpcRegistry> = {
     runtime,
@@ -261,7 +273,7 @@ async function mountDraftTile(
     },
     null,
   );
-  await editChatDraft(created, buildPatch(created));
+  await prepareDraft(created);
   const draft = await readChatDraft(USER, created.id);
   if (draft === undefined) {
     throw new Error("draft missing after setup");
@@ -275,6 +287,7 @@ async function mountDraftTile(
       chatKind: "bot",
       title: "Builder",
     }),
+    ...extraRows,
   ]);
   const handle = __getOpenEpicRegistryForTests().peek(EPIC);
   if (handle === null) throw new Error("the task is not warm");
@@ -307,6 +320,7 @@ async function mountDraftTile(
   const rig: MountedTileRig = {
     draft,
     messenger,
+    queryClient,
     dispose: () => {
       runtime.dispose();
       runtime.hostClient.dispose();
@@ -344,6 +358,10 @@ afterEach(() => {
     true,
   );
   useChatDrafts.setState(new Map(), true);
+  useComposerDraftStore.setState({
+    drafts: {},
+    pendingSubmittedDraftDeletes: {},
+  });
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   useComposerHarnessMemoryStore.getState().resetForTests();
   useSettingsStore.setState(useSettingsStore.getInitialState(), true);
@@ -358,7 +376,8 @@ describe("ChatDraftTile DraftEditor sending", () => {
     const createAnswer = Promise.withResolvers<CreateChatResponseV18>();
 
     const { draft } = await mountDraftTile(
-      () => ({ content: doc("sent words") }),
+      (created) => editChatDraft(created, { content: doc("sent words") }),
+      [],
       {
         "epic.createChat": (request) => {
           createStarted.resolve(request);
@@ -427,15 +446,17 @@ describe("ChatDraftTile DraftEditor sending", () => {
 
   it("surfaces FirstSendValidationError directly in the alert banner without dispatching epic.createChat", async () => {
     const { draft, messenger } = await mountDraftTile(
-      (created) => ({
-        content: doc("hello"),
-        overrides: { harnessId: "codex", model: "" },
-        overrideMask: {
-          ...created.overrideMask,
-          harnessId: true,
-          model: true,
-        },
-      }),
+      (created) =>
+        editChatDraft(created, {
+          content: doc("hello"),
+          overrides: { harnessId: "codex", model: "" },
+          overrideMask: {
+            ...created.overrideMask,
+            harnessId: true,
+            model: true,
+          },
+        }),
+      [],
       {},
     );
 
@@ -464,5 +485,187 @@ describe("ChatDraftTile DraftEditor sending", () => {
       messenger.calls.filter((call) => call.method === "epic.createChat"),
     ).toHaveLength(0);
     expect((await readChatDraft(USER, draft.id))?.submission).toBeNull();
+  });
+
+  it("preserves a post-mount explicit model pick when the bot's settings refresh updates unmasked fields", async () => {
+    const claudeHarness: GuiHarnessOption = {
+      id: "claude",
+      label: "Claude",
+      enabled: true,
+      available: true,
+      error: null,
+      modes: ["gui"],
+      requiresApiKey: false,
+      supportedPermissionModes: ["supervised", "full_access"],
+      nativeAutoJudge: false,
+      availabilityPending: false,
+    };
+    const modelOption = (slug: string): GuiAgentModelOption => ({
+      harnessId: "claude",
+      slug,
+      label: slug,
+      description: null,
+      contextWindow: null,
+      maxOutputTokens: null,
+      defaultReasoningEffort: null,
+      supportedReasoningEfforts: [],
+      defaultServiceTier: null,
+      supportedServiceTiers: [],
+      metadata: {},
+    });
+    let currentBotSettings: ChatRunSettings = CLAUDE_SETTINGS;
+
+    const { draft, messenger, queryClient } = await mountDraftTile(
+      (created) => editChatDraft(created, { content: doc("hello") }),
+      [],
+      {
+        "epic.getChatRunSettings": () => ({ settings: currentBotSettings }),
+        "agent.gui.listHarnesses": () => ({ harnesses: [claudeHarness] }),
+        "agent.gui.listModels": (params) => ({
+          harnessId: params.harnessId,
+          models:
+            params.harnessId === "claude"
+              ? [modelOption("claude-sonnet"), modelOption("claude-opus")]
+              : [],
+        }),
+      },
+    );
+
+    await untilClockless(
+      () =>
+        bodySeam.latestProps?.settingsPending === false &&
+        messenger.phases.some(
+          (phase) =>
+            phase.kind === "response" &&
+            phase.method === "agent.gui.listHarnesses",
+        ) &&
+        messenger.phases.some(
+          (phase) =>
+            phase.kind === "response" &&
+            phase.method === "agent.gui.listModels",
+        ),
+    );
+
+    const toolbarStore = bodySeam.latestProps?.toolbarStore;
+    if (toolbarStore === undefined) {
+      throw new Error("toolbarStore missing on ComposerBodyProps");
+    }
+    act(() => {
+      commitSelection(toolbarStore, "claude", "claude-opus", null);
+    });
+    await untilClockless(
+      () =>
+        useChatDrafts.getState().get(draft.id)?.overrides.model ===
+        "claude-opus",
+    );
+    expect(buildChatRunSettings(toolbarStore.getState())).toMatchObject({
+      model: "claude-opus",
+      permissionMode: "supervised",
+    });
+
+    currentBotSettings = {
+      ...CLAUDE_SETTINGS,
+      permissionMode: "full_access",
+      model: "claude-sonnet",
+    };
+    act(() => {
+      invalidateChatRunSettings(queryClient, HOST);
+    });
+
+    await untilClockless(
+      () => toolbarStore.getState().permission === "full_access",
+    );
+
+    expect(buildChatRunSettings(toolbarStore.getState())).toMatchObject({
+      permissionMode: "full_access",
+      model: "claude-opus",
+    });
+  });
+
+  it("disables Retry moving edit with inline AgentSpinningDots and unchanged label while recovery uploads files", async () => {
+    vi.stubGlobal("File", NodeFile);
+    const WINNER = "winner-thread";
+    const bytes = new Uint8Array([1, 2, 3]);
+    const hash = await sha256Hex(bytes);
+    const file = new File([bytes], "notes.txt", { type: "text/plain" });
+    const putStarted = Promise.withResolvers<void>();
+    const putAnswer = Promise.withResolvers<DraftsPutBlobResponseV12>();
+
+    const { draft } = await mountDraftTile(
+      async (created) => {
+        await changeChatDraft(created, (current) => ({
+          ...current,
+          destination: WINNER,
+          issue: {
+            code: "unsent",
+            message: "Message sent. Your later edit is unsent.",
+            retryable: false,
+          },
+          files: [
+            {
+              hash,
+              fileName: "notes.txt",
+              mediaType: "text/plain",
+              file,
+            },
+          ],
+          content: {
+            type: "doc",
+            content: [
+              {
+                type: "paragraph",
+                content: [
+                  { type: "text", text: "sent words, then more" },
+                  {
+                    type: "fileAttachment",
+                    attrs: {
+                      id: "file-1",
+                      hash,
+                      fileName: "notes.txt",
+                      mediaType: "text/plain",
+                      size: bytes.byteLength,
+                      uploadState: null,
+                    },
+                  },
+                ],
+              },
+            ],
+          },
+        }));
+      },
+      [
+        chatProjection(WINNER, {
+          hostId: HOST,
+          userId: USER,
+          ownedByViewer: true,
+          chatKind: "thread",
+          threadOf: BOT,
+          parentId: BOT,
+          title: "Recovery",
+        }),
+      ],
+      {
+        "drafts.putBlob": () => {
+          putStarted.resolve();
+          return putAnswer.promise;
+        },
+      },
+    );
+
+    await putStarted.promise;
+
+    const retryButton = screen.getByRole("button", {
+      name: "Retry moving edit",
+    });
+    expect(retryButton.hasAttribute("disabled")).toBe(true);
+    expect(retryButton.textContent).toContain("Retry moving edit");
+    expect(retryButton.querySelector('[aria-hidden="true"]')).not.toBeNull();
+
+    await act(async () => {
+      putAnswer.resolve({ ok: true });
+      await untilClockless(
+        () => useChatDrafts.getState().get(draft.id) === undefined,
+      );
+    });
   });
 });

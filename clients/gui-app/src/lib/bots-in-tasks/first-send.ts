@@ -302,7 +302,8 @@ export async function sendChatDraft(
     return recordOutcome(current, outcome, mismatch);
   });
   if (
-    saved?.issue?.code === "unsent" &&
+    saved &&
+    (saved.issue?.code === "unsent" || saved.transfer !== null) &&
     !saved.files.length &&
     !saved.crops.length
   ) {
@@ -315,26 +316,20 @@ function recordOutcome(
   outcome: Outcome,
   mismatch: ChatDraftAddress | null,
 ): ChatDraft {
-  if (mismatch && canRecover(current, mismatch)) {
-    if (mismatch.epicId !== current.epicId) {
-      // A different task cannot replace a tile on this canvas.
-      if (!current.files.length && !current.crops.length)
-        retainUnsentOpening(
-          mismatch,
-          current.content,
-          current.browserAnnotations,
-        );
-      return { ...current, ...outcome };
+  if (mismatch) {
+    if (mismatch.epicId === current.epicId && canRecover(current, mismatch)) {
+      return {
+        ...current,
+        destination: mismatch.chatId,
+        transfer: mismatch,
+        issue: {
+          code: "unsent",
+          message: "This edit hasn't been sent.",
+          retryable: false,
+        },
+      };
     }
-    return {
-      ...current,
-      destination: mismatch.chatId,
-      issue: {
-        code: "unsent",
-        message: "This edit hasn't been sent.",
-        retryable: false,
-      },
-    };
+    return { ...current, ...outcome, transfer: mismatch };
   }
   if (
     outcome.destination &&
@@ -372,15 +367,22 @@ function canRecover(saved: ChatDraft, destination: ChatDraftAddress): boolean {
   );
 }
 
+function pendingTransferAddress(draft: ChatDraft): ChatDraftAddress | null {
+  if (draft.transfer) return draft.transfer;
+  if (draft.destination && draft.issue?.code === "unsent") {
+    return { epicId: draft.epicId, chatId: draft.destination };
+  }
+  return null;
+}
+
 /** Only the draft transfer may be repeated after a receipt, never the send.
  * Keep the source intact until the destination can take all of the edit. */
 export async function recoverChatDraft(
   draft: ChatDraft,
   uploadFiles: ((files: ChatDraft["files"]) => Promise<void>) | null,
 ): Promise<void> {
-  if (!draft.destination || draft.issue?.code !== "unsent") return;
-  const address = { epicId: draft.epicId, chatId: draft.destination };
-  if (!canRecover(draft, address)) return;
+  const address = pendingTransferAddress(draft);
+  if (!address || !canRecover(draft, address)) return;
   const restore = draft.crops.length ? startImageRestore() : null;
   try {
     const files = attachedFiles(draft, draft.content);
@@ -397,20 +399,30 @@ export async function recoverChatDraft(
         }),
       );
     await changeChatDraft(draft, (current) => {
+      const target = pendingTransferAddress(current);
       if (
         current.revision !== draft.revision ||
-        current.destination !== address.chatId ||
-        current.issue?.code !== "unsent" ||
+        target?.epicId !== address.epicId ||
+        target.chatId !== address.chatId ||
         !canRecover(current, address)
       )
         return current;
-      return retainUnsentOpening(
-        address,
-        current.content,
-        current.browserAnnotations,
+      if (
+        !retainUnsentOpening(
+          address,
+          current.content,
+          current.browserAnnotations,
+        )
       )
-        ? { ...current, issue: null }
-        : current;
+        return current;
+      return address.epicId === current.epicId
+        ? {
+            ...current,
+            destination: address.chatId,
+            transfer: null,
+            issue: null,
+          }
+        : { ...current, transfer: null };
     });
   } catch {
     // The durable unsent state offers another transfer, including after restart.

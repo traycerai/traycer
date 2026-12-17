@@ -10,6 +10,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useStore } from "zustand";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import { CHAT_SETTINGS_OVERRIDE_MASK_KEYS } from "@traycer/protocol/host/epic/unary-schemas";
 import { AttachmentStrip } from "@/components/chat/composer/attachments/attachment-strip";
 import type { ComposerPromptEditorHandle } from "@/components/chat/composer/composer-prompt-editor";
 import { createComposerPickerStore } from "@/components/chat/composer/picker/composer-picker-store";
@@ -25,6 +26,7 @@ import {
 } from "@/hooks/composer/use-workspace-mention-roots";
 import { useUltracodeCarrierSupported } from "@/components/home/data/model-ultracode";
 import { useComposerToolbarStore } from "@/components/home/hooks/use-composer-toolbar-store";
+import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { useChatRunSettings } from "@/hooks/chats/use-chat-run-settings-query";
 import { invalidateEpicChatRecords } from "@/hooks/chats/use-epic-chat-records";
@@ -59,7 +61,10 @@ import {
   sendChatDraft,
 } from "@/lib/bots-in-tasks/first-send";
 import { makeChatOpenTileRef } from "@/lib/chats/chat-open-tile-ref";
-import { buildChatRunSettings } from "@/lib/composer/chat-run-settings";
+import {
+  buildChatRunSettings,
+  chatRunSettingsSeedKey,
+} from "@/lib/composer/chat-run-settings";
 import { contentIsSubmittable } from "@/lib/composer/composer-content";
 import { containsPendingFileAttachment } from "@/lib/composer/file-attachments";
 import { buildSubmittedChatJSONContent } from "@/lib/composer/tiptap-json-content";
@@ -175,11 +180,10 @@ function ConfirmedDraft({
   );
 }
 
-function UnsentEdit({ draft }: { draft: ChatDraft }) {
+function useRecoverDraft(draft: ChatDraft) {
   const client = useTabHostClient();
   const put = usePutFileBlob(useDraftsPutFileBlob());
   const takePress = useWritePress();
-  const started = useRef(false);
   const { take, holder } = useWriteSlot<"move">();
   const move = useCallback(() => {
     const release = take("move");
@@ -203,6 +207,33 @@ function UnsentEdit({ draft }: { draft: ChatDraft }) {
       );
     }).finally(release);
   }, [client, put, takePress, take, draft]);
+  return { move, holder };
+}
+
+function usePendingTransfer(draft: ChatDraft) {
+  const queryClient = useQueryClient();
+  const transfer = draft.transfer;
+  const { move } = useRecoverDraft(draft);
+  const sameEpicRow = useEpicStore((s) =>
+    transfer?.epicId === draft.epicId &&
+    Object.hasOwn(s.chats.byId, transfer.chatId)
+      ? s.chats.byId[transfer.chatId]
+      : null,
+  );
+  useEffect(() => {
+    if (!transfer) return;
+    invalidateEpicChatRecords(queryClient, draft.hostId);
+  }, [draft.hostId, queryClient, transfer]);
+  useEffect(() => {
+    if (!transfer) return;
+    if (transfer.epicId === draft.epicId && !sameEpicRow?.ownedByViewer) return;
+    move();
+  }, [draft.epicId, move, sameEpicRow, transfer]);
+}
+
+function UnsentEdit({ draft }: { draft: ChatDraft }) {
+  const started = useRef(false);
+  const { move, holder } = useRecoverDraft(draft);
   useEffect(() => {
     if (started.current) return;
     started.current = true;
@@ -212,6 +243,13 @@ function UnsentEdit({ draft }: { draft: ChatDraft }) {
     <div className="p-4">
       {draft.issue?.message}{" "}
       <Button disabled={holder !== null} onClick={move}>
+        {holder !== null ? (
+          <AgentSpinningDots
+            className={undefined}
+            testId={undefined}
+            variant={undefined}
+          />
+        ) : null}
         Retry moving edit
       </Button>
     </div>
@@ -382,19 +420,52 @@ function useLocalDocument(initial: ChatDraft, saveFailed: () => void) {
   };
 }
 
-function useDraftToolbar(initial: ChatDraft, saveFailed: () => void) {
+function explicitOverrides(
+  draft: ChatDraft,
+  picked: Partial<ChatRunSettings>,
+): Partial<ChatRunSettings> {
+  const overrides: Partial<ChatRunSettings> = {};
+  for (const key of CHAT_SETTINGS_OVERRIDE_MASK_KEYS) {
+    if (draft.overrideMask[key] && draft.overrides[key] !== undefined) {
+      Object.assign(overrides, { [key]: draft.overrides[key] });
+    }
+  }
+  return { ...overrides, ...picked };
+}
+
+function useDraftToolbar(
+  initial: ChatDraft,
+  draft: ChatDraft,
+  saveFailed: () => void,
+) {
   const { epicId, hostId, thread, fork } = initial;
   const hostClient = useTabHostClient();
   const bot = useChatRunSettings({
     client: hostClient,
     epicId,
     chatId: fork?.forkSource.sourceChatId ?? thread?.botChatId ?? "",
-    enabled: thread !== null && initial.submission === null,
+    enabled: thread !== null && draft.submission === null,
   });
   const preview = bot.data?.settings;
   const settingsPending = thread !== null && !preview;
-  let seed = initial.settings;
-  if (thread && preview) seed = { ...preview, ...initial.overrides };
+  const [picked, setPicked] = useState<Partial<ChatRunSettings>>({});
+  const previewKey = chatRunSettingsSeedKey(preview ?? null);
+  const [seeded, setSeeded] = useState(() => ({
+    key: previewKey,
+    settings:
+      thread && preview
+        ? { ...preview, ...explicitOverrides(draft, {}) }
+        : initial.settings,
+  }));
+  if (thread && seeded.key !== previewKey) {
+    setSeeded({
+      key: previewKey,
+      settings: preview
+        ? { ...preview, ...explicitOverrides(draft, picked) }
+        : initial.settings,
+    });
+  }
+  const seed = thread ? seeded.settings : initial.settings;
   const toolbarStore = useComposerToolbarStore(
     null,
     seed ? { kind: "authoritative", settings: seed } : { kind: "none" },
@@ -412,6 +483,7 @@ function useDraftToolbar(initial: ChatDraft, saveFailed: () => void) {
   useLayoutEffect(() => {
     toolbarStore.setState({
       onExplicitPick: (pick: Partial<ChatRunSettings>) => {
+        setPicked((prev) => ({ ...prev, ...pick }));
         void recordDraftPick(
           initial,
           pick,
@@ -444,8 +516,10 @@ function DraftEditor({ draft, active }: { draft: ChatDraft; active: boolean }) {
   });
   const { toolbarStore, bot, settingsPending } = useDraftToolbar(
     initial,
+    draft,
     saveFailed,
   );
+  usePendingTransfer(draft);
   const selection = useStore(toolbarStore, (s) => s.selection);
   const picking = useStore(toolbarStore, (s) => s.pendingSettingsEmit);
   useComposerPickerItems({

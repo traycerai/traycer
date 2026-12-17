@@ -170,32 +170,35 @@ describe("closing a chat draft", () => {
 
     await closeChatDraft(USER, draft.id);
 
-    expect(await readChatDraft(USER, draft.id)).toBeUndefined();
     expect(useChatDrafts.getState().has(draft.id)).toBe(false);
+    expect(await readChatDraft(USER, draft.id)).toBeUndefined();
   });
 
   it("keeps one whose send was frozen, so a retry still has its request", async () => {
     const { createChatDraft, changeChatDraft, closeChatDraft, readChatDraft } =
       await loadStore();
     const draft = await createChatDraft(TARGET, null);
+    const submission = {
+      revision: 0,
+      files: [],
+      request: {
+        epicId: draft.epicId,
+        hostId: draft.hostId,
+        chatId: draft.chatId,
+        title: "",
+        parentId: null,
+      },
+    };
     await changeChatDraft(draft, (current) => ({
       ...current,
-      submission: {
-        revision: 0,
-        files: [],
-        request: {
-          epicId: current.epicId,
-          hostId: current.hostId,
-          chatId: current.chatId,
-          title: "",
-          parentId: null,
-        },
-      },
+      submission,
     }));
 
     await closeChatDraft(USER, draft.id);
 
-    expect((await readChatDraft(USER, draft.id))?.submission).not.toBeNull();
+    expect((await readChatDraft(USER, draft.id))?.submission).toEqual(
+      submission,
+    );
   });
 });
 
@@ -252,8 +255,8 @@ describe("closing a chat draft the host refused for good", () => {
 
     await store.closeChatDraft(USER, draft.id);
 
-    expect(await store.readChatDraft(USER, draft.id)).toBeUndefined();
     expect(store.useChatDrafts.getState().has(draft.id)).toBe(false);
+    expect(await store.readChatDraft(USER, draft.id)).toBeUndefined();
   });
 
   it("keeps one that was refused for a reason a retry may clear", async () => {
@@ -316,5 +319,65 @@ describe("sweeping the drafts of closed tabs", () => {
 
     expect(await store.readChatDraft(USER, mine.id)).toBeUndefined();
     expect(await store.readChatDraft("user-2", theirs.id)).toBeDefined();
+  });
+
+  it("keeps drafts opened or marked open while the ownership snapshot is in flight, and deletes pre-existing closed ones", async () => {
+    const store = await loadStore();
+    const ownership = await import("@/lib/windows/desktop-epic-ownership");
+    const { createDesktopWindowsBridgeForTests } =
+      await import("@/lib/windows/test-support/desktop-windows-bridge");
+    const baseBridge = createDesktopWindowsBridgeForTests(
+      { claims: [], releases: [], focusRequests: [], perWindowUpdates: [] },
+      { ok: true },
+    );
+    const snapshotStarted = Promise.withResolvers<void>();
+    const snapshotAnswer = Promise.withResolvers<
+      Array<{
+        readonly tabId: string;
+        readonly epicId: string;
+        readonly windowId: string;
+      }>
+    >();
+    ownership.setDesktopEpicOwnershipBridge({
+      ...baseBridge,
+      ownership: {
+        ...baseBridge.ownership,
+        snapshot: () => {
+          snapshotStarted.resolve();
+          return snapshotAnswer.promise;
+        },
+      },
+    });
+    try {
+      const closed = await inState(store, USER, "unsent");
+      const liveOpenIds = new Set<string>();
+
+      const sweeping = store.sweepClosedChatDrafts(USER, () => liveOpenIds);
+      await snapshotStarted.promise;
+
+      const createdDuringSweep = await store.createChatDraft(TARGET, null);
+      const markedOpenDuringSweep = await inState(store, USER, "unsent");
+      liveOpenIds.add(markedOpenDuringSweep.id);
+
+      snapshotAnswer.resolve([]);
+      await sweeping;
+
+      expect(store.useChatDrafts.getState().has(closed.id)).toBe(false);
+      expect(store.useChatDrafts.getState().has(createdDuringSweep.id)).toBe(
+        true,
+      );
+      expect(store.useChatDrafts.getState().has(markedOpenDuringSweep.id)).toBe(
+        true,
+      );
+      expect(await store.readChatDraft(USER, closed.id)).toBeUndefined();
+      expect(await store.readChatDraft(USER, createdDuringSweep.id)).toEqual(
+        createdDuringSweep,
+      );
+      expect(await store.readChatDraft(USER, markedOpenDuringSweep.id)).toEqual(
+        markedOpenDuringSweep,
+      );
+    } finally {
+      ownership.setDesktopEpicOwnershipBridge(null);
+    }
   });
 });

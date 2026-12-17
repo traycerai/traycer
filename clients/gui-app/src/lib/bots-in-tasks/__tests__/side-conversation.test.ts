@@ -150,7 +150,11 @@ describe("sideConversationOf", () => {
 
     const side = app.sideConversationOf(BOT_ID, app.taskHostId);
 
-    expect(side.kind).toBe("refused");
+    expect(side).toEqual({
+      kind: "refused",
+      message:
+        "This bot's computer runs an older Traycer, so it can't start a thread. Update Traycer there to start one.",
+    });
   });
 
   it("a host that has not shaken hands is refused until it reconnects", async () => {

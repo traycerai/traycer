@@ -18,6 +18,7 @@ import type {
 } from "@/lib/bots-in-tasks/start-thread";
 import {
   BASE_COMPUTER_METHODS,
+  BRANCH_COMPUTER_METHODS,
   manifestOf,
 } from "@/lib/bots-in-tasks/test-support/negotiated-methods";
 
@@ -110,8 +111,6 @@ export interface App {
   readonly storedDraft: (id: string) => Promise<ChatDraft | undefined>;
   /** Waits until the task's canvas holds `count` draft tabs. */
   readonly draftTabsOpen: (count: number) => Promise<DraftTab[]>;
-  /** Lets the presses of one tick finish, then reads what came of them. */
-  readonly quiet: () => Promise<void>;
   readonly dispose: () => void;
 }
 
@@ -198,7 +197,7 @@ async function bootApp(): Promise<App> {
     negotiateCreateChat: (negotiatedHostId, minor) => {
       manifests.recordNegotiatedHostManifest(
         negotiatedHostId,
-        manifestOf(BASE_COMPUTER_METHODS, {
+        manifestOf(BRANCH_COMPUTER_METHODS, {
           "epic.createChat": { major: 1, minor },
         }),
       );
@@ -276,16 +275,17 @@ async function bootApp(): Promise<App> {
       );
     },
     storedDraft: (id) => readChatDraft(OWNER_ID, id),
-    draftTabsOpen: async (count) => {
-      await vi.waitFor(() => {
-        if (draftTabs().length !== count) {
-          throw new Error(`expected ${String(count)} draft tabs`);
-        }
+    draftTabsOpen: (count) => {
+      const current = draftTabs();
+      if (current.length === count) return Promise.resolve(current);
+      return new Promise<DraftTab[]>((resolve) => {
+        const unsubscribe = useEpicCanvasStore.subscribe(() => {
+          const updated = draftTabs();
+          if (updated.length !== count) return;
+          unsubscribe();
+          resolve(updated);
+        });
       });
-      return draftTabs();
-    },
-    quiet: async () => {
-      await new Promise((resolve) => setTimeout(resolve, 50));
     },
     dispose: () => {
       epicRegistry.__getOpenEpicRegistryForTests().disposeAll();

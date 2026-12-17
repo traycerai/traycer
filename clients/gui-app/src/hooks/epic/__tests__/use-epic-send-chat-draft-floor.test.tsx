@@ -85,6 +85,7 @@ const REQUEST: CreateChatRequestV18 = {
 
 function fixtureAt(minor: number): {
   readonly messenger: FloorEnforcingMessenger<HostRpcRegistry>;
+  readonly received: ReadonlyArray<CreateChatRequestV18>;
   readonly Wrapper: (props: { readonly children: ReactNode }) => ReactNode;
   readonly client: HostClient<HostRpcRegistry>;
 } {
@@ -94,14 +95,16 @@ function fixtureAt(minor: number): {
   const handshake = new Map<string, SchemaVersion>([
     ["epic.createChat", { major: 1, minor }],
   ]);
+  const received: CreateChatRequestV18[] = [];
   const messenger = new FloorEnforcingMessenger<HostRpcRegistry>(
     {
       registry: hostRpcRegistry,
       requestId: () => "req-send-draft",
       handlers: {
-        "epic.createChat": (request: { readonly chatId: string }) => ({
-          chatId: request.chatId,
-        }),
+        "epic.createChat": (request: CreateChatRequestV18) => {
+          received.push(request);
+          return { chatId: request.chatId };
+        },
       },
     },
     handshake,
@@ -120,6 +123,7 @@ function fixtureAt(minor: number): {
   );
   return {
     messenger,
+    received,
     client: spine.createRequester(mockLocalHostEntry),
     Wrapper: (props) =>
       createElement(
@@ -192,10 +196,30 @@ describe("useEpicSendChatDraft", () => {
     expect(await attempt(hook, REQUEST)).toBeNull();
 
     expect(fixture.messenger.dispatched).toEqual(["epic.createChat"]);
+    expect(fixture.received).toHaveLength(1);
+    expect(fixture.received[0]).toMatchObject({
+      thread: REQUEST.thread,
+      overrideMask: REQUEST.overrideMask,
+      initialMessage: {
+        messageId: "message-1",
+        clientActionId: "action-1",
+        content: REQUEST.initialMessage?.content,
+      },
+    });
   });
 
   it("sends a bot's request with no thread at 1.8 too", async () => {
     const { fixture, hook } = mount(8, USER_ID);
+    const botSettings = {
+      harnessId: "claude" as const,
+      model: "claude-sonnet",
+      permissionMode: "supervised" as const,
+      reasoningEffort: null,
+      serviceTier: null,
+      agentMode: "regular" as const,
+      profileId: null,
+      ultracode: false,
+    };
 
     expect(
       await attempt(hook, {
@@ -203,20 +227,25 @@ describe("useEpicSendChatDraft", () => {
         parentId: null,
         thread: undefined,
         overrideMask: undefined,
-        settings: {
-          harnessId: "claude",
-          model: "claude-sonnet",
-          permissionMode: "supervised",
-          reasoningEffort: null,
-          serviceTier: null,
-          agentMode: "regular",
-          profileId: null,
-          ultracode: false,
-        },
+        workspaceMode: "inherit",
+        settings: botSettings,
       }),
     ).toBeNull();
 
     expect(fixture.messenger.dispatched).toEqual(["epic.createChat"]);
+    expect(fixture.received).toHaveLength(1);
+    expect(fixture.received[0]).toMatchObject({
+      parentId: null,
+      workspaceMode: "inherit",
+      settings: botSettings,
+      initialMessage: {
+        messageId: "message-1",
+        clientActionId: "action-1",
+        content: REQUEST.initialMessage?.content,
+      },
+    });
+    expect(fixture.received[0]?.thread).toBeUndefined();
+    expect(fixture.received[0]?.overrideMask).toBeUndefined();
   });
 
   it("sends nothing from a connection of another account than the draft's", async () => {

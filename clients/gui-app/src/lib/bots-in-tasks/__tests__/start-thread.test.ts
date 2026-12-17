@@ -71,8 +71,15 @@ describe("Add a bot", () => {
     const [first, second] = await Promise.all(
       tabs.map(({ ref }) => app.storedDraft(ref.id)),
     );
-    expect(first?.chatId).not.toBe(second?.chatId);
-    expect(first?.messageId).not.toBe(second?.messageId);
+    if (!first || !second) {
+      throw new Error("expected both drafts to be stored");
+    }
+    expect(first.chatId).toBeTruthy();
+    expect(first.messageId).toBeTruthy();
+    expect(second.chatId).toBeTruthy();
+    expect(second.messageId).toBeTruthy();
+    expect(first.chatId).not.toBe(second.chatId);
+    expect(first.messageId).not.toBe(second.messageId);
   });
 
   it("opens even where the task's computer runs an older Traycer: that is said when the draft is sent", async () => {
@@ -89,16 +96,49 @@ describe("Add a bot", () => {
   it("says so, and opens nothing, when no one is signed in", async () => {
     const app = await boot();
     const { useAuthStore } = await import("@/stores/auth/auth-store");
+    const { useChatDrafts } =
+      await import("@/stores/task-bots/chat-draft-store");
     useAuthStore.setState({ profile: null });
     await clearToasts();
 
     app.createTaskBot();
-    await app.quiet();
 
     expect(app.draftTabs()).toEqual([]);
+    expect(useChatDrafts.getState().size).toBe(0);
     expect(await errorToasts()).toEqual([
       "Open this task and sign in to start a conversation.",
     ]);
+  });
+
+  it("cleans up the draft and attaches no tile when the task tab closes while saving", async () => {
+    const app = await boot();
+    const { useEpicCanvasStore } = await import("@/stores/epics/canvas/store");
+    const { useChatDrafts } =
+      await import("@/stores/task-bots/chat-draft-store");
+    const cleanedUp = new Promise<string>((resolve) => {
+      let createdId: string | null = null;
+      const unsubscribe = useChatDrafts.subscribe((drafts) => {
+        if (createdId === null && drafts.size > 0) {
+          createdId = Array.from(drafts.keys())[0] ?? null;
+          return;
+        }
+        if (createdId !== null && !drafts.has(createdId)) {
+          unsubscribe();
+          resolve(createdId);
+        }
+      });
+    });
+
+    app.createTaskBot();
+    useEpicCanvasStore.getState().closeTab(app.tabId);
+
+    const draftId = await cleanedUp;
+    expect(app.draftTabs()).toEqual([]);
+    expect(
+      useEpicCanvasStore.getState().canvasByTabId[app.tabId]?.tilesByInstanceId,
+    ).toEqual({});
+    expect(useChatDrafts.getState().size).toBe(0);
+    expect(await app.storedDraft(draftId)).toBeUndefined();
   });
 });
 
@@ -330,14 +370,13 @@ describe("a thread asked for under a bot that cannot take it", () => {
     rows: Parameters<App["putRows"]>[0],
   ): Promise<{ readonly app: App; readonly toasts: string[] }> {
     const app = await boot();
+    const { useChatDrafts } =
+      await import("@/stores/task-bots/chat-draft-store");
     app.putRows(rows);
     prepare(app);
     await clearToasts();
     start(app);
-    await vi.waitFor(async () => {
-      expect((await errorToasts()).length).toBeGreaterThan(0);
-    });
-    await app.quiet();
+    expect(useChatDrafts.getState().size).toBe(0);
     return { app, toasts: await errorToasts() };
   }
 

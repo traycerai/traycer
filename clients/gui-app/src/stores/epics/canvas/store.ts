@@ -4601,9 +4601,7 @@ function keepClosedDraftTile(id: string): boolean {
   return draft !== undefined && keepClosedDraft(draft);
 }
 
-export function reconcileLocalChatDrafts(): void {
-  const userId = useAuthStore.getState().profile?.userId;
-  if (!userId || typeof indexedDB === "undefined") return;
+function openChatDraftTileIds(): Set<string> {
   const ids = new Set<string>();
   for (const canvas of Object.values(
     useEpicCanvasStore.getState().canvasByTabId,
@@ -4613,7 +4611,13 @@ export function reconcileLocalChatDrafts(): void {
       if (tile?.type === "chat-draft") ids.add(tile.id);
     }
   }
-  void sweepClosedChatDrafts(userId, ids).catch(() =>
+  return ids;
+}
+
+export function reconcileLocalChatDrafts(): void {
+  const userId = useAuthStore.getState().profile?.userId;
+  if (!userId || typeof indexedDB === "undefined") return;
+  void sweepClosedChatDrafts(userId, openChatDraftTileIds).catch(() =>
     appLogger.warn("[chat-draft] local cleanup failed", {
       operation: "hydrate",
     }),

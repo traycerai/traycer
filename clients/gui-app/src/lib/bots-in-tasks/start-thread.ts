@@ -108,8 +108,14 @@ function openDraft(
 ): void {
   const handle = getOpenEpicRegistry().peek(epicId);
   const userId = useAuthStore.getState().profile?.userId;
-  const tabId = useEpicCanvasStore.getState().resolveTabIdForEpic(epicId);
-  if (!handle || !userId || tabId === null) {
+  const initialCanvas = useEpicCanvasStore.getState();
+  const tabId = initialCanvas.resolveTabIdForEpic(epicId);
+  if (
+    !handle ||
+    !userId ||
+    tabId === null ||
+    !initialCanvas.openTabOrder.includes(tabId)
+  ) {
     toast.error("Open this task and sign in to start a conversation.");
     return;
   }
@@ -134,9 +140,11 @@ function openDraft(
   }
   void createChatDraft({ epicId, userId, hostId, thread, fork }, quote)
     .then((draft) => {
+      const canvas = useEpicCanvasStore.getState();
       if (
         useAuthStore.getState().profile?.userId !== userId ||
-        useEpicCanvasStore.getState().resolveTabIdForEpic(epicId) !== tabId
+        canvas.resolveTabIdForEpic(epicId) !== tabId ||
+        !canvas.openTabOrder.includes(tabId)
       ) {
         return closeChatDraft(userId, draft.id);
       }

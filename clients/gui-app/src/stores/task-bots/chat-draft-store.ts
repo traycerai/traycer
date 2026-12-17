@@ -14,6 +14,7 @@ import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic
 import type { ThreadFork } from "@/lib/bots-in-tasks/start-thread";
 import type { LocalDraftFile } from "@/lib/composer/file-attachment-upload";
 import type { AnnotationImageAtom } from "@/lib/composer/annotation-image-atoms";
+import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import type { DraftSelection } from "@/stores/composer/composer-draft-store";
 import { browserTabId } from "@/lib/browser-tab-identity";
 import { getDesktopEpicOwnershipBridge } from "@/lib/windows/desktop-epic-ownership";
@@ -52,6 +53,7 @@ export interface ChatDraft extends DraftTarget, DraftBody {
     files: LocalDraftFile[];
   } | null;
   destination: string | null;
+  transfer: ChatDraftAddress | null;
   issue: { message: string; retryable: boolean; code?: string } | null;
 }
 
@@ -65,6 +67,7 @@ function storage() {
 export const useChatDrafts = create<ReadonlyMap<string, ChatDraft>>(
   () => new Map(),
 );
+const activeSweeps = new Set<Set<string>>();
 
 function publish(id: string, draft: ChatDraft | undefined): void {
   useChatDrafts.setState((state) => {
@@ -114,8 +117,10 @@ export async function createChatDraft(
     token: null,
     submission: null,
     destination: null,
+    transfer: null,
     issue: null,
   };
+  for (const sweep of activeSweeps) sweep.add(draft.id);
   await set([draft.userId, draft.id], draft, storage());
   publish(draft.id, draft);
   return draft;
@@ -188,13 +193,17 @@ export async function closeChatDraft(
   userId: string,
   id: string,
 ): Promise<void> {
-  await changeChatDraft({ userId, id }, (current) =>
+  const remaining = await changeChatDraft({ userId, id }, (current) =>
     keepClosedDraft(current) ? current : null,
   );
+  if (remaining === undefined) {
+    for (const sweep of activeSweeps) sweep.delete(id);
+  }
 }
 
 /** A lost answer, retry or an edit waiting for its destination still owns its bytes. */
 export function keepClosedDraft(draft: ChatDraft): boolean {
+  if (draft.transfer) return true;
   if (draft.destination !== null) return draft.issue?.code === "unsent";
   return draft.submission !== null && draft.issue?.retryable !== false;
 }
@@ -203,35 +212,44 @@ export function keepClosedDraft(draft: ChatDraft): boolean {
  * A task transferred to a sibling window can still carry this window's id. */
 export async function sweepClosedChatDrafts(
   userId: string,
-  openIds: ReadonlySet<string>,
+  openIds: ReadonlySet<string> | (() => ReadonlySet<string>),
 ): Promise<void> {
   const desktop = getDesktopEpicOwnershipBridge();
   const windowId = desktop?.windowId ?? browserTabId();
-  const elsewhere = new Set(
-    ((await desktop?.ownership.snapshot()) ?? [])
-      .filter((entry) => entry.windowId !== windowId)
-      .map((entry) => entry.epicId),
-  );
-  const removed: string[] = [];
-  await storage()("readwrite", (store) => {
-    const cursor = store.openCursor(IDBKeyRange.bound([userId], [userId, []]));
-    cursor.onsuccess = () => {
-      const entry = cursor.result;
-      if (!entry) return;
-      const draft = entry.value as ChatDraft;
-      if (openIds.has(draft.id)) {
-        if (draft.windowId !== windowId) entry.update({ ...draft, windowId });
-      } else if (
-        draft.windowId === windowId &&
-        !elsewhere.has(draft.epicId) &&
-        !keepClosedDraft(draft)
-      ) {
-        entry.delete();
-        removed.push(draft.id);
-      }
-      entry.continue();
-    };
-    return promisifyRequest(store.transaction);
-  });
-  for (const id of removed) publish(id, undefined);
+  const openedDuringSweep = new Set<string>();
+  activeSweeps.add(openedDuringSweep);
+  try {
+    const elsewhere = new Set(
+      ((await desktop?.ownership.snapshot()) ?? [])
+        .filter((entry) => entry.windowId !== windowId)
+        .map((entry) => entry.epicId),
+    );
+    const removed: string[] = [];
+    await storage()("readwrite", (store) => {
+      const cursor = store.openCursor(
+        IDBKeyRange.bound([userId], [userId, []]),
+      );
+      cursor.onsuccess = () => {
+        const entry = cursor.result;
+        if (!entry) return;
+        const draft = entry.value as ChatDraft;
+        const liveOpenIds = typeof openIds === "function" ? openIds() : openIds;
+        if (liveOpenIds.has(draft.id) || openedDuringSweep.has(draft.id)) {
+          if (draft.windowId !== windowId) entry.update({ ...draft, windowId });
+        } else if (
+          draft.windowId === windowId &&
+          !elsewhere.has(draft.epicId) &&
+          !keepClosedDraft(draft)
+        ) {
+          entry.delete();
+          removed.push(draft.id);
+        }
+        entry.continue();
+      };
+      return promisifyRequest(store.transaction);
+    });
+    for (const id of removed) publish(id, undefined);
+  } finally {
+    activeSweeps.delete(openedDuringSweep);
+  }
 }
