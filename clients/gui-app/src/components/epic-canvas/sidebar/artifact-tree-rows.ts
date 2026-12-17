@@ -242,7 +242,6 @@ interface ArtifactRootGrouping {
   /** The folder a root sits directly in, for each root that has one. */
   readonly folderPaths: Readonly<Record<string, string>>;
   readonly folders: readonly FolderGroup[];
-  /** The key of every folder row the grouping draws. */
 }
 
 const NO_GROUPING: ArtifactRootGrouping = Object.freeze({
