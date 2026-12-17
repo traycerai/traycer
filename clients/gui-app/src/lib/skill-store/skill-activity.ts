@@ -65,9 +65,10 @@ interface ActivityRun {
 
 /**
  * What happened to a skill over the period, in the order it happened, joined
- * by " · ": a step repeated in a row once with its count ("Edited 2 times"),
- * and a creation with the edits right after it as "Created and edited". So a
- * skill created, removed and restored reads "Created · Removed · Restored".
+ * by " · ". A step repeated in a row is said once, and only edits say how many
+ * ("Edited 2 times"); a creation with the edits right after it reads "Created
+ * and edited". So a skill created, removed and restored reads "Created ·
+ * Removed · Restored".
  */
 export function activitySummary(skill: ActivitySkill): string {
   const runs: ActivityRun[] = [];
