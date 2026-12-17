@@ -36,8 +36,11 @@ import {
   readCloudKnownChatIds,
 } from "@/lib/chats/cloud-chat-list-cache";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
+import { confirmedOwnerOfTile } from "@/lib/chats/chat-open-expectations";
+import { releasedChatListCoverage } from "@/stores/epics/open-epic/released-chat-list-coverage";
 import {
   chatRemovalFact,
+  chatRemovalStateOf,
   chatRemovalSubjectOfTile,
 } from "@/lib/chats/chat-removal-fact";
 
@@ -229,11 +232,15 @@ export function preservedTileRecordIsLive(
     chatRemoval: (ref) =>
       recordState === undefined
         ? null
-        : chatRemovalFact(recordState, chatRemovalSubjectOfTile(ref), {
-            answered: cloud.answered,
-            known: cloud.isKnown(ref.id),
-            authorized: cloud.authorized,
-          }),
+        : chatRemovalFact(
+            chatRemovalStateOf(recordState),
+            chatRemovalSubjectOfTile(ref, confirmedOwnerOfTile(ref, epicId)),
+            {
+              answered: cloud.answered,
+              known: cloud.isKnown(ref.id),
+              authorized: cloud.authorized,
+            },
+          ),
   };
   // A create still in flight restores, unless this app has since deleted it.
   if (preserved.pendingCreate) {
@@ -408,7 +415,8 @@ function reopenClosedTilePreview(href: string): void {
  * Whether this app's own delete mark discards a closed payload. The mark names
  * a bare id, so under `unarchived` coverage it never decides for a chat:
  * deleting one host's chat must not drop another host's chat that shares its
- * id.
+ * id. With no live session, the coverage its released session last had
+ * answers; with none known, the mark decides as it always has.
  */
 function selfDeleteMarkDiscards(
   selfDeletedArtifactIds: ReadonlySet<string>,
@@ -416,11 +424,13 @@ function selfDeleteMarkDiscards(
   epicId: string,
 ): boolean {
   if (!selfDeletedArtifactIds.has(node.id)) return false;
-  return (
-    node.type !== "chat" ||
-    getOpenEpicRegistry().peek(epicId)?.store.getState().chatListCoverage !==
-      "unarchived"
-  );
+  if (node.type !== "chat") return true;
+  const live = getOpenEpicRegistry().peek(epicId);
+  const coverage =
+    live === null
+      ? releasedChatListCoverage(epicId, cloudChatViewerIdSnapshot())
+      : live.store.getState().chatListCoverage;
+  return coverage !== "unarchived";
 }
 
 type HistoryNavigationDirection = "back" | "forward";

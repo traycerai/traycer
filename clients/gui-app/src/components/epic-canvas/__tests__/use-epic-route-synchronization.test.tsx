@@ -8,6 +8,13 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  __resetChatOpenExpectationsForTests,
+  chatPlacementAuthority,
+  installChatOpenExpectation,
+  markChatOpenInstanceMatched,
+  readChatOpenExpectation,
+} from "@/lib/chats/chat-open-expectations";
 import type { Mock } from "vitest";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
@@ -5089,6 +5096,149 @@ describe("useEpicRouteSynchronization closing a chat tab on a removal fact", () 
 
       await expectClosed(control);
       expectKeptOpen(ownerless);
+    });
+
+    describe("a tile whose owner its own confirmed open names", () => {
+      const CONFIRMED_OWNER = "owner-u";
+      const REMOTE_HOST = "host-2";
+
+      afterEach(() => {
+        __resetChatOpenExpectationsForTests();
+      });
+
+      /** Places `tile` as an open by address does, admitted under `owner`'s expectation. */
+      function placeAdmitted(
+        store: RealCanvasStore,
+        tabId: string,
+        tile: EpicCanvasTileRef,
+        confirm: boolean,
+      ): string {
+        const address = {
+          epicId: EPIC_ID,
+          chatId: tile.id,
+          hostId: tile.hostId,
+        };
+        installChatOpenExpectation(
+          address,
+          { ownerUserId: CONFIRMED_OWNER, publicId: "agt-public-1" },
+          "agt-public-1",
+        );
+        const held = readChatOpenExpectation(address);
+        if (held === null) throw new Error("no expectation is held");
+        const { placement } = store
+          .getState()
+          .placeTileInTabFromSource(tabId, tile, "direct_ui", {
+            preview: false,
+            authority: chatPlacementAuthority({
+              address,
+              token: held.token,
+              ownerUserId: CONFIRMED_OWNER,
+              focusOnly: false,
+              checkDestination: () => true,
+            }),
+          });
+        if (placement.kind !== "created")
+          throw new Error("no tile was created");
+        if (confirm) {
+          markChatOpenInstanceMatched(
+            address,
+            held.token,
+            placement.instanceId,
+          );
+        }
+        return placement.instanceId;
+      }
+
+      function holdOwnDeleteAndRetraction(chatId: string): void {
+        holdFacts({
+          chatListCoverage: "unarchived",
+          chatRetractions: { [chatId]: "deleted" },
+          confirmedChatDeletions: [
+            {
+              ownerUserId: CONFIRMED_OWNER,
+              originHostId: REMOTE_HOST,
+              chatId,
+            },
+          ],
+        });
+      }
+
+      function tileOf(
+        store: RealCanvasStore,
+        tabId: string,
+        instanceId: string,
+      ): EpicCanvasTileRef | undefined {
+        return store.getState().canvasByTabId[tabId]?.tilesByInstanceId[
+          instanceId
+        ];
+      }
+
+      it("closes an untagged tab for another host's chat once its own open is confirmed for the owner who deleted it", async () => {
+        await withRealCanvas(
+          "Confirmed owner",
+          async ({ store, tabId, mount }) => {
+            testState.autoOpenTarget = null;
+            const remote: EpicCanvasTileRef = {
+              id: "confirmed-owner-chat",
+              instanceId: "inst-confirmed-owner-chat",
+              type: "chat",
+              name: "Remote chat",
+              hostId: REMOTE_HOST,
+            };
+            const instanceId = placeAdmitted(store, tabId, remote, true);
+            holdOwnDeleteAndRetraction(remote.id);
+
+            mount(routeIntent(tabId, undefined, undefined));
+
+            await waitFor(() => {
+              expect(tileOf(store, tabId, instanceId)).toBeUndefined();
+            });
+          },
+        );
+      });
+
+      it("keeps an untagged tab for another host's chat that is admitted but not confirmed", async () => {
+        await withRealCanvas(
+          "Unconfirmed owner",
+          async ({ store, tabId, mount }) => {
+            testState.autoOpenTarget = null;
+            const remote: EpicCanvasTileRef = {
+              id: "unconfirmed-owner-chat",
+              instanceId: "inst-unconfirmed-owner-chat",
+              type: "chat",
+              name: "Remote chat",
+              hostId: REMOTE_HOST,
+            };
+            const instanceId = placeAdmitted(store, tabId, remote, false);
+            const control: EpicCanvasTileRef = {
+              id: "unconfirmed-owner-control",
+              instanceId: "inst-unconfirmed-owner-control",
+              type: "spec",
+              name: "Removed spec",
+              hostId: "host-1",
+            };
+            store
+              .getState()
+              .placeTileInTabFromSource(tabId, control, "direct_ui", {
+                preview: false,
+                authority: undefined,
+              });
+            holdOwnDeleteAndRetraction(remote.id);
+
+            mount(routeIntent(tabId, undefined, undefined));
+
+            await waitFor(() => {
+              expect(
+                Object.values(
+                  store.getState().canvasByTabId[tabId]?.tilesByInstanceId ??
+                    {},
+                ).some((tile) => tile?.id === control.id),
+              ).toBe(false);
+            });
+            expect(tileOf(store, tabId, instanceId)).toBeDefined();
+          },
+        );
+      });
     });
 
     it("closes the tab of a chat this app deleted although a row under its id is held for another owner, and keeps that owner's tab", async () => {

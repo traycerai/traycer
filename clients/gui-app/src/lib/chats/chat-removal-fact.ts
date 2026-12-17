@@ -1,7 +1,6 @@
 import type { ChatRecordRemovalReason } from "@traycer/protocol/host/epic/chat-records";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
-import { EMPTY_CHATS_SLICE } from "@/stores/epics/open-epic/types";
 
 /**
  * Why a chat is gone: a stream retraction, a delete this app made and its
@@ -10,14 +9,19 @@ import { EMPTY_CHATS_SLICE } from "@/stores/epics/open-epic/types";
 export type ChatRemovalFact = ChatRecordRemovalReason | "ownDelete" | "absent";
 
 /** The session's facts about removed chats, as its store holds them. */
-export type ChatRemovalFacts = Pick<
+export interface ChatRemovalFacts extends Pick<
   OpenEpicState,
   | "chatListCoverage"
-  | "chats"
   | "chatRetractions"
   | "absentIds"
   | "confirmedChatDeletions"
->;
+> {
+  /**
+   * The ids of the chats the session holds: `chats.allIds`, whose reference
+   * holds across a row's edits, so a reader is not re-run by a rename.
+   */
+  readonly heldChatIds: readonly string[];
+}
 
 export type ChatRemovalState = ChatRemovalFacts &
   Pick<OpenEpicState, "chatRecordListAuthoritative">;
@@ -33,28 +37,44 @@ export interface ChatRemovalSubject {
 export function selectChatRemovalFacts(state: OpenEpicState): ChatRemovalFacts {
   return {
     chatListCoverage: state.chatListCoverage,
-    chats: state.chats,
+    heldChatIds: state.chats.allIds,
     chatRetractions: state.chatRetractions,
     absentIds: state.absentIds,
     confirmedChatDeletions: state.confirmedChatDeletions,
   };
 }
 
+/** The removal state of a session read once, outside React. */
+export function chatRemovalStateOf(state: OpenEpicState): ChatRemovalState {
+  return {
+    ...selectChatRemovalFacts(state),
+    chatRecordListAuthoritative: state.chatRecordListAuthoritative,
+  };
+}
+
 /** What a reader with no open session holds: nothing that removes a chat. */
 export const NO_CHAT_REMOVAL_FACTS: ChatRemovalFacts = Object.freeze({
   chatListCoverage: "whole",
-  chats: EMPTY_CHATS_SLICE,
+  heldChatIds: Object.freeze([]),
   chatRetractions: Object.freeze({}),
   absentIds: new Set<string>(),
   confirmedChatDeletions: Object.freeze([]),
 });
 
+/**
+ * The chat a tile instance stands for, as `chatRemovalFact` matches it. An
+ * untagged tile takes the owner its own confirmed open by address names
+ * (`confirmedOwnerUserId`); an expectation the instance was not confirmed
+ * under is no proof of identity.
+ */
 export function chatRemovalSubjectOfTile(
   ref: EpicCanvasTileRef,
+  confirmedOwnerUserId: string | null,
 ): ChatRemovalSubject {
   return {
     chatId: ref.id,
-    ownerUserId: ref.type === "chat" ? (ref.ownerUserId ?? null) : null,
+    ownerUserId:
+      ref.type === "chat" ? (ref.ownerUserId ?? confirmedOwnerUserId) : null,
     hostId: ref.hostId,
   };
 }
@@ -130,7 +150,7 @@ export function chatRemovalFact(
   if (!state.chatRecordListAuthoritative || !cloud.answered || cloud.known) {
     return null;
   }
-  return Object.hasOwn(state.chats.byId, subject.chatId) ? null : "absent";
+  return state.heldChatIds.includes(subject.chatId) ? null : "absent";
 }
 
 /**

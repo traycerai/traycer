@@ -24,6 +24,10 @@ import {
   type RendererBodyCutRef,
 } from "./runtime/worker/renderer-body-cut";
 import { isUncoveredBodyCarry } from "./runtime/worker/body-carry-coverage";
+import {
+  forgetEveryReleasedChatListCoverage,
+  rememberReleasedChatListCoverage,
+} from "./released-chat-list-coverage";
 import type {
   HeldBodyJournal,
   ClaimedBody,
@@ -1175,6 +1179,7 @@ export class OpenEpicSessionRegistry {
           // again the moment a pane of it is shown. See `pendingPark`.
           const parking = session.pendingPark;
           session.pendingPark = false;
+          this.keepReleasedChatListCoverage(session.handle, cause);
           if (cause !== "replaced" && !parking) {
             this.releaseListener?.(session.epicId);
           }
@@ -1973,6 +1978,26 @@ export class OpenEpicSessionRegistry {
       this.keepsHeldBodiesOnRetire = keeping;
       this.bodyProgressFences.delete(epicId);
     }
+  }
+
+  /**
+   * What Back and Forward may still read of a gone session's chat-list
+   * coverage, while a tab of its task stays open. Never written at account
+   * teardown, or by a handle while another is live for its task: a replaced
+   * handle's disposal must not overwrite its successor's coverage.
+   */
+  private keepReleasedChatListCoverage(
+    handle: OpenEpicStoreHandle,
+    cause: SessionDisposeCause,
+  ): void {
+    if (cause === "dispose-all") return;
+    const live = this.peek(handle.epicId);
+    if ((live !== null && live !== handle) || handle.userId === null) return;
+    rememberReleasedChatListCoverage(
+      handle.epicId,
+      handle.userId,
+      handle.store.getState().chatListCoverage,
+    );
   }
 
   private disposeHandle(handle: OpenEpicStoreHandle): void {
@@ -3358,6 +3383,7 @@ export class OpenEpicSessionRegistry {
 
   private disposeAllSessions(): void {
     this.sessions.disposeAll();
+    forgetEveryReleasedChatListCoverage();
     this.capExemptionEpisodes.clear();
     this.capExemptionSeenReasons.clear();
     Object.assign(this.capExemptionOccurrences, emptyCapExemptionCounts());

@@ -32,6 +32,14 @@ import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { queryClient } from "@/lib/query-client";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
+import {
+  forgetEveryReleasedChatListCoverage,
+  releasedChatListCoverage,
+} from "@/stores/epics/open-epic/released-chat-list-coverage";
+import {
+  __resetAgentActivityStoreForTests,
+  __setAgentActivityPlaneAnsweringForTests,
+} from "@/stores/agent-activity-store";
 import { prepareAgentDelete } from "@/lib/epics/prepare-agent-delete";
 import { commitPlainTerminalDeletion } from "@/lib/terminals/plain-terminal-presentation-invalidation";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
@@ -1953,6 +1961,181 @@ describe("back and forward over a closed chat tile and its removal facts", () =>
       goBackOnto(tabId, paneId, onOtherHost);
 
       expect(payloadKept(tabId, onOtherHost)).toBe(false);
+    });
+  });
+
+  describe("after the task's session has left the registry", () => {
+    const SHARED_ID = "released-chat";
+
+    beforeEach(() => {
+      __setAgentActivityPlaneAnsweringForTests();
+    });
+
+    afterEach(() => {
+      forgetEveryReleasedChatListCoverage();
+      __resetAgentActivityStoreForTests();
+    });
+
+    function sharedChat(hostId: string, instanceId: string): EpicArtifactRef {
+      return {
+        id: SHARED_ID,
+        instanceId,
+        type: "chat",
+        name: "Shared chat",
+        hostId,
+        ownerUserId: VIEWER_USER_ID,
+      };
+    }
+
+    /** Another host's chat shares the id this app deletes on the active host. */
+    function closeOtherHostChat(coverage: "whole" | "unarchived"): {
+      readonly tabId: string;
+      readonly paneId: string;
+      readonly otherHost: EpicArtifactRef;
+    } {
+      const hostId = bindActiveHost();
+      const onActiveHost = sharedChat(hostId, "inst-released-a");
+      const otherHost = sharedChat("host-b", "inst-released-b");
+      const store = useEpicCanvasStore.getState();
+      const tabId = store.openEpicTab("e1", "Task");
+      store.openTileInTab(tabId, otherHost);
+      const paneId = requirePaneId(tabId);
+      store.closeCanvasTab(tabId, paneId, otherHost.instanceId);
+      const handle = openStoreForTest({
+        epicId: "e1",
+        userId: VIEWER_USER_ID,
+        factories: silentLaneFactories(),
+        writeCommand: null,
+      });
+      handle.store.setState({
+        snapshotLoaded: true,
+        chatRecordListAuthoritative: true,
+        chatListCoverage: coverage,
+      });
+      getOpenEpicRegistry().acquire("e1", () => handle);
+      liveEpicHandles.push(handle);
+      useEpicCanvasStore.getState().markArtifactSelfDeleted(onActiveHost.id);
+      return { tabId, paneId, otherHost };
+    }
+
+    function goBackOnto(
+      tabId: string,
+      paneId: string,
+      chat: EpicArtifactRef,
+    ): void {
+      const landing = nestedHref("e1", tabId, paneId, chat.instanceId);
+      const history = seedPersistentHistory([landing, `/epics/e1/${tabId}`], 1);
+      vi.spyOn(history, "go").mockImplementation(() => {});
+      goBack({ history });
+    }
+
+    it("restores another host's chat that shares the marked id after a park, under unarchived coverage", () => {
+      const { tabId, paneId, otherHost } = closeOtherHostChat("unarchived");
+      expect(getOpenEpicRegistry().park("e1")).toBe(true);
+      expect(getOpenEpicRegistry().peek("e1")).toBeNull();
+
+      goBackOnto(tabId, paneId, otherHost);
+
+      expect(requirePreviewTabId(tabId)).toBe(otherHost.instanceId);
+    });
+
+    it("discards that chat after a park, under whole coverage", () => {
+      const { tabId, paneId, otherHost } = closeOtherHostChat("whole");
+      expect(getOpenEpicRegistry().park("e1")).toBe(true);
+
+      goBackOnto(tabId, paneId, otherHost);
+
+      expect(payloadKept(tabId, otherHost)).toBe(false);
+    });
+
+    it("restores it after the session is released while its tab stays open, under unarchived coverage", () => {
+      const { tabId, paneId, otherHost } = closeOtherHostChat("unarchived");
+      getOpenEpicRegistry().release("e1", "discard", null);
+      expect(getOpenEpicRegistry().peek("e1")).toBeNull();
+
+      goBackOnto(tabId, paneId, otherHost);
+
+      expect(requirePreviewTabId(tabId)).toBe(otherHost.instanceId);
+    });
+
+    it("discards it once account teardown has cleared the hint", () => {
+      const { tabId, paneId, otherHost } = closeOtherHostChat("unarchived");
+      expect(getOpenEpicRegistry().park("e1")).toBe(true);
+      getOpenEpicRegistry().disposeAll();
+
+      goBackOnto(tabId, paneId, otherHost);
+
+      expect(payloadKept(tabId, otherHost)).toBe(false);
+    });
+
+    it("discards it for another viewer, who reads no hint", () => {
+      const { tabId, paneId, otherHost } = closeOtherHostChat("unarchived");
+      expect(getOpenEpicRegistry().park("e1")).toBe(true);
+      useAuthStore.setState({
+        contextMetadata: { userId: "viewer-b", username: "viewer-b" },
+      });
+
+      goBackOnto(tabId, paneId, otherHost);
+
+      expect(payloadKept(tabId, otherHost)).toBe(false);
+    });
+
+    it("keeps the hint while a tab of the task is open and drops it with the last one", () => {
+      const { tabId } = closeOtherHostChat("unarchived");
+      const secondTabId = useEpicCanvasStore
+        .getState()
+        .openEpicTab("e1", "Again");
+      expect(getOpenEpicRegistry().park("e1")).toBe(true);
+      expect(releasedChatListCoverage("e1", VIEWER_USER_ID)).toBe("unarchived");
+
+      useEpicCanvasStore.getState().closeTab(tabId);
+      expect(releasedChatListCoverage("e1", VIEWER_USER_ID)).toBe("unarchived");
+
+      useEpicCanvasStore.getState().closeTab(secondTabId);
+      expect(releasedChatListCoverage("e1", VIEWER_USER_ID)).toBeNull();
+    });
+
+    it("records nothing for a session its live successor replaced, and the successor's own coverage when it parks", () => {
+      bindActiveHost();
+      useEpicCanvasStore.getState().openEpicTab("e1", "Task");
+      const openSession = (
+        coverage: "whole" | "unarchived",
+      ): OpenedStoreForTest => {
+        const handle = openStoreForTest({
+          epicId: "e1",
+          userId: VIEWER_USER_ID,
+          factories: silentLaneFactories(),
+          writeCommand: null,
+        });
+        handle.store.setState({
+          snapshotLoaded: true,
+          chatRecordListAuthoritative: true,
+          chatListCoverage: coverage,
+        });
+        liveEpicHandles.push(handle);
+        return handle;
+      };
+      const outgoing = openSession("unarchived");
+      const successor = openSession("whole");
+      getOpenEpicRegistry().acquire("e1", () => outgoing);
+
+      const replaced = getOpenEpicRegistry().replaceMounted(
+        "e1",
+        outgoing,
+        successor,
+        {
+          hostStamp: "host-a",
+          ownerIdentityKey: "owner-a",
+          editsTransferredToReplacement: false,
+        },
+      );
+
+      expect(replaced).toBe(true);
+      expect(getOpenEpicRegistry().peek("e1")).toBe(successor);
+      expect(releasedChatListCoverage("e1", VIEWER_USER_ID)).toBeNull();
+
+      expect(getOpenEpicRegistry().park("e1")).toBe(true);
+      expect(releasedChatListCoverage("e1", VIEWER_USER_ID)).toBe("whole");
     });
   });
 });

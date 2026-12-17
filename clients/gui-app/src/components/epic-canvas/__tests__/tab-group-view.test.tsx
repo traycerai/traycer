@@ -19,9 +19,10 @@ import {
   vi,
   type MockInstance,
 } from "vitest";
-import { useLayoutEffect, type ReactNode } from "react";
+import { Profiler, useLayoutEffect, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
+import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
 import type { HostRpcRegistry } from "@traycer/protocol/host";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import {
@@ -3638,7 +3639,25 @@ describe("<TabGroupView /> published-copy fallback for a same-host chat with no 
       });
     });
 
-    it("keeps a chat bound to another host on a revoked retraction off the deleted body", async () => {
+    it("keeps the live surface of a same-host chat on a deleted retraction while this app's own delete mark is set", async () => {
+      testState.sessionHostId = CHAT.hostId;
+      testState.chatRetractionByChatId.set(CHAT.id, "deleted");
+      useEpicCanvasStore.getState().markArtifactSelfDeleted(CHAT.id);
+      seedCanvas([CHAT], CHAT.instanceId);
+      holdRetraction("deleted");
+      const { container } = renderInSession();
+
+      await waitFor(() => {
+        expect(
+          container.querySelector(`[data-testid="tile-${CHAT.id}"]`),
+        ).not.toBeNull();
+      });
+      expect(
+        container.querySelector('[data-testid="deleted-node-body"]'),
+      ).toBeNull();
+    });
+
+    it("keeps the live surface of a chat bound to another host on a revoked retraction of the same id, with no banner", async () => {
       testState.sessionHostId = "host-other";
       testState.chatRetractionByChatId.set(CHAT.id, "revoked");
       seedCanvas([CHAT], CHAT.instanceId);
@@ -3647,9 +3666,12 @@ describe("<TabGroupView /> published-copy fallback for a same-host chat with no 
 
       await waitFor(() => {
         expect(
-          container.querySelector(`[data-testid="chat-dead-tile-${CHAT.id}"]`),
+          container.querySelector(`[data-testid="tile-${CHAT.id}"]`),
         ).not.toBeNull();
       });
+      expect(
+        container.querySelector(`[data-testid="chat-dead-tile-${CHAT.id}"]`),
+      ).toBeNull();
       expect(
         container.querySelector('[data-testid="deleted-node-body"]'),
       ).toBeNull();
@@ -3694,6 +3716,96 @@ describe("<TabGroupView /> published-copy fallback for a same-host chat with no 
       expect(
         container.querySelector('[data-testid="deleted-node-body"]'),
       ).not.toBeNull();
+    });
+  });
+
+  it("shows the no-longer-shared banner for a chat bound to another host on a revoked retraction, under whole coverage", async () => {
+    testState.sessionHostId = "host-other";
+    testState.chatRetractionByChatId.set(CHAT.id, "revoked");
+    seedCanvas([CHAT], CHAT.instanceId);
+    const { container } = render(groupView([CHAT], CHAT.instanceId, true));
+
+    await waitFor(() => {
+      expect(
+        container.querySelector(`[data-testid="chat-dead-tile-${CHAT.id}"]`),
+      ).not.toBeNull();
+    });
+  });
+
+  describe("under whole coverage, when a chat is renamed", () => {
+    beforeEach(() => {
+      warmEpic("epic-1", []);
+    });
+
+    afterEach(() => {
+      cleanup();
+      coolAllEpics();
+    });
+
+    function record(title: string, revision: number): ChatRecordSummaryV17 {
+      return {
+        chatId: "renamed-chat",
+        ownerUserId: "user-a",
+        originHostId: "host-1",
+        title,
+        isTitleEditedByUser: false,
+        parentChatId: null,
+        createdAt: 1,
+        updatedAt: revision,
+        archived: false,
+        archivedAt: null,
+        runSettingsSummary: "claude",
+        revision,
+        visibility: "private",
+        origin: "own",
+        docResident: false,
+        evicted: false,
+        pendingMove: false,
+      };
+    }
+
+    it("does not re-render another tile's body", async () => {
+      const commits: string[] = [];
+      seedCanvas([SPEC], SPEC.instanceId);
+      const handle = warmEpicHandle();
+      act(() => {
+        handle.store.getState().applyChatRecordDelta({
+          kind: "upsert",
+          epicId: "epic-1",
+          record: record("Before", 1),
+        });
+      });
+      const { container } = render(
+        <Profiler
+          id="tile-body"
+          onRender={(_id, phase) => {
+            commits.push(phase);
+          }}
+        >
+          <EpicSessionContext.Provider value={handle}>
+            {groupView([SPEC], SPEC.instanceId, true)}
+          </EpicSessionContext.Provider>
+        </Profiler>,
+      );
+      await waitFor(() => {
+        expect(
+          container.querySelector(`[data-testid="tile-${SPEC.id}"]`),
+        ).not.toBeNull();
+      });
+      const settled = commits.length;
+
+      act(() => {
+        handle.store.getState().applyChatRecordDelta({
+          kind: "upsert",
+          epicId: "epic-1",
+          record: record("After", 2),
+        });
+      });
+
+      expect(handle.store.getState().chats.byId["renamed-chat"].title).toBe(
+        "After",
+      );
+      expect(commits).toHaveLength(settled);
     });
   });
 

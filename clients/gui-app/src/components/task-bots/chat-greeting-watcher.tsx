@@ -5,6 +5,7 @@ import { useEpicStore } from "@/hooks/use-epic-store";
 import { openAskedNewBot } from "@/lib/bots-in-tasks/start-thread";
 import {
   chatRemovalFact,
+  chatRemovalStateOf,
   NO_CLOUD_EVIDENCE,
 } from "@/lib/chats/chat-removal-fact";
 import { useEpicChatRecordListAuthoritative } from "@/lib/epic-selectors";
@@ -69,7 +70,7 @@ export function ChatGreetingWatcher(props: {
   // rename.
   useEffect(() => {
     if (!snapshotLoaded) return;
-    const state = handle.store.getState();
+    const state = chatRemovalStateOf(handle.store.getState());
     pruneChatGreetings(
       epicId,
       (chatId) =>

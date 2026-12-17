@@ -73,6 +73,7 @@ import {
   deferOccupiedChatOpenExpectation,
   hasUnprovenChatOccupant,
   conflictingChatOpenNotice,
+  confirmedOwnerOfTile,
   discardUnplacedChatOpenExpectation,
   installChatOpenExpectation,
   openAgreesWithHeldExpectation,
@@ -1146,11 +1147,15 @@ export function useEpicRouteSynchronization(
     const recordContext = {
       hasLiveRecord,
       chatRemoval: (tile: EpicCanvasTileRef) =>
-        chatRemovalFact(chatRemoval, chatRemovalSubjectOfTile(tile), {
-          answered: cloudChatsAuthorizeSweep,
-          known: isCloudKnown(tile.id),
-          authorized: cloudChatsCloudAuthorized,
-        }),
+        chatRemovalFact(
+          chatRemoval,
+          chatRemovalSubjectOfTile(tile, confirmedOwnerOfTile(tile, epicId)),
+          {
+            answered: cloudChatsAuthorizeSweep,
+            known: isCloudKnown(tile.id),
+            authorized: cloudChatsCloudAuthorized,
+          },
+        ),
     };
     const keepsTile = (tile: EpicCanvasTileRef) =>
       (isMarkdownArtifactKind(tile.type) && heldRecordIds.has(tile.id)) ||

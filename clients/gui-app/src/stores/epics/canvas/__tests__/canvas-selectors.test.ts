@@ -181,7 +181,7 @@ describe("isTileRefRecordLive", () => {
     const chatRemoval: TileRefLivenessCheck["chatRemoval"] = (ref) =>
       chatRemovalFact(
         { ...NO_CHAT_REMOVAL_FACTS, chatRecordListAuthoritative: true },
-        chatRemovalSubjectOfTile(ref),
+        chatRemovalSubjectOfTile(ref, null),
         {
           answered: true,
           known: ref.id === "chat-cloud-known",

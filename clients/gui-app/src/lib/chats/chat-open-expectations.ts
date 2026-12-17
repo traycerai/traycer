@@ -1,6 +1,7 @@
 import { createContext, useMemo, useSyncExternalStore } from "react";
 import type { ChatOpenExpectation } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { ChatTitleOwner } from "@/lib/epic-selectors";
+import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import type {
   ChatPlacementAuthority,
   ChatPlacementReceipt,
@@ -981,16 +982,38 @@ export function useConfirmedChatOpenMember(
   address: ChatOpenAddress,
   instanceId: string | undefined,
 ): ChatOpenExpectationEntry | null {
+  return useSyncExternalStore(subscribeChatOpenExpectations, () =>
+    readConfirmedChatOpenMember(address, instanceId),
+  );
+}
+
+/** {@link useConfirmedChatOpenMember}, read once outside React. */
+export function readConfirmedChatOpenMember(
+  address: ChatOpenAddress,
+  instanceId: string | undefined,
+): ChatOpenExpectationEntry | null {
   const key = keyOf(address);
-  return useSyncExternalStore(subscribeChatOpenExpectations, () => {
-    const entry = entries.get(key);
-    return entry !== undefined &&
-      instanceId !== undefined &&
-      instancesUnder.get(key)?.has(instanceId) === true &&
-      confirmedFor(key, entry, instanceId)
-      ? entry
-      : null;
-  });
+  const entry = entries.get(key);
+  return entry !== undefined &&
+    instanceId !== undefined &&
+    instancesUnder.get(key)?.has(instanceId) === true &&
+    confirmedFor(key, entry, instanceId)
+    ? entry
+    : null;
+}
+
+/** The owner a chat tile instance's own confirmed open by address names. */
+export function confirmedOwnerOfTile(
+  ref: EpicCanvasTileRef,
+  epicId: string,
+): string | null {
+  if (ref.type !== "chat") return null;
+  return (
+    readConfirmedChatOpenMember(
+      { epicId, chatId: ref.id, hostId: ref.hostId },
+      ref.instanceId,
+    )?.expected.ownerUserId ?? null
+  );
 }
 
 /**
