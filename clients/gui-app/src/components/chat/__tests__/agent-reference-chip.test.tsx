@@ -271,7 +271,7 @@ describe("a click with the open's tab holding a tile at the chip's address", () 
     const chip = await chipOfChatA();
     // The registry's own open session of the task lists the chat converting.
     newEmptyEpicSession(OPEN_TASK_ID, HOST_ID)
-      .store.getState()
+      .handle.store.getState()
       .applyChatRecords([convertingRecord()], null);
     onTestFinished(() => {
       __getOpenEpicRegistryForTests().disposeAll();

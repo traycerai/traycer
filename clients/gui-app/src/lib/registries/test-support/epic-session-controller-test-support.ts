@@ -28,6 +28,13 @@ import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta
 import type { AttributableDurableStreamTransport } from "@/lib/host/durable-stream-transport";
 import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/runtime/legacy-epic-stream-adapter";
 import { createInProcessEpicRuntimeWorker } from "@/stores/epics/open-epic/test-support/in-process-epic-runtime-worker";
+import {
+  answeringWorkspaceContext,
+  createLaneSessionDriver,
+  emptyWorkspaceContext,
+  laneTask,
+  type LaneSessionDriver,
+} from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import { fakeDurableStreamTransports } from "@/lib/host/test-support/fake-durable-stream-transport";
 import { __setEpicRuntimeWorkerFactoryForTests } from "@/lib/registries/epic-runtime-worker-factory-slot";
 import {
@@ -91,6 +98,37 @@ export function installTestLegacyEpicStreamFactory(
       laneSelection: null,
     }).createWorker(),
   );
+}
+
+/**
+ * Install a real in-process document runtime whose sessions open on lanes the
+ * suite drives. A session joins `sessions` once its lanes have opened.
+ */
+export function installTestLaneEpicSessions(
+  sessions: LaneSessionDriver[],
+): void {
+  __setEpicRuntimeWorkerFactoryForTests(() => {
+    const lanes: LaneSessionDriver = createLaneSessionDriver({
+      onLanesOpened: () => {
+        if (!sessions.includes(lanes)) sessions.push(lanes);
+      },
+      // An editor's context naming no task summary, as a fresh task's has none.
+      unaries: answeringWorkspaceContext({
+        ...emptyWorkspaceContext({
+          epicId: "",
+          title: "",
+          permissionRole: "editor",
+        }),
+        epicLight: null,
+      }),
+    });
+    return createInProcessEpicRuntimeWorker(lanes.factories).createWorker();
+  });
+}
+
+/** Serve an editor's untitled, empty task on a session's lanes. */
+export function serveTestLaneEpicTask(lanes: LaneSessionDriver): void {
+  lanes.serve(laneTask({ title: "", permissionRole: "editor" }));
 }
 
 /** Publish the first open and snapshot from a controlled legacy stream. */

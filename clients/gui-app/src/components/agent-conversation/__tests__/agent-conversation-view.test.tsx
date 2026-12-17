@@ -1,8 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import * as Y from "yjs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
+import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import { AgentConversationView } from "@/components/agent-conversation/agent-conversation-tile";
 import { agentConversation } from "@/components/agent-conversation/agent-conversation-rows";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
@@ -63,9 +62,8 @@ function event(id: number, from: string, to: string, text: string) {
   };
 }
 
-function meta(): SnapshotMetaEpic {
+function meta(): EarlyMetaEpic {
   return {
-    schemaVersion: "1.0",
     epicLight: {
       id: EPIC_ID,
       title: "Task",
@@ -86,17 +84,13 @@ function meta(): SnapshotMetaEpic {
     repoMapping: [],
     workspaceFolders: [],
     unresolvedRepos: [],
-    hostStateVectorBase64: btoa(
-      String.fromCharCode(...Y.encodeStateVector(new Y.Doc())),
-    ),
   };
 }
 
 const handle = openFixtureSession({
   epicId: EPIC_ID,
   userId: null,
-  meta: meta(),
-  seedDoc: Y.encodeStateAsUpdate(new Y.Doc()),
+  context: meta(),
 });
 handleHostIds.set(handle, HOST_ID);
 handle.store.setState({

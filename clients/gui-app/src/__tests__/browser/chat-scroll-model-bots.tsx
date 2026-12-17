@@ -13,8 +13,7 @@ import {
   createRouter,
   RouterProvider,
 } from "@tanstack/react-router";
-import * as Y from "yjs";
-import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
+import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
@@ -44,13 +43,8 @@ function BotsViewRoute(): ReactElement {
   return <>{useContext(BotsViewRouteContent)}</>;
 }
 
-function encodeBase64(bytes: Uint8Array): string {
-  return btoa(String.fromCharCode(...bytes));
-}
-
-function makeMeta(epicId: string): SnapshotMetaEpic {
+function makeMeta(epicId: string): EarlyMetaEpic {
   return {
-    schemaVersion: "1.0",
     epicLight: {
       id: epicId,
       title: "Task",
@@ -71,7 +65,6 @@ function makeMeta(epicId: string): SnapshotMetaEpic {
     repoMapping: [],
     workspaceFolders: [],
     unresolvedRepos: [],
-    hostStateVectorBase64: encodeBase64(Y.encodeStateVector(new Y.Doc())),
   };
 }
 
@@ -86,8 +79,7 @@ export function BotsViewProviders(props: {
     const session = openFixtureSession({
       epicId,
       userId: null,
-      meta: makeMeta(epicId),
-      seedDoc: Y.encodeStateAsUpdate(new Y.Doc()),
+      context: makeMeta(epicId),
     });
     handleHostIds.set(session, hostId);
     session.store.setState({

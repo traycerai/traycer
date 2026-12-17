@@ -15,9 +15,8 @@ import {
   type MockHandlerMap,
 } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
-import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
 import { createRendererContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
-import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
+import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import {
   hostRpcRegistry,
   type HostRpcRegistry,
@@ -25,7 +24,6 @@ import {
 } from "@/lib/host";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
-import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import type {
   EpicTreeNodeType,
   TreeSlice,
@@ -34,6 +32,11 @@ import {
   openStoreForTestAtHost,
   type OpenedStoreForTest,
 } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import {
+  answeringWorkspaceContext,
+  createLaneSessionDriver,
+  laneTask,
+} from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 /**
  * What the chat tree's browser fixture pages (`chat-tree-motion.tsx`,
@@ -44,12 +47,14 @@ import {
  * probe, handlers for what it drives, and the tree it renders.
  */
 
-/** Opens the epic's session over the given snapshot and registers it. */
+/**
+ * Opens the epic's session, served on its lanes as an untitled task with no
+ * records whose workspace context is `context`, and registers it.
+ */
 export function openFixtureSession(input: {
   readonly epicId: string;
   readonly userId: string | null;
-  readonly meta: SnapshotMetaEpic;
-  readonly seedDoc: Uint8Array;
+  readonly context: EarlyMetaEpic;
 }): OpenedStoreForTest {
   return openFixtureSessionAtHost(input, "test-host");
 }
@@ -59,34 +64,26 @@ export function openFixtureSessionAtHost(
   input: {
     readonly epicId: string;
     readonly userId: string | null;
-    readonly meta: SnapshotMetaEpic;
-    readonly seedDoc: Uint8Array;
+    readonly context: EarlyMetaEpic;
   },
   hostId: string,
 ): OpenedStoreForTest {
-  const captured: { value: EpicStreamCallbacks | null } = { value: null };
-  const factory: EpicStreamClientFactory = (_id, callbacks) => {
-    captured.value = callbacks;
-    return {
-      applyUpdate: () => undefined,
-      awareness: () => undefined,
-      applyArtifactRoomUpdate: () => undefined,
-      artifactRoomAwareness: () => undefined,
-      retryMigration: () => undefined,
-      close: () => undefined,
-    };
-  };
+  const lanes = createLaneSessionDriver({
+    onLanesOpened: null,
+    unaries: answeringWorkspaceContext(input.context),
+  });
   const handle = openStoreForTestAtHost(
     {
       epicId: input.epicId,
       userId: input.userId,
-      factories: { streamClientFactory: factory, laneSelection: null },
+      factories: lanes.factories,
       writeCommand: null,
     },
     hostId,
   );
-  if (captured.value === null) throw new Error("factory not invoked");
-  captured.value.onSnapshot(input.meta, input.seedDoc);
+  lanes.serve(
+    laneTask({ title: "", permissionRole: input.context.permissionRole }),
+  );
   getOpenEpicRegistry().acquire(input.epicId, () => handle);
   return handle;
 }

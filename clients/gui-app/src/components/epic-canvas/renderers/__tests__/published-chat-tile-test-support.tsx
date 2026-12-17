@@ -172,7 +172,6 @@ import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import { __resetEpicParkingForTests } from "@/lib/epics/epic-parking";
 import { setEpicSurfaceVisibility } from "@/lib/browser-view/tiles/surface-host-opened-tab";
 import { __resetAgentActivityStoreForTests } from "@/stores/agent-activity-store";
-import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import {
   openStoreForTest,
   type OpenedStoreForTest,
@@ -181,6 +180,7 @@ import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import type { ChatSandboxState } from "@/lib/sandboxes/chat-sandbox-state";
 import type { TaskHostsView } from "@/hooks/epic/use-task-hosts-view";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 // A narrow stand-in for `UseQueryResult`, not the real thing: the tile only
 // ever reads `.data` and `.isPending` off this query, and hand-building a
@@ -1375,15 +1375,6 @@ export function mountPublishedChatCanvas() {
     },
   };
 
-  const noopEpicStreamClientFactory: EpicStreamClientFactory = () => ({
-    applyUpdate: () => undefined,
-    awareness: () => undefined,
-    applyArtifactRoomUpdate: () => undefined,
-    artifactRoomAwareness: () => undefined,
-    retryMigration: () => undefined,
-    close: () => undefined,
-  });
-
   interface CanvasAuthorityFixture {
     readonly authority: TestAuthority;
     readonly reporterId: string;
@@ -2154,10 +2145,7 @@ export function mountPublishedChatCanvas() {
     session = openStoreForTest({
       epicId: TASK_ID,
       userId: "u-1",
-      factories: {
-        streamClientFactory: noopEpicStreamClientFactory,
-        laneSelection: null,
-      },
+      factories: silentLaneFactories(),
       writeCommand: null,
     });
     seedOwnerRecord("u-1", OWNER_NODE.hostId);

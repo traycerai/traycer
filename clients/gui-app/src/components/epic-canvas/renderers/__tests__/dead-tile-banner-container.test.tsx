@@ -29,8 +29,10 @@ import {
 } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import {
   createEpicSessionTestHarness,
+  type EpicHarnessSeed,
   type TestEpicHarness,
 } from "@/components/epic-canvas/__tests__/test-epic-session-harness";
+import { listedChatRecord } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import type { TaskSandboxHost } from "@/hooks/epic/use-task-sandbox-end";
 import type { SandboxConfigurations } from "@/hooks/sandboxes/use-sandbox-configurations";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
@@ -358,24 +360,34 @@ const CHAT_ID = "chat-owned";
 const VIEWER_USER_ID = "viewer-user";
 const COLLABORATOR_USER_ID = "collaborator-user";
 
-/** A doc chat record carrying `userId` - the local tier the container's
+/** A listed chat row carrying `ownerUserId` - the local tier the container's
  *  owner lookup consults before any cloud row. */
-function seedChatOwnedBy(ownerUserId: string): (doc: Y.Doc) => void {
-  return (doc) => {
-    const epic = doc.getMap("epic");
-    const chats = new Y.Map<unknown>();
-    const chat = new Y.Map<unknown>();
-    chat.set("id", CHAT_ID);
-    chat.set("title", "Owned chat");
-    chat.set("parentId", null);
-    chat.set("createdAt", 0);
-    chat.set("updatedAt", 0);
-    chat.set("userId", ownerUserId);
-    chat.set("messages", new Y.Array<unknown>());
-    chats.set(CHAT_ID, chat);
-    epic.set("title", "Ownership epic");
-    epic.set("artifacts", new Y.Map<unknown>());
-    epic.set("chats", chats);
+function seedChatOwnedBy(ownerUserId: string): EpicHarnessSeed {
+  return {
+    title: "Ownership epic",
+    artifactRecords: [],
+    chats: [
+      ownerUserId === VIEWER_USER_ID
+        ? listedChatRecord({
+            chatId: CHAT_ID,
+            title: "Owned chat",
+            parentChatId: null,
+            ownerUserId,
+            originHostId: "owner-host-1",
+            docResident: true,
+          })
+        : {
+            ...listedChatRecord({
+              chatId: CHAT_ID,
+              title: "Owned chat",
+              parentChatId: null,
+              ownerUserId,
+              originHostId: "owner-host-1",
+              docResident: false,
+            }),
+            origin: "foreign",
+          },
+    ],
   };
 }
 

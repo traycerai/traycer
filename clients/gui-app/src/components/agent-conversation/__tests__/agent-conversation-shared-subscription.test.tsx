@@ -1,8 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
-import * as Y from "yjs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
+import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import type { HostCommunicationGraphCloudFeedEvent } from "@traycer/protocol/host/epic/communication-graph";
 import type { ChatMessage } from "@/stores/composer/chat-store";
 import { AgentConversationTile } from "@/components/agent-conversation/agent-conversation-tile";
@@ -132,9 +131,8 @@ function cloudEvent(): HostCommunicationGraphCloudFeedEvent {
   };
 }
 
-function meta(): SnapshotMetaEpic {
+function meta(): EarlyMetaEpic {
   return {
-    schemaVersion: "1.0",
     epicLight: {
       id: EPIC_ID,
       title: "Task",
@@ -155,9 +153,6 @@ function meta(): SnapshotMetaEpic {
     repoMapping: [],
     workspaceFolders: [],
     unresolvedRepos: [],
-    hostStateVectorBase64: btoa(
-      String.fromCharCode(...Y.encodeStateVector(new Y.Doc())),
-    ),
   };
 }
 
@@ -185,8 +180,7 @@ describe("agent conversation shared graph subscription", () => {
     const handle = openFixtureSession({
       epicId: EPIC_ID,
       userId: "viewer",
-      meta: meta(),
-      seedDoc: Y.encodeStateAsUpdate(new Y.Doc()),
+      context: meta(),
     });
     handleHostIds.set(handle, "host-a");
     handle.store.setState({
