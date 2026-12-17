@@ -198,3 +198,123 @@ describe("closing a chat draft", () => {
     expect((await readChatDraft(USER, draft.id))?.submission).not.toBeNull();
   });
 });
+
+type Store = typeof import("@/stores/task-bots/chat-draft-store");
+type Draft = import("@/stores/task-bots/chat-draft-store").ChatDraft;
+
+const BLOB = new File([new Uint8Array([1, 2, 3])], "notes.txt", {
+  type: "text/plain",
+});
+
+/** A draft holding a local file, in the state `change` puts it in. */
+async function inState(
+  store: Store,
+  userId: string,
+  state: "unsent" | "unconfirmed" | "refused" | "refused-retryable" | "done",
+): Promise<Draft> {
+  const draft = await store.createChatDraft({ ...TARGET, userId }, null);
+  if (state === "unsent") return draft;
+  await store.changeChatDraft(draft, (current) => ({
+    ...current,
+    files: [
+      { hash: "h", fileName: "notes.txt", mediaType: "text/plain", file: BLOB },
+    ],
+    submission: {
+      revision: 0,
+      files: [],
+      request: {
+        epicId: current.epicId,
+        hostId: current.hostId,
+        chatId: current.chatId,
+        title: "",
+        parentId: null,
+      },
+    },
+    destination: state === "done" ? current.chatId : null,
+    issue:
+      state === "done"
+        ? null
+        : {
+            message: "x",
+            retryable: state !== "refused",
+            ...(state === "unconfirmed"
+              ? {}
+              : { code: "local-store-unavailable" }),
+          },
+  }));
+  return draft;
+}
+
+describe("closing a chat draft the host refused for good", () => {
+  it("deletes it with its local files, from storage and from the published map", async () => {
+    const store = await loadStore();
+    const draft = await inState(store, USER, "refused");
+
+    await store.closeChatDraft(USER, draft.id);
+
+    expect(await store.readChatDraft(USER, draft.id)).toBeUndefined();
+    expect(store.useChatDrafts.getState().has(draft.id)).toBe(false);
+  });
+
+  it("keeps one that was refused for a reason a retry may clear", async () => {
+    const store = await loadStore();
+    const draft = await inState(store, USER, "refused-retryable");
+
+    await store.closeChatDraft(USER, draft.id);
+
+    expect((await store.readChatDraft(USER, draft.id))?.files).toHaveLength(1);
+  });
+});
+
+describe("sweeping the drafts of closed tabs", () => {
+  it("deletes closed drafts that were never sent, were refused for good, or were confirmed clean", async () => {
+    const store = await loadStore();
+    const drafts = [
+      await inState(store, USER, "unsent"),
+      await inState(store, USER, "refused"),
+      await inState(store, USER, "done"),
+    ];
+
+    await store.sweepClosedChatDrafts(USER, new Set());
+
+    for (const draft of drafts)
+      expect(await store.readChatDraft(USER, draft.id)).toBeUndefined();
+  });
+
+  it("keeps drafts whose tab is open", async () => {
+    const store = await loadStore();
+    const open = await inState(store, USER, "unsent");
+    const openRefused = await inState(store, USER, "refused");
+    const closed = await inState(store, USER, "unsent");
+
+    await store.sweepClosedChatDrafts(USER, new Set([open.id, openRefused.id]));
+
+    expect(await store.readChatDraft(USER, open.id)).toBeDefined();
+    expect(await store.readChatDraft(USER, openRefused.id)).toBeDefined();
+    expect(await store.readChatDraft(USER, closed.id)).toBeUndefined();
+  });
+
+  it("keeps closed drafts whose send is unconfirmed or may be retried, files included", async () => {
+    const store = await loadStore();
+    const unconfirmed = await inState(store, USER, "unconfirmed");
+    const retryable = await inState(store, USER, "refused-retryable");
+
+    await store.sweepClosedChatDrafts(USER, new Set());
+
+    for (const draft of [unconfirmed, retryable])
+      expect((await store.readChatDraft(USER, draft.id))?.files).toHaveLength(
+        1,
+      );
+  });
+
+  it("touches only the drafts of the account that owns the window", async () => {
+    const store = await loadStore();
+    const mine = await inState(store, USER, "unsent");
+    const theirs = await inState(store, "user-2", "unsent");
+
+    await store.sweepClosedChatDrafts(USER, new Set());
+
+    expect(await store.readChatDraft(USER, mine.id)).toBeUndefined();
+    expect(await store.readChatDraft("user-2", theirs.id)).toBeDefined();
+  });
+});

@@ -56,7 +56,7 @@ describe("sideConversationOf", () => {
 
     expect(app.sideConversationOf("unknown", app.taskHostId)).toEqual({
       kind: "refused",
-      message: "Reopen this conversation and try again.",
+      message: "Start a thread from a bot you own in this task.",
     });
   });
 
@@ -114,7 +114,7 @@ describe("sideConversationOf", () => {
 
     expect(app.sideConversationOf(BOT_ID, app.taskHostId)).toEqual({
       kind: "refused",
-      message: "Reopen this conversation and try again.",
+      message: "Start a thread from a bot you own in this task.",
     });
   });
 
@@ -139,7 +139,7 @@ describe("sideConversationOf", () => {
 
     expect(app.sideConversationOf(THREAD_ID, app.taskHostId)).toEqual({
       kind: "refused",
-      message: "Reopen this conversation and try again.",
+      message: "Start a thread from a bot you own in this task.",
     });
   });
 
@@ -211,7 +211,7 @@ describe("sideConversationOf", () => {
 
     expect(app.sideConversationOf(BOT_ID, app.taskHostId)).toEqual({
       kind: "refused",
-      message: "Start the thread from your bot on its own computer.",
+      message: "Restore the bot before starting a thread.",
     });
   });
 

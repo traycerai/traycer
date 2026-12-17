@@ -161,7 +161,7 @@ describe("a confirmed chat draft tab", () => {
       row(BOT, { chatKind: "bot", title: "Builder" }),
     ]);
 
-    await screen.findByText("Message sent. Waiting for the conversation.");
+    await screen.findByText("Opening conversation…");
     expect(tilesOf(tabId)).toEqual([
       expect.objectContaining({ type: "chat-draft", id: draft.id }),
     ]);
@@ -203,7 +203,25 @@ describe("a confirmed chat draft tab", () => {
       }),
     ]);
 
-    await screen.findByText("Message sent. Waiting for the conversation.");
+    await screen.findByText("Opening conversation…");
+    expect(tilesOf(tabId)).toEqual([
+      expect.objectContaining({ type: "chat-draft" }),
+    ]);
+    expect(await readChatDraft(USER, draft.id)).toBeDefined();
+  });
+
+  it("does not switch to a winner that is archived, and keeps the draft", async () => {
+    const { draft, tabId } = await mountConfirmed(WINNER, [
+      row(BOT, { chatKind: "bot", title: "Builder" }),
+      row(WINNER, {
+        chatKind: "thread",
+        threadOf: BOT,
+        parentId: BOT,
+        archivedAt: 1,
+      }),
+    ]);
+
+    await screen.findByText("Opening conversation…");
     expect(tilesOf(tabId)).toEqual([
       expect.objectContaining({ type: "chat-draft" }),
     ]);

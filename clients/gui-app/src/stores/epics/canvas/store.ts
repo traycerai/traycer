@@ -25,10 +25,11 @@ import {
 // - `canvas-title-timers.ts`  title-pending timers + visibility predicates
 // - `canvas-selectors.ts`  the selector/hook layer (re-exported below)
 import { create } from "zustand";
-import { toast } from "sonner";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   closeChatDraft,
+  keepClosedDraft,
+  sweepClosedChatDrafts,
   useChatDrafts,
 } from "@/stores/task-bots/chat-draft-store";
 import {
@@ -289,7 +290,9 @@ function trackClosedCanvasTiles(
       );
       if (userId && !open)
         void closeChatDraft(userId, tile.id).catch(() =>
-          toast.error("Couldn't remove the local draft."),
+          appLogger.warn("[chat-draft] local cleanup failed", {
+            operation: "close",
+          }),
         );
       return;
     }
@@ -1409,8 +1412,7 @@ function captureClosedTilePayloads(
 ): EpicCanvasStore["closedTilePayloadsByTabId"] {
   const removed = Object.entries(before).flatMap(([instanceId, ref]) =>
     ref !== undefined &&
-    (ref.type !== "chat-draft" ||
-      useChatDrafts.getState().get(ref.id)?.submission) &&
+    (ref.type !== "chat-draft" || keepClosedDraftTile(ref.id)) &&
     after[instanceId] === undefined &&
     !(ref.type === "browser-session" && ref.pending !== undefined)
       ? [ref]
@@ -4594,10 +4596,35 @@ function ruledCanvasWrite(
   };
 }
 
+function keepClosedDraftTile(id: string): boolean {
+  const draft = useChatDrafts.getState().get(id);
+  return draft !== undefined && keepClosedDraft(draft);
+}
+
+export function reconcileLocalChatDrafts(): void {
+  const userId = useAuthStore.getState().profile?.userId;
+  if (!userId || typeof indexedDB === "undefined") return;
+  const ids = new Set<string>();
+  for (const canvas of Object.values(
+    useEpicCanvasStore.getState().canvasByTabId,
+  )) {
+    if (!canvas) continue;
+    for (const tile of Object.values(canvas.tilesByInstanceId)) {
+      if (tile?.type === "chat-draft") ids.add(tile.id);
+    }
+  }
+  void sweepClosedChatDrafts(userId, ids).catch(() =>
+    appLogger.warn("[chat-draft] local cleanup failed", {
+      operation: "hydrate",
+    }),
+  );
+}
+
 useEpicCanvasStore.persist.onFinishHydration(() => {
   const owed = hydrationRulingOwed;
   hydrationRulingOwed = null;
   owed?.();
+  reconcileLocalChatDrafts();
 });
 function placementReceipt(
   state: CanvasTiles,

@@ -5923,9 +5923,7 @@ function useChatTileSessionViewModel(
   // chat into a new thread of the bot (`sideConversationOf`). The
   // tile contributes what only it knows about its own chat - owner, title,
   // lineage, workspace, pane - and `startSideChat` owns the create, its
-  // recovery, and the open. Deliberately not gated on `canAct`: a viewer of
-  // someone else's chat can still fork it (the fork dialog allows exactly
-  // that), and the side chat is the viewer's own.
+  // recovery, and the open.
   const sideChatCancelsRef = useRef(new Set<CancelFn>());
   // A side chat whose create is still out. Its question stays in the box until
   // the host answers, so a second submit would ask it twice. Held here, not

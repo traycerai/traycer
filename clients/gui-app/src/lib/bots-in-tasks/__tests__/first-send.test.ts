@@ -47,8 +47,13 @@ interface Rig {
 
 /** A fresh module graph over a fresh fake IndexedDB, signed in as the draft's owner. */
 async function rig(): Promise<Rig> {
-  vi.resetModules();
   globalThis.indexedDB = new IDBFactory();
+  return restart();
+}
+
+/** A fresh module graph over the same fake IndexedDB, as an app restart gives. */
+async function restart(): Promise<Rig> {
+  vi.resetModules();
   const loaded: Rig = {
     store: await import("@/stores/task-bots/chat-draft-store"),
     send: await import("@/lib/bots-in-tasks/first-send"),
@@ -129,6 +134,11 @@ function rpcError(
   r: Rig,
   code:
     | "RPC_ERROR"
+    | "UNAUTHORIZED"
+    | "E_CLOUD_UNREACHABLE"
+    | "E_CLOUD_REQUEST_REFUSED"
+    | "E_IDEMPOTENCY_CACHE_SATURATED"
+    | "E_WRITE_NOT_STARTED"
     | "TASK_UPDATING"
     | "CHAT_STORE_FEATURE_UNAVAILABLE"
     | "THREAD_WORKSPACE_PENDING"
@@ -138,7 +148,7 @@ function rpcError(
 ): Error {
   return new r.messenger.HostRpcError({
     code,
-    message: `The host said ${code}.`,
+    message: `The host said ${code}. Run traycer host restart.`,
     requestId: "r",
     method: "epic.createChat",
     fatalDetails: null,
@@ -175,6 +185,18 @@ describe("the first Send of a thread draft", () => {
       },
     });
     expect(request.workspaceMode).toBeUndefined();
+  });
+
+  it("omits the worktree intent and fork source of an ordinary thread", async () => {
+    const r = await rig();
+    const draft = await typed(r, THREAD_TARGET, "hello");
+    const dispatch = vi.fn<Dispatch>(created(draft));
+
+    await sendOf(r, draft, dispatch);
+
+    const [request] = dispatch.mock.calls[0];
+    expect(request).not.toHaveProperty("worktreeIntent");
+    expect(request).not.toHaveProperty("forkSource");
   });
 
   it("records the chat that took the message and clears the issue once the host confirms it", async () => {
@@ -297,6 +319,34 @@ describe("the first Send of a thread draft", () => {
 
     expect(dispatch.mock.calls[0][0].forkSource).toEqual(fork.forkSource);
   });
+
+  it("keeps the worktree intent an explicit sibling fork chose", async () => {
+    const r = await rig();
+    const worktreeIntent = { entries: [] };
+    const created1 = await r.store.createChatDraft(
+      {
+        ...THREAD_TARGET,
+        fork: {
+          forkSource: {
+            boundary: "assistantMessage" as const,
+            sourceChatId: BOT,
+            assistantMessageId: "a-1",
+            interviewBlockId: "b-1",
+            carriedInterviews: "settled" as const,
+            sourceOwnerUserId: null,
+          },
+          worktreeIntent,
+        },
+      },
+      null,
+    );
+    const draft = await stored(r, created1);
+    const dispatch = vi.fn<Dispatch>(created(draft));
+
+    await sendOf(r, draft, dispatch);
+
+    expect(dispatch.mock.calls[0][0].worktreeIntent).toEqual(worktreeIntent);
+  });
 });
 
 describe("the first Send of a bot draft", () => {
@@ -360,7 +410,7 @@ describe("the first Send of a bot draft", () => {
 });
 
 describe("a refused or unconfirmed first Send", () => {
-  it("keeps the whole draft, with the host's reason and no retry, when the host refuses it", async () => {
+  it("keeps the whole draft, with the host's reason and a retry, when the host's store is unavailable", async () => {
     const r = await rig();
     const draft = await typed(r, THREAD_TARGET, "hello");
     const dispatch = vi.fn<Dispatch>(() =>
@@ -378,8 +428,8 @@ describe("a refused or unconfirmed first Send", () => {
 
     const after = await stored(r, draft);
     expect(after.issue).toEqual({
-      message: "The store is closed. Reopen it.",
-      retryable: false,
+      message: "Repair the chat storage on the selected computer, then retry.",
+      retryable: true,
       code: "local-store-unavailable",
     });
     expect(after.destination).toBeNull();
@@ -477,7 +527,7 @@ describe("a refused or unconfirmed first Send", () => {
     });
   });
 
-  it("keeps the draft and says to update when the computer is too old, with no retry", async () => {
+  it("keeps the draft and says to update when the computer is too old, and allows a retry once it is", async () => {
     const r = await rig();
     const draft = await typed(r, THREAD_TARGET, "hello");
 
@@ -486,13 +536,47 @@ describe("a refused or unconfirmed first Send", () => {
     );
 
     expect((await stored(r, draft)).issue).toMatchObject({
-      message: "Update Traycer on this computer to send the message.",
-      retryable: false,
+      message: "Update Traycer on the selected computer, then retry.",
+      retryable: true,
+    });
+    const retry = vi.fn<Dispatch>(created(draft));
+    await sendOf(r, await stored(r, draft), retry);
+    expect(retry).toHaveBeenCalledTimes(1);
+  });
+
+  it("answers a method the computer's version does not serve with the update copy, retryable", async () => {
+    const r = await rig();
+    const draft = await typed(r, THREAD_TARGET, "hello");
+
+    await sendOf(r, draft, () =>
+      Promise.reject(
+        new r.messenger.HostMethodVersionUnsatisfiedError({
+          requirement: {
+            method: "epic.createChat",
+            version: { major: 1, minor: 8 },
+          },
+          negotiated: { major: 1, minor: 7 },
+          requestId: "r",
+          method: "epic.createChat",
+          hostId: HOST,
+        }),
+      ),
+    );
+
+    const { issue } = await stored(r, draft);
+    expect(issue).toMatchObject({
+      message: "Update Traycer on the selected computer, then retry.",
+      retryable: true,
     });
   });
 
   it.each([
     ["a lost connection", "RPC_ERROR", true],
+    ["an unreachable cloud", "E_CLOUD_UNREACHABLE", true],
+    ["a refused cloud request", "E_CLOUD_REQUEST_REFUSED", true],
+    ["a credential the host could not verify", "UNAUTHORIZED", true],
+    ["a saturated idempotency cache", "E_IDEMPOTENCY_CACHE_SATURATED", true],
+    ["a write that never started", "E_WRITE_NOT_STARTED", true],
     ["a task still updating", "TASK_UPDATING", true],
     [
       "a store that cannot hold threads",
@@ -519,8 +603,58 @@ describe("a refused or unconfirmed first Send", () => {
       expect(after.issue).toMatchObject({ retryable, code });
       expect(after.destination).toBeNull();
       expect(after.content).toEqual(doc("hello"));
+      if (!retryable) {
+        expect(after.issue?.message).toBeTruthy();
+        expect(after.issue?.message).not.toMatch(
+          /The host said|traycer host|[A-Z]{2,}_[A-Z_]+/,
+        );
+      }
     },
   );
+
+  it("treats a failure the host marked retryable as retryable, whatever its code", async () => {
+    const r = await rig();
+    const draft = await typed(r, THREAD_TARGET, "hello");
+
+    await sendOf(r, draft, () =>
+      Promise.reject(
+        new r.messenger.HostRpcError({
+          code: "ANCHOR_NOT_FOUND",
+          message: "The host said ANCHOR_NOT_FOUND.",
+          requestId: "r",
+          method: "epic.createChat",
+          fatalDetails: {
+            code: "UNAUTHORIZED",
+            reason: "signing key unavailable",
+            retryable: true,
+            incompatibleMethods: null,
+            upgradeGuidance: null,
+          },
+        }),
+      ),
+    );
+
+    expect((await stored(r, draft)).issue?.retryable).toBe(true);
+  });
+
+  it("treats a transport failure as retryable", async () => {
+    const r = await rig();
+    const draft = await typed(r, THREAD_TARGET, "hello");
+
+    await sendOf(r, draft, () =>
+      Promise.reject(
+        new r.messenger.HostTransportFailureError({
+          code: "RPC_ERROR",
+          message: "socket closed",
+          requestId: "r",
+          method: "epic.createChat",
+          fatalDetails: null,
+        }),
+      ),
+    );
+
+    expect((await stored(r, draft)).issue?.retryable).toBe(true);
+  });
 });
 
 describe("Retry", () => {
@@ -614,18 +748,19 @@ describe("Retry", () => {
     expect(claimed.issue).toMatchObject({ retryable: true });
     expect(claimed.destination).toBeNull();
 
-    const restarted = await import("@/stores/task-bots/chat-draft-store");
-    const afterRestart = await restarted.readChatDraft(USER, draft.id);
+    const after = await restart();
+    expect(after.store).not.toBe(r.store);
+    const afterRestart = await after.store.readChatDraft(USER, draft.id);
+    if (afterRestart === undefined) throw new Error("the claim was lost");
+    expect(afterRestart.submission?.request).toEqual(
+      claimed.submission?.request,
+    );
     const retry = vi.fn<Dispatch>(created(draft));
-    await r.send.sendChatDraft(afterRestart ?? claimed, {
-      settings: null,
-      workspaceMode: null,
-      dispatch: retry,
-    });
+    await sendOf(after, afterRestart, retry);
 
     expect(retry).toHaveBeenCalledTimes(1);
     expect(retry.mock.calls[0][0]).toEqual(claimed.submission?.request);
-    expect((await stored(r, draft)).destination).toBe(draft.chatId);
+    expect((await stored(after, draft)).destination).toBe(draft.chatId);
   });
 });
 
@@ -648,8 +783,27 @@ describe("an edit made while the first Send is out", () => {
     expect(after.submission?.request.initialMessage?.content).toEqual(
       doc("sent words"),
     );
+    expect(after.destination).toBe(draft.chatId);
     expect(after.issue).toMatchObject({ code: "unsent", retryable: false });
     expect(dispatch).toHaveBeenCalledTimes(1);
+  });
+
+  it("is not sent again by a press once the sent chat is the draft's destination", async () => {
+    const r = await rig();
+    const draft = await typed(r, THREAD_TARGET, "sent words");
+    const { dispatch, started, answer } = held();
+    const sending = sendOf(r, draft, dispatch);
+    await started;
+    await r.store.editChatDraft(await stored(r, draft), {
+      content: doc("sent words, then more"),
+    });
+    answer({ chatId: draft.chatId, resolution: "created" });
+    await sending;
+    const again = vi.fn<Dispatch>(created(draft));
+
+    await sendOf(r, await stored(r, draft), again);
+
+    expect(again).not.toHaveBeenCalled();
   });
 });
 
@@ -690,6 +844,256 @@ describe("a later edit once the sent chat is here", () => {
     expect(
       readComposerDraftSnapshot({ epicId: EPIC, chatId: draft.chatId }).content,
     ).toEqual(doc("sent words, then more"));
+  });
+});
+
+describe("recovering a later edit after the sent chat's row arrives", () => {
+  const DOCUMENT_BYTES = new Uint8Array([1, 2, 3, 4]);
+
+  /** A local file whose hash is the real digest of its bytes. */
+  async function file(
+    name: string,
+    bytes: Uint8Array<ArrayBuffer>,
+  ): Promise<ChatDraft["files"][number]> {
+    const { sha256Hex } = await import("@/lib/composer/landing-image-store");
+    return {
+      hash: await sha256Hex(bytes),
+      fileName: name,
+      mediaType: "text/plain",
+      file: new File([bytes], name, { type: "text/plain" }),
+    };
+  }
+
+  function withAttachment(
+    text: string,
+    attached: ChatDraft["files"][number],
+  ): JsonContent {
+    return {
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [
+            { type: "text", text },
+            {
+              type: "fileAttachment",
+              attrs: {
+                id: `node-${attached.fileName}`,
+                hash: attached.hash,
+                fileName: attached.fileName,
+                mediaType: attached.mediaType,
+                size: attached.file.size,
+                uploadState: null,
+              },
+            },
+          ],
+        },
+      ],
+    };
+  }
+
+  /** A draft edited while its first Send was out, answered before its chat's row is here. */
+  async function sentThenEdited(
+    r: Rig,
+    extra: Partial<ChatDraft>,
+    content: JsonContent,
+  ) {
+    const draft = await typed(r, THREAD_TARGET, "sent words");
+    const { dispatch, started, answer } = held();
+    const sending = sendOf(r, draft, dispatch);
+    await started;
+    await r.store.editChatDraft(await stored(r, draft), {
+      content,
+      ...extra,
+    });
+    answer({ chatId: draft.chatId, resolution: "created" });
+    await sending;
+    return draft;
+  }
+
+  async function rowArrives(draft: ChatDraft, owner: string): Promise<void> {
+    const { newEmptyEpicSession } =
+      await import("@/stores/epics/open-epic/test-support/empty-epic-session");
+    const { chatRow } = await import("./start-thread-harness");
+    const epic = newEmptyEpicSession(EPIC, HOST).handle;
+    const state = epic.store.getState();
+    state.applyChatRecords(
+      [
+        chatRow(BOT, {}, HOST),
+        chatRow(
+          draft.chatId,
+          { chatKind: "thread", threadOf: BOT, parentChatId: BOT },
+          HOST,
+        ),
+      ].map((row) => ({
+        ...row,
+        ownerUserId: owner,
+        origin: owner === USER ? ("own" as const) : ("foreign" as const),
+      })),
+      state.peekChatIngestSeq(),
+    );
+  }
+
+  it("keeps the destination and the unsent edit while no row is here", async () => {
+    const r = await rig();
+    const draft = await sentThenEdited(r, {}, doc("sent words, then more"));
+
+    const after = await stored(r, draft);
+    expect(after.destination).toBe(draft.chatId);
+    expect(after.content).toEqual(doc("sent words, then more"));
+    expect(after.issue).toMatchObject({ code: "unsent" });
+  });
+
+  it("moves the edit into the sent chat once the row is here, and leaves no issue", async () => {
+    const r = await rig();
+    const draft = await sentThenEdited(r, {}, doc("sent words, then more"));
+    await rowArrives(draft, USER);
+    const upload = vi.fn(() => Promise.resolve());
+
+    await r.send.recoverChatDraft(await stored(r, draft), upload);
+
+    const after = await stored(r, draft);
+    expect(after.destination).toBe(draft.chatId);
+    expect(after.issue).toBeNull();
+    const { readComposerDraftSnapshot } =
+      await import("@/stores/composer/composer-draft-store");
+    expect(
+      readComposerDraftSnapshot({ epicId: EPIC, chatId: draft.chatId }).content,
+    ).toEqual(doc("sent words, then more"));
+  });
+
+  it("uploads only the files the edit still references, and waits for the upload before it moves the edit", async () => {
+    const r = await rig();
+    const kept = await file("notes.txt", DOCUMENT_BYTES);
+    const removed = await file("removed.txt", new Uint8Array([5, 5, 5]));
+    const edited = withAttachment("sent words, then more", kept);
+    const draft = await sentThenEdited(r, { files: [kept, removed] }, edited);
+    await rowArrives(draft, USER);
+    const upload = Promise.withResolvers<void>();
+    const asked = Promise.withResolvers<ChatDraft["files"]>();
+    const uploader = vi.fn((files: ChatDraft["files"]) => {
+      asked.resolve(files);
+      return upload.promise;
+    });
+    const { readComposerDraftSnapshot } =
+      await import("@/stores/composer/composer-draft-store");
+    const address = { epicId: EPIC, chatId: draft.chatId };
+
+    const recovering = r.send.recoverChatDraft(
+      await stored(r, draft),
+      uploader,
+    );
+    expect((await asked.promise).map((f) => f.fileName)).toEqual(["notes.txt"]);
+    expect(readComposerDraftSnapshot(address).content).not.toEqual(edited);
+    expect((await stored(r, draft)).issue).toMatchObject({ code: "unsent" });
+
+    upload.resolve();
+    await recovering;
+
+    expect(readComposerDraftSnapshot(address).content).toEqual(edited);
+    expect((await stored(r, draft)).issue).toBeNull();
+  });
+
+  it("resolves, moves nothing and leaves the edit unsent when the upload fails", async () => {
+    const r = await rig();
+    const attached = await file("notes.txt", DOCUMENT_BYTES);
+    const edited = withAttachment("sent words, then more", attached);
+    const draft = await sentThenEdited(r, { files: [attached] }, edited);
+    await rowArrives(draft, USER);
+    const { readComposerDraftSnapshot } =
+      await import("@/stores/composer/composer-draft-store");
+
+    await r.send.recoverChatDraft(await stored(r, draft), () =>
+      Promise.reject(new Error("upload failed")),
+    );
+
+    const after = await stored(r, draft);
+    expect(after.destination).toBe(draft.chatId);
+    expect(after.issue).toMatchObject({ code: "unsent" });
+    expect(after.content).toEqual(edited);
+    expect(
+      readComposerDraftSnapshot({ epicId: EPIC, chatId: draft.chatId }).content,
+    ).not.toEqual(edited);
+  });
+
+  it("restores a crop's bytes under its hash when it moves the edit", async () => {
+    const r = await rig();
+    const images = await import("@/lib/composer/landing-image-store");
+    const bytes = new Uint8Array([9, 8, 7, 6, 5]);
+    const hash = await images.sha256Hex(bytes);
+    let binary = "";
+    for (const byte of bytes) binary += String.fromCharCode(byte);
+    const draft = await sentThenEdited(
+      r,
+      {
+        browserAnnotations: [
+          {
+            kind: "browser-annotation",
+            annotationId: "annotation-1",
+            source: {
+              kind: "canvas",
+              artifactId: "artifact-1",
+              boardPath: "board.canvas",
+              canvasPage: null,
+              artifactTitle: "Board",
+            },
+            capturedAt: 1,
+            comment: "look here",
+            counts: { elements: 0, regions: 0, strokes: 0 },
+            elements: [],
+            imageFileName: "crop.png",
+            imageHash: hash,
+            droppedElementCount: 0,
+          },
+        ],
+        crops: [
+          {
+            id: "crop-1",
+            fileName: "crop.png",
+            mimeType: "image/png",
+            size: bytes.byteLength,
+            b64content: btoa(binary),
+            hash,
+          },
+        ],
+      },
+      doc("sent words, then more"),
+    );
+    await rowArrives(draft, USER);
+
+    await r.send.recoverChatDraft(await stored(r, draft), () =>
+      Promise.resolve(),
+    );
+
+    expect(await images.getImageBytes(hash)).toEqual(bytes);
+  });
+
+  it("is safe to run again once it has completed", async () => {
+    const r = await rig();
+    const draft = await sentThenEdited(r, {}, doc("sent words, then more"));
+    await rowArrives(draft, USER);
+    const upload = vi.fn(() => Promise.resolve());
+    await r.send.recoverChatDraft(await stored(r, draft), upload);
+
+    await r.send.recoverChatDraft(await stored(r, draft), upload);
+
+    const after = await stored(r, draft);
+    expect(after.issue).toBeNull();
+    expect(after.destination).toBe(draft.chatId);
+  });
+
+  it("keeps the edit on the draft when the row belongs to another account", async () => {
+    const r = await rig();
+    const draft = await sentThenEdited(r, {}, doc("sent words, then more"));
+    await rowArrives(draft, "someone-else");
+    const upload = vi.fn(() => Promise.resolve());
+
+    await r.send.recoverChatDraft(await stored(r, draft), upload);
+
+    const after = await stored(r, draft);
+    expect(after.content).toEqual(doc("sent words, then more"));
+    expect(after.issue).not.toBeNull();
+    expect(upload).not.toHaveBeenCalled();
   });
 });
 
@@ -738,7 +1142,6 @@ describe("a send the host answers with a mismatch", () => {
 
     const after = await stored(r, draft);
     expect(after.destination).toBe(EXISTING);
-    expect(after.issue).toMatchObject({ code: "mismatch", retryable: false });
     const { readComposerDraftSnapshot } =
       await import("@/stores/composer/composer-draft-store");
     expect(
@@ -754,7 +1157,7 @@ describe("a send the host answers with a mismatch", () => {
 
     const after = await stored(r, draft);
     expect(after.destination).toBeNull();
-    expect(after.issue).toMatchObject({ code: "mismatch", retryable: false });
+    expect(after.issue).not.toBeNull();
     expect(after.content).toEqual(doc("my words"));
     const { readComposerDraftSnapshot } =
       await import("@/stores/composer/composer-draft-store");

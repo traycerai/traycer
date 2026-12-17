@@ -553,8 +553,8 @@ export function createComposerToolbarStore(
       accountChosen: false,
 
       setPermission: (next) => {
-        get().onExplicitPick?.({ permissionMode: next });
         update({ permission: next });
+        get().onExplicitPick?.({ permissionMode: next });
       },
       // No permission clamp here: the derived `permission` clamps against the
       // (possibly new) harness's supported modes in one place, for display
@@ -612,18 +612,18 @@ export function createComposerToolbarStore(
         });
       },
       setReasoning: (next) => {
-        get().onExplicitPick?.({ reasoningEffort: next || null });
         update({ reasoning: next });
+        get().onExplicitPick?.({ reasoningEffort: next || null });
       },
       setServiceTier: (next) => {
-        get().onExplicitPick?.({ serviceTier: next || null });
         update({ serviceTier: next });
+        get().onExplicitPick?.({ serviceTier: next || null });
       },
       setUltracode: (next) => {
-        get().onExplicitPick?.({ ultracode: next });
         update({
           ultracode: get().values.selection.harnessId === "claude" && next,
         });
+        get().onExplicitPick?.({ ultracode: next });
       },
 
       applySeed: (seedKey, values) => {

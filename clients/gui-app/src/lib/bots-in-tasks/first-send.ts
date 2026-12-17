@@ -7,6 +7,7 @@ import type { WorktreeBindingWorkspaceMode } from "@traycer/protocol/host/worktr
 import {
   HostMethodVersionUnsatisfiedError,
   HostRpcError,
+  isTransientHostRpcFailure,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import { readLocalHostIdSnapshot } from "@/lib/host/local-host-id-snapshot";
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
@@ -26,6 +27,9 @@ import { CHAT_SETTINGS_OVERRIDE_MASK_KEYS } from "@traycer/protocol/host/epic/un
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { v4 as uuid } from "uuid";
 import { OlderComputerError } from "./older-computer";
+import { base64ToBytes } from "@/lib/composer/image-base64";
+import { startImageRestore } from "@/lib/composer/landing-image-store";
+import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import {
   appendImageAttachmentAtoms,
   stripInlineImageHashes,
@@ -60,6 +64,13 @@ function openingSettings(
       throw new Error("Choose the missing thread setting before sending.");
   }
   if (!overrideMask.profileId) delete picks.profileBinding;
+  // A reload can interrupt a provider switch before that provider's model
+  // list answers. Only the selected provider can complete the masked pick.
+  if (picks.model === "") {
+    if (!input.settings?.model || input.settings.harnessId !== picks.harnessId)
+      throw new Error("Choose a model before sending.");
+    picks.model = input.settings.model;
+  }
   return Object.keys(picks).length > 0 ? { settings: picks } : {};
 }
 
@@ -82,12 +93,9 @@ function freeze(
   const content = stripInlineImageHashes(
     appendImageAttachmentAtoms(input.content ?? draft.content, draft.crops),
   );
-  const attached = fileAttachmentIdentities(content);
   return {
     revision: draft.revision,
-    files: draft.files.filter((file) =>
-      attached.has(fileAttachmentIdentity(file)),
-    ),
+    files: attachedFiles(draft, content),
     request: {
       epicId,
       hostId,
@@ -98,7 +106,12 @@ function freeze(
       ...(thread === null
         ? { workspaceMode: input.workspaceMode ?? undefined }
         : { thread, overrideMask }),
-      ...draft.fork,
+      ...(draft.fork === null
+        ? {}
+        : {
+            forkSource: draft.fork.forkSource,
+            worktreeIntent: draft.fork.worktreeIntent,
+          }),
       initialMessage: {
         messageId,
         clientActionId,
@@ -113,6 +126,16 @@ function freeze(
   };
 }
 
+function attachedFiles(
+  draft: ChatDraft,
+  content: JsonContent,
+): ChatDraft["files"] {
+  const attached = fileAttachmentIdentities(content);
+  return draft.files.filter((file) =>
+    attached.has(fileAttachmentIdentity(file)),
+  );
+}
+
 type Outcome = Pick<ChatDraft, "destination" | "issue">;
 
 function refused(message: string, retryable: boolean, code: string): Outcome {
@@ -122,11 +145,22 @@ function refused(message: string, retryable: boolean, code: string): Outcome {
 function settle(draft: ChatDraft, result: CreateChatResponseV18): Outcome {
   const { refusal, resolution, chatId } = result;
   if (refusal !== undefined) {
-    return refused(
-      `${refusal.message} ${refusal.remedy}`,
-      refusal.kind === "missing-attachment-bytes",
-      refusal.kind,
-    );
+    switch (refusal.kind) {
+      case "missing-attachment-bytes":
+        return refused("An attachment is missing.", true, refusal.kind);
+      case "local-store-unavailable":
+        return refused(
+          "Repair the chat storage on the selected computer, then retry.",
+          true,
+          refusal.kind,
+        );
+      case "mismatch":
+        return refused(
+          "This edit wasn't sent. The original message is unchanged.",
+          false,
+          refusal.kind,
+        );
+    }
   }
   if (
     resolution === "created"
@@ -152,22 +186,60 @@ function failure(error: unknown): Outcome {
     error instanceof OlderComputerError
   ) {
     return refused(
-      "Update Traycer on this computer to send the message.",
-      false,
+      "Update Traycer on the selected computer, then retry.",
+      true,
       error.code,
     );
   }
-  const code = error instanceof HostRpcError ? error.code : "RPC_ERROR";
-  return refused(
-    error instanceof Error
-      ? error.message
-      : "The computer didn't confirm the message.",
-    code === "TASK_UPDATING" ||
-      code === "THREAD_WORKSPACE_PENDING" ||
-      code === "RPC_ERROR" ||
-      code === "CHAT_BEING_UPDATED",
-    code,
-  );
+  if (!(error instanceof HostRpcError))
+    return refused(
+      "Couldn't confirm the message. Try again.",
+      true,
+      "unconfirmed",
+    );
+  const { code } = error;
+  if (isTransientHostRpcFailure(error))
+    return refused("Connection interrupted. Try again.", true, code);
+  return hostIssue(code);
+}
+
+function hostIssue(code: HostRpcError["code"]): Outcome {
+  switch (code) {
+    case "TASK_UPDATING":
+    case "CHAT_BEING_UPDATED":
+      return refused(
+        "The task is updating. Try again when it finishes.",
+        true,
+        code,
+      );
+    case "THREAD_WORKSPACE_PENDING":
+      return refused("The bot's folders aren't ready yet.", true, code);
+    case "UNAUTHORIZED":
+      return refused("Sign in again, then retry.", true, code);
+    case "ANCHOR_NOT_FOUND":
+      return refused(
+        "The message you started this thread from is gone.",
+        false,
+        code,
+      );
+    case "THREAD_BOT_INVALID":
+      return refused(
+        "The bot is no longer available for this thread.",
+        false,
+        code,
+      );
+    case "NATIVE_THREADS_UNAVAILABLE":
+    case "CHAT_STORE_FEATURE_UNAVAILABLE":
+      return refused("This task can't start threads yet.", false, code);
+    case "E_CLOUD_UNREACHABLE":
+    case "E_CLOUD_REQUEST_REFUSED":
+    case "E_IDEMPOTENCY_CACHE_SATURATED":
+    case "E_WRITE_NOT_STARTED":
+    case "RPC_ERROR":
+      return refused("Couldn't send the message. Try again.", true, code);
+    default:
+      return refused("Couldn't send the message.", false, code);
+  }
 }
 
 async function claim(draft: ChatDraft, input: FirstSend) {
@@ -202,7 +274,7 @@ export async function sendChatDraft(
   const pending = await claim(draft, input);
   if (!pending?.submission || !signedIn()) return;
   let outcome: Outcome;
-  let mismatch: { epicId: string; chatId: string } | null = null;
+  let mismatch: ChatDraftAddress | null = null;
   try {
     const result = await input.dispatch(
       pending.submission.request,
@@ -214,50 +286,125 @@ export async function sendChatDraft(
   } catch (error) {
     outcome = failure(error);
   }
-  await changeChatDraft(pending, (current) => {
+  const saved = await changeChatDraft(pending, (current) => {
     if (current.token !== pending.token) return current;
-    if (mismatch !== null) return recover(current, mismatch, outcome);
-    if (
-      outcome.destination !== null &&
-      current.revision !== current.submission?.revision
-    ) {
-      return recover(
-        current,
-        { epicId: current.epicId, chatId: outcome.destination },
-        refused(
-          "Your message was sent. Your later edit is still here, unsent.",
-          false,
-          "unsent",
-        ),
-      );
-    }
-    return { ...current, ...outcome };
+    return recordOutcome(current, outcome, mismatch);
   });
+  if (
+    saved?.issue?.code === "unsent" &&
+    !saved.files.length &&
+    !saved.crops.length
+  ) {
+    await recoverChatDraft(saved, null);
+  }
 }
 
-function recover(
-  saved: ChatDraft,
-  destination: { epicId: string; chatId: string },
+function recordOutcome(
+  current: ChatDraft,
   outcome: Outcome,
+  mismatch: ChatDraftAddress | null,
 ): ChatDraft {
-  if (useAuthStore.getState().profile?.userId !== saved.userId)
-    return { ...saved, ...outcome };
+  if (mismatch && canRecover(current, mismatch)) {
+    if (mismatch.epicId !== current.epicId) {
+      // A different task cannot replace a tile on this canvas.
+      if (!current.files.length && !current.crops.length)
+        retainUnsentOpening(
+          mismatch,
+          current.content,
+          current.browserAnnotations,
+        );
+      return { ...current, ...outcome };
+    }
+    return {
+      ...current,
+      destination: mismatch.chatId,
+      issue: {
+        code: "unsent",
+        message: "This edit hasn't been sent.",
+        retryable: false,
+      },
+    };
+  }
+  if (
+    outcome.destination &&
+    current.revision !== current.submission?.revision
+  ) {
+    // The receipt is authoritative even when listChatRecords is still behind.
+    return {
+      ...current,
+      destination: outcome.destination,
+      issue: {
+        code: "unsent",
+        message: "Message sent. Your later edit is unsent.",
+        retryable: false,
+      },
+    };
+  }
+  return { ...current, ...outcome };
+}
+
+function canRecover(saved: ChatDraft, destination: ChatDraftAddress): boolean {
+  if (useAuthStore.getState().profile?.userId !== saved.userId) return false;
   const handle = getOpenEpicRegistry().peek(destination.epicId);
   const rows = handle?.store.getState().chats.byId;
   const row =
     rows && Object.hasOwn(rows, destination.chatId)
       ? rows[destination.chatId]
       : null;
-  if (
+  return Boolean(
     handle &&
     row?.ownedByViewer &&
+    !row.pendingMove &&
     row.archivedAt === null &&
     row.hostId === saved.hostId &&
-    readChatPowers(handle, destination.chatId, saved.hostId) === "full" &&
-    retainUnsentOpening(destination, saved.content, saved.browserAnnotations)
-  ) {
-    if (destination.epicId === saved.epicId)
-      return { ...saved, ...outcome, destination: destination.chatId };
+    readChatPowers(handle, destination.chatId, saved.hostId) === "full",
+  );
+}
+
+/** Only the draft transfer may be repeated after a receipt, never the send.
+ * Keep the source intact until the destination can take all of the edit. */
+export async function recoverChatDraft(
+  draft: ChatDraft,
+  uploadFiles: ((files: ChatDraft["files"]) => Promise<void>) | null,
+): Promise<void> {
+  if (!draft.destination || draft.issue?.code !== "unsent") return;
+  const address = { epicId: draft.epicId, chatId: draft.destination };
+  if (!canRecover(draft, address)) return;
+  const restore = draft.crops.length ? startImageRestore() : null;
+  try {
+    const files = attachedFiles(draft, draft.content);
+    if (files.length) {
+      if (!uploadFiles) return;
+      await uploadFiles(files);
+    }
+    if (restore)
+      await Promise.all(
+        draft.crops.map(async (crop) => {
+          const bytes = base64ToBytes(crop.b64content);
+          if (!bytes || !(await restore.putAtHash(crop.hash, bytes)))
+            throw new Error("Missing capture");
+        }),
+      );
+    await changeChatDraft(draft, (current) => {
+      if (
+        current.revision !== draft.revision ||
+        current.destination !== address.chatId ||
+        current.issue?.code !== "unsent" ||
+        !canRecover(current, address)
+      )
+        return current;
+      return retainUnsentOpening(
+        address,
+        current.content,
+        current.browserAnnotations,
+      )
+        ? { ...current, issue: null }
+        : current;
+    });
+  } catch {
+    // The durable unsent state offers another transfer, including after restart.
+    return;
+  } finally {
+    restore?.end();
   }
-  return { ...saved, ...outcome };
 }

@@ -2,6 +2,7 @@ import { createStore, get, promisifyRequest, set } from "idb-keyval";
 import { v4 as uuid } from "uuid";
 import { create } from "zustand";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import { CHAT_SETTINGS_OVERRIDE_MASK_KEYS } from "@traycer/protocol/host/epic/unary-schemas";
 import type {
   ChatRunSettingsOverrideValues,
   ChatSettingsOverrideMask,
@@ -14,6 +15,8 @@ import type { ThreadFork } from "@/lib/bots-in-tasks/start-thread";
 import type { LocalDraftFile } from "@/lib/composer/file-attachment-upload";
 import type { AnnotationImageAtom } from "@/lib/composer/annotation-image-atoms";
 import type { DraftSelection } from "@/stores/composer/composer-draft-store";
+import { browserTabId } from "@/lib/browser-tab-identity";
+import { getDesktopEpicOwnershipBridge } from "@/lib/windows/desktop-epic-ownership";
 
 interface DraftBody {
   content: JsonContent;
@@ -35,6 +38,7 @@ interface DraftTarget {
 }
 
 export interface ChatDraft extends DraftTarget, DraftBody {
+  windowId: string;
   id: string;
   chatId: string;
   messageId: string;
@@ -77,6 +81,7 @@ export async function createChatDraft(
 ): Promise<ChatDraft> {
   const draft: ChatDraft = {
     ...target,
+    windowId: getDesktopEpicOwnershipBridge()?.windowId ?? browserTabId(),
     id: `chat-draft:${uuid()}`,
     chatId: uuid(),
     messageId: uuid(),
@@ -158,11 +163,75 @@ export async function editChatDraft(
   }));
 }
 
+export async function recordDraftPick(
+  draft: ChatDraft,
+  pick: Partial<ChatRunSettings>,
+  settings: ChatRunSettings,
+): Promise<void> {
+  await changeChatDraft(draft, (current) => {
+    if (!current.thread)
+      return { ...current, revision: current.revision + 1, settings };
+    const overrideMask = { ...current.overrideMask };
+    for (const key of CHAT_SETTINGS_OVERRIDE_MASK_KEYS) {
+      if (pick[key] !== undefined) overrideMask[key] = true;
+    }
+    return {
+      ...current,
+      revision: current.revision + 1,
+      overrideMask,
+      overrides: { ...current.overrides, ...pick },
+    };
+  });
+}
+
 export async function closeChatDraft(
   userId: string,
   id: string,
 ): Promise<void> {
   await changeChatDraft({ userId, id }, (current) =>
-    current.submission === null ? null : current,
+    keepClosedDraft(current) ? current : null,
   );
+}
+
+/** A lost answer, retry or an edit waiting for its destination still owns its bytes. */
+export function keepClosedDraft(draft: ChatDraft): boolean {
+  if (draft.destination !== null) return draft.issue?.code === "unsent";
+  return draft.submission !== null && draft.issue?.retryable !== false;
+}
+
+/** Reconcile only the account and window whose layout just finished loading.
+ * A task transferred to a sibling window can still carry this window's id. */
+export async function sweepClosedChatDrafts(
+  userId: string,
+  openIds: ReadonlySet<string>,
+): Promise<void> {
+  const desktop = getDesktopEpicOwnershipBridge();
+  const windowId = desktop?.windowId ?? browserTabId();
+  const elsewhere = new Set(
+    ((await desktop?.ownership.snapshot()) ?? [])
+      .filter((entry) => entry.windowId !== windowId)
+      .map((entry) => entry.epicId),
+  );
+  const removed: string[] = [];
+  await storage()("readwrite", (store) => {
+    const cursor = store.openCursor(IDBKeyRange.bound([userId], [userId, []]));
+    cursor.onsuccess = () => {
+      const entry = cursor.result;
+      if (!entry) return;
+      const draft = entry.value as ChatDraft;
+      if (openIds.has(draft.id)) {
+        if (draft.windowId !== windowId) entry.update({ ...draft, windowId });
+      } else if (
+        draft.windowId === windowId &&
+        !elsewhere.has(draft.epicId) &&
+        !keepClosedDraft(draft)
+      ) {
+        entry.delete();
+        removed.push(draft.id);
+      }
+      entry.continue();
+    };
+    return promisifyRequest(store.transaction);
+  });
+  for (const id of removed) publish(id, undefined);
 }

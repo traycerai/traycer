@@ -25,6 +25,7 @@ import {
 } from "@/stores/task-bots/chat-draft-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { ChatDraftTileRef } from "@/stores/epics/canvas/types";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import {
   NEW_THREAD_TITLE,
   openCreatedThread,
@@ -37,9 +38,13 @@ import { chatPowersNotice } from "./chat-powers";
 import { readChatPowers } from "./use-chat-powers";
 import { TASK_UPDATING_MESSAGE } from "@/lib/chats/task-updating-copy";
 
+/** The bot message a thread is branched from. */
 export interface BotThreadAnchor {
+  /** The bubble's content-block id. */
   readonly messageId: string;
+  /** When the bubble was sent, in ms, or `null` when the transcript does not say. */
   readonly at: number | null;
+  /** The displayed text, used for replies. */
   readonly text: string;
 }
 
@@ -47,6 +52,7 @@ const TITLE_MAX_CHARS = 48;
 const THREAD_NEEDS_NEWER_COMPUTER_MESSAGE =
   "This bot's computer runs an older Traycer, so it can't start a thread. Update Traycer there to start one.";
 
+/** Whether the host can represent a thread. First Send requires 1.8 at dispatch. */
 export function createsThreads(version: NegotiatedMethodVersion): boolean {
   const required = CREATE_CHAT_THREAD_REQUIREMENT.version;
   return (
@@ -57,6 +63,7 @@ export function createsThreads(version: NegotiatedMethodVersion): boolean {
   );
 }
 
+/** The first non-empty line, without its heading, quote or list marker. */
 export function threadPreviewLine(text: string): string {
   return (
     text
@@ -74,6 +81,7 @@ export function threadPreviewLine(text: string): string {
 const GRAPHEMES = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
 /** A preview line cut to a tab's width. */
+/** A preview line cut to a tab's width. */
 export function threadPreviewTitle(line: string): string {
   const trimmed = line.trim();
   if (trimmed.length <= TITLE_MAX_CHARS) return trimmed;
@@ -86,8 +94,10 @@ export function threadPreviewTitle(line: string): string {
   return `${trimmed.slice(0, cut).trimEnd()}…`;
 }
 
+/** What a thread forked from its bot or from a thread of that bot carries. */
 export interface ThreadFork {
   readonly forkSource: CreateChatForkSourceV11;
+  /** The source thread's own workspace, or `null` for the bot's folders. */
   readonly worktreeIntent: WorktreeIntent | null;
 }
 
@@ -206,7 +216,7 @@ export function sideConversationOf(
   if (!Object.hasOwn(chats, chatId))
     return {
       kind: "refused",
-      message: "Reopen this conversation and try again.",
+      message: "Start a thread from a bot you own in this task.",
     };
   const source = chats[chatId];
   if (source.chatKind === "agent") return { kind: "fork" };
@@ -217,13 +227,17 @@ export function sideConversationOf(
       message: "The bot for this conversation is unavailable.",
     };
   const bot = chats[botId];
-  if (
-    !bot.ownedByViewer ||
-    bot.archivedAt !== null ||
-    bot.hostId !== hostId ||
-    source.hostId !== hostId ||
-    bot.userId !== source.userId
-  ) {
+  if (!bot.ownedByViewer || bot.userId !== source.userId)
+    return {
+      kind: "refused",
+      message: "You can only start a thread on your own bot.",
+    };
+  if (bot.archivedAt !== null)
+    return {
+      kind: "refused",
+      message: "Restore the bot before starting a thread.",
+    };
+  if (bot.hostId !== hostId || source.hostId !== hostId) {
     return {
       kind: "refused",
       message: "Start the thread from your bot on its own computer.",
@@ -258,6 +272,12 @@ function threadDestination(
   return { kind: "thread", botChatId };
 }
 
+/**
+ * Open the thread `chatId` this client is creating for `/btw` in the task's
+ * side pane, as soon as it is asked. It is marked as being created, so the
+ * tab stays open until the thread is among the task's rows; the question's
+ * handoff then owns that mark.
+ */
 export function openAskedThread(input: {
   readonly taskId: string;
   readonly chatId: string;
@@ -280,11 +300,17 @@ export function openAskedThread(input: {
   );
 }
 
+/**
+ * Open the thread `chatId` this client has just forked on `hostId` in the
+ * task's side pane, once it is among the task's rows (`openCreatedThread`).
+ * A fork that asks a question opens through {@link openAskedThread} instead.
+ */
 export function openForkedThread(input: {
   readonly taskId: string;
   readonly chatId: string;
   readonly hostId: string;
   readonly ownerUserId: string | null;
+  /** The title it was created with, `""` for untitled. */
   readonly name: string;
 }): void {
   const handle = getOpenEpicRegistry().peek(input.taskId);
@@ -299,6 +325,12 @@ export function openForkedThread(input: {
   });
 }
 
+/**
+ * Say why a thread was not made, for the refusals only a thread meets: its
+ * computer turned out to run a Traycer that cannot make threads, its store
+ * cannot hold one yet, or its task is being updated. Returns whether it was
+ * one of them; any other error is the caller's to report.
+ */
 export function reportThreadCreateRefusal(
   taskId: string,
   hostId: string,
@@ -313,10 +345,40 @@ export function reportThreadCreateRefusal(
     return true;
   }
   if (error.code === "TASK_UPDATING") {
-    toast.error(TASK_UPDATING_MESSAGE, {
-      id: `task-updating:${hostId}:${taskId}`,
-    });
+    const handle = getOpenEpicRegistry().peek(taskId);
+    if (handle === null) toast.error(TASK_UPDATING_MESSAGE);
+    else showTaskUpdatingToast(handle, hostId);
     return true;
   }
   return false;
+}
+
+const taskUpdatingToastWatches = new Map<string, () => void>();
+
+/** Only the task's own status lane can dismiss this host's refusal. */
+function showTaskUpdatingToast(
+  handle: OpenEpicStoreHandle,
+  hostId: string,
+): void {
+  const id = `task-updating:${hostId}:${handle.epicId}`;
+  const stopWatching = (): void => {
+    taskUpdatingToastWatches.get(id)?.();
+    taskUpdatingToastWatches.delete(id);
+  };
+  stopWatching();
+  toast.error(TASK_UPDATING_MESSAGE, {
+    id,
+    onDismiss: stopWatching,
+    onAutoClose: stopWatching,
+  });
+  if (hostId !== handle.hostId) return;
+  taskUpdatingToastWatches.set(
+    id,
+    handle.store.subscribe((state) => {
+      const outcome = state.chatMigration.result?.outcome;
+      if (outcome !== "done" && outcome !== "updating") return;
+      stopWatching();
+      toast.dismiss(id);
+    }),
+  );
 }
