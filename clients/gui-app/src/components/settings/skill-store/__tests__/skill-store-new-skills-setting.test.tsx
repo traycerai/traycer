@@ -384,7 +384,6 @@ describe("the review of a new skill waiting for approval", () => {
             description: null,
             places: [WHOLE_ENVIRONMENT],
             changedAt: Date.now(),
-            usedInstead: null,
           },
         }),
       ];
