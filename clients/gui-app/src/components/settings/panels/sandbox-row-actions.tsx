@@ -39,6 +39,8 @@ import {
   useSandboxOperation,
   type SandboxRowVerb,
 } from "@/hooks/sandboxes/use-sandbox-operation";
+import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
+import { sandboxListShowsPressDestination } from "@/hooks/sandboxes/use-sandbox-presses";
 import { useSandboxPatch } from "@/hooks/sandboxes/use-sandbox-patch-mutation";
 import {
   useSandboxGuestSetupRepairSupported,
@@ -158,6 +160,17 @@ function useRowAutomationTerminal(
   });
 }
 
+function useSandboxRowPress(summary: SandboxSummary) {
+  const operation = useSandboxOperation(summary.id);
+  const list = useSandboxList(false);
+  const pending = operation?.kind === "pending";
+  const pendingVerb =
+    pending && !sandboxListShowsPressDestination(summary, list.data, operation)
+      ? operation.verb
+      : null;
+  return { operation, pending, pendingVerb };
+}
+
 function SandboxLifecycleRowActions(
   props: SandboxRowActionsProps & { readonly settingsFailure: boolean },
 ): ReactNode {
@@ -165,8 +178,7 @@ function SandboxLifecycleRowActions(
   const chooseAnother = useChooseAnotherHost();
   const verb = useSandboxVerb(summary);
   const destroy = useSandboxDestroy(summary);
-  const operation = useSandboxOperation(summary.id);
-  const pendingVerb = operation?.kind === "pending" ? operation.verb : null;
+  const { operation, pending, pendingVerb } = useSandboxRowPress(summary);
   const patch = useSandboxPatch(summary.id);
   const repair = useSandboxRepairGuestConfigurationOnHost(summary.hostId);
   const repairGuestSetup = useSandboxRepairGuestSetupOnHost(summary.hostId);
@@ -201,7 +213,7 @@ function SandboxLifecycleRowActions(
   const [dialog, setDialog] = useRowDialog(offered);
   const shownOperation = sandboxOperationShown(operation, offered);
   const busy =
-    pendingVerb !== null ||
+    pending ||
     patch.isPending ||
     repair.isPending ||
     repairGuestSetup.isPending ||

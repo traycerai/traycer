@@ -52,6 +52,10 @@ import {
 } from "@/hooks/sandboxes/use-sandbox-configurations";
 import { useSandboxCosts } from "@/hooks/sandboxes/use-sandbox-costs-query";
 import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
+import {
+  pressedSandboxRow,
+  useSandboxPresses,
+} from "@/hooks/sandboxes/use-sandbox-presses";
 import { sandboxSettingsRowAnchor } from "@/stores/sandboxes/sandboxes-page-store";
 import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
 import type { EnvironmentPick } from "@/lib/settings-environment-pages";
@@ -447,6 +451,7 @@ function SandboxListSection(props: SandboxListSectionProps): ReactNode {
   const { configuration } = props;
   useRefreshSandboxCosts();
   const list = useSandboxList();
+  const presses = useSandboxPresses();
   const costs = useSandboxCosts();
   const viewerUserId = useAuthStore((s) => s.contextMetadata?.userId ?? null);
   const [destroyAllTargets, setDestroyAllTargets] = useState<
@@ -594,6 +599,7 @@ function SandboxListSection(props: SandboxListSectionProps): ReactNode {
           <SandboxListRow
             key={row.id}
             summary={row}
+            shown={pressedSandboxRow(row, list.data, presses.get(row.id))}
             list={list}
             configuration={configuration}
             cost={
@@ -1031,7 +1037,11 @@ function useFrozenRowFacts(
   };
 }
 
-function rowClock(input: SandboxClockInput): string | null {
+function rowClock(
+  input: SandboxClockInput,
+  showingPress: boolean,
+): string | null {
+  if (showingPress) return "Pending.";
   const { summary } = input;
   if (summary.frozen) return sandboxFrozenClock(summary.frozenAt);
   if (sandboxCapacityWait(summary) !== null) return null;
@@ -1040,19 +1050,21 @@ function rowClock(input: SandboxClockInput): string | null {
 
 function SandboxListRow(props: {
   readonly summary: SandboxSummary;
+  readonly shown: SandboxSummary;
   readonly list: UseQueryResult<SandboxListResponse | null>;
   readonly configuration: SandboxPageConfiguration;
   readonly cost: SandboxCost | null;
   readonly viewerUserId: string | null;
 }): ReactNode {
-  const { summary, configuration, viewerUserId } = props;
+  const { summary, shown, configuration, viewerUserId } = props;
   const settings = useSandboxSettingsStatus(summary);
   const settingsItems = settings.data?.items ?? [];
   const settingsFailed = sandboxSettingsFailed(settingsItems);
-  const publicState = sandboxPublicState(summary);
-  const state = summary.state;
+  const publicState = sandboxPublicState(shown);
+  const state = shown.state;
   const waiting = sandboxCapacityWait(summary) !== null;
-  const awake = publicState === "awake" && !waiting;
+  const showingPress = shown !== summary;
+  const awake = !showingPress && publicState === "awake" && !waiting;
   const sessions = useSandboxRowSessionReport(summary);
   const wake = useSandboxWakeString(summary);
   const now = useSampledNow();
@@ -1072,19 +1084,24 @@ function SandboxListRow(props: {
   const credits = useRowCredits(summary, configuration);
   const frozen = useFrozenRowFacts(summary, credits);
   const frozenCause = frozen.cause;
-  const clock = rowClock({
-    // A setting the host reports failed is a setup failure too, so its
-    // clock reads the same as a guest that was never configured.
-    summary: settingsFailed ? { ...summary, guestConfigured: false } : summary,
-    configuration,
-    credits,
-    cost: props.cost,
-    wakeString: wake,
-    viewerUserId,
-    reachability,
-    resumePending,
-    now,
-  });
+  const clock = rowClock(
+    {
+      // A setting the host reports failed is a setup failure too, so its
+      // clock reads the same as a guest that was never configured.
+      summary: settingsFailed
+        ? { ...summary, guestConfigured: false }
+        : summary,
+      configuration,
+      credits,
+      cost: props.cost,
+      wakeString: wake,
+      viewerUserId,
+      reachability,
+      resumePending,
+      now,
+    },
+    showingPress,
+  );
 
   return (
     <li
@@ -1106,7 +1123,7 @@ function SandboxListRow(props: {
             {summary.displayName}
           </div>
           <SandboxRowIdentityBadges
-            summary={summary}
+            summary={shown}
             publicState={publicState}
             viewerUserId={viewerUserId}
           />

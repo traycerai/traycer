@@ -1,20 +1,21 @@
 import { useMemo, useSyncExternalStore } from "react";
-import { matchMutation, replaceEqualDeep } from "@tanstack/react-query";
+import { replaceEqualDeep } from "@tanstack/react-query";
 import type {
   SandboxListResponse,
   SandboxSummary,
 } from "@traycer/protocol/host/sandbox-control";
 import { useSandboxListSelection } from "@/hooks/sandboxes/use-sandbox-list-query";
 import {
+  isSandboxPressMutation,
   pressedSandboxRows,
   useSandboxPresses,
+  type SandboxPresses,
 } from "@/hooks/sandboxes/use-sandbox-presses";
 import { useIsMutatingOf } from "@/hooks/use-mutation-state-of";
 import {
   isDocumentVisible,
   subscribeDocumentVisibility,
 } from "@/lib/dom/document-visibility";
-import { sandboxMutationKeys } from "@/lib/query-keys";
 import {
   chatAgentSandboxCounts,
   chatAgentSandboxes,
@@ -32,25 +33,17 @@ export function useChatAgentSandboxes(
   isTurnRunning: boolean,
   visible: boolean,
 ): ReadonlyArray<SandboxSummary> {
+  const presses = useSandboxPresses();
   const select = useMemo(
-    () => chatAgentSandboxSelect(epicId, chatId),
-    [epicId, chatId],
+    () => chatAgentSandboxSelect(epicId, chatId, presses),
+    [epicId, chatId, presses],
   );
   const windowVisible = useSyncExternalStore(
     subscribeDocumentVisibility,
     isDocumentVisible,
     isDocumentVisible,
   );
-  const presses = useSandboxPresses();
-  const pending =
-    useIsMutatingOf({
-      predicate: (mutation) =>
-        matchMutation({ mutationKey: sandboxMutationKeys.verbs() }, mutation) ||
-        matchMutation(
-          { mutationKey: sandboxMutationKeys.destroys() },
-          mutation,
-        ),
-    }) > 0;
+  const pending = useIsMutatingOf({ predicate: isSandboxPressMutation }) > 0;
   const { data } = useSandboxListSelection(select, (query) => {
     if (!visible || !windowVisible) return false;
     const rows = select(query.state.data ?? null);
@@ -59,11 +52,7 @@ export function useChatAgentSandboxes(
       (isTurnRunning || chatAgentSandboxCounts(rows).moving > 0 || pending);
     return shouldPoll ? 5_000 : false;
   });
-  const rows = data ?? chatAgentSandboxes(undefined, epicId, chatId);
-  return useMemo(
-    () => pressedSandboxRows(rows, presses) ?? rows,
-    [rows, presses],
-  );
+  return data ?? chatAgentSandboxes(undefined, epicId, chatId);
 }
 
 /**
@@ -74,10 +63,12 @@ export function useChatAgentSandboxes(
 function chatAgentSandboxSelect(
   epicId: string,
   chatId: string,
+  presses: SandboxPresses,
 ): (list: SandboxListResponse | null) => ReadonlyArray<SandboxSummary> {
   let last = chatAgentSandboxes(undefined, epicId, chatId);
   return (list) => {
-    last = replaceEqualDeep(last, chatAgentSandboxes(list, epicId, chatId));
+    const rows = chatAgentSandboxes(list, epicId, chatId);
+    last = replaceEqualDeep(last, pressedSandboxRows(rows, list, presses));
     return last;
   };
 }

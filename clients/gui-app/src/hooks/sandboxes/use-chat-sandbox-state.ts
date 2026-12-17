@@ -1,3 +1,4 @@
+import { isSandboxFrozenInEffect } from "@traycer-clients/shared/host-client/sandbox-control";
 import type { HostSandboxState } from "@traycer/protocol/host/host-status";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
@@ -20,9 +21,8 @@ import type { ChatSandboxState } from "@/lib/sandboxes/chat-sandbox-state";
 
 /**
  * Sandbox state precedes generic transport reachability on every chat copy:
- * the task's end record, then a listed row's state (as this window's
- * unanswered press on it moved it), then a sandbox something names. A host nothing names as a sandbox is not one: the surface takes its
- * own path.
+ * the task's end record, then the listed state with this window's lifecycle
+ * press applied, then any evidence that the host is a sandbox.
  */
 export function useChatSandboxState(
   epicId: string,
@@ -38,11 +38,11 @@ export function useChatSandboxState(
   if (task.kind === "ended") return { kind: "destroyed", ended: task.ended };
   const listed = list.data?.sandboxes.find((row) => row.hostId === hostId);
   if (listed === undefined) return unlistedHostState(task, entry);
-  const sandbox = pressedSandboxRow(listed, presses);
+  const sandbox = pressedSandboxRow(listed, list.data, presses.get(listed.id));
   if (
     sandbox.state === "suspended" ||
     sandbox.state === "stopped" ||
-    sandbox.frozen
+    isSandboxFrozenInEffect(sandbox.state, sandbox.frozen)
   ) {
     // The state is known without the configuration; only its bill waits.
     const configuration = sandboxConfigurationOf(sandbox, configurations);

@@ -357,8 +357,8 @@ export function useHostOptions(): HostOptions {
   );
   const presses = useSandboxPresses();
   const hosts = useMemo(
-    () => pressedHostOptions(builtHosts, presses),
-    [builtHosts, presses],
+    () => pressedHostOptions(builtHosts, sandboxListQuery.data, presses),
+    [builtHosts, sandboxListQuery.data, presses],
   );
 
   // `data !== undefined` rather than `!isLoading`, because a background refetch
@@ -425,7 +425,11 @@ export function useHostOptions(): HostOptions {
         sandboxes: sandboxes?.sandboxes ?? null,
         nowMs,
       });
-      return pressedHostOptions(built, readSandboxPresses(queryClient));
+      return pressedHostOptions(
+        built,
+        sandboxes,
+        readSandboxPresses(queryClient),
+      );
     },
     isLoading:
       directoryQuery.isLoading || registryQuery.isLoading || sandboxesPending,

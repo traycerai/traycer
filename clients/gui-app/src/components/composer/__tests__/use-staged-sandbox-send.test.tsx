@@ -1,3 +1,5 @@
+import { captureSandboxPressTiming } from "@/hooks/sandboxes/use-sandbox-presses";
+import { sandboxListQueryOptions } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { HostRuntimeContext } from "@/lib/host/runtime";
 import {
   createRealSignInBinding,
@@ -32,6 +34,8 @@ import {
 } from "vitest";
 import { useEffect } from "react";
 import {
+  defaultScheduler,
+  notifyManager,
   QueryClient,
   QueryClientProvider,
   useMutation,
@@ -53,6 +57,7 @@ import {
   type SandboxCatalogue,
   type SandboxCatalogueReadinessRequest,
   type SandboxCreateRequest,
+  type SandboxListResponse,
   type SandboxSummary,
   type SandboxVerbGesture,
 } from "@traycer/protocol/host/sandbox-control";
@@ -150,8 +155,7 @@ const mocks = vi.hoisted(() => ({
   listSandboxes: vi.fn<() => Promise<SandboxListFetchResult>>(),
   /** The sandbox list rows the setup line prices a resting sandbox from. */
   sandboxes: null as SandboxSummary[] | null,
-  /** When the listed rows answered; `0` is an answer older than any verb. */
-  sandboxesAt: 0,
+  listResponse: null as SandboxListResponse | null,
   /** The account's host directory, which names the new host once it dials. */
   findById: vi.fn<(hostId: string) => HostDirectoryEntry | null>(),
   repairHostIds: [] as string[],
@@ -267,8 +271,7 @@ vi.mock("@/hooks/sandboxes/use-sandbox-list-query", async (importOriginal) => {
       mocks.sandboxes === null
         ? actual.useSandboxList(...args)
         : {
-            data: { sandboxes: mocks.sandboxes },
-            dataUpdatedAt: mocks.sandboxesAt,
+            data: mocks.listResponse ?? { sandboxes: mocks.sandboxes },
           },
   };
 });
@@ -280,6 +283,7 @@ vi.mock("@/hooks/sandboxes/use-sandbox-verb-mutation", () => ({
       ),
       mutationFn: mocks.runVerb,
       onMutate: () => ({
+        ...captureSandboxPressTiming(),
         userId: useAuthStore.getState().contextMetadata?.userId ?? null,
       }),
     }),
@@ -448,7 +452,7 @@ beforeEach(() => {
   mocks.user = null;
   mocks.catalogue = null;
   mocks.sandboxes = null;
-  mocks.sandboxesAt = 0;
+  mocks.listResponse = null;
   localStorage.clear();
   useStagedSandboxStore.setState({ bySurface: {} });
   useSurfaceHostSelectionStore.setState({ selections: {} });
@@ -752,36 +756,47 @@ describe("useStagedSandboxSend's setup line", () => {
     it.each(["start", "resume"] as const)(
       "offers Stop again once a list answer newer than a pending %s reads the row awake",
       async (verb) => {
+        notifyManager.setScheduler(queueMicrotask);
+        onTestFinished(() => notifyManager.setScheduler(defaultScheduler));
         stageCreated("applying", null);
         listCreatedAwake();
         const client = new QueryClient();
         const answer = Promise.withResolvers<void>();
+        const started = Promise.withResolvers<void>();
         const view = render(
           <QueryClientProvider client={client}>
             <Harness openTerminal={vi.fn()} />
           </QueryClientProvider>,
         );
-        act(() => {
-          void client
-            .getMutationCache()
-            .build(client, {
-              mutationKey: sandboxMutationKeys.verb("sbx-1"),
-              mutationFn: () => answer.promise,
-              onMutate: () => ({
-                userId: useAuthStore.getState().contextMetadata?.userId ?? null,
-              }),
-            })
-            .execute(verb);
+        const mutation = client.getMutationCache().build(client, {
+          mutationKey: sandboxMutationKeys.verb("sbx-1"),
+          mutationFn: () => {
+            started.resolve();
+            return answer.promise;
+          },
+          onMutate: () => ({
+            ...captureSandboxPressTiming(),
+            userId: signedInUserId(),
+          }),
         });
-        await waitFor(() => {
-          expect(screen.queryByTestId("sandbox-setup-stop")).toBeNull();
+        let completion = Promise.resolve();
+        await act(() => {
+          completion = mutation.execute(verb);
+          return started.promise;
         });
+        expect(screen.queryByTestId("sandbox-setup-stop")).toBeNull();
         expect(
           screen.getByTestId("sandbox-setup-line-toggle").textContent,
         ).toContain("Starting sandbox");
 
-        // The verb's reply is still out; a list answer after it reads awake.
-        mocks.sandboxesAt = Date.now();
+        const response = { sandboxes: mocks.sandboxes ?? [] };
+        mocks.listResponse = await client.fetchQuery(
+          sandboxListQueryOptions(
+            { listSandboxes: () => Promise.resolve({ kind: "ok", response }) },
+            signedInUserId(),
+            true,
+          ),
+        );
         view.rerender(
           <QueryClientProvider client={client}>
             <Harness openTerminal={vi.fn()} />
@@ -794,7 +809,7 @@ describe("useStagedSandboxSend's setup line", () => {
 
         await act(async () => {
           answer.resolve();
-          await answer.promise;
+          await completion;
         });
       },
     );
@@ -848,6 +863,7 @@ describe("useStagedSandboxSend's setup line", () => {
             mutationKey: sandboxMutationKeys.verb("sbx-1"),
             mutationFn: () => new Promise<never>(() => undefined),
             onMutate: () => ({
+              ...captureSandboxPressTiming(),
               userId: useAuthStore.getState().contextMetadata?.userId ?? null,
             }),
           })
@@ -2159,7 +2175,6 @@ describe("openLandingStagedTerminal", () => {
           lastTransitionAt: clientNow - 5 * 60 * 1000,
         }),
       ];
-      mocks.sandboxesAt = clientNow;
       mocks.startSandboxWake.mockResolvedValue({
         kind: "failed",
         detail: "Test wake stopped",

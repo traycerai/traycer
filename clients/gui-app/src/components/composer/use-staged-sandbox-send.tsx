@@ -54,6 +54,8 @@ import {
   type StagePrice,
 } from "@/lib/sandboxes/sandbox-stage-model";
 import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
+import type { SandboxListResponse } from "@traycer/protocol/host/sandbox-control";
+import { sandboxListFollowsPress } from "@/hooks/sandboxes/use-sandbox-presses";
 import {
   useSandboxOperation,
   type SandboxRowOperation,
@@ -554,14 +556,14 @@ export function useStagedSandboxSend(input: {
 function stopOffered(
   stage: StagedSandbox | null,
   row: SandboxSummary | undefined,
-  listedAt: number,
+  list: SandboxListResponse | null | undefined,
   operation: SandboxRowOperation | null,
 ): boolean {
   const waking =
     (stage?.step === "booting" && stage.failure === null) ||
     (operation?.kind === "pending" &&
       (operation.verb === "start" || operation.verb === "resume") &&
-      listedAt < operation.submittedAt);
+      !sandboxListFollowsPress(list, operation));
   return row?.state === "awake" && !waking;
 }
 
@@ -626,7 +628,7 @@ export function useSetupLineFacts(
   const sandboxStoppable = stopOffered(
     stage,
     stageRow,
-    sandboxList.dataUpdatedAt,
+    sandboxList.data,
     operation,
   );
   // A resting sandbox of the person's costs what its row says.

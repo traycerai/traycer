@@ -1,3 +1,8 @@
+import { sandboxListReadBoundary } from "@/hooks/sandboxes/use-sandbox-list-query";
+import {
+  captureSandboxPressTiming,
+  type SandboxPressTiming,
+} from "@/hooks/sandboxes/use-sandbox-presses";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import {
   failedOnPress,
@@ -37,7 +42,8 @@ import {
   recordEndedSandboxHost,
 } from "@/stores/sandboxes/ended-sandbox-hosts-store";
 
-interface SandboxDestroyContext {
+interface SandboxDestroyContext extends SandboxPressTiming {
+  readonly hostId: string;
   readonly directory: HostDirectoryService | null;
   /** The account signed in when the destroy started. */
   readonly userId: string | null;
@@ -140,6 +146,8 @@ export function sandboxDestroyMutationOptions(
   return {
     mutationKey: sandboxMutationKeys.destroy(sandboxId),
     onMutate: (request): SandboxDestroyContext => ({
+      ...captureSandboxPressTiming(),
+      hostId: sandbox.hostId,
       directory: binding === null ? null : binding.directory,
       userId: request === undefined ? signedInUserId() : request.startedBy,
     }),
@@ -204,6 +212,7 @@ export function sandboxDestroyMutationOptions(
         },
       ),
     onSuccess: (_data, _variables, context) => {
+      context.settledReadBoundary = sandboxListReadBoundary();
       if (feedback === "batch" || !settledForStartingAccount(context)) return;
       void context.directory?.refresh();
       requestFleetRefresh(runnerHost);

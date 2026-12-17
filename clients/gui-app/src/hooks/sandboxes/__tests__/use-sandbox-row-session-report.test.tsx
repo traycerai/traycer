@@ -1,3 +1,4 @@
+import { captureSandboxPressTiming } from "@/hooks/sandboxes/use-sandbox-presses";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
@@ -122,16 +123,20 @@ function mount(
 /** Submit a real Resume mutation while retaining control of its reply. */
 async function submitResume(queryClient: QueryClient, sandboxId: string) {
   const answer = Promise.withResolvers<void>();
+  const started = Promise.withResolvers<void>();
   const mutation = queryClient.getMutationCache().build(queryClient, {
     mutationKey: sandboxMutationKeys.verb(sandboxId),
-    mutationFn: () => answer.promise,
-    onMutate: () => ({ userId: null }),
+    mutationFn: () => {
+      started.resolve();
+      return answer.promise;
+    },
+    onMutate: () => ({ ...captureSandboxPressTiming(), userId: null }),
   });
   let completion = Promise.resolve();
-  act(() => {
+  await act(async () => {
     completion = mutation.execute("resume");
+    await started.promise;
   });
-  await waitFor(() => expect(mutation.state.context).toEqual({ userId: null }));
   onTestFinished(async () => {
     answer.resolve();
     await completion;

@@ -6,6 +6,10 @@ import {
   type SandboxLifecycleVerb,
 } from "@traycer/protocol/host/sandbox-control";
 import { SandboxOperationError } from "@/hooks/sandboxes/sandbox-failure-copy";
+import {
+  sandboxPressOf,
+  type SandboxPressTiming,
+} from "@/hooks/sandboxes/use-sandbox-presses";
 import { useMutationStateOf } from "@/hooks/use-mutation-state-of";
 import {
   SandboxDestroySkippedError,
@@ -17,12 +21,10 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 export type SandboxRowVerb = SandboxLifecycleVerb | "destroy";
 
 export type SandboxRowOperation =
-  | {
+  | (Pick<SandboxPressTiming, "submittedAt" | "readBoundary"> & {
       readonly kind: "pending";
       readonly verb: SandboxRowVerb;
-      /** When the verb was sent; a list answer from before it predates it. */
-      readonly submittedAt: number;
-    }
+    })
   | { readonly kind: "skipped"; readonly message: string }
   | {
       readonly kind: "failed";
@@ -48,61 +50,57 @@ export function useSandboxOperation(
   const predicate = useCallback(
     (mutation: Mutation) => {
       const key = hashKey(mutation.options.mutationKey ?? []);
-      const context = mutation.state.context;
-      return (
-        (key === verbKey || key === destroyKey) &&
-        typeof context === "object" &&
-        context !== null &&
-        "userId" in context &&
-        context.userId === userId
-      );
+      return key === verbKey || key === destroyKey;
     },
-    [verbKey, destroyKey, userId],
+    [verbKey, destroyKey],
   );
   const select = useCallback(
-    (mutation: Mutation) => ({
-      order: mutation.mutationId,
-      verb:
-        hashKey(mutation.options.mutationKey ?? []) === destroyKey
-          ? "destroy"
-          : mutation.state.variables,
-      variables: mutation.state.variables,
-      status: mutation.state.status,
-      submittedAt: mutation.state.submittedAt,
-      error: mutation.state.error,
-    }),
-    [destroyKey],
+    (mutation: Mutation) => {
+      const press = sandboxPressOf(mutation, userId);
+      return press === null
+        ? null
+        : {
+            press,
+            variables: mutation.state.variables,
+            error: mutation.state.error,
+          };
+    },
+    [userId],
   );
   const operations = useMutationStateOf({ predicate }, select);
-  const latest = operations.reduce<(typeof operations)[number] | null>(
+  const latest = operations.reduce<(typeof operations)[number]>(
     (newest, entry) =>
-      newest === null || entry.order > newest.order ? entry : newest,
+      entry !== null &&
+      (newest === null || entry.press.order > newest.press.order)
+        ? entry
+        : newest,
     null,
   );
-  if (latest === null || !isRowVerb(latest.verb)) return null;
-  if (latest.status === "pending") {
+  if (latest === null) return null;
+  const { press, error } = latest;
+  if (press.status === "pending") {
     return {
       kind: "pending",
-      verb: latest.verb,
-      submittedAt: latest.submittedAt,
+      verb: press.verb,
+      submittedAt: press.submittedAt,
+      readBoundary: press.readBoundary,
     };
   }
-  if (latest.status !== "error" || latest.error === null) return null;
-  if (latest.error instanceof SandboxDestroySkippedError) {
-    return { kind: "skipped", message: latest.error.message };
+  if (press.status !== "error" || error === null) return null;
+  if (error instanceof SandboxDestroySkippedError) {
+    return { kind: "skipped", message: error.message };
   }
-  const failure =
-    latest.error instanceof SandboxOperationError ? latest.error.failure : null;
+  const failure = error instanceof SandboxOperationError ? error.failure : null;
   const code = failure?.kind === "refused" ? failure.code : null;
   const reference =
-    sandboxSupportReference(code) ?? sandboxSupportReference(latest.verb);
+    sandboxSupportReference(code) ?? sandboxSupportReference(press.verb);
   if (reference === null) {
-    throw new Error(`Missing sandbox support reference for ${latest.verb}`);
+    throw new Error(`Missing sandbox support reference for ${press.verb}`);
   }
   return {
     kind: "failed",
-    verb: latest.verb,
-    error: latest.error,
+    verb: press.verb,
+    error,
     code,
     reference,
     destroyRequest: destroyRetryRequest(latest.variables),
@@ -124,16 +122,6 @@ export function sandboxOperationShown(
     !offers(operation.verb)
     ? null
     : operation;
-}
-
-function isRowVerb(value: unknown): value is SandboxRowVerb {
-  return (
-    value === "start" ||
-    value === "resume" ||
-    value === "suspend" ||
-    value === "stop" ||
-    value === "destroy"
-  );
 }
 
 function destroyRetryRequest(value: unknown): SandboxDestroyRequest {

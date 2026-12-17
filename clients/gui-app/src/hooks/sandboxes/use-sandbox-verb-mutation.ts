@@ -1,3 +1,8 @@
+import { sandboxListReadBoundary } from "@/hooks/sandboxes/use-sandbox-list-query";
+import {
+  captureSandboxPressTiming,
+  type SandboxPressTiming,
+} from "@/hooks/sandboxes/use-sandbox-presses";
 import { refreshSandboxCostQueries } from "@/hooks/sandboxes/refresh-sandbox-cost-queries";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import {
@@ -56,7 +61,7 @@ export type SandboxVerbOutcome =
   | { readonly kind: "observed" }
   | { readonly kind: "gone" };
 
-interface SandboxVerbContext {
+interface SandboxVerbContext extends SandboxPressTiming {
   readonly directory: HostDirectoryService | null;
   /** The account signed in when the verb started. */
   readonly userId: string | null;
@@ -97,6 +102,7 @@ export function useSandboxVerb(
   >(press, {
     mutationKey: sandboxMutationKeys.verb(sandboxId),
     onMutate: (): SandboxVerbContext => ({
+      ...captureSandboxPressTiming(),
       directory: binding === null ? null : binding.directory,
       userId: signedInUserId(),
     }),
@@ -134,6 +140,9 @@ export function useSandboxVerb(
           throw new SandboxOperationError(result);
         },
       ),
+    onSuccess: (_data, _verb, context) => {
+      context.settledReadBoundary = sandboxListReadBoundary();
+    },
     onSettled: (_data, _error, _verb, context) => {
       // Settled, not success: a `sandbox_busy` refusal puts the row back to
       // `awake` and a conflict means it moved, so the lists are stale either
