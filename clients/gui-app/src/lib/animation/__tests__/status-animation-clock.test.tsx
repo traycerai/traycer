@@ -9,6 +9,7 @@ import {
   STATUS_ANIMATION_TICK_MS,
   statusAnimationElapsedMs,
   subscribeStatusAnimation,
+  useMeterStatusAnimation,
   useStatusAnimation,
 } from "@/lib/animation/status-animation-clock";
 import {
@@ -89,21 +90,29 @@ function stubReducedMotionWithListener(
 interface IntersectionObserverHandle {
   /** The nodes the clock currently observes. */
   readonly observed: ReadonlySet<Element>;
+  /** Every `observe(element)` call made by the clock, in order. */
+  readonly observeCalls: readonly Element[];
+  /** Every `unobserve(element)` call made by the clock, in order. */
+  readonly unobserveCalls: readonly Element[];
   /** Delivers one entry for `element`, as the browser does on a change. */
   report(element: Element, isIntersecting: boolean): void;
 }
 
 function installFakeIntersectionObserver(): IntersectionObserverHandle {
   const observed = new Set<Element>();
+  const observeCalls: Element[] = [];
+  const unobserveCalls: Element[] = [];
   const callbacks: Array<(entries: IntersectionObserverEntry[]) => void> = [];
   class FakeIntersectionObserver {
     constructor(callback: (entries: IntersectionObserverEntry[]) => void) {
       callbacks.push(callback);
     }
     observe(element: Element): void {
+      observeCalls.push(element);
       observed.add(element);
     }
     unobserve(element: Element): void {
+      unobserveCalls.push(element);
       observed.delete(element);
     }
     disconnect(): void {
@@ -113,6 +122,8 @@ function installFakeIntersectionObserver(): IntersectionObserverHandle {
   vi.stubGlobal("IntersectionObserver", FakeIntersectionObserver);
   return {
     observed,
+    observeCalls,
+    unobserveCalls,
     report: (element, isIntersecting) => {
       const callback = callbacks.at(-1);
       if (callback === undefined) {
@@ -1025,5 +1036,106 @@ describe("useStatusAnimation host element swap", () => {
       vi.advanceTimersByTime(TICK);
     });
     expect(writes.at(-1)).toEqual({ tag: "SECTION", elapsedMs: TICK * 5 });
+  });
+});
+
+function MeterProbe(props: ProbeProps) {
+  const ref = useMeterStatusAnimation(props.write, props.clear);
+  return <div ref={ref} data-testid="meter-probe" />;
+}
+
+describe("useMeterStatusAnimation and multi-grid coexistence", () => {
+  const DEFAULT_TICK = STATUS_ANIMATION_TICK_MS;
+  const METER_TICK = 50;
+
+  it("shares one IntersectionObserver observation across default and meter grids with ref-counted unobserve and independent cadences", () => {
+    const io = installFakeIntersectionObserver();
+    const meterWrites: number[] = [];
+    const defaultWrites: number[] = [];
+    const meterCleared: HTMLDivElement[] = [];
+
+    const { unmount } = render(
+      <MeterProbe
+        write={(_el, elapsedMs) => {
+          meterWrites.push(elapsedMs);
+        }}
+        clear={(el) => {
+          meterCleared.push(el);
+        }}
+      />,
+    );
+    const sharedEl = screen.getByTestId("meter-probe") as HTMLDivElement;
+    expect(io.observeCalls).toEqual([sharedEl]);
+    expect(meterWrites).toEqual([0]);
+    expect(vi.getTimerCount()).toBe(1);
+
+    // Subscribe a default-grid writer to the exact same DOM element: must not call observe() a second time.
+    const unsubDefault = subscribeStatusAnimation(
+      (elapsedMs) => {
+        defaultWrites.push(elapsedMs);
+      },
+      DEFAULT_TICK,
+      sharedEl,
+    );
+    expect(io.observeCalls).toEqual([sharedEl]);
+    expect(io.observed.has(sharedEl)).toBe(true);
+    expect(vi.getTimerCount()).toBe(2);
+
+    // 200 ms = 5 default ticks (40 ms) and 4 meter ticks (50 ms).
+    act(() => {
+      vi.advanceTimersByTime(200);
+    });
+    expect(defaultWrites).toEqual([40, 80, 120, 160, 200]);
+    expect(meterWrites).toEqual([0, 50, 100, 150, 200]);
+
+    // IntersectionObserver off-screen pauses both grids; re-entry resumes both at their own phases.
+    io.report(sharedEl, false);
+    expect(vi.getTimerCount()).toBe(0);
+    act(() => {
+      vi.advanceTimersByTime(200);
+    });
+    expect(defaultWrites).toHaveLength(5);
+    expect(meterWrites).toHaveLength(5);
+
+    io.report(sharedEl, true);
+    expect(vi.getTimerCount()).toBe(2);
+    expect(defaultWrites).toEqual([40, 80, 120, 160, 200, 200]);
+    expect(meterWrites).toEqual([0, 50, 100, 150, 200, 200]);
+
+    // Document hidden and desktop window off-screen pause and resume both grids together.
+    setDocumentHidden(true);
+    expect(vi.getTimerCount()).toBe(0);
+    setDocumentHidden(false);
+    expect(vi.getTimerCount()).toBe(2);
+
+    setDesktopWindowOnScreen(false);
+    expect(vi.getTimerCount()).toBe(0);
+    setDesktopWindowOnScreen(true);
+    expect(vi.getTimerCount()).toBe(2);
+
+    // Detaching only the default-grid writer must keep the element observed for the meter grid.
+    unsubDefault();
+    expect(io.unobserveCalls).toEqual([]);
+    expect(io.observed.has(sharedEl)).toBe(true);
+    expect(vi.getTimerCount()).toBe(1);
+
+    act(() => {
+      vi.advanceTimersByTime(METER_TICK);
+    });
+    expect(defaultWrites).toHaveLength(6);
+    expect(meterWrites.at(-1)).toBe(250);
+
+    // Meter grid still responds to IntersectionObserver after the default writer detached.
+    io.report(sharedEl, false);
+    expect(vi.getTimerCount()).toBe(0);
+    io.report(sharedEl, true);
+    expect(vi.getTimerCount()).toBe(1);
+
+    // Unmounting the meter probe drops the final ref and unobserves the element once.
+    unmount();
+    expect(meterCleared).toEqual([sharedEl]);
+    expect(io.unobserveCalls).toEqual([sharedEl]);
+    expect(io.observed.has(sharedEl)).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
   });
 });

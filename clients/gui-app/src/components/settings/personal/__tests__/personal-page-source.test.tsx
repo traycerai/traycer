@@ -66,6 +66,11 @@ const windowHost = vi.hoisted(
         body: object,
         expectedUserId: string,
       ) => Promise<SkillsRequestResult>;
+      getRequestContextProvider: () => {
+        onChange: (listener: () => void) => () => void;
+        onBearerRotated: (listener: () => void) => () => void;
+      };
+      botConnectorSettings: () => Promise<BotConnectorSettingsResult>;
     } | null;
     fakeAuthn: FakeEnvironmentAuthn | null;
   } => ({ client: null, auth: null, fakeAuthn: null }),
@@ -150,6 +155,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
 import type { EnvironmentDirectoryResult } from "@traycer-clients/shared/host-client/environment-directory";
+import type { BotConnectorSettingsResult } from "@traycer-clients/shared/host-client/bot-connector-settings";
 import type {
   SkillsRequestResult,
   SkillsRoute,
@@ -456,6 +462,18 @@ function mountSection(options: {
         text: JSON.stringify(answer),
       });
     },
+    getRequestContextProvider: () => ({
+      onChange: () => () => undefined,
+      onBearerRotated: () => () => undefined,
+    }),
+    botConnectorSettings: () =>
+      Promise.resolve({
+        kind: "ok",
+        answer: {
+          op: "usage.list",
+          usage: { environmentId: "env-personal", installs: [] },
+        },
+      }),
   };
   windowHost.fakeAuthn = fakeAuthn;
   if (options.methods !== null) {

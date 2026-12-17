@@ -248,7 +248,6 @@ function seedRetainedBuffer(liveDirty: boolean): {
   registry.replaceMounted(EPIC_ID, outgoing, incoming, {
     hostStamp: "host-a",
     ownerIdentityKey: "key-a",
-    editsTransferredToReplacement: false,
   });
   return {
     liveIsDirty: () => liveHandleHasUnsyncedEdits(incoming.store.getState()),

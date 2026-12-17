@@ -6,7 +6,7 @@ import { isHomeTabEnabled } from "@/stores/layout/layout-store";
 import { tabActivationHistory, tabRefKey } from "@/stores/tabs/layout";
 import { pickNeighborAfterRemovingTabs } from "@/stores/tabs/neighbor";
 import { readTabStripLayout } from "@/stores/tabs/store";
-import { tabResolveIntent } from "@/stores/tabs/registry";
+import { tabMatchesPath, tabResolveIntent } from "@/stores/tabs/registry";
 import { getHeaderTabs } from "@/stores/tabs/use-header-tabs";
 import type { HeaderTab } from "@/stores/tabs/types";
 
@@ -40,7 +40,9 @@ export function useNeighborTabPicker(): NeighborTabPicker {
       // `useRouterState` pathname dep rebuilt `capture` (→ the picker →
       // `closeTabFlow.requestCloseTab` → the header TabItem `onClose` prop) on
       // every navigation, re-rendering the whole strip.
-      const wasActive = closing.route === router.state.location.pathname;
+      // The kind's own match, not the tab's canonical route: Settings is
+      // active anywhere under /settings, its index included.
+      const wasActive = tabMatchesPath(closing, router.state.location.pathname);
       const neighbor = wasActive ? pickNeighborForClose(closing) : null;
       return { neighbor, wasActive };
     },

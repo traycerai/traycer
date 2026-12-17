@@ -661,7 +661,6 @@ function createRoutingFixture(): RoutingFixture {
     const replaced = registry.replaceMounted(EPIC_ID, outgoing, incoming, {
       hostStamp: outgoing.hostId,
       ownerIdentityKey: VIEWER_ID,
-      editsTransferredToReplacement: false,
     });
     if (!replaced) {
       incoming.store.getState().dispose();

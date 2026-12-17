@@ -135,7 +135,6 @@ function swapDisposition(
   return {
     hostStamp: outgoing.hostId,
     ownerIdentityKey: "owner-1",
-    editsTransferredToReplacement: false,
   };
 }
 

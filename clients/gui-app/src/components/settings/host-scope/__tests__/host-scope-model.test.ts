@@ -63,6 +63,7 @@ function buildOne(input: {
     localHostSettingUp: false,
     localHostTerminalRunNote: null,
     sandboxes: null,
+    sandboxListFailed: false,
     nowMs: 0,
   });
   return option;
@@ -114,6 +115,7 @@ it("lists this computer first and the others by name even when the last one serv
     localHostSettingUp: false,
     localHostTerminalRunNote: null,
     sandboxes: null,
+    sandboxListFailed: false,
     nowMs: 0,
   });
   expect(rows.map((row) => row.hostId)).toEqual(["local", "other", "serving"]);
@@ -191,6 +193,7 @@ describe("buildHostScopeOptions connectable — the route, not the lease", () =>
       localHostSettingUp: false,
       localHostTerminalRunNote: null,
       sandboxes: null,
+      sandboxListFailed: false,
       nowMs: 0,
     });
     const byId = new Map(options.map((option) => [option.hostId, option]));
@@ -250,6 +253,7 @@ describe("buildHostScopeOptions connectable — composed against real mapped ent
       localHostSettingUp: false,
       localHostTerminalRunNote: null,
       sandboxes: null,
+      sandboxListFailed: false,
       nowMs: 0,
     });
     return option;
@@ -560,6 +564,7 @@ describe("buildHostScopeOptions settingUp", () => {
       localHostSettingUp: true,
       localHostTerminalRunNote: null,
       sandboxes: null,
+      sandboxListFailed: false,
       nowMs: 0,
     });
 
@@ -583,6 +588,7 @@ describe("buildHostScopeOptions settingUp", () => {
       localHostSettingUp: false,
       localHostTerminalRunNote: null,
       sandboxes: null,
+      sandboxListFailed: false,
       nowMs: 0,
     });
 
@@ -623,6 +629,7 @@ describe("buildHostScopeOptions health — leases are looked up PER HOST", () =>
       localHostSettingUp: false,
       localHostTerminalRunNote: null,
       sandboxes: null,
+      sandboxListFailed: false,
       nowMs: 0,
     });
 
@@ -659,6 +666,7 @@ describe("buildHostScopeOptions health — leases are looked up PER HOST", () =>
       localHostSettingUp: false,
       localHostTerminalRunNote: null,
       sandboxes: null,
+      sandboxListFailed: false,
       nowMs: 0,
     });
 
@@ -708,6 +716,7 @@ describe("buildHostScopeOptions the computer's OS in the composer sub-line", () 
       localHostSettingUp: false,
       localHostTerminalRunNote: null,
       sandboxes: null,
+      sandboxListFailed: false,
       nowMs: 0,
     });
     const line = (hostId: string): string => {

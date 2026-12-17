@@ -11,7 +11,7 @@ import { onlineManager } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { toast } from "sonner";
 import { describe, expect, it } from "vitest";
-import { TeamProviders } from "@/components/settings/environment/team-providers";
+import { EnvironmentProviderSource } from "@/components/settings/environment/environment-provider-source";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   admitCurrentUserToTeamWindow,
@@ -30,7 +30,7 @@ import {
   handlers,
 } from "./team-providers-test-support";
 
-describe("TeamProviders profile editing", () => {
+describe("EnvironmentProviderSource profile editing", () => {
   it("renames the selected profile through Manage and keeps the stored record", async () => {
     const work = teamProfile({
       key: "claude:work",
@@ -50,7 +50,7 @@ describe("TeamProviders profile editing", () => {
       },
       null,
     );
-    render(<TeamProviders />, { wrapper: harness.Wrapper });
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
     await screen.findByRole("button", {
       name: profileTriggerName("Work", false),
@@ -113,7 +113,7 @@ describe("TeamProviders profile editing", () => {
     });
     admitCurrentUserToTeamWindow();
     const signIn = controlTeamSignIn(harness);
-    render(<TeamProviders />, { wrapper: harness.Wrapper });
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
     await screen.findByRole("button", {
       name: profileTriggerName("Work", false),
     });
@@ -169,7 +169,7 @@ describe("TeamProviders profile editing", () => {
       },
       null,
     );
-    render(<TeamProviders />, { wrapper: harness.Wrapper });
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
     await screen.findByRole("button", {
       name: profileTriggerName("Work", false),
@@ -227,7 +227,7 @@ describe("TeamProviders profile editing", () => {
       },
       null,
     );
-    render(<TeamProviders />, { wrapper: harness.Wrapper });
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
     await screen.findByRole("button", {
       name: profileTriggerName("Work", false),
@@ -282,7 +282,7 @@ describe("TeamProviders profile editing", () => {
       },
       null,
     );
-    render(<TeamProviders />, { wrapper: harness.Wrapper });
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
     await screen.findByRole("button", {
       name: profileTriggerName("Work", false),
@@ -346,7 +346,7 @@ describe("TeamProviders profile editing", () => {
       },
       null,
     );
-    render(<TeamProviders />, { wrapper: harness.Wrapper });
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
     await screen.findByRole("button", {
       name: profileTriggerName("Work", false),
@@ -417,7 +417,7 @@ describe("TeamProviders profile editing", () => {
       },
       null,
     );
-    render(<TeamProviders />, { wrapper: harness.Wrapper });
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
     await screen.findByRole("button", {
       name: profileTriggerName("Work", false),
@@ -489,7 +489,7 @@ describe("TeamProviders profile editing", () => {
       },
       null,
     );
-    render(<TeamProviders />, { wrapper: harness.Wrapper });
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
     await screen.findByRole("button", {
       name: profileTriggerName("Work", false),
@@ -576,7 +576,7 @@ describe("TeamProviders profile editing", () => {
       },
       null,
     );
-    render(<TeamProviders />, { wrapper: harness.Wrapper });
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
     await screen.findByRole("button", {
       name: profileTriggerName("Work", false),
@@ -666,7 +666,7 @@ describe("TeamProviders profile editing", () => {
       },
       null,
     );
-    render(<TeamProviders />, { wrapper: harness.Wrapper });
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
     await screen.findByRole("button", {
       name: profileTriggerName("Work", false),

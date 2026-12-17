@@ -175,9 +175,6 @@ function createRefusalRig(): RefusalRig {
     epicId: "epic-terminal-refusal-recovery",
     userId: null,
     factories: {
-      streamClientFactory: () => {
-        throw new Error("the legacy stream must not open on the lane arm");
-      },
       laneSelection,
     },
     writeCommand: null,

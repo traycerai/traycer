@@ -12,6 +12,7 @@ import { Switch } from "@/components/ui/switch";
 import { SettingsGroup } from "@/components/settings/settings-group";
 import { SettingsRow } from "@/components/settings/settings-row";
 import { PROVIDERS } from "@/components/settings/panels/providers-settings.definitions";
+import { useCanEditConfiguration } from "@/components/settings/environment/configuration-source";
 import { useAddressableHostId } from "@/hooks/host/use-addressable-host-id";
 import {
   useHostMethodSchemaVersion,
@@ -41,6 +42,7 @@ export function ProviderNativeSubagentsGroup(props: {
   readonly state: ProviderCliState;
 }): ReactNode {
   const providerId = props.state.providerId;
+  const canEdit = useCanEditConfiguration();
   const hostId = useAddressableHostId();
   const setSupported = useHostMethodSupport(
     hostId,
@@ -93,11 +95,11 @@ export function ProviderNativeSubagentsGroup(props: {
             {settling ? <MutedAgentSpinner /> : null}
             <Switch
               checked={value}
-              disabled={settling}
+              disabled={settling || !canEdit}
               aria-label={`Allow ${providerName}'s native subagents`}
               data-testid="provider-native-subagents-switch"
               onCheckedChange={(next) => {
-                if (next === value) return;
+                if (!canEdit || next === value) return;
                 setEcho({
                   chosen: next,
                   against: stored,

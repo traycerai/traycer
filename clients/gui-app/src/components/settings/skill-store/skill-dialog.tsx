@@ -34,7 +34,9 @@ import {
   type ChangeableSkill,
 } from "@/hooks/skill-store/use-skill-store-writes";
 import type {
+  Author,
   SkillDerivation,
+  SkillOwner,
   SkillWithCopy,
   WaitingChange,
 } from "@/lib/skill-store/skill-store-answers";
@@ -43,6 +45,8 @@ import {
   authorName,
   ownerEnvironmentName,
 } from "@/lib/skill-store/skill-store-words";
+import { useCompactRelativeTime } from "@/lib/relative-time";
+import { RestoreButton } from "./deleted-skills-tab";
 import { InfoTip } from "./info-tip";
 import {
   BUILT_IN_MARK,
@@ -55,12 +59,13 @@ import {
   derivedFromLine,
   removeDescription,
   removeTitle,
+  removedLine,
   waitingLine,
 } from "./skill-dialog-words";
 import { SkillFilesTab } from "./skill-files-tab";
-import { SkillHistoryTab } from "./skill-history-tab";
+import { SkillHistory, SkillHistoryTab } from "./skill-history-tab";
 import { SkillHeaderAppliesTo } from "./skill-header-applies-to";
-import type { SkillListsStatus } from "./skill-list-model";
+import type { DeletedRow, SkillListsStatus } from "./skill-list-model";
 
 function focusPanelRatherThanAppliesTo(event: Event): void {
   declineListSearchAutoFocus(event);
@@ -87,6 +92,8 @@ export type SkillMarks = {
 export function SkillDialog(props: {
   readonly environmentId: string;
   readonly skill: SkillWithCopy;
+  /** The version a chat's card asked for: the dialog opens on History with it chosen. */
+  readonly historyAt: string | null;
   readonly storeStatus: SkillListsStatus;
   readonly onClose: () => void;
   readonly onRemoved: () => void;
@@ -164,9 +171,11 @@ export function SkillDialog(props: {
           environmentId={props.environmentId}
           skill={skill}
           canRestore={canChange}
+          openedAt={props.historyAt}
           onClose={props.onClose}
         />
       }
+      opensOnHistory={props.historyAt !== null}
       onClose={props.onClose}
       onReview={props.onReview}
       onFreeze={(frozen) => freeze.mutate(frozen)}
@@ -268,6 +277,8 @@ type SkillDialogViewProps = {
   readonly removeDescription: string;
   readonly files: ReactNode;
   readonly history: ReactNode | null;
+  /** History is shown first rather than the Skill tab, where there is one. */
+  readonly opensOnHistory: boolean;
   readonly onClose: () => void;
   readonly onReview: (change: WaitingChange) => void;
   readonly onFreeze: (frozen: boolean) => void;
@@ -292,6 +303,161 @@ export function SkillDialogView(props: SkillDialogViewProps): ReactNode {
       if (written) props.onClose();
     });
   return (
+    <SkillDialogFrame
+      name={props.name}
+      description={props.description}
+      marks={props.marks}
+      appliesTo={props.appliesTo}
+      controls={
+        <>
+          <SkillLock
+            reviewer={props.reviewer}
+            frozen={props.frozen}
+            disabled={props.pending || !props.canAct}
+            pending={props.freezePending}
+            onFreeze={props.onFreeze}
+          />
+          <SkillDialogMenu
+            canRemove={props.canRemove}
+            disabled={props.pending || !props.canAct || !props.canChange}
+            onReset={props.onReset}
+            onRemove={() => setRemoval({ base: props.removalBase })}
+          />
+        </>
+      }
+      line={
+        <SkillWaitingLine
+          waiting={props.waiting}
+          reviewer={props.reviewer}
+          onReview={props.onReview}
+        />
+      }
+      files={props.files}
+      history={props.history}
+      opensOnHistory={props.opensOnHistory}
+      onClose={props.onClose}
+      layer={
+        <ConfirmDestructiveDialog
+          open={showRemoval}
+          onOpenChange={(open) => {
+            if (!open) setRemoval(null);
+          }}
+          title={removeTitle(props.name)}
+          description={props.removeDescription}
+          cascadeSummary={null}
+          actionLabel="Remove"
+          isPending={props.pending}
+          blockedReason={props.canChange ? null : ""}
+          onConfirm={() => {
+            if (props.canChange && removal !== null) remove(removal.base);
+          }}
+        />
+      }
+    />
+  );
+}
+
+/**
+ * A skill under Deleted, opened from a chat's card on its History: who
+ * removed it, and Restore where the person may bring it back. Nothing else
+ * acts on a removed skill, so it has no lock and no ⋯ menu. Its files are the
+ * removal's, which keeps the files it removed.
+ */
+export function RemovedSkillDialog(props: {
+  readonly environmentId: string;
+  readonly row: DeletedRow;
+  /** Whose the skill is: the environment it was removed from. */
+  readonly owner: SkillOwner;
+  readonly historyAt: string;
+  readonly onClose: () => void;
+}): ReactNode {
+  const { skill, restore } = props.row;
+  const removal = skill.deleted.version;
+  const version = useSkillVersionQuery(
+    props.environmentId,
+    skill.skillId,
+    removal,
+  );
+  return (
+    <SkillDialogFrame
+      name={skill.name}
+      description={null}
+      marks={{
+        builtIn: skill.builtIn ? "as-shipped" : null,
+        derivedFrom: null,
+      }}
+      appliesTo={null}
+      controls={null}
+      line={
+        <SkillDialogStrip
+          action={
+            restore === null ? null : (
+              <RestoreButton
+                environmentId={props.environmentId}
+                skill={skill}
+                version={restore}
+              />
+            )
+          }
+        >
+          <RemovedLine by={skill.deleted.by} at={skill.deleted.at} />
+        </SkillDialogStrip>
+      }
+      files={
+        <SkillFilesTab
+          environmentId={props.environmentId}
+          skillId={skill.skillId}
+          version={version}
+        />
+      }
+      history={
+        <SkillHistory
+          environmentId={props.environmentId}
+          skillId={skill.skillId}
+          owner={props.owner}
+          inUseVersion={removal}
+          markerVersion={null}
+          openedAt={props.historyAt}
+          restore={null}
+        />
+      }
+      opensOnHistory
+      onClose={props.onClose}
+      layer={null}
+    />
+  );
+}
+
+function RemovedLine(props: {
+  readonly by: Author;
+  readonly at: number;
+}): ReactNode {
+  const age = useCompactRelativeTime(props.at);
+  return removedLine(authorName(props.by), age);
+}
+
+/**
+ * An opened skill: its name and marks with `controls` beside them, its
+ * description, a `line` under it, and its Skill and History tabs, showing
+ * History first when `opensOnHistory`. `layer`: a dialog raised over it,
+ * such as Remove's question.
+ */
+function SkillDialogFrame(props: {
+  readonly name: string;
+  /** Null for a version saved before descriptions were kept; may hold line breaks. */
+  readonly description: string | null;
+  readonly marks: SkillMarks;
+  /** "Applies to", beside the name; null where it cannot be changed. */
+  readonly appliesTo: ReactNode;
+  readonly controls: ReactNode;
+  readonly line: ReactNode;
+  readonly files: ReactNode;
+  readonly history: ReactNode | null;
+  readonly opensOnHistory: boolean;
+  readonly onClose: () => void;
+  readonly layer: ReactNode;
+}): ReactNode {
+  return (
     <Dialog
       open
       onOpenChange={(open) => {
@@ -315,19 +481,7 @@ export function SkillDialogView(props: SkillDialogViewProps): ReactNode {
               <SkillMarksView marks={props.marks} />
             </div>
             <div className="ms-auto flex shrink-0 items-center gap-1.5">
-              <SkillLock
-                reviewer={props.reviewer}
-                frozen={props.frozen}
-                disabled={props.pending || !props.canAct}
-                pending={props.freezePending}
-                onFreeze={props.onFreeze}
-              />
-              <SkillDialogMenu
-                canRemove={props.canRemove}
-                disabled={props.pending || !props.canAct || !props.canChange}
-                onReset={props.onReset}
-                onRemove={() => setRemoval({ base: props.removalBase })}
-              />
+              {props.controls}
               <DialogClose asChild>
                 <Button
                   type="button"
@@ -346,28 +500,14 @@ export function SkillDialogView(props: SkillDialogViewProps): ReactNode {
             </p>
           )}
         </div>
-        <SkillWaitingLine
-          waiting={props.waiting}
-          reviewer={props.reviewer}
-          onReview={props.onReview}
+        {props.line}
+        <SkillDialogTabs
+          files={props.files}
+          history={props.history}
+          opensOnHistory={props.opensOnHistory}
         />
-        <SkillDialogTabs files={props.files} history={props.history} />
       </DialogContent>
-      <ConfirmDestructiveDialog
-        open={showRemoval}
-        onOpenChange={(open) => {
-          if (!open) setRemoval(null);
-        }}
-        title={removeTitle(props.name)}
-        description={props.removeDescription}
-        cascadeSummary={null}
-        actionLabel="Remove"
-        isPending={props.pending}
-        blockedReason={props.canChange ? null : ""}
-        onConfirm={() => {
-          if (props.canChange && removal !== null) remove(removal.base);
-        }}
-      />
+      {props.layer}
     </Dialog>
   );
 }
@@ -498,15 +638,29 @@ function SkillWaitingLine(props: {
 }): ReactNode {
   const { waiting } = props;
   return waiting === undefined ? null : (
+    <SkillDialogStrip
+      action={
+        <Button type="button" size="sm" onClick={() => props.onReview(waiting)}>
+          {props.reviewer ? "Review" : "View"}
+        </Button>
+      }
+    >
+      {waiting.by.traycer
+        ? "Traycer has an update."
+        : waitingLine(authorName(waiting.by), waiting.gone)}
+    </SkillDialogStrip>
+  );
+}
+
+/** A line under the description, and what the person can do about it. */
+function SkillDialogStrip(props: {
+  readonly children: ReactNode;
+  readonly action: ReactNode;
+}): ReactNode {
+  return (
     <div className="flex min-w-0 shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5 border-t border-border/60 bg-foreground/3 py-1.5 ps-4 pe-3">
-      <p className="min-w-0 flex-1 wrap-anywhere">
-        {waiting.by.traycer
-          ? "Traycer has an update."
-          : waitingLine(authorName(waiting.by), waiting.gone)}
-      </p>
-      <Button type="button" size="sm" onClick={() => props.onReview(waiting)}>
-        {props.reviewer ? "Review" : "View"}
-      </Button>
+      <p className="min-w-0 flex-1 wrap-anywhere">{props.children}</p>
+      {props.action}
     </div>
   );
 }
@@ -514,9 +668,12 @@ function SkillWaitingLine(props: {
 function SkillDialogTabs(props: {
   readonly files: ReactNode;
   readonly history: ReactNode | null;
+  readonly opensOnHistory: boolean;
 }): ReactNode {
+  const opensOn =
+    props.opensOnHistory && props.history !== null ? "history" : "skill";
   return (
-    <Tabs defaultValue="skill" className="min-h-0 flex-1 gap-0">
+    <Tabs defaultValue={opensOn} className="min-h-0 flex-1 gap-0">
       <div className="shrink-0 px-4 pt-2">
         <TabsList variant="line" className="w-full justify-start">
           <TabsTrigger value="skill" className="flex-none">

@@ -96,10 +96,10 @@ import {
 import { CourierAnsweredQuestionCard } from "@/components/courier/courier-answered-question-card";
 import { useCourierSkin } from "@/components/courier/courier-skin-context";
 import {
-  courierExchangeOf,
-  leadingExchangeCount,
-} from "@/components/courier/courier-bot-exchanges";
-import { CourierBotExchangeLine } from "@/components/courier/courier-bot-exchange-line";
+  isCourierLine,
+  leadingLineCount,
+} from "@/components/courier/courier-lines";
+import { CourierLine } from "@/components/courier/courier-line";
 import { useCourierThreadMarks } from "@/components/courier/courier-thread-context";
 import { courierSegmentKey } from "@/components/courier/courier-thread-marks";
 import { CourierBubbleQuote } from "@/components/courier/courier-bubble-quote";
@@ -430,7 +430,7 @@ export function AssistantMessageBody({
   // over the turn's own segments, as its row counts the lines it draws above
   // it, so a hidden notice among them leaves each line drawn once. Only the
   // bot view's projection marks lines.
-  const leadingLines = leadingExchangeCount(segments);
+  const leadingLines = leadingLineCount(segments);
   const timelineKeys = useMemo(
     () =>
       distinctRenderKeys(
@@ -673,21 +673,18 @@ export function AssistantMessageBody({
 }
 
 /**
- * What a turn draws for a line naming the chats its bot messaged: the line,
- * or nothing for a line the turn opens with, which its row draws above it;
- * `undefined` for a segment that is no line. Only the bot view's projection
- * marks lines.
+ * What a turn draws for a line naming the chats its bot messaged or the
+ * documents it changed: the line, or nothing for a line the turn opens with,
+ * which its row draws above it; `undefined` for a segment that is no line.
+ * Only the bot view's projection marks lines.
  */
 function courierLineItem(
   segment: MessageSegment,
   leading: boolean,
   key: string,
 ): ReactNode {
-  const exchange = courierExchangeOf(segment);
-  if (exchange === null) return undefined;
-  return leading ? null : (
-    <CourierBotExchangeLine key={key} exchange={exchange} />
-  );
+  if (!isCourierLine(segment)) return undefined;
+  return leading ? null : <CourierLine key={key} item={segment} />;
 }
 
 /**
@@ -2094,6 +2091,7 @@ export function AssistantSegment({
           mcpApp={segment.mcpApp}
           feedbackDraft={segment.feedbackDraft}
           connectorProposal={segment.connectorProposal}
+          triggerProposal={segment.triggerProposal}
           sandbox={segment.sandbox ?? null}
           skillChange={segment.skillChange ?? null}
           personNextSteps={

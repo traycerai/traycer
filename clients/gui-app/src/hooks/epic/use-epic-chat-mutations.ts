@@ -1,3 +1,4 @@
+import { refreshConnectorUsage } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import {
   QueryClient,
   useMutation,
@@ -25,6 +26,7 @@ import {
   HostMethodVersionUnsatisfiedError,
   HostRequestAbortedError,
   HostRpcError,
+  mayHaveReachedHost,
   toHostRpcError,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import { useHostMutation } from "@/hooks/host/use-host-query";
@@ -118,9 +120,27 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 export type CreateChatMutationInput = CreateChatRequestV16 & {
   /** The viewer who started a clone, carried on both attempts. Client-only. */
   readonly expectedViewerUserId?: string | null;
+  /** The clone's dispatch fence. Client-only. */
+  readonly cloneDispatchGuard?: CloneDispatchGuard;
   /** Local identity for a reopened modal. Stripped before dispatch. */
   readonly modalDraft?: ModalDraftIdentity;
 };
+
+interface CloneDispatchGuard {
+  readonly isCurrent: () => boolean;
+  readonly publicationWithdrew?: () => boolean;
+}
+
+export function isUnsentClonePublicationWithdrawal(
+  error: HostRpcError,
+  guard: CloneDispatchGuard | undefined,
+): boolean {
+  return (
+    error instanceof HostRequestAbortedError &&
+    !mayHaveReachedHost(error) &&
+    guard?.publicationWithdrew?.() === true
+  );
+}
 
 export interface ModalDraftIdentity {
   readonly draftId: string | null;
@@ -321,14 +341,16 @@ export function useEpicCreateChatForHostClient(
   CreateChatMutationContext
 > {
   return useCreateChatForClient(client, (request: CreateChatMutationInput) => {
-    const { expectedViewerUserId } = request;
+    const { expectedViewerUserId, cloneDispatchGuard } = request;
     return {
       request,
       issueCurrent:
-        expectedViewerUserId === undefined
+        expectedViewerUserId === undefined && cloneDispatchGuard === undefined
           ? null
           : (executing: HostClient<HostRpcRegistry> | null) =>
-              sendsAsQueueOwner(executing, expectedViewerUserId),
+              (expectedViewerUserId === undefined ||
+                sendsAsQueueOwner(executing, expectedViewerUserId)) &&
+              (cloneDispatchGuard?.isCurrent() ?? true),
       expectedOwnerUserId: expectedViewerUserId,
     };
   });
@@ -409,6 +431,7 @@ function useCreateChatForClient<TVariables>(
       const {
         modalDraft: _draft,
         expectedViewerUserId: _viewer,
+        cloneDispatchGuard: _cloneDispatchGuard,
         ...request
       } = params;
       return request;
@@ -518,6 +541,8 @@ function useCreateChatForClient<TVariables>(
           clearEpicCreateSeedPending(params.epicId, params.chatId);
           return;
         }
+        if ((params.thread ?? null) === null)
+          void refreshConnectorUsage(queryClient);
         retainCreatedChatUntilProjected(data, params, ctx.ownerUserId);
         invalidateBindingsForEpic(queryClient, ctx.hostId);
         // This surface's own backstop, armed at its own create's response and
@@ -553,6 +578,13 @@ function useCreateChatForClient<TVariables>(
         // rejection that can have armed a timer is a lifecycle throw inside the
         // `onSuccess` above, AFTER the arm, and this clear cancels it.
         clearEpicCreateSeedPending(variables.epicId, variables.chatId);
+        if (
+          isUnsentClonePublicationWithdrawal(
+            error,
+            variables.cloneDispatchGuard,
+          )
+        )
+          return;
         if (
           expectedOwnerUserId !== undefined &&
           error instanceof HostMethodVersionUnsatisfiedError
@@ -834,6 +866,7 @@ export function useEpicRenameChat() {
         viewerHostId: sessionClient?.getActiveHostId() ?? null,
       }),
       onSuccess: (_data, variables, ctx) => {
+        void refreshConnectorUsage(queryClient);
         // The visible session too: it may have been replaced while the
         // rename travelled, and its list fetched before it landed.
         for (const hostId of new Set([

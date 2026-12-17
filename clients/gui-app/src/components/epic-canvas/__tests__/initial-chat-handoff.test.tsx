@@ -2,9 +2,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
-import * as Y from "yjs";
-import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
-import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import { TestEpicSessionTab } from "@/lib/registries/test-support/test-epic-session-tab";
@@ -309,62 +306,6 @@ function canvasChatTabs() {
   );
 }
 
-/**
- * `@1` snapshot metadata naming a role nothing recognises. The status lane's
- * schema refuses such a role, so only an `@1` session can deliver one; it is
- * handed over the way a decoder that let it through would.
- */
-function unrecognisedRoleLegacyMeta(): SnapshotMetaEpic {
-  const meta: SnapshotMetaEpic = {
-    schemaVersion: "1.0",
-    epicLight: {
-      id: EPIC_ID,
-      title: "New Epic",
-      initialUserPrompt: "",
-      ticketCount: 0,
-      specCount: 0,
-      storyCount: 0,
-      reviewCount: 0,
-      status: "open",
-      createdAt: 0,
-      updatedAt: 0,
-      createdBy: USER_ID,
-      version: "1",
-    },
-    permissionRole: null,
-    repos: [],
-    workspaces: [],
-    repoMapping: [],
-    workspaceFolders: [],
-    unresolvedRepos: [],
-    hostStateVectorBase64: "AA==",
-  };
-  return Object.assign(meta, { permissionRole: "supervisor" });
-}
-
-/** An `@1` root document holding the handoff's chat. */
-function legacyDocWithChat(chatId: string): Uint8Array {
-  const doc = new Y.Doc();
-  const chat = new Y.Map<unknown>();
-  chat.set("id", chatId);
-  chat.set("userId", USER_ID);
-  chat.set("title", "New chat");
-  chat.set("parentId", null);
-  chat.set("createdAt", 2);
-  chat.set("updatedAt", 2);
-  chat.set("type", "gui");
-  chat.set("messages", new Y.Array());
-  const chats = new Y.Map<unknown>();
-  chats.set(chatId, chat);
-  const epic = doc.getMap("epic");
-  epic.set("title", "New Epic");
-  epic.set("artifacts", new Y.Map());
-  epic.set("chats", chats);
-  const update = Y.encodeStateAsUpdate(doc);
-  doc.destroy();
-  return update;
-}
-
 describe("initial chat handoff route coordinator", () => {
   let driver: LaneSessionDriver | null = null;
 
@@ -516,62 +457,6 @@ describe("initial chat handoff route coordinator", () => {
         hostId: HOST_ID,
       }),
     );
-    queryClient.clear();
-  });
-
-  it("does not advance while the epic is still loading or the snapshot names a role nothing recognises", async () => {
-    // Kept on an `@1` session until that arm is removed: an unrecognised role
-    // reaches the app only through `@1` snapshot metadata.
-    const legacy: { callbacks: EpicStreamCallbacks | null } = {
-      callbacks: null,
-    };
-    __setEpicRuntimeWorkerFactoryForTests(() =>
-      createInProcessEpicRuntimeWorker({
-        streamClientFactory: (_epicId, nextCallbacks) => {
-          legacy.callbacks = nextCallbacks;
-          return {
-            applyUpdate: () => undefined,
-            awareness: () => undefined,
-            applyArtifactRoomUpdate: () => undefined,
-            artifactRoomAwareness: () => undefined,
-            retryMigration: () => undefined,
-            close: () => undefined,
-          };
-        },
-        laneSelection: null,
-      }).createWorker(),
-    );
-    registerPendingHandoff();
-    const queryClient = renderWithProviders(
-      <TestEpicSessionTab epicId={EPIC_ID} tabId={EPIC_ID}>
-        <EpicSessionGate fallback={null}>
-          <CoordinatorOnly epicId={EPIC_ID} tabId={EPIC_ID} />
-        </EpicSessionGate>
-      </TestEpicSessionTab>,
-    );
-    const epicCallbacks = legacy.callbacks;
-    if (epicCallbacks === null) throw new Error("expected epic callbacks");
-
-    act(() => {
-      epicCallbacks.onConnectionStatus("open", null, true, null);
-      // A role nothing recognises decodes to no role, which is not
-      // `epicReady`, so adoption must not advance the handoff.
-      epicCallbacks.onSnapshot(
-        unrecognisedRoleLegacyMeta(),
-        legacyDocWithChat(CHAT_ID),
-      );
-    });
-
-    // The session has adopted the snapshot, its chat projected: with a role it
-    // recognises, the handoff has advanced by now.
-    await waitFor(() =>
-      expect(
-        __getOpenEpicRegistryForTests().peek(EPIC_ID)?.store.getState().chats
-          .byId[CHAT_ID],
-      ).toBeDefined(),
-    );
-    await act(async () => {});
-    expect(handoffStatus()).toBe("pending");
     queryClient.clear();
   });
 
@@ -1022,6 +907,8 @@ describe("initial chat handoff route coordinator", () => {
             ownerUserId: USER_ID,
           });
         },
+        // Only a bare `/btw` opens its thread once it is made.
+        openCreated: () => undefined,
       },
     });
     const create = creates.at(0);

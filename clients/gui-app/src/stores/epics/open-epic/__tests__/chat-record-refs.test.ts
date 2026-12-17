@@ -117,6 +117,24 @@ describe("chatRecordRefsFromSnapshot", () => {
     expect(snapshot(held, [...rows], 0)).toBe(held);
   });
 
+  it("replaces the raw harness even when both listings are unknown", () => {
+    const source = row("chat-a", "owner-1", "pub-a");
+    const first = snapshot(
+      EMPTY_CHAT_RECORD_REFS,
+      [{ ...source, runSettingsSummary: "future-harness-a" }],
+      0,
+    );
+    const updated = snapshot(
+      first,
+      [{ ...source, runSettingsSummary: "future-harness-b" }],
+      0,
+    );
+
+    expect(
+      updated.byKey[chatRecordKey("owner-1", "chat-a")].runSettingsSummary,
+    ).toBe("future-harness-b");
+  });
+
   it("keeps pendingMove on the ref of every row it carries", () => {
     const refs = snapshot(
       EMPTY_CHAT_RECORD_REFS,

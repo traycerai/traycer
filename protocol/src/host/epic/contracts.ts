@@ -1,9 +1,11 @@
 import {
   createChatResponseSchemaV17,
+  createChatResponseSchemaV18,
   createEpicResponseSchemaV16,
   createChatRequestSchemaV14,
   createChatRequestSchemaV15,
   createChatRequestSchemaV16,
+  createChatRequestSchemaV18,
   createEpicRequestSchemaV14,
   createEpicRequestSchemaV15,
   updateChatRunSettingsRequestSchemaV12,
@@ -2886,9 +2888,10 @@ export const epicCreateChatUpgradeV14ToV15 = defineUpgradePath<
 
 /**
  * `@1.6`: `thread` opens the new chat as a thread of a bot chat in the same
- * task. The upgrade parses through the `@1.6` schema; a `@1.5` caller never
- * sends the key, which the host reads as a plain chat. The response is
- * unchanged.
+ * task, forked from the bot or one of its threads when it also names a
+ * `forkSource`. The upgrade parses through the `@1.6` schema; a `@1.5`
+ * caller never sends the key, which the host reads as a plain chat. The
+ * response is unchanged.
  */
 export const epicCreateChatV16 = defineRpcContract({
   method: "epic.createChat",
@@ -2932,6 +2935,21 @@ export const epicCreateChatUpgradeV16ToV17 = defineUpgradePath<
 >({
   from: epicCreateChatV16.schemaVersion,
   to: epicCreateChatV17.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+export const epicCreateChatV18 = defineRpcContract({
+  method: "epic.createChat",
+  schemaVersion: { major: 1, minor: 8 } as const,
+  requestSchema: createChatRequestSchemaV18,
+  responseSchema: createChatResponseSchemaV18,
+});
+export const epicCreateChatUpgradeV17ToV18 = defineUpgradePath<
+  typeof epicCreateChatV17,
+  typeof epicCreateChatV18
+>({
+  from: epicCreateChatV17.schemaVersion,
+  to: epicCreateChatV18.schemaVersion,
   upgradeRequest: (request) => request,
   upgradeResponse: (response) => response,
 });

@@ -1,3 +1,4 @@
+import * as chatCloneModule from "@/components/epic-canvas/renderers/use-chat-clone-on-host-switch";
 import { optimisticQueuedItemId } from "@/stores/chats/optimistic-queue";
 import * as chatMessagesModule from "@/components/chat/chat-messages";
 import { toast } from "sonner";
@@ -1432,7 +1433,6 @@ import type { EpicStatusStreamCallbacks } from "@traycer-clients/shared/host-tra
 import { epicStateSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/state-subscribe";
 import { epicStatusSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/status-subscribe";
 import { absentLaneUnaries } from "@/stores/epics/open-epic/test-support/absent-lane-unaries";
-import * as Y from "yjs";
 import { createInProcessEpicRuntimeWorker } from "@/stores/epics/open-epic/test-support/in-process-epic-runtime-worker";
 import { newEmptyEpicSessionForUser } from "@/stores/epics/open-epic/test-support/empty-epic-session";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
@@ -3458,14 +3458,6 @@ function installCompletePoolTaskWorker(): CapturedPoolTaskCallbacks[] {
     const session: CapturedPoolTaskCallbacks = { status: null, state: null };
     sessions.push(session);
     return createInProcessEpicRuntimeWorker({
-      streamClientFactory: () => ({
-        applyUpdate: () => undefined,
-        awareness: () => undefined,
-        applyArtifactRoomUpdate: () => undefined,
-        artifactRoomAwareness: () => undefined,
-        retryMigration: () => undefined,
-        close: () => undefined,
-      }),
       laneSelection: {
         support: () => "supported",
         subscribeSupport: () => () => undefined,
@@ -3487,75 +3479,6 @@ function installCompletePoolTaskWorker(): CapturedPoolTaskCallbacks[] {
     }).createWorker();
   });
   return sessions;
-}
-
-/**
- * The `@1` arm: a session whose root document holds the fixture chat with a
- * transcript of its own. The arm ships until stage 2, so the guarantee that
- * the tile never draws that stale document content keeps its test.
- */
-function installLegacyDocChatSession(staleContent: string): void {
-  __setEpicRuntimeWorkerFactoryForTests(() =>
-    createInProcessEpicRuntimeWorker({
-      streamClientFactory: (_epicId, callbacks) => {
-        const donor = new Y.Doc();
-        const chats = new Y.Map<unknown>();
-        const chat = new Y.Map<unknown>();
-        chat.set("id", CHAT_ARTIFACT.id);
-        chat.set("title", CHAT_ARTIFACT.name);
-        chat.set("parentId", null);
-        chat.set("createdAt", 0);
-        chat.set("updatedAt", 0);
-        const messages = new Y.Array<unknown>();
-        messages.push([{ role: "user", content: staleContent, timestamp: 1 }]);
-        chat.set("messages", messages);
-        chats.set(CHAT_ARTIFACT.id, chat);
-        const epic = donor.getMap("epic");
-        epic.set("title", "Epic Chat Tile");
-        epic.set("artifacts", new Y.Map<unknown>());
-        epic.set("chats", chats);
-        setTimeout(() => {
-          callbacks.onConnectionStatus("open", null, true, null);
-          callbacks.onSnapshot(
-            {
-              schemaVersion: "1.0",
-              epicLight: {
-                id: EPIC_ID,
-                title: "Epic Chat Tile",
-                initialUserPrompt: "",
-                ticketCount: 0,
-                specCount: 0,
-                storyCount: 0,
-                reviewCount: 0,
-                status: "open",
-                createdAt: 0,
-                updatedAt: 0,
-                createdBy: "u",
-                version: "1",
-              },
-              permissionRole: "editor",
-              repos: [],
-              workspaces: [],
-              repoMapping: [],
-              workspaceFolders: [],
-              unresolvedRepos: [],
-              hostStateVectorBase64: "AA==",
-            },
-            Y.encodeStateAsUpdate(donor),
-          );
-        }, 0);
-        return {
-          applyUpdate: () => undefined,
-          awareness: () => undefined,
-          applyArtifactRoomUpdate: () => undefined,
-          artifactRoomAwareness: () => undefined,
-          retryMigration: () => undefined,
-          close: () => undefined,
-        };
-      },
-      laneSelection: null,
-    }).createWorker(),
-  );
 }
 
 function mountColdPoolTask(): {
@@ -9497,7 +9420,10 @@ describe("<ChatTile />", () => {
       };
       chatHarness.teardown();
       chatHarness.install(access, []);
-      renderChatTile();
+      const cloneOffer = vi.spyOn(chatCloneModule, "useChatCloneOnHostSwitch");
+      onTestFinished(() => cloneOffer.mockRestore());
+      const openedOwner = "opened-sandbox-owner";
+      renderChatTileWithNode({ ...CHAT_ARTIFACT, ownerUserId: openedOwner });
       await advanceLegendListTime(0);
       await waitFor(() => {
         expect(screen.queryByTestId("chat-tile-pre-content-chat-1")).toBeNull();
@@ -9516,6 +9442,13 @@ describe("<ChatTile />", () => {
       );
       expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
       expect(screen.queryByText(/Read-only viewer/)).toBeNull();
+      expect(cloneOffer).toHaveBeenCalledWith(
+        expect.objectContaining({
+          chatId: CHAT_ARTIFACT.id,
+          sourceHostId: HOST_ID,
+          sourceOwnerUserId: openedOwner,
+        }),
+      );
     },
   );
 
@@ -10131,59 +10064,6 @@ describe("<ChatTile />", () => {
     await openHydratedChat({ ...BLANK_CHAT, settings: saved });
 
     expect(await sendDraft()).toMatchObject(edited);
-  });
-
-  it("renders host chat content and sends through chat.subscribe on the @1 arm, leaving the stale root-document chat content hidden", async () => {
-    harness.teardown();
-    harness.install(null, "editor");
-    // As on the `@1` arm before the cutover: the document is this session's
-    // only chat source, and no record list answers.
-    harness.holdRecordList();
-    installLegacyDocChatSession("Stale Epic Y.Doc chat content");
-    renderChatTile();
-
-    await waitForChatTileLoaded();
-
-    expect(screen.getByText("Host chat content")).not.toBeNull();
-    expect(screen.queryByText("Stale Epic Y.Doc chat content")).toBeNull();
-
-    const sendButton = screen.getByRole("button", { name: "Send" });
-    if (!(sendButton instanceof HTMLButtonElement)) {
-      throw new Error("expected send button");
-    }
-    expect(sendButton.disabled).toBe(false);
-
-    fireEvent.click(sendButton);
-
-    expect(chatHarness.sent).toHaveLength(1);
-    expect(chatHarness.sent[0]?.kind).toBe("send");
-
-    const handle = __getOpenEpicRegistryForTests().get(EPIC_ID);
-    if (handle === null) {
-      throw new Error("expected live epic handle");
-    }
-    // A registry handle is a PRODUCTION one and has no `Y.Doc` - the replica
-    // is on the worker thread. The message count is not projected either
-    // (`ChatProjection` carries no `messages`), so the honest read is the
-    // root-state port: `encodeRootState` is the production member that hands
-    // the replica's bytes across, and decoding them here reconstructs exactly
-    // the map this assertion always walked.
-    const rootState = new Y.Doc();
-    Y.applyUpdate(rootState, await handle.encodeRootState());
-    const chats = rootState.getMap("epic").get("chats");
-    if (!(chats instanceof Y.Map)) {
-      throw new Error("expected chats map");
-    }
-    const entry: unknown = chats.get(CHAT_ARTIFACT.id);
-    if (!(entry instanceof Y.Map)) {
-      throw new Error("expected chat entry");
-    }
-    const messages: unknown = entry.get("messages");
-    if (!(messages instanceof Y.Array)) {
-      throw new Error("expected messages array");
-    }
-    expect(messages.length).toBe(1);
-    rootState.destroy();
   });
 
   it("renders host chat content and sends through chat.subscribe", async () => {

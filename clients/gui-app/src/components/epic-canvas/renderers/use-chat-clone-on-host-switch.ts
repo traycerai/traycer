@@ -1,7 +1,12 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import { useHostBinding } from "@/lib/host";
 import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
@@ -10,7 +15,11 @@ import {
   readPoolComputerUnavailable,
   usePoolComputerUnavailable,
 } from "@/hooks/host/use-pool-computer-unavailable";
-import { useEpicCreateChatForHostClient } from "@/hooks/epic/use-epic-chat-mutations";
+import {
+  isUnsentClonePublicationWithdrawal,
+  useEpicCreateChatForHostClient,
+  type CreateChatMutationInput,
+} from "@/hooks/epic/use-epic-chat-mutations";
 import { useEpicNestedFocusNavigation } from "@/hooks/epic/use-epic-nested-focus-navigation";
 import {
   readCloudChatViewerId,
@@ -19,7 +28,12 @@ import {
 import {
   cloneChatOnHostSwitch,
   dialableClientOrNull,
+  type ClonePublishedFields,
 } from "@/lib/commands/actions/clone-chat-on-host-switch";
+import type {
+  CreateChatCommand,
+  CreateChatCommandCallbacks,
+} from "@/lib/commands/actions/new-chat";
 import {
   cloneReadDeadline,
   createCloneSettingsReader,
@@ -39,8 +53,18 @@ import {
   useHostReachability,
 } from "@/hooks/agent/use-host-reachability";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
-import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
+import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
 import { chatNoun } from "@/lib/display-title";
+import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
+import { useCloneSourceListing } from "@/hooks/chats/use-clone-source-listing";
+import {
+  currentViewerGeneration,
+  subscribeViewerGeneration,
+} from "@/stores/auth/viewer-generation";
+import {
+  authorizesCloudCapability,
+  useAuthStore,
+} from "@/stores/auth/auth-store";
 
 /**
  * Lifted out of `chat-tile.tsx` so the host it targets is
@@ -54,18 +78,19 @@ export interface UseChatCloneOnHostSwitchArgs {
   readonly tabId: string;
   readonly chatId: string;
   readonly sourceHostId: string;
-  /** The tuple a pre-pivot document entry still holds for the chat, or
-   *  `null`. Frozen when that entry was, so it is the last and stalest
-   *  source for a settings-only retry, and never sent on the fork attempt. */
-  readonly documentSettings: ChatRunSettings | null;
   /** The source chat's RAW stored title, or `""` when this banner has no
    *  record to read one from - a dead tile whose record was retracted is
    *  exactly that case. Empty leaves the clone's name to the host's
    *  fork-seed gap-fill, which reads the title off the copy the history
    *  came from. */
   readonly sourceTitle: string;
+  readonly sourceTitleFromPublished?: boolean;
+  readonly sourceChatKind?: ChatTitleKind;
   /** The owner this banner was showing, or `null` when it does not know. */
   readonly sourceOwnerUserId: string | null;
+  /** The saved or opened owner, independent of the row being considered. */
+  readonly listedSourceOwnerUserId?: string | null;
+  readonly publishedSourceListing?: CloudChatSummary | null;
 }
 
 /**
@@ -82,11 +107,86 @@ export interface ChatCloneOnHostSwitch {
   readonly readUnavailableOnPool: () => boolean;
 }
 
+let publicationAuthorizationGeneration = 0;
+let trackingPublicationAuthorization = false;
+
+// Count transitions synchronously, even when React batches a loss and recovery.
+function currentPublicationAuthorizationGeneration(): number {
+  if (!trackingPublicationAuthorization) {
+    trackingPublicationAuthorization = true;
+    useAuthStore.subscribe((next, previous) => {
+      if (
+        authorizesCloudCapability(next.status) !==
+        authorizesCloudCapability(previous.status)
+      ) {
+        publicationAuthorizationGeneration += 1;
+      }
+    });
+  }
+  return publicationAuthorizationGeneration;
+}
+
+function sendCloneCreate(input: {
+  readonly send: CreateChatCommand;
+  readonly request: CreateChatMutationInput;
+  readonly callbacks: CreateChatCommandCallbacks;
+  readonly published: ClonePublishedFields | null;
+  readonly cloneStillCurrent: () => boolean;
+}): void {
+  const { send, request, callbacks, published, cloneStillCurrent } = input;
+  const guardedRequest = {
+    ...request,
+    cloneDispatchGuard: { isCurrent: cloneStillCurrent },
+  };
+  if (published === null) {
+    send(guardedRequest, callbacks);
+    return;
+  }
+  const withoutPublication = () =>
+    send(
+      {
+        ...guardedRequest,
+        title: published.title ? "" : request.title,
+        settings: published.settings ? null : request.settings,
+      },
+      callbacks,
+    );
+  if (!published.isCurrent()) {
+    withoutPublication();
+    return;
+  }
+  let withdrew = false;
+  const guard = {
+    isCurrent: () => {
+      if (!cloneStillCurrent()) return false;
+      withdrew ||= !published.isCurrent();
+      return !withdrew;
+    },
+    publicationWithdrew: () => withdrew,
+  };
+  send(
+    { ...request, cloneDispatchGuard: guard },
+    {
+      onSuccess: callbacks.onSuccess,
+      onError: (error) => {
+        if (
+          isUnsentClonePublicationWithdrawal(error, guard) &&
+          cloneStillCurrent()
+        ) {
+          withoutPublication();
+        } else {
+          callbacks.onError(error);
+        }
+      },
+    },
+  );
+}
+
 export function useChatCloneOnHostSwitch(
   args: UseChatCloneOnHostSwitchArgs,
 ): ChatCloneOnHostSwitch {
   const binding = useHostBinding();
-  const noun = chatNoun(useChatTitleKind(args.chatId));
+  const noun = chatNoun(args.sourceChatKind ?? "chat");
   // `cloneChatOnHostSwitch` can create twice - the fork attempt, then, after
   // reading settings, the settings-only retry - and the app-wide selection can
   // move inside that window. The host a running clone was pressed for is held
@@ -105,6 +205,23 @@ export function useChatCloneOnHostSwitch(
   const navigateNestedFocus = useEpicNestedFocusNavigation();
   const queryClient = useQueryClient();
   const viewerUserId = useCloudChatViewerId();
+  const viewerGeneration = useSyncExternalStore(
+    subscribeViewerGeneration,
+    currentViewerGeneration,
+  );
+  const publicationGeneration = useSyncExternalStore(
+    useAuthStore.subscribe,
+    currentPublicationAuthorizationGeneration,
+  );
+  const listing = useCloneSourceListing({
+    epicId: args.epicId,
+    chatId: args.chatId,
+    sourceHostId: args.sourceHostId,
+    sourceOwnerUserId: args.listedSourceOwnerUserId ?? null,
+    published: args.publishedSourceListing ?? null,
+  });
+  const listedHarness = listing?.harnessSummary;
+  const listingFromPublished = listing?.published === true;
   const cancelRef = useRef<(() => void) | null>(null);
   const [cloning, setCloning] = useState(false);
 
@@ -159,10 +276,19 @@ export function useChatCloneOnHostSwitch(
       chatId: args.chatId,
       sourceHostId: args.sourceHostId,
     };
-    const documentSettings = args.documentSettings;
     // One deadline from the click for everything asked of the source, so the
     // retry never waits on it longer than the budget whatever it asks.
     const cancel = new AbortController();
+    const publishedListingCurrent =
+      listingFromPublished || args.sourceTitleFromPublished === true
+        ? () =>
+            publicationGeneration ===
+              currentPublicationAuthorizationGeneration() &&
+            authorizesCloudCapability(useAuthStore.getState().status)
+        : undefined;
+    const signInUnchanged = () =>
+      readCloudChatViewerId() === viewerUserId &&
+      currentViewerGeneration() === viewerGeneration;
     const readCloneHostSettings = createCloneSettingsReader(
       queryClient,
       viewerUserId,
@@ -202,23 +328,38 @@ export function useChatCloneOnHostSwitch(
       sourceOwnerUserId: args.sourceOwnerUserId,
       sourceHostId: args.sourceHostId,
       sourceTitle: args.sourceTitle,
+      sourceTitleFromPublished: args.sourceTitleFromPublished === true,
+      publishedListingCurrent,
       targetHostId,
       directory: binding.directory,
       // The source's answer to this clone's own read is the one live tuple.
       // Then the stale tiers: a session's snapshot, this window's newest
-      // cached answer, and the frozen document tuple.
+      // cached answer.
       readRetryTuple: async () => {
         const answered = await sourceAnswer;
         if (answered !== null) return { settings: answered, live: true };
         const stale =
           sessionRunSettings(source) ??
-          cachedRunSettings(queryClient, source, viewerUserId) ??
-          documentSettings;
+          cachedRunSettings(queryClient, source, viewerUserId);
         return stale === null ? null : { settings: stale, live: false };
       },
+      listedFallback: !listedHarness
+        ? undefined
+        : {
+            harnessSummary: listedHarness,
+            published: listingFromPublished,
+            queryClient,
+            viewer: { userId: viewerUserId, generation: viewerGeneration },
+            onDefaults: () => {
+              if (listingFromPublished && !publishedListingCurrent?.()) return;
+              toast(
+                "The clone uses the destination computer’s default settings.",
+              );
+            },
+          },
       sourceReadDeadline,
       readCloneHostSettings,
-      signInUnchanged: () => readCloudChatViewerId() === viewerUserId,
+      signInUnchanged,
       globalClient: binding.hostClient,
       onProfileFallbackToAmbient: () => {
         toast(
@@ -249,15 +390,17 @@ export function useChatCloneOnHostSwitch(
       onCloneFailed: settle,
       onCloneCreated: settle,
       navigateNestedFocus,
-      createChat: (request, callbacks) => {
-        createChat.mutate(
-          { ...request, expectedViewerUserId: viewerUserId },
-          {
-            onSuccess: callbacks.onSuccess,
-            onError: callbacks.onError,
-          },
-        );
-      },
+      createChat: (request, callbacks, published) =>
+        sendCloneCreate({
+          send: createChat.mutate,
+          request: { ...request, expectedViewerUserId: viewerUserId },
+          callbacks,
+          published,
+          cloneStillCurrent: () =>
+            !cancel.signal.aborted &&
+            signInUnchanged() &&
+            cloneTargetClient.getRequestContextUserId() === viewerUserId,
+        }),
     });
     cancelRef.current = () => {
       cancel.abort();
@@ -272,6 +415,10 @@ export function useChatCloneOnHostSwitch(
     navigateNestedFocus,
     queryClient,
     viewerUserId,
+    viewerGeneration,
+    publicationGeneration,
+    listedHarness,
+    listingFromPublished,
     args.epicId,
     args.tabId,
     args.chatId,
@@ -280,8 +427,8 @@ export function useChatCloneOnHostSwitch(
     // sends the `null` this closed over on the first pass.
     args.sourceOwnerUserId,
     args.sourceHostId,
-    args.documentSettings,
     args.sourceTitle,
+    args.sourceTitleFromPublished,
   ]);
 
   return {

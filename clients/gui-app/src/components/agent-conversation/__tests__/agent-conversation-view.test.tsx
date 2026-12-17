@@ -160,7 +160,7 @@ function restoredTile(): typeof TILE {
 }
 
 function renderView(
-  historyComplete: boolean,
+  history: "loading" | "complete" | "unavailable",
   active: boolean,
   visible: boolean,
 ) {
@@ -231,7 +231,7 @@ function renderView(
                     },
                     null,
                   )}
-                  historyComplete={historyComplete}
+                  history={history}
                   landing={{
                     request: null,
                     settled: vi.fn(),
@@ -262,7 +262,7 @@ beforeEach(() => {
 describe("AgentConversationView read-only transcript", () => {
   it("renders without opening chat sessions or changing thread read state", async () => {
     useThreadReadStore.setState(threadReads);
-    renderView(true, true, true);
+    renderView("complete", true, true);
     await settleLegendList();
     const tile = screen.getByTestId("agent-conversation-tile");
     expect(tile.textContent).toContain("Launch lead");
@@ -300,13 +300,13 @@ describe("AgentConversationView read-only transcript", () => {
   });
 
   it("shows an incomplete history loading state without an error", () => {
-    renderView(false, true, true);
-    expect(screen.getByText("Loading earlier messages…")).toBeTruthy();
+    renderView("loading", true, true);
+    expect(screen.getByText("Loading this task's messages…")).toBeTruthy();
     expect(screen.queryByText(/error|failed/i)).toBeNull();
   });
 
   it("keeps hidden transcript content inactive and lets Page Down reach the body", async () => {
-    renderView(true, false, false);
+    renderView("complete", false, false);
     await settleLegendList();
     expect(document.querySelector('[data-active="false"]')).not.toBeNull();
     const pageDown = new KeyboardEvent("keydown", {

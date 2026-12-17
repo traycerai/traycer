@@ -33,6 +33,13 @@ import { chatListRow } from "@/lib/registries/test-support/record-list-rows";
 import { __setAgentActivityStateForTests } from "@/stores/agent-activity-store";
 import { setWorkerListOpen } from "@/stores/task-bots/working-agents-open-store";
 
+vi.mock("@/components/courier/worker-models", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/components/courier/worker-models")
+  >()),
+  WorkerModelsReader: () => null,
+}));
+
 vi.mock("@/hooks/notifications/use-fleet-notification-indicators", () => ({
   useFleetNotificationIndicators: () => [],
 }));

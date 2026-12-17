@@ -1,18 +1,5 @@
 /**
- * The worker-side composition root, as far as it can be built without the
- * pieces that are still main-thread.
- *
- * What this module is FOR is naming the ports and fixing the shutdown order.
- * Everything the relocated runtime needs from the worker's side of the bridge
- * arrives through {@link EpicRuntimeCorePorts}; nothing is constructed here,
- * because the things that would be constructed - the stream clients, the lane
- * and legacy adapters, the root replica, the cold tier, the durable store -
- * are the very files that have not moved yet. A skeleton that guessed at their
- * construction would have to be rewritten when they arrive, and would read as
- * settled design in the meantime.
- *
- * The shutdown order IS settled, and is the reason this exists now rather than
- * later. It runs in one direction only:
+ * Implements the worker's bridge ports and fixes the teardown order:
  *
  *   1. stop serving - after this, a late call is answered by the host's
  *      no-core defaults (`unavailable` / `accepted: false`), never by a
@@ -219,11 +206,6 @@ export interface EpicRuntimeCorePorts {
   /** The chat creations held open, read when the session is swapped. */
   readonly chatCreations: {
     read(): readonly RetainedChatCreation[];
-  };
-  /** The root replica's state, in and out, for session-to-session transfers. */
-  readonly root: {
-    encode(): Promise<Uint8Array>;
-    apply(update: Uint8Array, asLocalEdit: boolean): Promise<boolean>;
   };
   /** The one durable transport owned by this worker session. */
   readonly transport: { close(): void };
@@ -437,17 +419,6 @@ export function createEpicRuntimeWorkerCore(
       // which loses a row rather than putting back one already removed.
       if (!serving) return [];
       return ports.chatCreations.read();
-    },
-    encodeRootState() {
-      // Empty rather than a throw while shutting down: the caller is a
-      // transfer, and its `applied` check is what decides whether the source
-      // may be retired.
-      if (!serving) return Promise.resolve(new Uint8Array());
-      return ports.root.encode();
-    },
-    applyRootUpdate(update, asLocalEdit) {
-      if (!serving) return Promise.resolve(false);
-      return ports.root.apply(update, asLocalEdit);
     },
     adoptReplacementWrites(request) {
       return serving && ports.commands.adoptReplacement(request);

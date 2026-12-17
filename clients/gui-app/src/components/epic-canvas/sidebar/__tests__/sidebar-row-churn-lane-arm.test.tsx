@@ -198,9 +198,6 @@ function createLaneRig(): LaneRig {
     epicId: EPIC_ID,
     userId: null,
     factories: {
-      streamClientFactory: () => {
-        throw new Error("the legacy doc stream must not open on the lane arm");
-      },
       laneSelection,
     },
     writeCommand: null,

@@ -21,6 +21,10 @@ import type { HostRpcRegistry } from "@/lib/host";
 import { queryKeys } from "@/lib/query-keys";
 import { withHostQueryErrorBoundary } from "@/lib/query/host-query-error-boundary";
 import {
+  beginModelCatalogRead,
+  shareModelCatalogResult,
+} from "@/lib/query/model-catalog-evidence";
+import {
   hostClientUnavailableError,
   withComputerNeeded,
   type HostQueryResult,
@@ -51,7 +55,7 @@ export interface HostRequestSpec<
    * `cacheKeyIdentity`, for a request whose entry must not be shared with an
    * earlier one of the same params.
    */
-  readonly cacheKeyIdentity?: string;
+  readonly cacheKeyIdentity?: string | ReadonlyArray<string>;
   /** Operation identity outside method scope, still cancelled by host scope. */
   readonly operationScope?: ReadonlyArray<string>;
   /** Local scheduling identity for an allowlisted operation-scoped read. */
@@ -362,6 +366,14 @@ export function hostQueryOptions<
       args.preflight?.();
       const requirement = args.requiredHostMethodVersion?.(request) ?? null;
       const responseTimeoutMs = args.responseTimeoutMs;
+      const acceptModelCatalog = beginModelCatalogRead({
+        method: request.method,
+        client,
+        hostId: readiness.hostId,
+        queryClient,
+        queryKey,
+        signal,
+      });
       let response: ResponseOfMethod<Registry, Method>;
       if (
         responseTimeoutMs !== undefined ||
@@ -396,7 +408,11 @@ export function hostQueryOptions<
           requirement,
         );
       }
-      return mapResponse({ response, queryClient, queryKey });
+      return mapResponse({
+        response: acceptModelCatalog(response),
+        queryClient,
+        queryKey,
+      });
     });
   const tablePollingOptions = conditionPollCoordinator.pollOptionsFor(
     request.method,
@@ -405,6 +421,10 @@ export function hostQueryOptions<
   return queryOptions<TData, HostRpcError, TData>({
     ...queryOptionsWithoutReservedFields,
     ...tablePollingOptions,
+    ...(request.method === "agent.gui.listModels" &&
+    baseOptions.structuralSharing === undefined
+      ? { structuralSharing: shareModelCatalogResult }
+      : {}),
     // The refusal is lasting until a computer serves, which moves the key.
     ...(computerNeeded ? { retry: false } : {}),
     ...(request.method === "epic.getTaskContexts"

@@ -1,7 +1,16 @@
 import type { ReactNode } from "react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, renderHook } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
+import { toast } from "sonner";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type { IHostDirectoryService } from "@traycer-clients/shared/host-client/host-runtime";
@@ -32,6 +41,7 @@ import {
   type HostRpcRegistry,
 } from "@traycer/protocol/host/index";
 import type { Chat } from "@traycer/protocol/persistence/epic/schemas";
+import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import {
   useChatRunSettings,
   useChatRunSettingsBatch,
@@ -46,6 +56,15 @@ import {
   getChatSessionRegistry,
 } from "@/lib/registries/chat-session-registry";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
+import {
+  answeringWorkspaceContext,
+  createLaneSessionDriver,
+  emptyWorkspaceContext,
+  laneTask,
+} from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import {
   createChatSessionStore,
   type ChatSessionStoreHandle,
@@ -59,7 +78,7 @@ import { PeerMessenger } from "./peer-messenger-test-support";
  * The real hook, wired to the real clone flow: what the Clone click sends on
  * the fork attempt, and where the settings-only retry finds the source chat's
  * run settings (an open session, the source computer, this window's cache, a
- * frozen document tuple). Only the edges are faked: the create mutation, the
+ * cached tuple). Only the edges are faked: the create mutation, the
  * toast and the app-wide host selection. The messenger answers per peer, so a
  * tuple the target is asked for is never the source's.
  */
@@ -205,10 +224,11 @@ const sourceComputer = {
 /** What the target computer answers for its own catalog, per test. */
 const targetComputer: {
   modes: GuiHarnessOption["supportedPermissionModes"];
+  modelRequests: number;
   /** Whether the catalog lists the tuple's harness, another, never answers, or
    *  cannot be read. */
   catalog: "answers" | "other-harness" | "hangs" | "unreachable";
-} = { modes: [], catalog: "answers" };
+} = { modes: [], catalog: "answers", modelRequests: 0 };
 
 let sourceMessenger: MockHostMessenger<HostRpcRegistry>;
 
@@ -239,6 +259,10 @@ function buildSpine(): HostClient<HostRpcRegistry> {
       registry: hostRpcRegistry,
       requestId: () => "req-target",
       handlers: {
+        "agent.gui.listModels": () => {
+          targetComputer.modelRequests += 1;
+          return { harnessId: "claude", models: [] };
+        },
         "agent.gui.listHarnesses": () => {
           if (targetComputer.catalog === "hangs")
             return new Promise<never>(() => {
@@ -450,13 +474,12 @@ function openSession(
   return handle;
 }
 
-function hookArgs(documentSettings: ChatRunSettings | null) {
+function hookArgs() {
   return {
     epicId: EPIC_ID,
     tabId: "tab-1",
     chatId: CHAT_ID,
     sourceHostId: SOURCE_HOST,
-    documentSettings,
     sourceTitle: "",
     sourceOwnerUserId: "user-1",
   };
@@ -474,11 +497,10 @@ function Wrapper(props: { readonly children: ReactNode }): ReactNode {
 }
 
 /** Press Clone on the hook either entry point mounts. */
-function pressClone(documentSettings: ChatRunSettings | null) {
-  const rendered = renderHook(
-    () => useChatCloneOnHostSwitch(hookArgs(documentSettings)),
-    { wrapper: Wrapper },
-  );
+function pressClone() {
+  const rendered = renderHook(() => useChatCloneOnHostSwitch(hookArgs()), {
+    wrapper: Wrapper,
+  });
   act(() => {
     rendered.result.current.clone();
   });
@@ -523,6 +545,7 @@ function targetKnowsAutoMode(): void {
 
 beforeEach(() => {
   queryClient = createAppQueryClient();
+  vi.mocked(toast).mockClear();
   spine = buildSpine();
   mocks.binding.current = { directory: DIRECTORY, hostClient: spine };
   sourceComputer.asked = 0;
@@ -532,6 +555,7 @@ beforeEach(() => {
   sourceComputer.answer = () => Promise.resolve({ settings: null });
   targetComputer.modes = [];
   targetComputer.catalog = "answers";
+  targetComputer.modelRequests = 0;
   useAuthStore.setState({
     contextMetadata: { userId: VIEWER, username: VIEWER },
   });
@@ -583,10 +607,9 @@ describe("the Clone click's fork attempt", () => {
       chatId: CHAT_ID,
     });
     scriptDeferredFork();
-    const cloneHook = renderHook(
-      () => useChatCloneOnHostSwitch(hookArgs(null)),
-      { wrapper: Wrapper },
-    );
+    const cloneHook = renderHook(() => useChatCloneOnHostSwitch(hookArgs()), {
+      wrapper: Wrapper,
+    });
     act(() => {
       cloneHook.result.current.clone();
     });
@@ -639,7 +662,8 @@ describe("the Clone click's fork attempt", () => {
       });
     const { requests } = scriptCreateChat(null);
 
-    const cloning = pressClone(SESSION_SETTINGS);
+    openSession(SESSION_SETTINGS, "retained");
+    const cloning = pressClone();
 
     expect(requests).toEqual([
       {
@@ -659,7 +683,7 @@ describe("the Clone click's fork attempt", () => {
       Promise.resolve({ settings: ANSWERED_SETTINGS });
     const { requests, settled, refuseFork } = scriptDeferredFork();
 
-    pressClone(null);
+    pressClone();
     await sourceComputer.reached;
     expect(requests).toHaveLength(1);
     refuseFork();
@@ -669,6 +693,195 @@ describe("the Clone click's fork attempt", () => {
       null,
       ANSWERED_SETTINGS,
     ]);
+  });
+});
+
+describe("a source listing on the clone click", () => {
+  const listing: Pick<
+    ChatProjection,
+    "hostId" | "userId" | "runSettingsSummary"
+  > = {
+    hostId: SOURCE_HOST,
+    userId: "user-1",
+    runSettingsSummary: "unknown-harness",
+  };
+  const defaultsNotice =
+    "The clone uses the destination computer’s default settings.";
+  const published: CloudChatSummary = {
+    identity: { taskId: EPIC_ID, chatId: CHAT_ID, ownerUserId: "user-1" },
+    ownerHostId: SOURCE_HOST,
+    createdAt: 1,
+    visibility: "task",
+    title: null,
+    isTitleEditedByUser: false,
+    parentChatId: null,
+    isArchived: false,
+    runSettingsSummary: "unknown-harness",
+    metadataUpdatedAt: 1,
+    headSha256: null,
+    publishedAt: null,
+    throughRecordSeq: null,
+    isOwnedByViewer: false,
+  };
+
+  function pressListedClone(input: {
+    readonly listing: typeof listing;
+    readonly owner: string | null;
+    readonly published?: CloudChatSummary | null;
+  }) {
+    const lanes = createLaneSessionDriver({
+      unaries: answeringWorkspaceContext(
+        emptyWorkspaceContext({
+          epicId: EPIC_ID,
+          title: "Listed task",
+          permissionRole: "owner",
+        }),
+      ),
+      onLanesOpened: null,
+    });
+    const opened = openStoreForTest({
+      epicId: EPIC_ID,
+      userId: VIEWER,
+      factories: lanes.factories,
+      writeCommand: null,
+    });
+    lanes.serve(laneTask({ title: "Listed task", permissionRole: "owner" }));
+    opened.store.getState().applyChatRecordRefs(
+      [
+        {
+          chatId: CHAT_ID,
+          ownerUserId: input.listing.userId ?? "",
+          originHostId: input.listing.hostId ?? "",
+          title: "Listed chat",
+          pendingMove: false,
+          runSettingsSummary: input.listing.runSettingsSummary ?? null,
+        },
+      ],
+      null,
+      false,
+      VIEWER,
+    );
+    onTestFinished(() => opened.dispose());
+    const rendered = renderHook(
+      () =>
+        useChatCloneOnHostSwitch({
+          ...hookArgs(),
+          listedSourceOwnerUserId: input.owner,
+          publishedSourceListing: input.published ?? null,
+        }),
+      {
+        wrapper: (props: { readonly children: ReactNode }) => (
+          <Wrapper>
+            <EpicSessionContext value={opened}>
+              {props.children}
+            </EpicSessionContext>
+          </Wrapper>
+        ),
+      },
+    );
+    act(() => {
+      rendered.result.current.clone();
+    });
+    return rendered;
+  }
+
+  it("reports destination defaults once after a successful retry for an unknown listed harness", async () => {
+    const { requests, settled } = scriptCreateChat(checkpointUnavailable());
+    pressListedClone({ listing, owner: "user-1" });
+    await settled;
+    expect(requests.map((request) => request.settings)).toEqual([null, null]);
+    expect(
+      vi
+        .mocked(toast)
+        .mock.calls.filter(([message]) => message === defaultsNotice),
+    ).toHaveLength(1);
+  });
+
+  it.each([
+    ["matching identity", published, true],
+    [
+      "another task",
+      { ...published, identity: { ...published.identity, taskId: "another" } },
+      false,
+    ],
+    [
+      "another chat",
+      { ...published, identity: { ...published.identity, chatId: "another" } },
+      false,
+    ],
+    [
+      "another owner",
+      {
+        ...published,
+        identity: { ...published.identity, ownerUserId: "another" },
+      },
+      false,
+    ],
+    ["another host", { ...published, ownerHostId: "another" }, false],
+  ])(
+    "uses a published listing only for the source identity: %s",
+    async (_case, row, matches) => {
+      useAuthStore.setState({ status: "signed-in" });
+      const { requests, settled } = scriptCreateChat(checkpointUnavailable());
+      pressListedClone({
+        listing: { ...listing, runSettingsSummary: undefined },
+        owner: "user-1",
+        published: row,
+      });
+      await settled;
+      expect(requests.map((request) => request.settings)).toEqual([null, null]);
+      const notices = vi
+        .mocked(toast)
+        .mock.calls.filter(([message]) => message === defaultsNotice);
+      expect(notices).toHaveLength(matches ? 1 : 0);
+    },
+  );
+
+  it.each([
+    ["another host", { ...listing, hostId: "other-host" }, "user-1"],
+    ["another owner", { ...listing, userId: "other-user" }, "user-1"],
+    ["unknown owner", listing, null],
+    ["empty summary", { ...listing, runSettingsSummary: "" }, "user-1"],
+    ["absent summary", { ...listing, runSettingsSummary: undefined }, "user-1"],
+  ])("ignores a listing with %s", async (_case, row, owner) => {
+    const { requests, settled } = scriptCreateChat(checkpointUnavailable());
+    pressListedClone({ listing: row, owner });
+    await settled;
+    expect(requests.map((request) => request.settings)).toEqual([null, null]);
+    expect(toast).not.toHaveBeenCalledWith(defaultsNotice);
+  });
+
+  it("keeps a live tuple ahead of the listing without a defaults notice", async () => {
+    sourceComputer.answer = () =>
+      Promise.resolve({ settings: ANSWERED_SETTINGS });
+    const { requests, settled } = scriptCreateChat(checkpointUnavailable());
+    pressListedClone({ listing, owner: "user-1" });
+    await settled;
+    expect(requests.map((request) => request.settings)).toEqual([
+      null,
+      ANSWERED_SETTINGS,
+    ]);
+    expect(toast).not.toHaveBeenCalledWith(defaultsNotice);
+  });
+
+  it("uses defaults without fetching models when the listed harness has no local model", async () => {
+    const { requests, settled } = scriptCreateChat(checkpointUnavailable());
+    pressListedClone({
+      listing: { ...listing, runSettingsSummary: "claude" },
+      owner: "user-1",
+    });
+    await settled;
+    expect(requests.map((request) => request.settings)).toEqual([null, null]);
+    expect(targetComputer.modelRequests).toBe(0);
+    expect(toast).toHaveBeenCalledWith(defaultsNotice);
+  });
+
+  it("does not report defaults when the history fork succeeds", async () => {
+    const { requests, settled } = scriptCreateChat(null);
+    pressListedClone({ listing, owner: "user-1" });
+    await settled;
+    expect(requests.map((request) => request.settings)).toEqual([null]);
+    expect(toast).not.toHaveBeenCalledWith(defaultsNotice);
   });
 });
 
@@ -684,7 +897,7 @@ describe("the settings-only retry's tuple", () => {
       sourceComputer.answer = () => answer.promise;
       const { requests, settled } = scriptCreateChat(checkpointUnavailable());
 
-      pressClone(null);
+      pressClone();
       await sourceComputer.reached;
       now = CLONE_SETTINGS_READ_BUDGET_MS + 1;
       answer.resolve({ settings: ANSWERED_SETTINGS });
@@ -701,7 +914,7 @@ describe("the settings-only retry's tuple", () => {
       Promise.resolve({ settings: ANSWERED_SETTINGS });
     const { requests, settled } = scriptCreateChat(checkpointUnavailable());
 
-    pressClone(null);
+    pressClone();
     await settled;
 
     expect(requests.map((request) => request.settings)).toEqual([
@@ -721,7 +934,7 @@ describe("the settings-only retry's tuple", () => {
       Promise.resolve({ settings: ANSWERED_SETTINGS });
     const { requests, settled } = scriptCreateChat(checkpointUnavailable());
 
-    pressClone(null);
+    pressClone();
     await settled;
 
     expect(requests.map((request) => request.settings)).toEqual([
@@ -735,7 +948,7 @@ describe("the settings-only retry's tuple", () => {
     sourceComputer.answer = () => Promise.reject(new Error("source is gone"));
     const { requests, settled } = scriptCreateChat(checkpointUnavailable());
 
-    pressClone(null);
+    pressClone();
     await settled;
 
     expect(requests.map((request) => request.settings)).toEqual([null, null]);
@@ -751,7 +964,7 @@ describe("the settings-only retry's tuple", () => {
       });
     const { requests, settled } = scriptCreateChat(checkpointUnavailable());
 
-    pressClone(null);
+    pressClone();
     await vi.advanceTimersByTimeAsync(CLONE_SETTINGS_READ_BUDGET_MS - 1);
     expect(requests).toHaveLength(1);
     await vi.advanceTimersByTimeAsync(1);
@@ -783,7 +996,7 @@ describe("the settings-only retry's tuple", () => {
       Promise.resolve({ settings: ANSWERED_SETTINGS });
     const { requests, settled } = scriptCreateChat(checkpointUnavailable());
 
-    pressClone(null);
+    pressClone();
     await settled;
 
     expect(requests.map((request) => request.settings)).toEqual([
@@ -801,7 +1014,7 @@ describe("the settings-only retry's tuple", () => {
       Promise.resolve({ settings: ANSWERED_SETTINGS });
     const { requests, settled } = scriptCreateChat(checkpointUnavailable());
 
-    pressClone(null);
+    pressClone();
     await settled;
 
     expect(requests.map((request) => request.settings)).toEqual([null, null]);
@@ -830,7 +1043,7 @@ describe("the settings-only retry's tuple", () => {
     expect(sourceComputer.asked).toBe(1);
     const { requests, settled } = scriptCreateChat(checkpointUnavailable());
 
-    pressClone(null);
+    pressClone();
     // The clone's own request must carry its answer, not the pre-click one.
     answerPreClick();
     await settled;
@@ -851,9 +1064,8 @@ describe("the settings-only retry's tuple", () => {
     targetComputer.catalog = "hangs";
     const { requests, settled } = scriptCreateChat(checkpointUnavailable());
 
-    // The document tuple is known at once; only the two hanging computers
-    // stand between the refusal and the retry.
-    pressClone(FULL_ACCESS_SETTINGS);
+    openSession(FULL_ACCESS_SETTINGS, "retained");
+    pressClone();
     await vi.advanceTimersByTimeAsync(CLONE_SETTINGS_READ_BUDGET_MS - 1);
     expect(requests).toHaveLength(1);
     await vi.advanceTimersByTimeAsync(1);
@@ -871,7 +1083,7 @@ describe("the settings-only retry's tuple", () => {
       Promise.resolve({ settings: ANSWERED_SETTINGS });
     const { requests, settled } = scriptCreateChat(checkpointUnavailable());
 
-    pressClone(null);
+    pressClone();
     await settled;
 
     expect(requests.map((request) => request.settings)).toEqual([null, null]);
@@ -883,7 +1095,7 @@ describe("the settings-only retry's tuple", () => {
       Promise.resolve({ settings: FULL_ACCESS_SETTINGS });
     const { requests, settled } = scriptCreateChat(checkpointUnavailable());
 
-    pressClone(null);
+    pressClone();
     await settled;
 
     expect(requests.map((request) => request.settings)).toEqual([
@@ -897,7 +1109,7 @@ describe("the settings-only retry's tuple", () => {
     openSession(SESSION_SETTINGS, "connected");
     const { requests, refuseFork } = scriptDeferredFork();
 
-    const cloning = pressClone(null);
+    const cloning = pressClone();
     spine.setRequestContext(contextFor("viewer-2"));
     act(() => {
       useAuthStore.setState({
@@ -944,7 +1156,7 @@ describe("a stale tuple that holds Full access, with the source since tightened"
     sourceComputer.answer = () => Promise.reject(new Error("source is gone"));
     const { requests, settled } = scriptCreateChat(checkpointUnavailable());
 
-    pressClone(null);
+    pressClone();
     await settled;
 
     expect(requests.map((request) => request.settings)).toEqual([
@@ -957,7 +1169,7 @@ describe("a stale tuple that holds Full access, with the source since tightened"
     openSession(FULL_ACCESS_SETTINGS, "retained");
     const { requests, settled } = scriptCreateChat(checkpointUnavailable());
 
-    pressClone(null);
+    pressClone();
     await settled;
 
     expect(requests.map((request) => request.settings)).toEqual([
@@ -970,19 +1182,7 @@ describe("a stale tuple that holds Full access, with the source since tightened"
     openSession(FULL_ACCESS_SETTINGS, "pool");
     const { requests, settled } = scriptCreateChat(checkpointUnavailable());
 
-    pressClone(null);
-    await settled;
-
-    expect(requests.map((request) => request.settings)).toEqual([
-      null,
-      expectedOnAuto,
-    ]);
-  });
-
-  it("is never retried as Full access when it is the frozen document tuple", async () => {
-    const { requests, settled } = scriptCreateChat(checkpointUnavailable());
-
-    pressClone(FULL_ACCESS_SETTINGS);
+    pressClone();
     await settled;
 
     expect(requests.map((request) => request.settings)).toEqual([
@@ -1022,7 +1222,7 @@ describe("the settings-only retry's tuple from this window's cache", () => {
     await vi.advanceTimersByTimeAsync(24 * 60 * 60 * 1000);
     const { requests, settled } = scriptCreateChat(checkpointUnavailable());
 
-    pressClone(null);
+    pressClone();
     await settled;
 
     expect(requests.map((request) => request.settings)).toEqual([
@@ -1057,7 +1257,7 @@ describe("the settings-only retry's tuple from this window's cache", () => {
     await refreshFailed;
     const { requests, settled } = scriptCreateChat(checkpointUnavailable());
 
-    pressClone(null);
+    pressClone();
     await settled;
 
     const slots = queryClient
@@ -1094,7 +1294,7 @@ describe("the settings-only retry's tuple from this window's cache", () => {
     sourceComputer.answer = () => Promise.reject(new Error("source is gone"));
     const { requests, settled } = scriptCreateChat(checkpointUnavailable());
 
-    pressClone(null);
+    pressClone();
     await settled;
 
     expect(requests.map((request) => request.settings)).toEqual([
@@ -1107,7 +1307,7 @@ describe("the settings-only retry's tuple from this window's cache", () => {
     await readRunSettingsLikeATile();
     const { requests, settled } = scriptCreateChat(checkpointUnavailable());
 
-    pressClone(null);
+    pressClone();
     await settled;
 
     expect(requests.map((request) => request.settings)).toEqual([null, null]);
@@ -1125,7 +1325,7 @@ describe("the settings-only retry's tuple from this window's cache", () => {
     });
     const { requests, settled } = scriptCreateChat(checkpointUnavailable());
 
-    pressClone(null);
+    pressClone();
     await settled;
 
     expect(requests.map((request) => request.settings)).toEqual([null, null]);

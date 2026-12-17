@@ -362,6 +362,7 @@ export interface DesktopPreloadBridge {
     bearerToken: string,
     sandboxId: string,
     onlyIfIdle: boolean,
+    answerOnceRecorded: boolean | void,
   ): Promise<SandboxVerbFetchResult>;
   patchSandbox(
     bearerToken: string,
@@ -384,6 +385,7 @@ export interface DesktopPreloadBridge {
     gesture: SandboxVerbGesture | null,
     timeoutMs: number,
     waitForCapacity: boolean | void,
+    answerOnceRecorded: boolean | void,
   ): Promise<SandboxLifecycleVerbFetchResult>;
   cancelSandboxWake?(
     bearerToken: string,
@@ -1579,8 +1581,11 @@ export class DesktopRunnerHost implements IRunnerHost {
     bearerToken: string,
     sandboxId: string,
     onlyIfIdle: boolean,
+    answerOnceRecorded: boolean | void,
   ): Promise<SandboxVerbFetchResult> {
-    return this.bridge.destroySandbox(bearerToken, sandboxId, onlyIfIdle);
+    return answerOnceRecorded === true
+      ? this.bridge.destroySandbox(bearerToken, sandboxId, onlyIfIdle, true)
+      : this.bridge.destroySandbox(bearerToken, sandboxId, onlyIfIdle);
   }
 
   patchSandbox(
@@ -1617,11 +1622,15 @@ export class DesktopRunnerHost implements IRunnerHost {
     gesture: SandboxVerbGesture | null,
     timeoutMs: number,
     waitForCapacity: boolean | void,
+    answerOnceRecorded: boolean | void,
   ): Promise<SandboxLifecycleVerbFetchResult> {
     const args = [bearerToken, sandboxId, verb, gesture, timeoutMs] as const;
-    return waitForCapacity === true && this.supportsCapacityWait()
-      ? this.bridge.runSandboxVerb(...args, true)
-      : this.bridge.runSandboxVerb(...args);
+    const wait = waitForCapacity === true && this.supportsCapacityWait();
+    return answerOnceRecorded === true
+      ? this.bridge.runSandboxVerb(...args, wait, true)
+      : wait
+        ? this.bridge.runSandboxVerb(...args, true)
+        : this.bridge.runSandboxVerb(...args);
   }
 
   supportsCapacityWait(): boolean {

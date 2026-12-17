@@ -345,7 +345,8 @@ function ChatMessageImpl(props: ChatMessageProps) {
           "Sent · waiting for" the bot, or to "Setting up" - is announced; the
           visible status above is not a live region, as its stamp would
           announce every tick. In a bot's conversation the bubble shows only
-          its time, a thin bar and "Waiting": the full status is read here. */}
+          its time, a thin bar and the waiting bar: the full status is read
+          here. */}
       <span className="sr-only" role="status">
         {status ?? ""}
       </span>

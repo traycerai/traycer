@@ -9,7 +9,7 @@ import { describe, expect, it } from "vitest";
 import {
   NO_CLOUD_SYNC_DURABILITY,
   type EpicCloudSyncDurability,
-} from "@traycer-clients/shared/host-transport/epic-stream-client";
+} from "@traycer-clients/shared/epic/epic-status";
 import { grantedRole } from "@traycer/protocol/common/permission-role";
 import { isWritablePermissionRole } from "@traycer-clients/shared/epic/permission-role";
 import type { ControlEvent } from "@traycer-clients/shared/replica-runtime";
@@ -100,10 +100,10 @@ describe("aggregate dirty: ONE boolean, and it ESTABLISHES", () => {
     // per-room detail rather than a stub.
     expect(
       legacyControlEventOf({ kind: "aggregate-dirty", dirty: true }),
-    ).toEqual({ kind: "dirty-snapshot", rootDirty: true, rooms: [] });
+    ).toEqual({ kind: "dirty-snapshot", rootDirty: true });
     expect(
       legacyControlEventOf({ kind: "aggregate-dirty", dirty: false }),
-    ).toEqual({ kind: "dirty-snapshot", rootDirty: false, rooms: [] });
+    ).toEqual({ kind: "dirty-snapshot", rootDirty: false });
   });
 });
 

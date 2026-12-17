@@ -17,7 +17,12 @@ import { shortcutHintsVisible } from "@/lib/keybindings/shortcut-hints";
 import type { EdgeSide } from "@/lib/layout/layout-arrangement";
 import { cn } from "@/lib/utils";
 import { useShownChord } from "@/stores/settings/keybinding-store";
+import { useTabsStore } from "@/stores/tabs/store";
+import { fixedSystemTabItemId } from "@/stores/tabs/fixed-system-tabs";
+import type { HeaderTab } from "@/stores/tabs/types";
 import { SideHomeRow, type SideHomeRowAlign } from "./side-home-row";
+import { SideSystemTabRow } from "./side-system-tab-row";
+import { moveFocusByArrow } from "./side-strip-handlers";
 import {
   SideStripNavRows,
   SideStripNewTask,
@@ -42,6 +47,9 @@ export interface SideStripTopBlockProps {
   readonly homeIsActive: boolean;
   readonly onHomeTab: () => void;
   readonly onNewTab: () => void;
+  /** The window's open tabs, for the Settings tab's row. */
+  readonly tabs: ReadonlyArray<HeaderTab>;
+  readonly onCloseTab: (tab: HeaderTab) => void;
   /**
    * Collapses the strip to the rail or expands it, easing the width; `null`
    * draws no toggle, where the phone shell has no room for the expanded strip.
@@ -239,16 +247,55 @@ function OpenTabsControls(
 }
 
 /**
- * Home over the task list, while it is on. Expanded: its fixed row, inset as
- * the list's rows are, lined up with the section headings. Collapsed: a
- * divider under the rail's controls, then Home as the first tile of the
- * rail's 8px rhythm the task tiles continue.
+ * Home over the task list, while it is on, then the Settings and History tabs
+ * the person has open as tabs, in that order, all above the list's
+ * header and outside its groups. Expanded: their fixed rows, inset as the
+ * list's rows are, each icon where a task title starts. Collapsed: a divider
+ * under the rail's controls, then their tiles first in the rail's 8px rhythm
+ * the task tiles continue.
  */
 function TaskListHome(props: SideStripTopBlockProps): ReactNode {
-  const home = sideFixedRows(props, "section-headings");
-  if (home === null) return null;
+  const home = sideFixedRows(props, "task-rows");
+  const heldSettings = useTabsStore(
+    (state) => fixedSystemTabItemId(state, "settings") !== null,
+  );
+  const heldHistory = useTabsStore(
+    (state) => fixedSystemTabItemId(state, "history") !== null,
+  );
+  // Settings, then History, whichever was opened first.
+  const held = [
+    ...(heldSettings ? (["settings"] as const) : []),
+    ...(heldHistory ? (["history"] as const) : []),
+  ];
+  if (home === null && held.length === 0) return null;
+  const systemRows = held.map((kind) => (
+    <SideSystemTabRow
+      key={kind}
+      kind={kind}
+      variant={props.variant}
+      tabs={props.tabs}
+      onClose={props.onCloseTab}
+    />
+  ));
+  // Home, Settings and History are tabs, so they sit in a tablist of their own, whose
+  // arrow keys move between them as the task list's do between its rows.
+  const fixedTabs = (className: string) => (
+    <div
+      role="tablist"
+      aria-label="Pinned tabs"
+      aria-orientation="vertical"
+      data-testid="side-strip-fixed-tabs"
+      // Out of the Tab order: focus lands on its tabs, and the arrows move it.
+      tabIndex={-1}
+      onKeyDown={moveFocusByArrow}
+      className={className}
+    >
+      {home}
+      {systemRows}
+    </div>
+  );
   if (props.variant === "expanded") {
-    return <div className={SIDE_STRIP_INSET_CLASS}>{home}</div>;
+    return fixedTabs(cn(SIDE_STRIP_INSET_CLASS, "flex flex-col gap-1"));
   }
   return (
     <>
@@ -257,7 +304,8 @@ function TaskListHome(props: SideStripTopBlockProps): ReactNode {
         data-testid="side-strip-rail-divider"
         className={cn(SIDE_STRIP_RAIL_DIVIDER_CLASS, "shrink-0 self-center")}
       />
-      {home}
+      {/* The rail's tiles stay children of its column for their spacing. */}
+      {fixedTabs("contents")}
     </>
   );
 }

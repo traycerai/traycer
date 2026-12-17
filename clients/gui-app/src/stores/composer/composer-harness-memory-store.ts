@@ -358,3 +358,21 @@ export function readHostOwnLastProfile(
     ? { profileId: remembered[harnessId] ?? null }
     : null;
 }
+
+/** The model last used for this harness on this computer. */
+export function readHostOwnLastModel(
+  hostId: string,
+  harnessId: GuiHarnessId,
+): string | null {
+  const remembered = hostBucket(
+    useComposerHarnessMemoryStore.getState(),
+    hostId,
+  ).lastModelByHarness;
+  const model = ownRecordValue(remembered, harnessId);
+  if (model !== undefined) return model;
+  const lastRun = ownRecordValue(
+    useComposerRunSettingsStore.getState().globalLastRunSettingsByHostId,
+    hostId,
+  );
+  return lastRun?.harnessId === harnessId ? lastRun.model : null;
+}

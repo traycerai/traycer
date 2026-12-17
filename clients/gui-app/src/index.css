@@ -281,23 +281,11 @@
   --dock-chip-ring-inset: inset;
 }
 
-/* The side strip's meter: a running agent's pip breathes. The component sets
-   `data-breathing` only while motion is enabled, so reduced motion and the
-   app's animation switch leave the pip static at full strength. */
-@keyframes side-strip-pip-breathe {
-  0%,
-  100% {
-    opacity: 0.35;
-  }
-  50% {
-    opacity: 1;
-  }
-}
-
-[data-pip][data-breathing="true"] {
-  animation: side-strip-pip-breathe 1.6s ease-in-out infinite;
-  animation-delay: var(--pip-delay);
-}
+/* The side strip's meter: `SideTabMeter` drives `[data-pip][data-breathing="true"]`
+   opacity at 20 Hz from `lib/animation/status-animation-clock.ts` rather than
+   a compositor CSS animation, which otherwise submits every display refresh
+   and holds a one-frame-behind Viz state after a long main-thread task. Do not
+   add `animation:` back to `[data-pip]`. */
 
 /* A task going into waiting: its row or tile rings out twice in the warning
    role, 1.2s in total, then stays still. Set only on the transition, and

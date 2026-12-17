@@ -21,14 +21,18 @@ import type { OpenOverList } from "./skill-open-selection";
 
 export type SkillListsStatus = "reading" | "ready" | "failed";
 
+/**
+ * A skill under Deleted: `restore`, the version Restore brings back, null
+ * where Restore is not offered; `waiting`, a change waits on it.
+ */
+export interface DeletedRow {
+  readonly skill: DeletedSkill;
+  readonly restore: string | null;
+  readonly waiting: boolean;
+}
+
 export interface DeletedSkillsView {
-  readonly rows:
-    | readonly {
-        readonly skill: DeletedSkill;
-        readonly restore: string | null;
-        readonly waiting: boolean;
-      }[]
-    | undefined;
+  readonly rows: readonly DeletedRow[] | undefined;
   readonly failed: boolean;
 }
 

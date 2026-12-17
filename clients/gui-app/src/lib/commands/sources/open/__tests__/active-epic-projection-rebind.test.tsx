@@ -111,7 +111,6 @@ describe("the active epic's projection follows a re-point", () => {
       registry.replaceMounted(EPIC, outgoing, incoming, {
         hostStamp: "host-a",
         ownerIdentityKey: "key-a",
-        editsTransferredToReplacement: false,
       });
     });
 

@@ -62,7 +62,7 @@ import type {
   EpicStatusStreamCallbacks,
   EpicStatusTransitionFrame,
 } from "@traycer-clients/shared/host-transport/epic-status-stream-client";
-import type { EpicCloudSyncDurability } from "@traycer-clients/shared/host-transport/epic-stream-client";
+import type { EpicCloudSyncDurability } from "@traycer-clients/shared/epic/epic-status";
 import type {
   EpicMigrationStatus,
   EpicStatusDurabilityLegs,

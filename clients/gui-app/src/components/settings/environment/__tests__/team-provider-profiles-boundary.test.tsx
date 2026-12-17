@@ -9,7 +9,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { toast } from "sonner";
-import { TeamProviders } from "@/components/settings/environment/team-providers";
+import { EnvironmentProviderSource } from "@/components/settings/environment/environment-provider-source";
 import { TeamProfileApiKeyForm } from "@/components/settings/environment/team-profile-api-key-form";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
@@ -314,7 +314,7 @@ describe("Team Providers boundary and sign-in", () => {
       );
     });
     admitCurrentUserToTeamWindow();
-    render(<TeamProviders />, { wrapper: harness.Wrapper });
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
     expect(
       await screen.findByRole("button", { name: "Add a profile" }),
@@ -364,7 +364,7 @@ describe("Team Providers boundary and sign-in", () => {
       );
     });
     admitCurrentUserToTeamWindow();
-    render(<TeamProviders />, { wrapper: harness.Wrapper });
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
     expect(
       await screen.findByText(
@@ -437,7 +437,7 @@ describe("Team Providers boundary and sign-in", () => {
         );
       });
       admitCurrentUserToTeamWindow();
-      render(<TeamProviders />, { wrapper: harness.Wrapper });
+      render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
       const entry = await screen.findByRole("button", {
         name: flow === "add" ? "Add a profile" : "Sign in again",
@@ -527,7 +527,7 @@ describe("Team Providers boundary and sign-in", () => {
           );
         });
         admitCurrentUserToTeamWindow();
-        render(<TeamProviders />, { wrapper: harness.Wrapper });
+        render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
         await userEvent.click(
           await screen.findByRole("button", { name: "Add a profile" }),
         );
@@ -624,7 +624,7 @@ describe("Team Providers boundary and sign-in", () => {
         );
       });
       admitCurrentUserToTeamWindow();
-      render(<TeamProviders />, { wrapper: harness.Wrapper });
+      render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
       await userEvent.click(
         await screen.findByRole("button", { name: "Add a profile" }),
       );
@@ -705,7 +705,7 @@ describe("Team Providers boundary and sign-in", () => {
         );
       });
       admitCurrentUserToTeamWindow();
-      render(<TeamProviders />, { wrapper: harness.Wrapper });
+      render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
       await userEvent.click(
         await screen.findByRole("button", { name: "Add a profile" }),
       );

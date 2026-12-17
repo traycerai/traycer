@@ -3685,12 +3685,15 @@ export const createChatRequestSchemaV15 = lazySchema(() =>
 export type CreateChatRequestV15 = z.infer<typeof createChatRequestSchemaV15>;
 
 /**
- * Opens the new chat as one thread of a bot chat in the same task. The thread
- * starts with no transcript: `anchorMessageId` is the content-block id of the
- * bot message it was branched from, at most 128 characters (null for a fresh
- * thread), and `anchorAt` is that message's time. The host refuses, before
- * creating anything, a `botChatId` that is not a bot of this task and an
- * `anchorMessageId` longer than 128 characters.
+ * Opens the new chat as one thread of a bot chat in the same task.
+ * `anchorMessageId` is the content-block id of the bot message it was branched
+ * from, at most 128 characters (null for a fresh thread), and `anchorAt` is
+ * that message's time. A thread with no `forkSource` starts with no
+ * transcript; one with a `forkSource` is a fork of the bot or of another
+ * thread of that bot, with its transcript and provider session. The host
+ * refuses, before creating anything, a `botChatId` that is not a bot of this
+ * task, an `anchorMessageId` longer than 128 characters, and a `forkSource`
+ * that is neither the bot nor one of its threads.
  */
 export const createChatThreadSchema = lazySchema(() =>
   z.object({
@@ -3738,6 +3741,76 @@ export const createChatResponseSchemaV17 = lazySchema(() =>
 );
 export type CreateEpicResponseV16 = z.infer<typeof createEpicResponseSchemaV16>;
 export type CreateChatResponseV17 = z.infer<typeof createChatResponseSchemaV17>;
+
+export const CHAT_SETTINGS_OVERRIDE_MASK_KEYS = [
+  "harnessId",
+  "model",
+  "permissionMode",
+  "reasoningEffort",
+  "serviceTier",
+  "agentMode",
+  "profileId",
+  "ultracode",
+] as const;
+
+// Every choice is explicit: false inherits the bot's value, true uses the
+// submitted value (including null or false). profileBinding follows profileId.
+export const chatSettingsOverrideMaskSchema = lazySchema(() =>
+  z.record(z.enum(CHAT_SETTINGS_OVERRIDE_MASK_KEYS), z.boolean()),
+);
+export type ChatSettingsOverrideMask = z.infer<
+  typeof chatSettingsOverrideMaskSchema
+>;
+
+export const chatRunSettingsOverrideValuesSchema = lazySchema(() =>
+  chatRunSettingsStrictSchema.partial(),
+);
+export type ChatRunSettingsOverrideValues = z.infer<
+  typeof chatRunSettingsOverrideValuesSchema
+>;
+
+export const createChatInitialMessageSchemaV18 = lazySchema(() =>
+  createChatInitialMessageSchemaV15.extend({
+    settings: chatRunSettingsOverrideValuesSchema.nullable().optional(),
+  }),
+);
+export type CreateChatInitialMessageV18 = z.infer<
+  typeof createChatInitialMessageSchemaV18
+>;
+
+// Keep the exact 1.7 union arms for additivity. Parse the partial tuples
+// first so persisted-record defaults never fill in an inherited setting.
+export const createChatRequestSchemaV18 = lazySchema(() =>
+  createChatRequestSchemaV16.extend({
+    settings: z
+      .union([chatRunSettingsOverrideValuesSchema, chatRunSettingsSchema])
+      .nullable()
+      .optional(),
+    initialMessage: z
+      .union([
+        createChatInitialMessageSchemaV18,
+        createChatInitialMessageSchemaV15,
+      ])
+      .nullable()
+      .optional(),
+    overrideMask: chatSettingsOverrideMaskSchema.optional(),
+  }),
+);
+export type CreateChatRequestV18 = z.infer<typeof createChatRequestSchemaV18>;
+
+// For appended and reopened, the response chatId is the existing thread
+// that received the message, not the proposed id used for retries.
+export const createChatResolutionSchema = lazySchema(() =>
+  z.enum(["created", "appended", "reopened"]),
+);
+export type CreateChatResolution = z.infer<typeof createChatResolutionSchema>;
+
+export const createChatResponseSchemaV18 = lazySchema(() =>
+  createChatResponseSchemaV17.extend({
+    resolution: createChatResolutionSchema.optional(),
+  }),
+);
+export type CreateChatResponseV18 = z.infer<typeof createChatResponseSchemaV18>;
 
 export const updateChatRunSettingsRequestSchemaV12 = lazySchema(() =>
   updateChatRunSettingsRequestSchemaV11.extend({

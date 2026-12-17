@@ -158,8 +158,6 @@ function rigWithState(
     session,
     sink,
     getCurrentUserId: () => "viewer",
-    getDocArm: () => ({ chats: false }),
-    send: () => undefined,
     divergentRoomIds: () => [],
     isDisposed: () => false,
     commandIdFactory: { next: () => "adoption-command" },

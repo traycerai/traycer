@@ -127,7 +127,6 @@ describe("a chip's check after the task's session handle is replaced", () => {
           {
             hostStamp: null,
             ownerIdentityKey: null,
-            editsTransferredToReplacement: false,
           },
         ),
       ).toBe(true);

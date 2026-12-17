@@ -1,0 +1,404 @@
+import {
+  queryOptions,
+  useMutation,
+  useQueryClient,
+} from "@tanstack/react-query";
+import { useRef, useState } from "react";
+import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
+import {
+  connectorMentionNameUpdateSchema,
+  type ConnectorMentionChoice,
+  type ConnectorMentionNameResponse,
+  type ConnectorMentionNameUpdate,
+} from "@traycer/protocol/environment/connector-mentions";
+import { connectorProviderLabel } from "@traycer/protocol/environment/connector-provider-labels";
+import { normalizeConnectorMentionName } from "@traycer/protocol/environment/connector-mention-text";
+import {
+  BotConnectorSettingsError,
+  sendBotConnectorRead,
+  type BotConnectorViewer,
+} from "@/hooks/bot-connectors/bot-connector-settings-read";
+import { signInReadMeta } from "@/lib/auth/sign-in-moves";
+import {
+  botConnectorMutationKeys,
+  botConnectorQueryKeys,
+} from "@/lib/query-keys";
+import type {
+  MentionService,
+  MentionWorkspace,
+  MentionProvider,
+} from "./mention-model";
+
+interface NameEdit {
+  readonly workspace: MentionWorkspace;
+  readonly provider: MentionProvider;
+  readonly version: string;
+  readonly text: string;
+  readonly error: string | null;
+}
+
+interface Names {
+  readonly stamp: string;
+  readonly editing: NameEdit | null;
+  readonly accepted: ReadonlyMap<string, NameEdit>;
+  readonly failed: ReadonlySet<string>;
+}
+
+function initial(stamp: string): Names {
+  return { stamp, editing: null, accepted: new Map(), failed: new Set() };
+}
+
+function writeFor(
+  bot: ConnectorBotKey,
+  edit: NameEdit,
+): ConnectorMentionNameUpdate | null {
+  const { provider, version, text, workspace } = edit;
+  const parsed = connectorMentionNameUpdateSchema.safeParse({
+    ...bot,
+    provider,
+    version,
+    mentionName: text,
+    installKey: workspace.installKey,
+    scopeKey: workspace.scopeKey,
+  });
+  return parsed.success ? parsed.data : null;
+}
+
+type NameTarget = Pick<NameEdit, "provider" | "workspace">;
+
+function targetService(edit: NameTarget, services: readonly MentionService[]) {
+  return services.find(
+    (service) =>
+      service.provider === edit.provider &&
+      service.choice?.names?.some(
+        (target) =>
+          target.workspaceKey === edit.workspace.workspaceKey &&
+          target.installKey === edit.workspace.installKey &&
+          target.scopeKey === edit.workspace.scopeKey,
+      ),
+  );
+}
+
+export interface MentionNames {
+  readonly editing: NameEdit | null;
+  readonly failed: ReadonlySet<string>;
+  readonly pending: boolean;
+  readonly dirty: boolean;
+  readonly unavailable: boolean;
+  readonly lostTarget: boolean;
+  readonly editingService: MentionService | undefined;
+  readonly begin: (
+    service: MentionService,
+    workspace: MentionWorkspace,
+  ) => void;
+  readonly change: (text: string) => void;
+  readonly display: (
+    workspace: MentionWorkspace,
+    profile: string | null,
+  ) => string;
+  readonly accept: () => Promise<boolean>;
+  readonly save: () => Promise<boolean>;
+  readonly discardUnavailable: () => void;
+  readonly discardProvider: (provider: MentionProvider) => void;
+}
+
+export function useMentionNames(input: {
+  bot: ConnectorBotKey;
+  viewer: BotConnectorViewer;
+  stamp: string;
+  services: readonly MentionService[];
+  ready: () => boolean;
+  currentRows: () => readonly MentionService[];
+}): MentionNames {
+  const { bot, viewer, stamp, services } = input;
+  function verified(target: NameTarget) {
+    return (
+      input.ready() && targetService(target, input.currentRows()) !== undefined
+    );
+  }
+  const client = useQueryClient();
+  const [held, setHeld] = useState(() => initial(stamp));
+  const state = held.stamp === stamp ? held : initial(stamp);
+  if (state !== held) setHeld(state);
+  const update = (fn: (current: Names) => Names) =>
+    setHeld((current) => (current.stamp === stamp ? fn(current) : current));
+  const { editing, accepted } = state;
+  const edits = new Map(accepted);
+  if (editing) {
+    // PUT pins even the current automatic suffix. An untouched pencil or
+    // a draft reverted to the loaded spelling must not become a write.
+    if (writeFor(bot, editing)?.mentionName === editing.workspace.mentionName)
+      edits.delete(editing.workspace.id);
+    else edits.set(editing.workspace.id, editing);
+  }
+  const editingService =
+    editing === null ? undefined : targetService(editing, services);
+  const lostTarget = editing !== null && !editingService;
+  const invalid =
+    lostTarget ||
+    [...edits.values()].some((edit) => !targetService(edit, services));
+  const checking = useRef<{ edit: NameEdit; result: Promise<boolean> } | null>(
+    null,
+  );
+
+  function recordName(
+    provider: MentionProvider,
+    name: ConnectorMentionNameResponse,
+  ) {
+    const queryKey = botConnectorQueryKeys.mentions(viewer, bot);
+    client.setQueryData<readonly ConnectorMentionChoice[]>(
+      queryKey,
+      (choices) =>
+        choices?.map((choice) => {
+          if (choice.provider !== provider || !choice.names) return choice;
+          return {
+            ...choice,
+            names: choice.names.map((entry) =>
+              entry.workspaceKey === name.workspaceKey
+                ? {
+                    ...entry,
+                    mentionName: name.mentionName,
+                    workspaceLabel: name.workspaceLabel,
+                    followsDisplayName: name.followsDisplayName,
+                  }
+                : entry,
+            ),
+          };
+        }),
+    );
+  }
+
+  async function load(
+    provider: MentionProvider,
+    workspace: MentionWorkspace,
+  ): Promise<ConnectorMentionNameResponse> {
+    if (!workspace.workspaceKey) throw new Error("No workspace");
+    const name = await client.fetchQuery(
+      queryOptions({
+        queryKey: botConnectorQueryKeys.mentionName(
+          viewer,
+          bot,
+          provider,
+          workspace.workspaceKey,
+        ),
+        meta: signInReadMeta(viewer.userId, null),
+        staleTime: 0,
+        retry: false,
+        queryFn: async () =>
+          (
+            await sendBotConnectorRead(viewer, {
+              op: "mention-name.get",
+              query: {
+                ...bot,
+                provider,
+                installKey: workspace.installKey,
+                scopeKey: workspace.scopeKey,
+              },
+            })
+          ).name,
+      }),
+    );
+    if (name.workspaceKey !== workspace.workspaceKey)
+      throw new Error("Workspace changed");
+    return name;
+  }
+  const begin = useMutation({
+    mutationKey: botConnectorMutationKeys.editMentionName(),
+    mutationFn: async ({
+      service,
+      workspace,
+    }: {
+      service: MentionService;
+      workspace: MentionWorkspace;
+    }) => {
+      const { provider } = service;
+      const target = { provider, workspace };
+      if (!verified(target)) return;
+      const prior = accepted.get(workspace.id);
+      if (prior) {
+        if (!verified(prior)) return;
+        update((current) => ({ ...current, editing: prior }));
+        return;
+      }
+      try {
+        const name = await load(provider, workspace);
+        if (!verified(target)) return;
+        recordName(provider, name);
+        update((current) => ({
+          ...current,
+          failed: new Set(
+            [...current.failed].filter((id) => id !== workspace.id),
+          ),
+          editing: {
+            provider,
+            workspace: { ...workspace, ...name },
+            version: name.version,
+            text: name.mentionName,
+            error: null,
+          },
+        }));
+      } catch {
+        update((current) => ({
+          ...current,
+          failed: new Set(current.failed).add(workspace.id),
+        }));
+      }
+    },
+  });
+
+  async function refuse(edit: NameEdit, reason: unknown) {
+    const kind =
+      reason instanceof BotConnectorSettingsError ? reason.failure.kind : null;
+    let revised = edit;
+    let error = "Couldn’t verify name. Try again.";
+    if (kind === "mention_taken")
+      error =
+        "Taken in " +
+        connectorProviderLabel(edit.provider) +
+        " · " +
+        edit.workspace.workspaceLabel;
+    if (kind === "stale") {
+      try {
+        const fresh = await load(edit.provider, edit.workspace);
+        if (verified(edit)) recordName(edit.provider, fresh);
+        revised = {
+          ...edit,
+          version: fresh.version,
+          workspace: { ...edit.workspace, ...fresh },
+        };
+        error = "Name changed. Check again.";
+      } catch {
+        error = "Couldn’t refresh name. Try again.";
+      }
+    }
+    update((current) => {
+      const remaining = new Map(current.accepted);
+      remaining.delete(edit.workspace.id);
+      return {
+        ...current,
+        accepted: remaining,
+        editing: { ...revised, error },
+      };
+    });
+  }
+  async function validate(edit: NameEdit): Promise<boolean> {
+    const write = writeFor(bot, edit);
+    if (!verified(edit)) return false;
+    if (!write) {
+      const error =
+        normalizeConnectorMentionName(edit.text) === ""
+          ? "Enter a name"
+          : "Enter a valid name";
+      update((current) => ({ ...current, editing: { ...edit, error } }));
+      return false;
+    }
+    const id = edit.workspace.id;
+    if (
+      write.mentionName === edit.workspace.mentionName ||
+      write.mentionName === accepted.get(id)?.text
+    ) {
+      update((current) => {
+        const remaining = new Map(current.accepted);
+        if (write.mentionName === edit.workspace.mentionName)
+          remaining.delete(id);
+        return { ...current, editing: null, accepted: remaining };
+      });
+      return true;
+    }
+    try {
+      await sendBotConnectorRead(viewer, { op: "mention-name.check", write });
+      if (!verified(edit)) return false;
+      update((current) => ({
+        ...current,
+        editing: null,
+        accepted: new Map(current.accepted).set(edit.workspace.id, {
+          ...edit,
+          text: write.mentionName,
+          error: null,
+        }),
+      }));
+      return true;
+    } catch (error) {
+      await refuse(edit, error);
+      return false;
+    }
+  }
+  const check = useMutation({
+    mutationKey: botConnectorMutationKeys.checkMentionName(),
+    mutationFn: validate,
+  });
+  // A pointer press outside can both dismiss the popover and activate Save.
+  // Both actions must wait for the same answer to this exact edit.
+  function accept(): Promise<boolean> {
+    if (begin.isPending) return Promise.resolve(false);
+    if (!editing) return Promise.resolve(true);
+    if (checking.current?.edit === editing) return checking.current.result;
+    const result = check.mutateAsync(editing).finally(() => {
+      if (checking.current?.edit === editing) checking.current = null;
+    });
+    checking.current = { edit: editing, result };
+    return result;
+  }
+
+  async function save(): Promise<boolean> {
+    for (const [id, edit] of edits) {
+      const write = writeFor(bot, edit);
+      if (!write || !verified(edit)) return false;
+      try {
+        const { name } = await sendBotConnectorRead(viewer, {
+          op: "mention-name.update",
+          write,
+        });
+        if (name.workspaceKey !== edit.workspace.workspaceKey) {
+          await refuse(edit, null);
+          return false;
+        }
+        update((current) => {
+          const remaining = new Map(current.accepted);
+          remaining.delete(id);
+          return { ...current, accepted: remaining };
+        });
+      } catch (error) {
+        await refuse(edit, error);
+        return false;
+      }
+    }
+    return true;
+  }
+  function retain(keep: (edit: NameEdit) => boolean) {
+    update((current) => ({
+      ...current,
+      accepted: new Map([...current.accepted].filter(([, edit]) => keep(edit))),
+      editing:
+        current.editing && keep(current.editing) ? current.editing : null,
+    }));
+  }
+  return {
+    editing,
+    failed: state.failed,
+    dirty: edits.size > 0,
+    unavailable: invalid,
+    lostTarget,
+    editingService,
+    pending: begin.isPending || check.isPending,
+    begin: (service, workspace) => begin.mutate({ service, workspace }),
+    change: (text) =>
+      update((current) =>
+        current.editing
+          ? { ...current, editing: { ...current.editing, text, error: null } }
+          : current,
+      ),
+    display: (workspace, profile) => {
+      const draft = accepted.get(workspace.id);
+      if (draft && targetService(draft, services)) return draft.text;
+      return workspace.followsDisplayName && profile !== null
+        ? profile
+        : workspace.mentionName;
+    },
+    accept,
+    save,
+    discardUnavailable: () =>
+      retain((edit) => targetService(edit, services) !== undefined),
+    discardProvider: (provider) => retain((edit) => edit.provider !== provider),
+  };
+}

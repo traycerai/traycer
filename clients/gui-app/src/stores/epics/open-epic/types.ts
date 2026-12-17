@@ -387,25 +387,11 @@ export function hasUnprovenArtifactBody(
   );
 }
 
-/**
- * Single projected snapshot of the entire Epic Y.Doc. Returned by
- * `projectFullState` on attach and on every `onSnapshot` so the store
- * can apply it as one atomic `setState` (no per-slice flicker).
- */
+/** One atomic projection of the task's records. */
 export interface EpicProjectedSlices {
   readonly epic: EpicHeader;
   readonly artifacts: ArtifactsSlice;
   readonly deletedArtifacts: DeletedArtifactsSlice;
-  /**
-   * The Y.Doc's own chat entries, before the host's store-backed records are
-   * folded in. Not for components - it is the projector's INPUT state, kept
-   * separate so an incremental doc patch (including the upgrade sweep's
-   * DELETE of a proven-published entry) reconciles against the doc's history
-   * rather than against the union, which would let a doc removal take a live
-   * store-backed chat with it.
-   */
-  readonly docChats: ChatsSlice;
-  /** Doc entries unioned with the host's records. Components read THIS. */
   readonly chats: ChatsSlice;
   readonly tree: TreeSlice;
 }
@@ -499,7 +485,6 @@ export const EMPTY_PROJECTED_SLICES: EpicProjectedSlices = Object.freeze({
     byId: Object.freeze({} as Record<string, DeletedArtifactProjection>),
     allIds: EMPTY_ARRAY,
   }),
-  docChats: EMPTY_CHATS_SLICE,
   chats: EMPTY_CHATS_SLICE,
   tree: EMPTY_TREE_SLICE,
 });

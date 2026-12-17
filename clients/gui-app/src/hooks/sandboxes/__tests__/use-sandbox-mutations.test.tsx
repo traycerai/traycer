@@ -111,7 +111,7 @@ describe("useSandboxVerb", () => {
     expect(binding.auth.runSandboxVerb).toHaveBeenCalledExactlyOnceWith(
       "sbx_1",
       "resume",
-      { gesture: null, waitForCapacity: true },
+      { gesture: null, waitForCapacity: true, answerOnceRecorded: true },
       SANDBOX_VERB_FETCH_TIMEOUT_MS,
     );
   });
@@ -152,7 +152,7 @@ describe("useSandboxVerb", () => {
     expect(state.binding?.auth.runSandboxVerb).toHaveBeenCalledWith(
       "sbx_1",
       "suspend",
-      null,
+      { gesture: null, answerOnceRecorded: true },
       SANDBOX_VERB_FETCH_TIMEOUT_MS,
     );
     expect(outcome).toEqual({ kind: "settled", state: null });
@@ -649,6 +649,7 @@ describe("useSandboxDestroyBatch", () => {
     expect(state.binding?.auth.destroySandbox).toHaveBeenCalledWith(
       "sbx_1",
       true,
+      true,
     );
     expect(outcomes).toEqual(["destroyed", "skipped"]);
     expect(state.toastFromAuthError).not.toHaveBeenCalled();
@@ -755,6 +756,7 @@ describe("useSandboxDestroy", () => {
     expect(state.binding?.auth.destroySandbox).toHaveBeenCalledWith(
       "sbx_1",
       false,
+      true,
     );
     expect(gone).toBe(true);
     expect(state.binding?.directory.refresh).toHaveBeenCalledTimes(1);
