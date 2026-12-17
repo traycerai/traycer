@@ -258,10 +258,11 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   // character. A key's release is matched to its press by the character it
   // typed where the browser reports no code (an Android soft keyboard), and
   // the key goes to the page under its own name. A mirrored field lets a typed
-  // character, Backspace, Delete or a multiline Enter edit its local copy, and
-  // leaves an unidentified or input-method key to the keyboard's own text.
-  // Typed text and page input, not a registered chord.
-  "gui-app/src/lib/browser-view/sessions/screencast-controller.ts": 18,
+  // character, Backspace, Delete or a multiline Enter edit its local copy, lets
+  // Tab leave an untargeted field, notices dropped text keys when unchecked
+  // typing is refused, and leaves an unidentified or input-method key to the
+  // keyboard's own text. Typed text and page input, not a registered chord.
+  "gui-app/src/lib/browser-view/sessions/screencast-controller.ts": 28,
   // Four for the paste chord and history-key translation, plus
   // screencastKeyCode: a named editing key the browser reports with no code
   // (every key from an Android soft keyboard) is sent under its own name, so

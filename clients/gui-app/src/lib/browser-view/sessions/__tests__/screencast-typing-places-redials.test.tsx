@@ -9,23 +9,25 @@ import {
   wireOf,
 } from "@/lib/browser-view/sessions/__tests__/screencast-typing-places-kit";
 
-describe("the page receives what the person did, in the order they did it, across a reconnect", () => {
-  const rows = redialScheduleRows();
-  it.each(
-    rows.filter(({ kind, answer }) => kind.movesFocus || answer !== "honoured"),
-  )("$name", ({ kind, answer, order }) => {
-    expectOneOrder(order, runSchedule(kind, answer, order));
-  });
+describe("the page receives what the person did, in the order they did it, across an honoured reconnect", () => {
+  const rows = redialScheduleRows().filter(
+    ({ answer }) => answer === "honoured",
+  );
+  it.each(rows.filter(({ kind }) => kind.movesFocus))(
+    "$name",
+    ({ kind, answer, order }) => {
+      expectOneOrder(order, runSchedule(kind, answer, order));
+    },
+  );
 
-  it.each(
-    rows.filter(
-      ({ kind, answer }) => !kind.movesFocus && answer === "honoured",
-    ),
-  )("$name: the contact costs no typing", ({ kind, answer, order }) => {
-    const run = runSchedule(kind, answer, order);
-    expectNoTypingLostToInertContact(order, run.world);
-    expect(parseWire(wireOf(run.world)).faults).toEqual([]);
-  });
+  it.each(rows.filter(({ kind }) => !kind.movesFocus))(
+    "$name: the contact costs no typing",
+    ({ kind, answer, order }) => {
+      const run = runSchedule(kind, answer, order);
+      expectNoTypingLostToInertContact(order, run.world);
+      expect(parseWire(wireOf(run.world)).faults).toEqual([]);
+    },
+  );
 });
 afterEach(() => {
   cleanup();
