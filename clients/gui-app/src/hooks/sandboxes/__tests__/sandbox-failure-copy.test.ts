@@ -71,6 +71,30 @@ describe("sandboxFailureMessage", () => {
     },
   );
 
+  it("says the image failed verification for a refused create, start and resume", () => {
+    const failure = (failureCode: string) => ({
+      ...refused("provider_failed", NO_DETAIL),
+      failureCode,
+    });
+    expect(
+      sandboxCreateFailureMessage(
+        failure("firecracker-node-template-mismatch"),
+        null,
+      ),
+    ).toBe("The sandbox image failed verification. It couldn't start.");
+    expect(
+      sandboxFailureMessage(
+        failure("start:firecracker-node-template-mismatch"),
+      ),
+    ).toBe("The sandbox image failed verification. The sandbox was stopped.");
+    // A refused Resume leaves the sandbox suspended, not stopped.
+    expect(
+      sandboxFailureMessage(
+        failure("resume:firecracker-node-template-mismatch"),
+      ),
+    ).toBe("The sandbox image failed verification. It couldn't start.");
+  });
+
   it("does not treat an unknown failure code as a full provider", () => {
     const failure = {
       ...refused("provider_failed", NO_DETAIL),
