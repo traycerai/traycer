@@ -146,7 +146,8 @@ const permissionAllowSchemaV11 = lazySchema(() =>
  *
  * - `synced`: `true` for a rule on the caller's account, which applies on
  *   every personal computer they use; its `repo` is then the repository's
- *   `owner/name`, and any checkout of that repository counts as it. `false`
+ *   `<host>/<owner>/<name>` (its git remote's site, owner and name, for
+ *   example `github.com/acme/app`), and any checkout of that repository counts as it. `false`
  *   for a rule on this computer only, whose `repo` is an absolute path as at
  *   @1.1. Absent from a host that predates synced rules, which cannot say.
  */

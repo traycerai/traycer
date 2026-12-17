@@ -158,7 +158,11 @@ describe("permission-allows protocol contracts", () => {
   });
 
   it("parses a 1.2 rule row that is synced, not synced, or says nothing", () => {
-    const synced = { ...RULE_ALLOW, repo: "traycerai/traycer", synced: true };
+    const synced = {
+      ...RULE_ALLOW,
+      repo: "github.com/traycerai/traycer",
+      synced: true,
+    };
     const local = { ...RULE_ALLOW, synced: false };
     for (const row of [synced, local, RULE_ALLOW]) {
       const parsed = permissionAllowsListV12.responseSchema.safeParse({

@@ -569,10 +569,10 @@ describe("<AllowedTab />", () => {
         absent: [],
       },
       {
-        name: "a synced rule, by its whole repository name",
-        allow: rule({ repo: "traycerai/traycer", synced: true }),
+        name: "a synced rule, by its whole repository address",
+        allow: rule({ repo: "github.com/traycerai/traycer", synced: true }),
         present: [
-          "Every conversation in traycerai/traycer",
+          "Every conversation in github.com/traycerai/traycer",
           "On all your computers",
         ],
         absent: ["This computer only"],
@@ -790,7 +790,7 @@ describe("<AllowedTab />", () => {
               [
                 rule({
                   ruleId: "rule-synced",
-                  repo: "traycerai/traycer",
+                  repo: "github.com/traycerai/traycer",
                   synced: true,
                 }),
               ],
