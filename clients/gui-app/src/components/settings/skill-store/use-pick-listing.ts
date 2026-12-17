@@ -56,8 +56,12 @@ export function usePickListing(
   });
   const listed =
     shipped.data?.outcome === "listed" ? shipped.data.skills : null;
+  // With no computer picked yet, built-ins read as loading until the
+  // environment's computers have answered that none can be viewed.
   const read = shippedRead(
-    scope.viewingHost === null || shipped.data?.outcome === "not_served",
+    scope.viewingHost === null
+      ? !scope.hosts.isLoading
+      : shipped.data?.outcome === "not_served",
     listed !== null,
     shipped.isError,
     () => void shipped.refetch(),
