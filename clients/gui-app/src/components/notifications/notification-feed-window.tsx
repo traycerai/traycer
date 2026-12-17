@@ -439,12 +439,16 @@ export function NotificationFeedWindow(
     const list = listRef.current;
     if (list === null) return;
     const departing = new Set<string>();
+    // A row that is not a notification marks its own departure.
+    const others = new Set<string>();
     for (const item of presented) {
       if (item.kind === "row" && item.departing) departing.add(item.feedId);
+      if (item.kind === "other") others.add(item.feedId);
     }
     const rows = list.querySelectorAll<HTMLElement>("[data-notification-id]");
     for (const row of rows) {
       const feedId = row.dataset.notificationId;
+      if (feedId !== undefined && others.has(feedId)) continue;
       if (feedId !== undefined && departing.has(feedId)) {
         row.setAttribute("data-notification-departing", "");
       } else {

@@ -64,7 +64,8 @@ export function SkillReviewEnvironmentItem(props: {
  * notification row is, so Up and Down step on from it to a live row, and a
  * press no longer opens a change that is already decided. Removed while it
  * holds focus, it hands focus to the center's heading, where a keyboard open
- * lands, so Up and Down still reach the feed.
+ * lands, so Up and Down still reach the feed; not when the center itself is
+ * closing, which takes its heading with it.
  */
 function ReviewRow(props: {
   readonly testId: string;
@@ -83,10 +84,18 @@ function ReviewRow(props: {
     const element = button.current;
     return () => {
       if (element === null || document.activeElement !== element) return;
-      element
+      const heading = element
         .closest("[data-notification-center]")
-        ?.querySelector<HTMLElement>("[data-notification-center-heading]")
-        ?.focus();
+        ?.querySelector<HTMLElement>("[data-notification-center-heading]");
+      // Once the removal is committed: by then a closing center has taken the
+      // heading out, and focus that moved elsewhere is left where it went.
+      queueMicrotask(() => {
+        if (
+          heading?.isConnected === true &&
+          document.activeElement === document.body
+        )
+          heading.focus();
+      });
     };
   }, []);
   return (
