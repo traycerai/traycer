@@ -499,7 +499,8 @@ function inboxAccessibleLabel(marks: {
     changedWithoutApproval > 0
       ? `${changedWithoutApproval} changed without approval`
       : null,
-    attention > 0 ? `${attention} need attention` : null,
+    attention === 1 ? "1 needs attention" : null,
+    attention > 1 ? `${attention} need attention` : null,
     quiet ? "unread activity" : null,
     unavailable ? "status unavailable" : null,
   ].filter((part): part is string => part !== null);

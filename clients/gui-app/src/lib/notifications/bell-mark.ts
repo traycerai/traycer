@@ -33,7 +33,9 @@ export function bellMarkOf(
  * The bell's name for a screen reader, on every surface that draws it. When
  * its mark is the amber `count`, it says that number in its two parts: what
  * needs the person, and the `changedWithoutApproval` lines among `count`,
- * which need no decision. Else it says what the bell's state says.
+ * which need no decision. The red count it hides is said after them, so the
+ * name holds everything the panel lists. Else it says what the bell's state
+ * says.
  */
 export function bellAccessibleLabel(
   state: NotificationBellState,
@@ -48,6 +50,12 @@ export function bellAccessibleLabel(
     parts.push(needsYou === 1 ? "1 needs you" : `${needsYou} need you`);
   if (changedWithoutApproval > 0)
     parts.push(`${changedWithoutApproval} changed without approval`);
+  if (state.kind === "attention")
+    parts.push(
+      state.count === 1
+        ? "1 needs attention"
+        : `${state.count} need attention`,
+    );
   if (state.kind === "unknown") parts.push("status unavailable");
   return `Notifications, ${parts.join(", ")}`;
 }
