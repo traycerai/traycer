@@ -2911,13 +2911,20 @@ export function createScreencastController(options: {
     if (frame.enterKeyHint === null) input.removeAttribute("enterkeyhint");
     else input.setAttribute("enterkeyhint", frame.enterKeyHint);
     // The page's own hints, on every field; the reader turns them off for a
-    // field that may hold a secret.
+    // field that may hold a secret. A sample naming no field has no hints of
+    // its own: a keyboard raised before the field's sample lands starts as
+    // the key relay does, never with the platform's capitals.
     const plain = PLAIN_INPUT_TYPES.has(frame.inputType);
-    const hintsMoved = writeKeyboardHints(input, {
-      autocapitalize: frame.autocapitalize ?? (plain ? "none" : null),
-      autocorrect: frame.autocorrect ?? (plain ? false : null),
-      spellcheck: frame.spellcheck ?? (plain ? false : null),
-    });
+    const hintsMoved = writeKeyboardHints(
+      input,
+      frame.targetToken === null
+        ? KEY_INPUT_HINTS
+        : {
+            autocapitalize: frame.autocapitalize ?? (plain ? "none" : null),
+            autocorrect: frame.autocorrect ?? (plain ? false : null),
+            spellcheck: frame.spellcheck ?? (plain ? false : null),
+          },
+    );
     // On Android a plain-text field keeps the plain-text mode its keyboard
     // started with, unless the hints moved under it.
     if (
