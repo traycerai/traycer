@@ -216,6 +216,23 @@ describe("a review that steps through the changes waiting", () => {
     expect(noticeIsShown(CHANGED)).toBe(false);
   });
 
+  it("keeps the focus in the review as Accept moves it on, so Tab reaches only the review's controls", async () => {
+    const { alpha, beta, gamma } = threeSkills();
+    mountSkillsPage(shellOf(alpha, beta, gamma), "team", "admin");
+    const user = userEvent.setup();
+    await openReviewAt(user, 1);
+    const review = await reviewShowing("beta", "beta-w");
+
+    await decide(user, review, "Accept");
+
+    const next = await reviewShowing("gamma", "gamma-w");
+    expect(next.contains(document.activeElement)).toBe(true);
+    expect(document.activeElement).not.toBe(document.body);
+    await user.tab();
+    expect(next.contains(document.activeElement)).toBe(true);
+    expect(document.activeElement).not.toBe(document.body);
+  });
+
   it("closes after the last change is decided, and leaves the earlier ones in Needs approval", async () => {
     const { alpha, beta, gamma } = threeSkills();
     mountSkillsPage(shellOf(alpha, beta, gamma), "team", "admin");
@@ -510,6 +527,18 @@ describe("the stepper in a review's header", () => {
     expect(
       within(review).queryByRole("button", { name: "Next change" }),
     ).toBeNull();
+  });
+
+  it("opens with the focus on the review itself, not on a Previous change that leads nowhere", async () => {
+    const { alpha, beta, gamma } = threeSkills();
+    mountSkillsPage(shellOf(alpha, beta, gamma), "team", "admin");
+    const user = userEvent.setup();
+    await openReviewAt(user, 0);
+
+    const review = await reviewShowing("alpha", "alpha-w");
+
+    expect(within(review).getByText("1 of 3")).toBeTruthy();
+    expect(document.activeElement).toBe(review);
   });
 
   it("moves to the change before or after without deciding anything, and ends at the first and the last", async () => {
