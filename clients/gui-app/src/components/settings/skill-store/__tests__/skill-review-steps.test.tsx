@@ -360,6 +360,70 @@ describe("a review that steps through the changes waiting", () => {
     expect(noticeIsShown(CHANGED)).toBe(false);
   });
 
+  it.each([
+    { read: "Skills", route: "list" },
+    { read: "Deleted", route: "deleted" },
+  ] as const)(
+    "closes a decided review rather than step on when $read cannot be read again",
+    async ({ route }) => {
+      const { alpha, beta, gamma } = threeSkills();
+      const shell = shellOf(alpha, beta, gamma);
+      const { harness } = mountSkillsPage(shell, "team", "admin");
+      const user = userEvent.setup();
+      const review = await openReviewAt(user, 0);
+      await reviewShowing("alpha", "alpha-w");
+      // Another admin settled beta, which this window has not read yet.
+      shell.skills = [alpha, { ...beta, waiting: [] }, gamma];
+      shell.failing.set(route, { kind: "no_response" });
+
+      await decide(user, review, "Accept");
+
+      await waitFor(() => {
+        expect(screen.queryByRole("dialog")).toBeNull();
+      });
+      await waitFor(() => {
+        expect(harness.queryClient.isMutating()).toBe(0);
+      });
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(shell.writes()).toHaveLength(1);
+      expect(noticeIsShown(CHANGED)).toBe(false);
+    },
+  );
+
+  it("holds a card's review while its reads are on their way, then closes it on the page's failed read", async () => {
+    const { alpha, beta } = threeSkills();
+    const shell = shellOf(alpha, beta);
+    shell.failing.set("deleted", { kind: "no_response" });
+    mountSkillsPage(shell, "team", "admin");
+    act(() =>
+      armSkillReviewOpenIntent({
+        environmentId: ENVIRONMENT_ID,
+        skillId: "alpha",
+        opens: { kind: "review", version: "alpha-w" },
+      }),
+    );
+    const review = await reviewShowing("alpha", "alpha-w");
+    const user = userEvent.setup();
+    const releaseList = shell.hold("list");
+
+    await decide(user, review, "Accept");
+
+    await waitFor(() => {
+      expect(shell.writes()).toHaveLength(1);
+    });
+    expect(screen.getByRole("dialog", { name: "alpha" })).toBeTruthy();
+    expect(decisionsAreOff(review)).toBe(true);
+    releaseList();
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+    expect(
+      await screen.findByText("Couldn't read Acme's skills."),
+    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+    expect(noticeIsShown(CHANGED)).toBe(false);
+  });
+
   describe("when the person leaves the review before its decision is answered", () => {
     async function acceptThenLeave(
       leave: "Next change" | "Close",
