@@ -178,7 +178,9 @@ export function inPersonalByOther(id: string): ListTaskLight {
   });
 }
 
-export function epicTab(epicId: string): HeaderTab {
+export function epicTab(
+  epicId: string,
+): Extract<HeaderTab, { readonly kind: "epic" }> {
   return {
     kind: "epic",
     id: epicId,

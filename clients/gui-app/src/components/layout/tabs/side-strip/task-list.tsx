@@ -75,6 +75,7 @@ import {
 } from "./side-strip-tokens";
 import {
   groupTaskList,
+  type TaskListEnvironmentOption,
   type TaskListHeading,
   type TaskListSection,
 } from "./task-list-grouping";
@@ -107,6 +108,8 @@ interface RowContext {
    * the person, while no environment heading says so.
    */
   readonly peopleMarkedIds: ReadonlySet<string>;
+  /** The environment each row's hover card names, where it names one. */
+  readonly environmentNames: ReadonlyMap<string, string>;
 }
 
 /**
@@ -168,6 +171,15 @@ export function TaskList(props: {
         ? NO_ROW_IDS
         : peopleMarkedIdsOf(model.environmentSections),
     [facts.viewerId, groupBy, model.environmentSections],
+  );
+  // A card names its task's environment only where that tells the person
+  // something: they have more than one, and no heading of the list says it.
+  const environmentNames = useMemo(
+    () =>
+      groupBy === "environment" || !hasSeveralEnvironments(environments)
+        ? NO_ENVIRONMENT_NAMES
+        : environmentNamesOf(model.environmentSections),
+    [environments, groupBy, model.environmentSections],
   );
   const needsYouPrompts = useNeedsYouPrompts(null);
   const activeEpicId = useActiveEpicId();
@@ -247,6 +259,7 @@ export function TaskList(props: {
     onTogglePanel: activeTabId === null ? null : onTogglePanel,
     draggedItemId,
     peopleMarkedIds,
+    environmentNames,
   };
   return (
     <>
@@ -307,6 +320,36 @@ function peopleMarkedIdsOf(
     for (const row of [...section.factories, ...section.tasks]) ids.add(row.id);
   }
   return ids;
+}
+
+const NO_ENVIRONMENT_NAMES: ReadonlyMap<string, string> = new Map();
+
+/** Whether the person has more than one environment: Personal and a team at least. */
+function hasSeveralEnvironments(
+  environments: readonly TaskListEnvironmentOption[],
+): boolean {
+  return (
+    environments.filter((environment) => environment.bucket !== "local")
+      .length > 1
+  );
+}
+
+/**
+ * Each row's environment, by the heading Group by Environment gives it; a
+ * row under "Shared" has none of the person's to name.
+ */
+function environmentNamesOf(
+  environmentSections: readonly TaskListSection<TaskListTabRow>[],
+): ReadonlyMap<string, string> {
+  const names = new Map<string, string>();
+  for (const section of environmentSections) {
+    const heading = section.heading;
+    if (heading === null || heading.kind === "shared") continue;
+    for (const row of [...section.factories, ...section.tasks]) {
+      names.set(row.id, heading.title);
+    }
+  }
+  return names;
 }
 
 /**
@@ -660,6 +703,7 @@ function TaskListRowItem(props: {
       onTogglePanel={isActive ? context.onTogglePanel : null}
       listHostId={context.listHostId}
       peopleMark={context.peopleMarkedIds.has(row.id)}
+      environmentName={context.environmentNames.get(row.id) ?? null}
     />
   );
 }

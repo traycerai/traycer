@@ -15,5 +15,14 @@ export function useCourierThreadMarks(): CourierThreadMarks | null {
   return useContext(CourierThreadContext);
 }
 
+/**
+ * In a conversation between two bots or threads, the chat that wrote each
+ * row, by message id; `null` in every other transcript.
+ */
+export const CourierRowAuthorsContext = createContext<ReadonlyMap<
+  string,
+  string
+> | null>(null);
+
 /** The bot chat a conversation transcript belongs to, or `null` outside one. */
 export const CourierChatIdContext = createContext<string | null>(null);

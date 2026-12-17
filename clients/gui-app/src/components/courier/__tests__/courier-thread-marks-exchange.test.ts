@@ -67,6 +67,7 @@ const context = {
   unseen: { after: AT, upTo: AT + 10 },
   greetedAt: null,
   group: true,
+  authors: null,
   viewerUserId: null,
   ownerUserId: null,
 };

@@ -1,6 +1,7 @@
 import { use, useEffect, useMemo, type ReactNode } from "react";
 import {
   CourierChatIdContext,
+  CourierRowAuthorsContext,
   CourierThreadContext,
 } from "@/components/courier/courier-thread-context";
 import { courierThreadMarks } from "@/components/courier/courier-thread-marks";
@@ -30,6 +31,7 @@ export function CourierThreadProvider(props: {
   const greetedAt = use(DrawnGreetingAtContext);
   const shownGroup = useCourierGroupChat(chatId);
   const viewerUserId = useAuthStore((s) => s.profile?.userId ?? null);
+  const authors = use(CourierRowAuthorsContext);
   // Read where a task is open; a conversation drawn outside one names no owner.
   const ownerUserId = useMaybeEpicStore(
     (s) => chatRow(s.chats.byId, chatId)?.userId ?? null,
@@ -44,8 +46,18 @@ export function CourierThreadProvider(props: {
         group: shownGroup,
         viewerUserId,
         ownerUserId,
+        authors,
       }),
-    [rows, today, unseen, greetedAt, shownGroup, viewerUserId, ownerUserId],
+    [
+      rows,
+      today,
+      unseen,
+      greetedAt,
+      shownGroup,
+      viewerUserId,
+      ownerUserId,
+      authors,
+    ],
   );
   const markGroup = useCourierGroupChatStore((s) => s.markGroup);
   useEffect(() => {

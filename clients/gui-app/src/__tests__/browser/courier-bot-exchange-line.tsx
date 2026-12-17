@@ -5,6 +5,11 @@ import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import { ChatMessages } from "@/components/chat/chat-messages";
 import { TranscriptQueuePauseReasonSupportContext } from "@/components/chat/use-transcript-queue-pause-reason-support";
 import { makeMessageAt } from "@/components/chat/__tests__/chat-message-fixtures";
+import {
+  answerRow,
+  askingRow,
+} from "@/components/chat/__tests__/request-answer-fixtures";
+import { settlement } from "@/stores/chats/__tests__/request-test-support";
 import { useSubagentDrillIn } from "@/components/chat/segments/subagent-open-as-chat";
 import {
   CourierChatScopeContext,
@@ -45,7 +50,9 @@ import "@/components/layout/shell/mobile-shell-touch-targets.css";
  * person asked and the bot answered; today opens on the exchange, then the
  * bot's bubble. `?case=one` messaged one bot (and a worker, not drawn),
  * `?case=two` two bots, `?case=many` four, `?case=thread` one of its own
- * threads and a thread of another bot. `?theme=light` or `dark`.
+ * threads and a thread of another bot, `?case=received` heard from two bots
+ * one after another (and a worker, not drawn), `?case=received-thread`
+ * messaged its own thread and heard back. `?theme=light` or `dark`.
  */
 
 const EPIC_ID = "exchange-line-epic";
@@ -55,6 +62,7 @@ const VIEW_TAB_ID = "exchange-line-tab";
 const INSTANCE_ID = "exchange-line-instance";
 const PARAMS = new URLSearchParams(window.location.search);
 const CASE = PARAMS.get("case") ?? "one";
+const LONG_RECEIVED_NAMES = PARAMS.has("long");
 
 const HOOK_ID = "exchange-hook-lab";
 const FEED_ID = "exchange-feed-monitor";
@@ -132,6 +140,26 @@ function bubble(id: string, text: string, at: number): ToolSegment {
   return send(id, COURIER_PERSON_RECIPIENT, text, at);
 }
 
+function received(
+  index: number,
+  from: string,
+  title: string,
+  at: number,
+): ChatMessage {
+  return {
+    ...makeMessageAt(index, "user", at),
+    content: "Here is what you asked for.",
+    persistentMessageId: `received-${String(index)}`,
+    senderLabel: title,
+    agentSenderInfo: {
+      agentId: from,
+      senderTitle: title,
+      expectReply: false,
+      responseId: null,
+    },
+  };
+}
+
 const OPENING: ReadonlyArray<ChatMessage> = [
   person(0, YESTERDAY, "Can you get the release notes ready for tomorrow?"),
   turn(1, YESTERDAY + MINUTE, [
@@ -201,6 +229,63 @@ function today(): ReadonlyArray<ChatMessage> {
             "I asked my wording thread to tighten the summary and Changelog bot to check it is still current.",
             TODAY + MINUTE,
           ),
+        ]),
+      ];
+    case "received":
+      return [
+        received(2, HOOK_ID, "Changelog bot", TODAY),
+        received(3, FEED_ID, "Feed watcher", TODAY + MINUTE),
+        received(4, WORKER_ID, "Build checker", TODAY + MINUTE),
+        turn(5, TODAY + 2 * MINUTE, [
+          bubble(
+            "got",
+            "Both answers are in. Drafting the notes now.",
+            TODAY + 2 * MINUTE,
+          ),
+        ]),
+      ];
+    case "hidden-answer": {
+      const asked = askingRow(
+        "host-permission",
+        "host-request",
+        settlement({ outcome: "allowedOnce", by: "host" }),
+      );
+      return [
+        {
+          ...asked,
+          createdAt: TODAY,
+          completedAt: TODAY,
+          segments: asked.segments.map((segment) =>
+            segment.kind === "approval"
+              ? { ...segment, decision: { approved: true, reason: null } }
+              : segment,
+          ),
+        },
+        received(2, HOOK_ID, "Changelog bot", TODAY + MINUTE),
+        { ...answerRow("host-request", null), createdAt: TODAY + 2 * MINUTE },
+        received(4, FEED_ID, "Feed watcher", TODAY + 3 * MINUTE),
+        turn(5, TODAY + 4 * MINUTE, [
+          bubble(
+            "after-hidden-answer",
+            "Both answers arrived.",
+            TODAY + 4 * MINUTE,
+          ),
+        ]),
+      ];
+    }
+    case "received-thread":
+      return [
+        turn(2, TODAY, [
+          send(
+            "to-thread",
+            THREAD_ID,
+            "Tighten the wording of the summary.",
+            TODAY,
+          ),
+        ]),
+        received(3, THREAD_ID, "Changelog wording", TODAY + MINUTE),
+        turn(4, TODAY + 2 * MINUTE, [
+          bubble("got", "The summary reads better now.", TODAY + 2 * MINUTE),
         ]),
       ];
     case "many":
@@ -276,6 +361,10 @@ function taskChat(
   if (CASE === "many" && id === HOOK_ID) {
     taskTitle = "Changelog bot for long release notes and weekly updates";
   } else if (CASE === "many" && id === FEED_ID) {
+    taskTitle = "Feed watcher for long form updates and publication monitoring";
+  } else if (CASE === "received" && LONG_RECEIVED_NAMES && id === HOOK_ID) {
+    taskTitle = "Changelog bot for long release notes and weekly updates";
+  } else if (CASE === "received" && LONG_RECEIVED_NAMES && id === FEED_ID) {
     taskTitle = "Feed watcher for long form updates and publication monitoring";
   }
   return chatProjection(id, {

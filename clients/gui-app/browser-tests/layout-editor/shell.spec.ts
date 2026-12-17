@@ -241,6 +241,19 @@ async function eventuallyValue<T>(
   return seen.value;
 }
 
+/**
+ * A window short enough that the strip's flat list of rows overflows: by the
+ * half row a case scrolls out of it, and the room to scroll it there.
+ */
+const SHORT_WINDOW_HEIGHT = 300;
+
+/** How far the strip's list scrolls: its content past its own height. */
+async function listOverflow(page: Page): Promise<number> {
+  return page.evaluate<number>(
+    `(() => { const list = document.querySelector(${JSON.stringify(STRIP_LIST)}); return list.scrollHeight - list.clientHeight; })()`,
+  );
+}
+
 /** Scrolls the strip's list to its end and waits for it to settle there. */
 async function scrollListToEnd(page: Page): Promise<void> {
   await page.evaluate(
@@ -2541,14 +2554,12 @@ test.describe("the shell with the panel loaded on the left", () => {
 
   test("a row cut by the list's edge is a plain active row, and joins again once wholly back in view", async () => {
     const page = getPage();
-    await setWindowHeight(page, 320);
+    await setWindowHeight(page, SHORT_WINDOW_HEIGHT);
     await settleShell(page);
-    const overflow = await page.evaluate<number>(
-      `(() => { const list = document.querySelector(${JSON.stringify(STRIP_LIST)}); return list.scrollHeight - list.clientHeight; })()`,
-    );
+    const overflow = await listOverflow(page);
     expect(
       overflow,
-      `the row list does not overflow at 320px (${String(overflow)}px), so the scrolled-out case is not measured`,
+      `the row list does not overflow at ${String(SHORT_WINDOW_HEIGHT)}px (${String(overflow)}px), so the scrolled-out case is not measured`,
     ).toBeGreaterThanOrEqual(40);
     // Half of the active row past the list's bottom edge, beside the foot.
     await page.evaluate(`(() => {
@@ -2719,8 +2730,13 @@ test.describe("the shell with the panel loaded on the left", () => {
     // The panel on the far side, so no tile is joined.
     await probe(page, 'setSidebarSide("right")');
     await setIndicators(page, RAIL_INDICATORS);
-    await setWindowHeight(page, 420);
+    await setWindowHeight(page, SHORT_WINDOW_HEIGHT);
     await settleShell(page);
+    const overflow = await listOverflow(page);
+    expect(
+      overflow,
+      `the row list does not overflow at ${String(SHORT_WINDOW_HEIGHT)}px (${String(overflow)}px), so its scrolled edge is not measured`,
+    ).toBeGreaterThan(0);
     await scrollListToEnd(page);
     // The task list: Zeta's row, the list's last, takes the working mark its
     // agents give it, drawn whole inside the list at its scrolled edge. (The
