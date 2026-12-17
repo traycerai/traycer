@@ -171,7 +171,7 @@ function ConfirmedDraft({
     )
       return;
     if (!draft.thread) startNewBotInView(chatId, readNewBotsDetailedView());
-    adoptChat(draft, chatId, row.title, row.userId);
+    void adoptChat(draft, chatId, row.title, row.userId);
   }, [row, chatId, draft]);
   if (
     draft.issue?.code === "unsent" &&
@@ -382,14 +382,36 @@ function UnsentEdit({ draft }: { draft: ChatDraft }) {
   );
 }
 
-function adoptChat(
+function hasDraftTile(draft: ChatDraft): boolean {
+  const canvasStore = useEpicCanvasStore.getState();
+  for (const [tabId, canvas] of Object.entries(canvasStore.canvasByTabId)) {
+    if (!canvas || canvasStore.tabsById[tabId]?.epicId !== draft.epicId)
+      continue;
+    for (const pane of collectPanes(canvas.root)) {
+      for (const instanceId of pane.tabInstanceIds) {
+        if (canvas.tilesByInstanceId[instanceId]?.id === draft.id) return true;
+      }
+    }
+  }
+  return false;
+}
+
+async function adoptChat(
   draft: ChatDraft,
   chatId: string,
   title: string,
   ownerUserId: string | null,
-) {
+): Promise<void> {
+  if (!hasDraftTile(draft)) return;
+  const remaining = await changeChatDraft(draft, (current) =>
+    current.destination === chatId &&
+    current.issue === null &&
+    current.revision === draft.revision
+      ? null
+      : current,
+  );
+  if (remaining !== undefined) return;
   const canvasStore = useEpicCanvasStore.getState();
-  let adopted = false;
   for (const [tabId, canvas] of Object.entries(canvasStore.canvasByTabId)) {
     if (!canvas || canvasStore.tabsById[tabId]?.epicId !== draft.epicId)
       continue;
@@ -412,16 +434,9 @@ function adoptChat(
           instanceId,
           live,
         );
-        adopted = true;
       }
     }
   }
-  if (adopted)
-    void changeChatDraft(draft, (current) =>
-      current.destination === chatId && current.revision === draft.revision
-        ? null
-        : current,
-    );
 }
 
 function useDraftWorkspace(draft: ChatDraft) {
@@ -526,9 +541,13 @@ function useLocalDocument(initial: ChatDraft, saveFailed: () => void) {
         }
       }
     };
-    const write = drain();
-    saving.current = write;
-    return write;
+    let write: Promise<void> | null = null;
+    const tracked = drain().finally(() => {
+      if (saving.current === write) saving.current = null;
+    });
+    write = tracked;
+    saving.current = tracked;
+    return tracked;
   }, [initial]);
   const readPendingEdit = useCallback((): PendingLocalDraftEdit | null => {
     const document = dirty.current;

@@ -131,6 +131,42 @@ describe("a chat draft", () => {
     expect(useChatDrafts.getState().get(draft.id)?.revision).toBe(1);
   });
 
+  it("marks a post-destination edit unsent when destination is already recorded with no issue", async () => {
+    const {
+      createChatDraft,
+      changeChatDraft,
+      editChatDraft,
+      keepClosedDraft,
+      readChatDraft,
+    } = await loadStore();
+    const draft = await createChatDraft(TARGET, null);
+    const confirmed = await changeChatDraft(draft, (current) => ({
+      ...current,
+      destination: current.chatId,
+      issue: null,
+    }));
+    if (confirmed === undefined) throw new Error("expected draft");
+    const lateContent: JsonContent = {
+      type: "doc",
+      content: [
+        { type: "paragraph", content: [{ type: "text", text: "late edit" }] },
+      ],
+    };
+
+    await editChatDraft(confirmed, { content: lateContent });
+
+    const stored = await readChatDraft(USER, draft.id);
+    if (stored === undefined) throw new Error("expected stored draft");
+    expect(stored.revision).toBe(confirmed.revision + 1);
+    expect(stored.content).toEqual(lateContent);
+    expect(stored.issue).toEqual({
+      code: "unsent",
+      message: "Message sent. Your later edit is unsent.",
+      retryable: false,
+    });
+    expect(keepClosedDraft(stored)).toBe(true);
+  });
+
   it("applies two edits made together one after the other, never losing one", async () => {
     const { createChatDraft, changeChatDraft, readChatDraft } =
       await loadStore();

@@ -1072,4 +1072,91 @@ describe("ChatDraftTile DraftEditor sending", () => {
       unsubscribeComposer();
     }
   });
+
+  it("clears saving.current on settlement so Retry succeeds after a failed flush whose edit was folded into an unconfirmed outcome", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const create1Started = Promise.withResolvers<CreateChatRequestV18>();
+    const create1Answer = Promise.withResolvers<CreateChatResponseV18>();
+    let createCalls = 0;
+
+    const { draft } = await mountDraftTile(
+      (created) => editChatDraft(created, { content: doc("sent words") }),
+      [],
+      {
+        "epic.createChat": (request) => {
+          createCalls += 1;
+          if (createCalls === 1) {
+            create1Started.resolve(request);
+            return create1Answer.promise;
+          }
+          return Promise.resolve({
+            chatId: request.chatId,
+            resolution: "created",
+          });
+        },
+      },
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await create1Started.promise;
+
+    act(() => {
+      bodySeam.latestProps?.onDocumentChange(doc("sent words, then more"), {
+        from: 1,
+        to: 1,
+      });
+    });
+
+    const putSpy = vi
+      .spyOn(IDBObjectStore.prototype, "put")
+      .mockImplementationOnce(() => {
+        throw new Error("idb put failed");
+      });
+
+    try {
+      await act(async () => {
+        create1Answer.resolve({
+          chatId: draft.chatId,
+          refusal: {
+            kind: "local-store-unavailable",
+            message: "The store is closed.",
+            remedy: "Reopen it.",
+          },
+        });
+        await untilClockless(
+          () =>
+            useChatDrafts.getState().get(draft.id)?.issue?.retryable === true &&
+            (locks?.heldNames().length ?? 0) === 0,
+        );
+      });
+    } finally {
+      putSpy.mockRestore();
+    }
+
+    const foldedAfterRefusal = await readChatDraft(USER, draft.id);
+    expect(foldedAfterRefusal?.content).toEqual(doc("sent words, then more"));
+    expect(foldedAfterRefusal?.issue?.retryable).toBe(true);
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+
+    await act(async () => {
+      await untilClockless(
+        () =>
+          useChatDrafts.getState().get(draft.id)?.destination ===
+            draft.chatId && (locks?.heldNames().length ?? 0) === 0,
+      );
+    });
+
+    expect(createCalls).toBe(2);
+    expect(
+      screen.getByText("Message sent. Your later edit is unsent."),
+    ).toBeDefined();
+    const afterRetry = await readChatDraft(USER, draft.id);
+    expect(afterRetry?.destination).toBe(draft.chatId);
+    expect(afterRetry?.content).toEqual(doc("sent words, then more"));
+    expect(afterRetry?.issue).toMatchObject({
+      code: "unsent",
+      retryable: false,
+    });
+  });
 });

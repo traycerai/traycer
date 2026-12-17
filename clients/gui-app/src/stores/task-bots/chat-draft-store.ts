@@ -164,6 +164,14 @@ export async function editChatDraft(
   await changeChatDraft(draft, (current) => ({
     ...current,
     ...patch,
+    issue:
+      current.destination !== null && current.issue === null
+        ? {
+            code: "unsent",
+            message: "Message sent. Your later edit is unsent.",
+            retryable: false,
+          }
+        : current.issue,
     revision: current.revision + 1,
   }));
 }
