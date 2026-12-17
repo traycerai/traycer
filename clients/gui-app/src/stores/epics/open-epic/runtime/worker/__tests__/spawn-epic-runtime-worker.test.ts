@@ -618,7 +618,7 @@ describe("the negotiated manifest crossing to the worker", () => {
     };
   }
 
-  it("forwards changes in negotiated lane support to the worker", () => {
+  it("forwards each change in negotiated lane support to the worker", async () => {
     const fixture = createFixture(true);
     const host = fixture.host;
     if (host === null) throw new Error("the fixture built no worker host");
@@ -631,24 +631,94 @@ describe("the negotiated manifest crossing to the worker", () => {
       ),
     );
 
-    const { support: readSupport } =
+    const { support: readSupport, subscribeSupport } =
       buildProxiedRuntimeFactories(host).laneSelection;
     expect(readSupport("epic.status.subscribe")).toBe("unknown");
 
+    const seen: StreamMethodSupport[] = [];
+    const { promise: allChanges, resolve: onAllChanges } =
+      Promise.withResolvers<void>();
+    const stop = subscribeSupport(() => {
+      seen.push(readSupport("epic.status.subscribe"));
+      if (seen.length === 3) onAllChanges();
+    });
     support.set("supported");
-    expect(readSupport("epic.status.subscribe")).toBe("supported");
-
     support.set("unknown");
-    expect(readSupport("epic.status.subscribe")).toBe("unknown");
-
     support.set("unsupported");
-    expect(readSupport("epic.status.subscribe")).toBe("unsupported");
+    await allChanges;
+    expect(seen).toEqual(["supported", "unknown", "unsupported"]);
 
+    stop();
     handle.dispose();
     host.shutdown();
   });
 
-  it("stops pushing once the handle is disposed", () => {
+  it("forwards a local stream's detailed terminal refusal before the support notification from the same handshake", async () => {
+    const fixture = createFixture(true);
+    const host = fixture.host;
+    if (host === null) throw new Error("the fixture built no worker host");
+    const support = supportController();
+    const streams = createRecordingStreamClient();
+    const handle = spawnEpicRuntimeWorker(
+      spawnOptions(
+        { createWorker: () => fixture.worker, projection: SILENT_PROJECTION },
+        { methodSupport: support.source, streams: streams.client },
+      ),
+    );
+    try {
+      const lanes = buildProxiedRuntimeFactories(host).laneSelection;
+      const events: string[] = [];
+      const { promise: manifestDelivered, resolve: onManifestDelivered } =
+        Promise.withResolvers<void>();
+      const stop = lanes.subscribeSupport(() => {
+        events.push("manifest");
+        onManifestDelivered();
+      });
+      const upgradeGuidance = {
+        clientShouldUpgrade: false,
+        hostShouldUpgrade: true,
+      };
+      const lane = lanes.statusStreamClientFactory("epic-fixture", {
+        onSnapshot: () => {},
+        onTransition: () => {},
+        onConnectionStatus: (status, reason) => {
+          expect(status).toBe("closed");
+          expect(reason).toMatchObject({
+            kind: "fatalError",
+            details: { code: "INCOMPATIBLE", upgradeGuidance },
+          });
+          events.push("typed refusal");
+        },
+      });
+      try {
+        const session = streams.opened().at(0);
+        if (session === undefined)
+          throw new Error("expected the local status stream");
+        // WsStreamClient publishes the manifest before closing the stream.
+        support.set("unsupported");
+        session.emitStatus("closed", {
+          kind: "fatalError",
+          signInVerdict: null,
+          details: {
+            code: "INCOMPATIBLE",
+            reason: "The host is missing epic.status.subscribe",
+            incompatibleMethods: null,
+            upgradeGuidance,
+          },
+        });
+        await manifestDelivered;
+        expect(events).toEqual(["typed refusal", "manifest"]);
+      } finally {
+        lane.close();
+        stop();
+      }
+    } finally {
+      handle.dispose();
+      host.shutdown();
+    }
+  });
+
+  it("stops pushing once the handle is disposed", async () => {
     const fixture = createFixture(true);
     const host = fixture.host;
     if (host === null) throw new Error("the fixture built no worker host");
@@ -660,6 +730,7 @@ describe("the negotiated manifest crossing to the worker", () => {
         { methodSupport: support.source },
       ),
     );
+    support.set("unsupported");
     handle.dispose();
 
     // The TRANSPORT outlives this worker on the retained-buffer path, so a
@@ -670,6 +741,7 @@ describe("the negotiated manifest crossing to the worker", () => {
       buildProxiedRuntimeFactories(host).laneSelection;
     const before = readSupport("epic.status.subscribe");
     support.set("supported");
+    await Promise.resolve();
     expect(readSupport("epic.status.subscribe")).toBe(before);
 
     host.shutdown();

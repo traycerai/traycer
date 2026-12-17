@@ -182,7 +182,7 @@ export interface EpicControlReplica extends Replica<
    * again. A reset that keeps its sockets must use
    * {@link beginAuthorityReplacementCycle} instead.
    */
-  beginFreshCycle(): void;
+  beginFreshCycle(retainAdmittedRole: boolean): void;
   /**
    * Move to a fresh cycle over sockets that STAY OPEN: an authority-side
    * replacement (`authority-epoch-changed`, `security-epoch-changed`,
@@ -909,9 +909,11 @@ export function createEpicControlReplica(
       });
     },
 
-    beginFreshCycle(): void {
-      if (laneRolePending) currentRole = null;
-      laneRolePending = false;
+    beginFreshCycle(retainAdmittedRole): void {
+      if (!retainAdmittedRole && laneRolePending) currentRole = null;
+      // Incompatible transport suspends proof. The old role only authorizes
+      // retention until status and records agree again.
+      laneRolePending = retainAdmittedRole;
       transportStatus = "connecting";
       // Both legs, for the reason `reset` gives.
       controlTransportStatus = "connecting";

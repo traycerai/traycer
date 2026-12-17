@@ -1203,8 +1203,7 @@ export function createEpicRecordsReplica(
       publish({
         snapshotLoaded: false,
         unsyncedQueueSize: 0,
-        isDirty: false,
-        locallyDivergentRoomIds: [],
+        ...readBodyDivergence(),
       });
     },
 

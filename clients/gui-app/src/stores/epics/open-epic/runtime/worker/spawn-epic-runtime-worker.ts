@@ -55,6 +55,7 @@ import {
   type WorkerToMainEvent,
   isStreamProxyEvent,
 } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
+import type { StreamProxyManifest } from "@traycer-clients/shared/replica-runtime/worker/stream-proxy-protocol";
 import type { StreamMethodSupportSource } from "@traycer-clients/shared/host-transport/host-stream-client";
 import { subscribeNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { EPIC_LANE_METHODS } from "@traycer-clients/shared/epic-lanes";
@@ -572,35 +573,37 @@ export function spawnEpicRuntimeWorker<TProjection>(
   // Keep the worker's method support and versions in sync with negotiation.
   let disposed = false;
 
-  function emitManifest(): void {
-    if (disposed) return;
-    bridge.emit(
-      {
-        kind: "stream/manifest",
-        manifest: {
-          methodVersions: EPIC_LANE_METHODS.map((method) => ({
-            method,
-            version: options.streams.getMethodSchemaVersion(method),
-          })),
-          methodSupport: EPIC_LANE_METHODS.map((method) => ({
-            method,
-            support: options.methodSupport.getMethodSupport(method),
-          })),
-        },
-      },
-      NO_TRANSFER,
-    );
+  function readManifest(): StreamProxyManifest {
+    return {
+      methodVersions: EPIC_LANE_METHODS.map((method) => ({
+        method,
+        version: options.streams.getMethodSchemaVersion(method),
+      })),
+      methodSupport: EPIC_LANE_METHODS.map((method) => ({
+        method,
+        support: options.methodSupport.getMethodSupport(method),
+      })),
+    };
   }
 
-  // ONCE before any change, because `subscribeMethodSupport` reports movement
-  // and not state: a connection whose handshake resolved before this worker was
-  // spawned - a second tab on a warm transport - would otherwise wait for an
-  // edge that has already happened.
-  emitManifest();
+  function emitManifest(manifest: StreamProxyManifest): void {
+    if (!disposed)
+      bridge.emit({ kind: "stream/manifest", manifest }, NO_TRANSFER);
+  }
+
+  function queueManifest(): void {
+    const manifest = readManifest();
+    // A local handshake publishes support just before its typed close.
+    // Let that close reach the worker first so it retains the upgrade verdict.
+    queueMicrotask(() => emitManifest(manifest));
+  }
+
+  // A worker created on a warm transport needs its initial verdict immediately.
+  emitManifest(readManifest());
   const unsubscribeMethodSupport =
-    options.methodSupport.subscribeMethodSupport(emitManifest);
+    options.methodSupport.subscribeMethodSupport(queueManifest);
   const unsubscribeNegotiatedManifests =
-    subscribeNegotiatedManifests(emitManifest);
+    subscribeNegotiatedManifests(queueManifest);
 
   function detach(): void {
     // The WORKER first, before main's proxy goes away.

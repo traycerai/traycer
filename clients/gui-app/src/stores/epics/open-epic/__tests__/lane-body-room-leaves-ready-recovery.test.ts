@@ -170,8 +170,10 @@ interface RecoveryRig {
   ): Promise<void>;
   /** Only the records lane drops and reopens; no lead frame follows. */
   reconnectRecords(): Promise<void>;
+  refuseRecords(): Promise<void>;
+  deliverStatus(): Promise<void>;
   /** The records lane's fresh lead frame at the current authority. */
-  deliverRecords(): Promise<void>;
+  deliverRecords(basis: EpicStateSnapshotFrame["basis"]): Promise<void>;
   /** Recover the body socket before its seed arrives. */
   recoverBodyTransport(): Promise<void>;
   resetBodyTransport(): Promise<void>;
@@ -789,15 +791,43 @@ function createRecoveryRig(input: {
       );
       await settle();
     },
+    async refuseRecords(): Promise<void> {
+      liveState().onConnectionStatus(
+        "closed",
+        {
+          kind: "fatalError",
+          signInVerdict: null,
+          details: {
+            code: "INCOMPATIBLE",
+            reason: "epic.state.subscribe is not served by this host",
+            incompatibleMethods: null,
+            upgradeGuidance: null,
+          },
+        },
+        null,
+        null,
+      );
+      await settle();
+    },
+    async deliverStatus(): Promise<void> {
+      liveStatus().onConnectionStatus("open", null, null, null);
+      liveStatus().onSnapshot(
+        { ...statusSnapshot(EPOCH), permissionRole: input.role },
+        true,
+      );
+      await settle();
+    },
     async reconnectRecords(): Promise<void> {
       liveState().onConnectionStatus("reconnecting", null, null, null);
       liveState().onConnectionStatus("open", null, null, null);
       await settle();
     },
-    async deliverRecords(): Promise<void> {
+    async deliverRecords(
+      basis: EpicStateSnapshotFrame["basis"],
+    ): Promise<void> {
       liveState().onConnectionStatus("open", null, null, null);
       liveState().onSnapshot(
-        stateSnapshot(EPOCH, "cold", input.artifactRecords),
+        stateSnapshot(EPOCH, basis, input.artifactRecords),
       );
       await settle();
     },
@@ -966,6 +996,100 @@ describe("a body whose room leaves ready while a lease is still held", () => {
     return rig;
   }
 
+  it("keeps pending artifact divergence through a records-only reseed", async () => {
+    const rig = rigUnderTest();
+    const registry = __getOpenEpicRegistryForTests();
+    await rig.announceEpoch();
+    const tile = await rig.mountTile();
+    const authority = await rig.seed("saved");
+    try {
+      await editBody(rig, " pending");
+      expect(rig.writes()).toHaveLength(1);
+      expect(rig.handle.store.getState().locallyDivergentRoomIds).toEqual([
+        ARTIFACT,
+      ]);
+
+      await rig.reconnectRecords();
+      await rig.deliverRecords("resumeTooOld");
+      const after = rig.handle.store.getState();
+      expect(after.snapshotLoaded).toBe(true);
+      expect(after.locallyDivergentRoomIds).toEqual([ARTIFACT]);
+      expect(after.getArtifactFragment(ARTIFACT)?.toJSON()).toContain(
+        "saved pending",
+      );
+      expect(registry.hasUnsyncedEdits(rig.handle.epicId)).toBe(true);
+
+      await rig.applyAndAcknowledgeWrite(0, DOC_GUID, authority, EPOCH);
+      expect(rig.handle.store.getState().locallyDivergentRoomIds).toEqual([]);
+      expect(registry.hasUnsyncedEdits(rig.handle.epicId)).toBe(false);
+    } finally {
+      tile.release();
+      authority.destroy();
+    }
+  });
+
+  it("retains an unacknowledged edit on refusal and sends it only after the retry's status and records agree", async () => {
+    const rig = createRecoveryRig({
+      role: "editor",
+      artifactRecords: [
+        laneArtifactRecord({
+          id: ARTIFACT,
+          kind: "spec",
+          title: "Spec",
+          parentId: null,
+          revision: 0,
+        }),
+      ],
+    });
+    const { handle } = rig;
+    opened.push(handle);
+    const registry = __getOpenEpicRegistryForTests();
+    await rig.announceEpoch();
+    const tile = await rig.mountTile();
+    const authority = await rig.seed("saved");
+    try {
+      const oldAck = rig.captureBodyAcknowledger();
+      await editBody(rig, " pending");
+      expect(rig.writes()).toHaveLength(1);
+      expect(registry.hasUnsyncedEdits(handle.epicId)).toBe(true);
+
+      await rig.refuseRecords();
+      expect(handle.store.getState().snapshotFetchError?.code).toBe(
+        "INCOMPATIBLE",
+      );
+      expect(registry.hasUnsyncedEdits(handle.epicId)).toBe(true);
+
+      handle.requestFreshSnapshot();
+      await handle.flush();
+      await rig.deliverStatus();
+      await rig.recoverBodyTransport();
+      await rig.reseed(authority, DOC_GUID, EPOCH);
+      expect(handle.store.getState().permissionRole).toBeNull();
+      expect(
+        handle.store.getState().getArtifactFragment(ARTIFACT)?.toJSON(),
+      ).toContain("saved pending");
+      expect(handle.store.getState().isDirty).toBe(true);
+      expect(registry.hasUnsyncedEdits(handle.epicId)).toBe(true);
+      expect(rig.writes()).toHaveLength(1);
+
+      await rig.deliverRecords("cold");
+      expect(handle.store.getState().permissionRole).toBe("editor");
+      expect(rig.writes()).toHaveLength(2);
+      expect(handle.store.getState().isDirty).toBe(true);
+      expect(registry.hasUnsyncedEdits(handle.epicId)).toBe(true);
+      await oldAck(authority);
+      expect(registry.hasUnsyncedEdits(handle.epicId)).toBe(true);
+
+      await rig.applyAndAcknowledgeWrite(1, DOC_GUID, authority, EPOCH);
+      expect(bodyText(authority)).toContain("saved pending");
+      expect(handle.store.getState().isDirty).toBe(false);
+      expect(registry.hasUnsyncedEdits(handle.epicId)).toBe(false);
+    } finally {
+      tile.release();
+      authority.destroy();
+    }
+  });
+
   it.each(["unsent", "applied without acknowledgment"] as const)(
     "rejoins records and body after an owner-to-editor security reset with a %s edit",
     async (delivery) => {
@@ -1005,7 +1129,7 @@ describe("a body whose room leaves ready while a lease is still held", () => {
         expect(handle.store.getState().permissionRole).toBeNull();
         await oldAck(authority);
         expect(rig.writes()).toHaveLength(oldWriteCount);
-        await rig.deliverRecords();
+        await rig.deliverRecords("cold");
         await rig.recoverBodyTransport();
         await rig.reseedFresh(authority);
 
@@ -1101,8 +1225,8 @@ describe("a body whose room leaves ready while a lease is still held", () => {
     const donor = await rig.seed("recovered");
 
     const beforeLedger = rig.handle.store.getState();
-    const seeded = beforeLedger.getArtifactFragment(ARTIFACT);
-    expect(seeded?.toJSON()).toContain("recovered");
+    const seeded = beforeLedger.getArtifactFragment(ARTIFACT)?.toJSON();
+    expect(seeded).toContain("recovered");
     const beforeLedgerWrite = Y.encodeStateVector(donor);
     donor.getMap("commandLedger").set("committed-command", {
       outcome: { kind: "done" },
@@ -1114,9 +1238,7 @@ describe("a body whose room leaves ready while a lease is still held", () => {
     expect(afterLedger.artifacts).toBe(beforeLedger.artifacts);
     expect(afterLedger.tree).toBe(beforeLedger.tree);
     expect(afterLedger.epic).toBe(beforeLedger.epic);
-    expect(afterLedger.getArtifactFragment(ARTIFACT)?.toJSON()).toBe(
-      seeded?.toJSON(),
-    );
+    expect(afterLedger.getArtifactFragment(ARTIFACT)?.toJSON()).toBe(seeded);
 
     const beforeEdit = Y.encodeStateVector(donor);
     const paragraph = donor
@@ -1329,7 +1451,7 @@ describe("a body whose room leaves ready while a lease is still held", () => {
       const rig = rigUnderTest();
       const { tile, authority } = await typeWhileRecordsReconnect(rig);
       try {
-        await rig.deliverRecords();
+        await rig.deliverRecords("cold");
         expect(rig.handle.store.getState().permissionRole).toBe("editor");
         expect(await enqueueTitle(rig, "after records")).not.toBeNull();
         expect(rig.writes()).toHaveLength(1);
@@ -1347,7 +1469,7 @@ describe("a body whose room leaves ready while a lease is still held", () => {
       const { tile, authority } = await typeWhileRecordsReconnect(rig);
       try {
         await rig.changePermission(null, 1);
-        await rig.deliverRecords();
+        await rig.deliverRecords("cold");
         expect(rig.subscriptionIsOpen()).toBe(false);
         expect(rig.handle.store.getState()).toMatchObject({
           permissionRole: null,

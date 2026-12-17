@@ -4182,6 +4182,27 @@ function taskSubscription(
   return subscription;
 }
 
+function refuseComputerTaskLane(status: EpicStatusStreamCallbacks): void {
+  status.onConnectionStatus(
+    "closed",
+    {
+      kind: "fatalError",
+      details: {
+        code: "INCOMPATIBLE",
+        reason: "The computer cannot serve the task status lane",
+        incompatibleMethods: null,
+        upgradeGuidance: {
+          clientShouldUpgrade: false,
+          hostShouldUpgrade: true,
+        },
+      },
+      signInVerdict: null,
+    },
+    null,
+    null,
+  );
+}
+
 function refusePoolTaskOpen(
   socket: PoolEndpointSocket,
   status: { readonly streamId: number },
@@ -4520,22 +4541,13 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     setTestEffectiveHost("host-b", true);
     await waitFor(() => expect(streams).toHaveLength(2));
     act(() => {
-      streams[1].statusCallbacks().onConnectionStatus(
-        "closed",
-        {
-          kind: "fatalError",
-          details: {
-            code: "INCOMPATIBLE",
-            reason: "The computer cannot serve the task status lane",
-            incompatibleMethods: null,
-            upgradeGuidance: null,
-          },
-          signInVerdict: null,
-        },
-        null,
-        null,
-      );
+      const records = streams[1].stateCallbacks();
+      records.onConnectionStatus("open", null, null, null);
+      records.onSnapshot(stateLaneSnapshot("computer-b", "Task B"));
     });
+    expect(registry.peek(epicId)).toBe(displayed);
+
+    act(() => refuseComputerTaskLane(streams[1].statusCallbacks()));
 
     await waitFor(() =>
       expect(
@@ -4548,6 +4560,58 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     expect(registry.peek(epicId)).toBe(displayed);
     expect(controller.readTabSnapshot(epicId, tabId).handle).toBe(displayed);
   });
+
+  it.each(["records first", "status first"] as const)(
+    "keeps the displayed computer task until the next host's lanes agree (%s)",
+    async (order) => {
+      const epicId = "epic-computer-lane-join";
+      const tabId = "tab-computer-lane-join";
+      const controller = getEpicSessionController();
+      const registry = __getOpenEpicRegistryForTests();
+      const streams: LaneSessionDriver[] = [];
+      installTestLaneEpicSessions(streams);
+      openTestEpicTab(tabId, epicId, "");
+      controller.attachSurface(epicId, tabId);
+      await waitFor(() => expect(streams).toHaveLength(1));
+      act(() => serveTestLaneEpicTask(streams[0]));
+      const displayed = registry.peek(epicId);
+      assertTestFixture(displayed, "expected the displayed computer task");
+
+      setTestEffectiveHost("host-b", true);
+      await waitFor(() => expect(streams).toHaveLength(2));
+      const records = streams[1].stateCallbacks();
+      const status = streams[1].statusCallbacks();
+      act(() => {
+        records.onConnectionStatus("open", null, null, null);
+        status.onConnectionStatus("open", null, null, null);
+      });
+      const serveRecords = (epoch: string) =>
+        records.onSnapshot(stateLaneSnapshot(epoch, "Task B"));
+      const serveStatus = () =>
+        status.onSnapshot(statusLaneSnapshot("computer-b"), true);
+      if (order === "records first") {
+        act(() => serveRecords("older-epoch"));
+        expect(registry.peek(epicId)).toBe(displayed);
+        act(serveStatus);
+      } else {
+        act(serveStatus);
+        expect(registry.peek(epicId)).toBe(displayed);
+        act(() => serveRecords("older-epoch"));
+      }
+      expect(registry.peek(epicId)).toBe(displayed);
+
+      act(() => serveRecords("computer-b"));
+      await waitFor(() =>
+        expect(controller.readTabSnapshot(epicId, tabId)).toMatchObject({
+          sessionHostId: "host-b",
+          presentation: { kind: "ready" },
+        }),
+      );
+      const replacement = registry.peek(epicId);
+      expect(replacement).not.toBe(displayed);
+      expect(replacement?.store.getState().permissionRole).toBe("owner");
+    },
+  );
 
   it("keeps the computer task published until a complete pool status and task snapshot, then follows a returning computer", async () => {
     const controller = getEpicSessionController();
@@ -20898,6 +20962,87 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
         candidateHostId === hostId ? client : null,
     });
   }
+
+  it("keeps the existing session and stops automatic retries when a same-computer rebuild refuses", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const epicId = "epic-restart-incompatible-lanes";
+    const tabId = "tab-restart-incompatible-lanes";
+    const controller = getEpicSessionController();
+    const rig = await openCleanMountedComputerBodyRig({
+      epicId,
+      tabId,
+      artifactId: "restart-incompatible-body",
+      sourceEpoch: "restart-source",
+      sourceGuid: "restart-source-body",
+      sourceClientId: 997,
+      threadId: "restart-source-thread",
+    });
+    const { spy, registry, sourceHandle } = rig;
+    const outgoing = spy.sessions.at(0);
+    assertPoolTaskLanes(outgoing, "expected the outgoing computer lanes");
+
+    act(() =>
+      appendArtifactParagraph(rig.sourceFragment, "unacknowledged edit"),
+    );
+    expect(registry.hasUnsyncedEdits(epicId)).toBe(true);
+
+    const candidateReady = spy.waitForSession(1);
+    act(() =>
+      outgoing.status.onSnapshot(statusLaneSnapshot("restart-new"), true),
+    );
+    const candidate = await candidateReady;
+    assertPoolTaskLanes(candidate, "expected the restart candidate");
+    act(() => refuseComputerTaskLane(candidate.status));
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ESTABLISHING_DEADLINE_MS + 15_000);
+    });
+    expect(spy.sessions).toHaveLength(2);
+    expect(registry.peek(epicId)).toBe(sourceHandle);
+    expect(sourceHandle.mountedBodyIds?.()).toContain(rig.artifactId);
+    expect(registry.hasUnsyncedEdits(epicId)).toBe(true);
+    expect(
+      sourceHandle.store
+        .getState()
+        .getArtifactFragment(rig.artifactId)
+        ?.toJSON(),
+    ).toContain("unacknowledged edit");
+    expect(
+      controller.readTabSnapshot(epicId, tabId).presentation,
+    ).toMatchObject({
+      kind: "failed",
+      targetHostId: "host-a",
+    });
+  });
+
+  it("keeps the serving pool and stops automatic retries when its computer refuses", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const epicId = "epic-return-incompatible-lanes";
+    const tabId = "tab-return-incompatible-lanes";
+    const { controller, registry, spy, poolHandle } = await openPoolServedTask(
+      epicId,
+      tabId,
+    );
+    installLocalAutomaticReturnTarget("host-a");
+    const candidateReady = spy.waitForSession(2);
+    setTestEffectiveHost("host-a", true);
+    const candidate = await candidateReady;
+    assertPoolTaskLanes(candidate, "expected the returning computer");
+    act(() => refuseComputerTaskLane(candidate.status));
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ESTABLISHING_DEADLINE_MS + 15_000);
+    });
+    expect(spy.sessions).toHaveLength(3);
+    expect(registry.peek(epicId)).toBe(poolHandle);
+    expect(poolHandle.store.getState().permissionRole).toBe("owner");
+    expect(
+      controller.readTabSnapshot(epicId, tabId).presentation,
+    ).toMatchObject({
+      kind: "failed",
+      targetHostId: "host-a",
+    });
+  });
 
   it("does not strand a same-computer restart when its ready candidate reconnects during the pending-chat read", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });

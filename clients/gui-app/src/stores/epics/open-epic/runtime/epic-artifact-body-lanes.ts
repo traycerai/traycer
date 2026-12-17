@@ -520,8 +520,9 @@ export function createEpicArtifactBodyLanes(
 
   return {
     ensureAttached(artifactId): void {
-      if (isDisposed()) return;
       demand.set(artifactId, (demand.get(artifactId) ?? 0) + 1);
+      // Each lease owns demand even while refusal prevents opening a socket.
+      if (isDisposed()) return;
       // A NEW DEMAND is a person asking, which is the one stimulus that beats a
       // standing refusal without waiting for an edge: it is the adapter's
       // "reattaches ... if it still wants the body" being exercised by an

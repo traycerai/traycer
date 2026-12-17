@@ -99,17 +99,21 @@ describe("required Epic lane refusal", () => {
   });
 
   it.each(EPIC_LANE_METHODS)(
-    "publishes incompatibility for declared refusal of %s",
+    "keeps a declared refusal of %s on Retry",
     async (method) => {
       const { handle, lanes } = openTask((name) =>
         name === method ? "unsupported" : "supported",
       );
 
       await handle.flush();
-      expect(handle.store.getState().snapshotFetchError).toMatchObject({
+      const refusal = handle.store.getState().snapshotFetchError;
+      expect(refusal).toMatchObject({
         code: "INCOMPATIBLE",
         message: `Incompatible methods: ${method}`,
       });
+      handle.requestFreshSnapshot();
+      await handle.flush();
+      expect(handle.store.getState().snapshotFetchError).toBe(refusal);
       expect(handle.store.getState().snapshotLoaded).toBe(false);
       expect(() => lanes.statusCallbacks()).toThrow(
         "the status lane has not opened",

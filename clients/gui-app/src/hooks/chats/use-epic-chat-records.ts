@@ -686,7 +686,12 @@ export function useEpicSyncChatRecords(
   // viewer's records. First-open also needs the readable collaborator rows.
   return useMemo(() => {
     if (hostId !== POOL_HOST_ID) return null;
-    if (answer === null || answer.chats === null) return null;
+    if (
+      answer === null ||
+      answer.chats === null ||
+      answeredForEarlierRows(answer, refsViewerGeneration)
+    )
+      return null;
     return answer.chats.map((row): CloudChatSummary => ({
       identity: {
         taskId: epicId,
@@ -712,7 +717,7 @@ export function useEpicSyncChatRecords(
         viewerUserId,
       ),
     }));
-  }, [answer, epicId, hostId, viewerUserId]);
+  }, [answer, epicId, hostId, refsViewerGeneration, viewerUserId]);
 }
 
 /**

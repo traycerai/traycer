@@ -1337,6 +1337,7 @@ export function createEpicReplicaRuntime(
 
   let installedArm: EpicAdapterArm | null = null;
   let laneRefused = false;
+  let awaitingFreshLaneSupport = false;
   let unsubscribeLaneSupport: (() => void) | null = null;
 
   function settlePoolOpenDenial(): void {
@@ -1497,12 +1498,13 @@ export function createEpicReplicaRuntime(
   }
 
   function installLanes(): void {
-    if (disposed || transportDetached || laneRefused || installedArm !== null)
-      return;
-    installedArm = "lanes";
-    records.attachLaneHead();
+    if (disposed || transportDetached || laneRefused) return;
+    if (installedArm === null) {
+      installedArm = "lanes";
+      records.attachLaneHead();
+      delivery.publish({ installedArm });
+    }
     laneArm.attach();
-    delivery.publish({ installedArm });
   }
 
   /**
@@ -1571,7 +1573,7 @@ export function createEpicReplicaRuntime(
       delivery.publish({ poolTaskStatus: null });
     }
     if (replacesTransportUnderReset(cause)) {
-      control.beginFreshCycle();
+      control.beginFreshCycle(false);
     } else {
       control.beginAuthorityReplacementCycle();
     }
@@ -1698,12 +1700,33 @@ export function createEpicReplicaRuntime(
     return installedArm === "lanes" ? artifactId : null;
   }
 
-  function applySelection(): void {
-    if (disposed || taskFenced || transportDetached || laneRefused) return;
-    const { support } = laneSelection;
-    const refusedMethod = EPIC_LANE_METHODS.find(
-      (method) => support(method) === "unsupported",
+  function refusedLaneMethod(): (typeof EPIC_LANE_METHODS)[number] | undefined {
+    return EPIC_LANE_METHODS.find(
+      (method) => laneSelection.support(method) === "unsupported",
     );
+  }
+
+  function recoverRefusedLanes(allSupported: boolean): void {
+    laneArm.detach("superseded");
+    laneRefused = false;
+    awaitingFreshLaneSupport = false;
+    control.beginFreshCycle(true);
+    if (allSupported) installLanes();
+    else laneArm.probe();
+  }
+
+  function applySelection(): void {
+    if (disposed || taskFenced || transportDetached) return;
+    const allSupported = hostServesEpicLanes(laneSelection.support);
+    if (laneRefused) {
+      // A repeated advertisement from the connection that just refused a
+      // lane cannot open another attempt. Wait for capability to be withdrawn
+      // and then established by a fresh handshake.
+      if (!allSupported) awaitingFreshLaneSupport = true;
+      else if (awaitingFreshLaneSupport) recoverRefusedLanes(true);
+      return;
+    }
+    const refusedMethod = refusedLaneMethod();
     if (refusedMethod !== undefined) {
       if (onPool) {
         unservedCause = "lanes";
@@ -1729,7 +1752,7 @@ export function createEpicReplicaRuntime(
       );
       return;
     }
-    if (hostServesEpicLanes(support)) {
+    if (allSupported) {
       installLanes();
     } else if (!onPool && installedArm === null) {
       // Method support can stay unknown over the relay. Start with the status
@@ -1753,6 +1776,7 @@ export function createEpicReplicaRuntime(
       return;
     }
     laneRefused = true;
+    awaitingFreshLaneSupport = !hostServesEpicLanes(laneSelection.support);
     delivery.batch(() => {
       applyLaneTransportStatus({
         kind: "transport-status",
@@ -1782,16 +1806,14 @@ export function createEpicReplicaRuntime(
   function requestFreshSnapshot(): void {
     if (disposed || taskFenced) return;
     if (laneRefused) {
-      laneArm.detach("superseded");
-      laneRefused = false;
-      control.beginFreshCycle();
-      if (installedArm === "lanes") laneArm.attach();
-      else laneArm.probe();
+      if (refusedLaneMethod() === undefined) {
+        recoverRefusedLanes(hostServesEpicLanes(laneSelection.support));
+      }
       return;
     }
     delivery.batch(() => {
       if (installedArm === "lanes") resetLaneRole(false);
-      control.beginFreshCycle();
+      control.beginFreshCycle(false);
       // Close BEFORE discarding and open AFTER: the re-subscribe reads the
       // resume offer (a `@1` seed offer, or the lane's applied cursor), and an
       // offer taken before the discard would name state this client has just

@@ -108,6 +108,7 @@ interface CountingArtifactFactory {
    * in this file reads it, and `close()` itself stays a no-op otherwise.
    */
   closeCount(): number;
+  nextClose(): Promise<void>;
   /**
    * Deliver a terminal `staleAuthorityEpoch` for the named body, the way the
    * host does when the generation it attached under is no longer served.
@@ -130,6 +131,7 @@ interface CountingArtifactFactory {
 function createCountingArtifactFactory(): CountingArtifactFactory {
   let opens = 0;
   let closes = 0;
+  let closed = Promise.withResolvers<void>();
   const live = new Map<string, ArtifactStreamCallbacks>();
   const factory: ArtifactStreamClientFactory = ({ artifactId, callbacks }) => {
     opens += 1;
@@ -139,6 +141,8 @@ function createCountingArtifactFactory(): CountingArtifactFactory {
       awareness: () => undefined,
       close: () => {
         closes += 1;
+        closed.resolve();
+        closed = Promise.withResolvers<void>();
       },
     };
   };
@@ -153,6 +157,7 @@ function createCountingArtifactFactory(): CountingArtifactFactory {
     factory,
     openCount: () => opens,
     closeCount: () => closes,
+    nextClose: () => closed.promise,
     callbacks: requireLive,
     deliverStaleAuthorityEpoch(artifactId): void {
       const callbacks = requireLive(artifactId);
@@ -198,6 +203,7 @@ interface CountingStatusFactory {
   readonly factory: EpicStatusStreamClientFactory;
   openCount(): number;
   closeCount(): number;
+  nextClose(): Promise<void>;
   deliverSnapshot(): void;
   deliverMethodUnsupported(): void;
 }
@@ -205,6 +211,7 @@ interface CountingStatusFactory {
 function createCountingStatusFactory(): CountingStatusFactory {
   let opens = 0;
   let closes = 0;
+  let closed = Promise.withResolvers<void>();
   let live: EpicStatusStreamCallbacks | null = null;
   const factory: EpicStatusStreamClientFactory = (_epicId, callbacks) => {
     opens += 1;
@@ -212,6 +219,8 @@ function createCountingStatusFactory(): CountingStatusFactory {
     return {
       close: () => {
         closes += 1;
+        closed.resolve();
+        closed = Promise.withResolvers<void>();
       },
     };
   };
@@ -219,6 +228,7 @@ function createCountingStatusFactory(): CountingStatusFactory {
     factory,
     openCount: () => opens,
     closeCount: () => closes,
+    nextClose: () => closed.promise,
     /**
      * Deliver the control lane's first frame, the way a served subscription
      * does. This is the SUCCESS signal the probe reads: a frame can only
@@ -459,13 +469,87 @@ describe("lane adapter probe - forever-unknown support must still reach the lane
     expect(rig.artifacts.openCount()).toBe(0);
   });
 
+  it("keeps the original body demand when an extra lease comes and goes during refusal", async () => {
+    const rig = buildRuntimeRig("forever-unknown", "local-editor");
+    runtimes.push(rig.runtime);
+    rig.runtime.start();
+    rig.status.deliverSnapshot();
+    rig.state.deliverSnapshot();
+    const release = rig.runtime.acquireArtifactBodyLease("art-1");
+    expect(rig.artifacts.openCount()).toBe(1);
+
+    const statusClosed = rig.status.nextClose();
+    rig.state.deliverMethodUnsupported();
+    await statusClosed;
+    expect(rig.artifacts.closeCount()).toBe(1);
+
+    const releaseDuplicate = rig.runtime.acquireArtifactBodyLease("art-1");
+    expect(rig.artifacts.openCount()).toBe(1);
+    releaseDuplicate();
+
+    rig.runtime.requestFreshSnapshot();
+    rig.status.deliverSnapshot();
+    rig.state.deliverSnapshot();
+    expect(rig.artifacts.openCount()).toBe(2);
+    expect(rig.artifacts.closeCount()).toBe(1);
+
+    release();
+    expect(rig.artifacts.closeCount()).toBe(2);
+  });
+
+  it("reopens once when fresh positive support follows a refusal on an installed connection", async () => {
+    const rig = buildRuntimeRig("controllable", "local-editor");
+    runtimes.push(rig.runtime);
+    const support = requireSupport(rig);
+    markAllLaneMethodsSupported(support);
+    rig.runtime.start();
+    rig.status.deliverSnapshot();
+    rig.state.deliverSnapshot();
+    const release = rig.runtime.acquireArtifactBodyLease("art-1");
+    const generation = rig.runtime.replicaGeneration();
+
+    const statusClosed = rig.status.nextClose();
+    rig.state.deliverMethodUnsupported();
+    await statusClosed;
+    support.notify();
+    expect(rig.status.openCount()).toBe(1);
+    expect(rig.state.openCount()).toBe(1);
+
+    for (const method of EPIC_LANE_METHODS) support.set(method, "unknown");
+    support.notify();
+    expect(rig.status.openCount()).toBe(1);
+    expect(rig.state.openCount()).toBe(1);
+
+    support.set("epic.status.subscribe", "supported");
+    support.set("epic.state.subscribe", "supported");
+    support.notify();
+    expect(rig.status.openCount()).toBe(1);
+    expect(rig.state.openCount()).toBe(1);
+
+    support.set("artifact.subscribe", "supported");
+    support.notify();
+    expect(rig.status.openCount()).toBe(2);
+    expect(rig.state.openCount()).toBe(2);
+    rig.status.deliverSnapshot();
+    rig.state.deliverSnapshot();
+    expect(rig.artifacts.openCount()).toBe(2);
+    expect(rig.runtime.replicaGeneration()).toBe(generation);
+
+    support.notify();
+    expect(rig.status.openCount()).toBe(2);
+    expect(rig.state.openCount()).toBe(2);
+    release();
+  });
+
   it("closes a refused relay probe and opens a fresh probe on explicit Retry", async () => {
     const rig = buildRuntimeRig("forever-unknown", null);
     runtimes.push(rig.runtime);
     rig.runtime.start();
 
+    const statusClosed = rig.status.nextClose();
     rig.status.deliverMethodUnsupported();
-    await expect.poll(() => rig.status.closeCount()).toBe(1);
+    await statusClosed;
+    expect(rig.status.closeCount()).toBe(1);
     expect(rig.state.openCount()).toBe(0);
 
     rig.runtime.requestFreshSnapshot();
@@ -571,9 +655,11 @@ describe("lane adapter probe - forever-unknown support must still reach the lane
     rig.status.deliverSnapshot();
     expect(rig.state.openCount()).toBe(1);
 
+    const statusClosed = rig.status.nextClose();
     rig.state.deliverMethodUnsupported();
 
-    await expect.poll(() => rig.status.closeCount()).toBe(1);
+    await statusClosed;
+    expect(rig.status.closeCount()).toBe(1);
     expect(rig.state.closeCount()).toBe(1);
     expect(rig.state.openCount()).toBe(1);
   });
@@ -589,9 +675,11 @@ describe("lane adapter probe - forever-unknown support must still reach the lane
     expect(rig.artifacts.openCount()).toBe(3);
     const generation = rig.runtime.replicaGeneration();
 
+    const bodyClosed = rig.artifacts.nextClose();
     rig.artifacts.deliverMethodUnsupported("art-1");
 
-    await expect.poll(() => rig.artifacts.closeCount()).toBe(3);
+    await bodyClosed;
+    expect(rig.artifacts.closeCount()).toBe(3);
     expect(rig.state.closeCount()).toBe(1);
     expect(rig.status.closeCount()).toBe(1);
     expect(rig.runtime.replicaGeneration()).toBe(generation);
@@ -1054,8 +1142,10 @@ it("retains a closed editor's unacknowledged worker archive when lanes become un
     authored.getXmlFragment(artifactBodyFragmentName(artifactId)).toJSON(),
   ).toBe("<paragraph>unsaved saved</paragraph>");
 
+  const statusClosed = rig.status.nextClose();
   support.set("artifact.subscribe", "unsupported");
   support.notify();
-  await expect.poll(() => rig.status.closeCount()).toBe(1);
+  await statusClosed;
+  expect(rig.status.closeCount()).toBe(1);
   expect(readArchive()?.localUpdate).toEqual(source.localUpdate);
 });

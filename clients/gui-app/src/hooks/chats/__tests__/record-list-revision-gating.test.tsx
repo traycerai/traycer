@@ -54,6 +54,10 @@ import {
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import {
+  poolHostDirectoryEntry,
+  type HostDirectoryEntry,
+} from "@traycer-clients/shared/host-client/host-directory";
+import {
   mockLocalHostEntry,
   mockRemoteHostEntry,
 } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
@@ -91,7 +95,7 @@ import {
   laneTask,
 } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import {
-  openStoreForTest,
+  openStoreForTestAtHost,
   openStoreForTestWithQueuedBridge,
   type OpenedStoreForTest,
 } from "@/stores/epics/open-epic/test-support/open-store-for-test";
@@ -215,7 +219,7 @@ function chatRow(
 }
 
 /** A fresh open-epic session, one "generation", served on the lanes with no chats. */
-function newSession(queuedBridge: boolean): OpenedStoreForTest {
+function newSession(queuedBridge: boolean, hostId: string): OpenedStoreForTest {
   const lanes = createLaneSessionDriver({
     onLanesOpened: null,
     unaries: answeringWorkspaceContext(
@@ -234,7 +238,7 @@ function newSession(queuedBridge: boolean): OpenedStoreForTest {
   };
   const handle = queuedBridge
     ? openStoreForTestWithQueuedBridge(options)
-    : openStoreForTest(options);
+    : openStoreForTestAtHost(options, hostId);
   lanes.serve(
     laneTask({ title: "Epic revision gating", permissionRole: "editor" }),
   );
@@ -323,7 +327,10 @@ function useBothRecordSyncHooks(): void {
   useEpicSyncChatRecords(EPIC_ID);
 }
 
-function createFixture(queuedBridge: boolean): Fixture {
+function createFixture(
+  queuedBridge: boolean,
+  host: HostDirectoryEntry,
+): Fixture {
   const chatHandler: HandlerBox<ChatListRequest, ChatListResponse> = {
     impl: () => ({
       kind: "snapshot",
@@ -381,18 +388,17 @@ function createFixture(queuedBridge: boolean): Fixture {
   const spine = new HostClient<HostRpcRegistry>({
     registry: hostRpcRegistry,
     invalidator: createHostQueryInvalidator(queryClient),
-    findHostById: (hostId) =>
-      hostId === mockLocalHostEntry.hostId ? mockLocalHostEntry : null,
+    findHostById: (hostId) => (hostId === host.hostId ? host : null),
     messenger,
   });
   spine.setRequestContext(
     createRequestContextFixture({ origin: "renderer", bearerToken: "tok-1" }),
   );
-  const client = spine.createRequester(mockLocalHostEntry);
+  const client = spine.createRequester(host);
   runtime.client = client;
-  const handle = newSession(queuedBridge);
+  const handle = newSession(queuedBridge, host.hostId);
   sessionHandle = handle;
-  recordNegotiatedHostManifest(HOST_ID, {
+  recordNegotiatedHostManifest(host.hostId, {
     "epic.listChatRecords": { major: 1, minor: 7 },
   });
   return {
@@ -571,7 +577,7 @@ beforeEach(() => {
       email: "viewer@example.com",
     },
   });
-  fixture = createFixture(false);
+  fixture = createFixture(false, mockLocalHostEntry);
 });
 
 afterEach(() => {
@@ -821,7 +827,7 @@ describe("R5 - an epic reopen starts the new generation on knownRevision: null",
     fixture.handle.store.getState().dispose();
 
     // Show: generation B, a brand-new session/store.
-    const handleB = newSession(false);
+    const handleB = newSession(false, HOST_ID);
     expect(handleB.store.getState().chatPublicationRedirectRevision).toBeNull();
     expect(
       handleB.store.getState().chatPublicationRedirectRevisionSupported,
@@ -894,7 +900,7 @@ describe("R7 - a session-handle swap under a MOUNTED hook also resets to null", 
     // the cache key changes and TanStack mounts a fresh query on its own -
     // exactly as generation B's first read in R5 needs no explicit
     // invalidation either.
-    const newHandle = newSession(false);
+    const newHandle = newSession(false, HOST_ID);
     expect(
       newHandle.store.getState().chatPublicationRedirectRevisionSupported,
     ).toBeNull();
@@ -2145,6 +2151,49 @@ describe("publication targets follow the real chat-record revision", () => {
     return view;
   }
 
+  it("withholds the cached pool rows after a viewer change and failed refresh", async () => {
+    const pool = poolHostDirectoryEntry("wss://pool.example.test");
+    if (pool === null) throw new Error("expected the pool requester");
+    fixture.handle.dispose();
+    fixture = createFixture(false, pool);
+    fixture.chatHandler.impl = () => ({
+      kind: "snapshot",
+      publicationRedirectRevision: null,
+      listStamp: null,
+      chats: [chatRow({ chatId: "former-pool-row", ownerUserId: VIEWER_ID })],
+    });
+    const view = renderHook(() => useEpicSyncChatRecords(EPIC_ID), {
+      wrapper: fixture.Wrapper,
+    });
+    const store = fixture.handle.store;
+    await waitForRecordEvent(() => {
+      expect(store.getState().chats.allIds).toContain("former-pool-row");
+    });
+    expect(view.result.current?.map((row) => row.identity.chatId)).toEqual([
+      "former-pool-row",
+    ]);
+
+    fixture.chatHandler.impl = () => {
+      throw new HostRpcError({
+        code: "E_HOST_UNSUPPORTED",
+        message: "The record list is unsupported.",
+        requestId: "refused-list",
+        method: "epic.listChatRecords",
+        fatalDetails: null,
+      });
+    };
+    act(() => {
+      viewChangesTo("viewer-b");
+      viewChangesTo(VIEWER_ID);
+    });
+    expect(view.result.current).toBeNull();
+    await waitForRecordEvent(() => {
+      expect(store.getState().chatRecordListFailed).toBe(true);
+    });
+    expect(store.getState().chatRecordRefs.byKey).toEqual({});
+    expect(view.result.current).toBeNull();
+  });
+
   it("asks for a snapshot, and gets the chat refs back, when the viewer changes and changes back within the stale time with the first viewer's cached answer still held", async () => {
     const store = fixture.handle.store;
     const view = await mountWithQuietPollCached();
@@ -2881,7 +2930,7 @@ describe("publication targets follow the real chat-record revision", () => {
 
   it("heals on the first record poll after adoption and dispatches snapshot coverage before projection", async () => {
     fixture.handle.store.getState().dispose();
-    fixture = createFixture(true);
+    fixture = createFixture(true, mockLocalHostEntry);
     await fixture.handle.flush();
     // The active app-wide client points elsewhere, while this wrapper keeps
     // the record session bound to the host that serves the epic.
@@ -3775,7 +3824,7 @@ describe("R11 - a delta that introduces an unstated row declines the stamp", () 
   it("a store that arrives under a mounted hook with a non-zero counter costs no read over a fresh answer", async () => {
     // The store the session will arrive with, already past one unstated
     // create: its delta counter is non-zero before the late hook ever sees it.
-    const arriving = newSession(false);
+    const arriving = newSession(false, HOST_ID);
     const { docResident: _home, ...streamRow } = chatRow({
       chatId: "chat-early",
       revision: 9,

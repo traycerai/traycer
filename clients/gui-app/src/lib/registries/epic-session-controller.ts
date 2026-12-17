@@ -2807,6 +2807,7 @@ function createEpicSessionController(): EpicSessionController {
     run.hasPendingSuccessor = () =>
       entry.session === current &&
       !run.cancelled &&
+      !computerRefusedLanes() &&
       ((lostReturn &&
         (restartingComputer ||
           nextHandle.store.getState().poolTaskStatus === "replace")) ||
@@ -3008,7 +3009,12 @@ function createEpicSessionController(): EpicSessionController {
 
     function canJudgeReturn(): boolean {
       // Retiring a stalled candidate is safe even if the pool is fenced.
-      return !run.cancelled && !settled && !leavesChainBodyBehind();
+      return (
+        !run.cancelled &&
+        !settled &&
+        !computerRefusedLanes() &&
+        !leavesChainBodyBehind()
+      );
     }
 
     function discardStalledCandidate(retry: ReturnRetry): void {
@@ -3021,6 +3027,7 @@ function createEpicSessionController(): EpicSessionController {
     }
 
     function beginReturnAgain(reason: "lost" | "recovered"): void {
+      if (computerRefusedLanes()) return;
       if (automatic !== null) {
         retireAutomaticCandidate(reason, automatic.watchdog.retry());
         return;
@@ -3055,7 +3062,7 @@ function createEpicSessionController(): EpicSessionController {
       if (
         candidate !== nextHandle ||
         entry.session !== current ||
-        (poolWinner === undefined && !lostComputer())
+        (poolWinner === undefined && !computerRefusedLanes() && !lostComputer())
       )
         return false;
       // The fatal event is still being handled inside the candidate.
@@ -3155,6 +3162,10 @@ function createEpicSessionController(): EpicSessionController {
     const commitReplacement = (): void => {
       if (run.cancelled) return;
       if (replaceUnreadyLivePoolWinner()) return;
+      if (installPhase === "reading" && computerRefusedLanes()) {
+        installPhase = null;
+        settled = false;
+      }
       if (settled) {
         if (
           installPhase === "reading" &&
@@ -3184,7 +3195,20 @@ function createEpicSessionController(): EpicSessionController {
       else transferOutgoingBeforeReplacement();
     };
 
+    function computerRefusedLanes(): boolean {
+      return (
+        targetHostId !== POOL_HOST_ID &&
+        nextHandle.store.getState().snapshotFetchError?.code === "INCOMPATIBLE"
+      );
+    }
+
     function canInstallCandidate(): boolean {
+      // The failed candidate can hear fresh capability evidence on its own
+      // transport. Keep the serving session and pause retries on this verdict.
+      if (computerRefusedLanes()) {
+        present(entry, "failed", targetHostId);
+        return false;
+      }
       if (lostComputer()) {
         beginReturnAgain("lost");
         return false;
@@ -3339,14 +3363,12 @@ function createEpicSessionController(): EpicSessionController {
       }
       if (replaceLostPoolWinner()) return false;
       if (targetHostId !== POOL_HOST_ID && !restartingComputer) {
-        if (
-          returnWait === null &&
-          state.snapshotFetchError?.code === "INCOMPATIBLE"
-        ) {
-          failPending(false);
-          return false;
-        }
-        return state.snapshotLoaded;
+        // The effective role is published only after status and records
+        // agree. Keep the outgoing task while either proof is outstanding.
+        return (
+          state.snapshotLoaded &&
+          (current === null || state.permissionRole !== null)
+        );
       }
       if (
         state.poolTaskStatus === "replace" &&
@@ -3577,7 +3599,12 @@ function createEpicSessionController(): EpicSessionController {
     const stopReadinessWatch =
       returnWait !== null && automatic === null
         ? subscribeRemoteSessionReadiness(() => {
-            if (run.cancelled || (settled && !lostReturn)) return;
+            if (
+              run.cancelled ||
+              computerRefusedLanes() ||
+              (settled && !lostReturn)
+            )
+              return;
             if (!settled && returnHeld && isEpicSessionHandleDead(nextHandle)) {
               failPending(false);
               return;
@@ -3622,7 +3649,7 @@ function createEpicSessionController(): EpicSessionController {
      * it: the deadline then runs once that returns without an install.
      */
     function onDeadline(): void {
-      if (run.cancelled) return;
+      if (run.cancelled || computerRefusedLanes()) return;
       if (settled) {
         deadlineMissed = true;
         return;
