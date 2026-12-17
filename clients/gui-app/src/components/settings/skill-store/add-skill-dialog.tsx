@@ -214,9 +214,9 @@ function DropArea(props: {
           aria-hidden="true"
           className="hidden"
           onChange={(event) => {
-            const given = chosenFolder(event.target.files);
+            const given = chosenInFolderPicker(event.target.files);
             event.target.value = "";
-            if (given !== null) props.onRead(readGiven([given]));
+            if (given.length > 0) props.onRead(readGiven(given));
           }}
         />
         <div className="flex flex-wrap justify-center gap-2">
@@ -368,33 +368,38 @@ function droppedEntries(dataTransfer: DataTransfer): Given[] {
 }
 
 /**
- * A folder chosen in the picker, as a dropped one is given: its files by
- * their path from it, leaving out what is never part of a skill. The picker
- * names each file from the chosen folder, which comes first.
+ * What the folder picker gave, as a drop gives it: the chosen folder, its
+ * files by their path from it, leaving out what is never part of a skill. The
+ * picker names each file from the chosen folder, which comes first. A picker
+ * that cannot choose folders, as on some phones, gives files with no folder;
+ * they are read as dropped files.
  */
-function chosenFolder(files: FileList | null): Given | null {
+function chosenInFolderPicker(files: FileList | null): Given[] {
   const chosen = Array.from(files ?? []).map((file) => ({
     file,
     segments: file.webkitRelativePath.split("/"),
   }));
-  const name = chosen.at(0)?.segments[0];
-  if (name === undefined) return null;
+  const name = chosen.at(0)?.segments[0] ?? "";
+  if (name === "")
+    return chosen.map(({ file }) => ({ name: file.name, entry: fileEntry(file) }));
   const kept = chosen.filter(
     ({ segments }) => !segments.slice(1).some(isLeftOut),
   );
-  return {
-    name,
-    entry: Promise.all(
-      kept.map(async ({ file, segments }): Promise<SkillFolderFile> => ({
-        path: segments.slice(1).join("/"),
-        bytes: new Uint8Array(await file.arrayBuffer()),
-      })),
-    ).then((folderFiles): DroppedEntry => ({
-      kind: "folder",
+  return [
+    {
       name,
-      files: folderFiles,
-    })),
-  };
+      entry: Promise.all(
+        kept.map(async ({ file, segments }): Promise<SkillFolderFile> => ({
+          path: segments.slice(1).join("/"),
+          bytes: new Uint8Array(await file.arrayBuffer()),
+        })),
+      ).then((folderFiles): DroppedEntry => ({
+        kind: "folder",
+        name,
+        files: folderFiles,
+      })),
+    },
+  ];
 }
 
 /** What was given, read as a skill; a file that cannot be read makes it not one. */

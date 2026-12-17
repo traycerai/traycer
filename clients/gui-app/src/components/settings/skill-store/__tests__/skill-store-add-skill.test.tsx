@@ -80,21 +80,25 @@ function dropFiles(dialog: HTMLElement, files: readonly File[]): void {
   });
 }
 
-function chooseFolder(
-  dialog: HTMLElement,
-  files: readonly { readonly path: string; readonly bytes: Uint8Array }[],
-): void {
+function giveFolderPicker(dialog: HTMLElement, files: readonly File[]): void {
   const folderInput = dialog.querySelector("input[webkitdirectory]");
   if (!(folderInput instanceof HTMLInputElement)) {
     throw new Error("expected the folder chooser input");
   }
+  fireEvent.change(folderInput, { target: { files } });
+}
+
+function chooseFolder(
+  dialog: HTMLElement,
+  files: readonly { readonly path: string; readonly bytes: Uint8Array }[],
+): void {
   // jsdom gives a File no webkitRelativePath, which a real folder pick sets.
   const chosen = files.map(({ path, bytes }) => {
     const file = makeFile(path.split("/").at(-1) ?? path, bytes);
     Object.defineProperty(file, "webkitRelativePath", { value: path });
     return file;
   });
-  fireEvent.change(folderInput, { target: { files: chosen } });
+  giveFolderPicker(dialog, chosen);
 }
 
 async function openAddDialog(user: UserEvent): Promise<HTMLElement> {
@@ -478,6 +482,38 @@ describe("Add skill dialog", () => {
           { path: "SKILL.md", content: btoa(md) },
           { path: "references/guide.md", content: btoa("Extra guide.\n") },
         ],
+        reason: "Added",
+      },
+    ]);
+  });
+
+  it("reads a file from a picker that cannot choose folders as a dropped SKILL.md", async () => {
+    const shell = new SkillStoreShell();
+    shell.onWrite = () =>
+      answered({ outcome: "live", skillId: "skill-phone" });
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+
+    const dialog = await openAddDialog(user);
+    const md = skillMarkdown("deploy-notes", "Checklist before shipping.");
+    // Such a picker gives plain files, which a real one marks with an empty path.
+    const file = makeFile("SKILL.md", encoder.encode(md));
+    Object.defineProperty(file, "webkitRelativePath", { value: "" });
+    giveFolderPicker(dialog, [file]);
+
+    expect(await within(dialog).findByText("SKILL.md")).toBeTruthy();
+    expect(within(dialog).getByText("· 1 file")).toBeTruthy();
+    expect(within(dialog).getByText("deploy-notes")).toBeTruthy();
+    expect(within(dialog).getByText("Checklist before shipping.")).toBeTruthy();
+
+    await user.click(within(dialog).getByRole("button", { name: "Add" }));
+
+    expect(await findNotice("Added")).toBeTruthy();
+    expect(shell.writes()).toEqual([
+      {
+        kind: "create",
+        places: [{ kind: "environment", environmentId: ENVIRONMENT_ID }],
+        files: [{ path: "SKILL.md", content: btoa(md) }],
         reason: "Added",
       },
     ]);
