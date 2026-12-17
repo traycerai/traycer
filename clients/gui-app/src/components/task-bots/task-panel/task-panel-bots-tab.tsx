@@ -944,6 +944,8 @@ function TaskBotFlatRow(props: {
       : props.threads,
   );
   const revealed = useTaskPanelDrawerClose() !== null;
+  const botLit: boolean =
+    front && (selected === null ? !threadInFront : selected === bot.chat.id);
   if (thread === null) {
     return (
       <div className={cn(props.last && !props.hasArchived && "mb-px")}>
@@ -952,10 +954,7 @@ function TaskBotFlatRow(props: {
           tabId={props.tabId}
           sessionHostId={props.sessionHostId}
           bot={bot}
-          filled={
-            front &&
-            (selected === null ? !threadInFront : selected === bot.chat.id)
-          }
+          filled={botLit}
           startsThreads={botStartsThreads(bot.chat.hostId, props.sessionHostId)}
           revealed={revealed}
         />
