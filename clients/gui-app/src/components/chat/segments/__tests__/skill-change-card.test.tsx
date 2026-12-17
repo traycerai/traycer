@@ -384,6 +384,47 @@ describe("the card of a skill an agent changed", () => {
     ).toBeNull();
   });
 
+  it("shows no operation badge on a waiting card once the store has answered, and draws its Review as the quiet outline button", async () => {
+    const shell = new SkillStoreShell();
+    shell.skills = [
+      listedSkill({
+        skillId: "admin-skill",
+        reviewer: true,
+        waiting: [waitingChange({ version: "w1" })],
+      }),
+      listedSkill({
+        skillId: "member-skill",
+        reviewer: false,
+        waiting: [waitingChange({ version: "w1" })],
+      }),
+    ];
+    mountCards(
+      shell,
+      <>
+        {card(
+          "admin",
+          change({ skillId: "admin-skill", version: "w1", waiting: true }),
+        )}
+        {card(
+          "member",
+          change({ skillId: "member-skill", version: "w1", waiting: true }),
+        )}
+      </>,
+    );
+
+    const review = await within(region("admin")).findByRole("button", {
+      name: "Review",
+    });
+
+    expect(review.getAttribute("data-variant")).toBe("outline");
+    for (const label of ["admin", "member"]) {
+      expect(
+        within(region(label)).getByText("Skill · Waiting for approval"),
+      ).toBeTruthy();
+      expect(within(region(label)).queryByText("Updated")).toBeNull();
+    }
+  });
+
   it("opens the review of its change from a waiting card's name, a member's card too", async () => {
     const user = userEvent.setup();
     const shell = new SkillStoreShell();
