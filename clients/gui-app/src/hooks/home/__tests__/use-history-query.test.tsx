@@ -474,6 +474,46 @@ describe("useHistoryQuery", () => {
     );
   });
 
+  it.each([
+    {
+      mode: "any",
+      selected: ["ìnfra", "🦋"],
+      shown: ["both", "butterfly", "infra"],
+    },
+    { mode: "all", selected: ["ìnfra", "🦋"], shown: ["both"] },
+    { mode: "any", selected: ["🐼"], shown: ["panda"] },
+  ] as const)(
+    "shows $shown for $selected in $mode mode",
+    ({ mode, selected, shown }) => {
+      // The cached rows stand while the request for the new labels is in
+      // flight, so the hook narrows them itself.
+      testState.isFetching = true;
+      testState.tasks = [
+        labelledTask("infra", ["Infra"]),
+        labelledTask("butterfly", ["🦋"]),
+        labelledTask("panda", ["🐼"]),
+        labelledTask("both", ["Infra", "🦋"]),
+      ];
+      testState.response = { tasks: testState.tasks, hasMore: false };
+
+      render(
+        <HistoryQueryHarness
+          search={patchHistorySearch(DEFAULT_HISTORY_SEARCH, {
+            labelNames: [...selected],
+            labelMode: mode,
+          })}
+        />,
+      );
+
+      expect(
+        screen
+          .getByRole("status", { name: "History titles" })
+          .textContent.split("|")
+          .sort(),
+      ).toEqual([...shown]);
+    },
+  );
+
   it("locally narrows existing rows while a new search query is debouncing", () => {
     const { rerender } = render(
       <HistoryQueryHarness search={DEFAULT_HISTORY_SEARCH} />,
@@ -1800,6 +1840,17 @@ function taskLightWithOrganization(
   organization: TaskOrganization,
 ): ListTaskLight & { readonly organization: TaskOrganization } {
   return { ...taskLight(id, title, repo), organization };
+}
+
+function labelledTask(
+  id: string,
+  labelNames: readonly string[],
+): ListTaskLight {
+  return taskLightWithOrganization(id, id, "traycer/gui-app", {
+    labels: labelNames.map((name) => taskLabel(`${id}:${name}`, name)),
+    appearance: { taskId: id, version: "1", color: null, icon: null },
+    group: null,
+  });
 }
 
 function taskLabel(labelId: string, name: string): TaskLabel {

@@ -2,8 +2,10 @@
  * bun protocol/scripts/generate-search-fold.mjs /path/to/allkeys-4.0.0.txt [--check]
  * Source: https://www.unicode.org/Public/UCA/4.0.0/allkeys-4.0.0.txt
  * Reproducible from pinned DUCET and the measured MySQL override file.
- * measure-search-fold.mjs checks EVERY non-surrogate BMP scalar against real
- * unicode_ci VARCHAR weights; MySQL's only BMP departure is U+FDFA.
+ * In traycerai/traycer-internal, packages/common/scripts/measure-search-fold.mjs
+ * reads this DUCET file and compares each non-surrogate BMP scalar's weight to
+ * a local MySQL utf8mb4_unicode_ci VARCHAR column. It records the differences
+ * in protocol/scripts/search-fold-mysql-overrides.json in this repository.
  */
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
