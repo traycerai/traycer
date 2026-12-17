@@ -1,5 +1,5 @@
 import { Extension } from "@tiptap/core";
-import { Plugin, type EditorState } from "@tiptap/pm/state";
+import { Plugin, type EditorState, type Transaction } from "@tiptap/pm/state";
 import type { EditorView } from "@tiptap/pm/view";
 import {
   DOMParser as ProseMirrorDOMParser,
@@ -16,6 +16,7 @@ import { normalizeComposerContent } from "@/lib/composer/composer-content-normal
 import { sanitizeMarkdownHtml } from "@/lib/composer/markdown-paste";
 import { normalizeSliceSoftBreaks } from "@/lib/composer/normalize-soft-breaks";
 import {
+  mentionAttachmentFromAttrs,
   parseLeadingSlashCommand,
   slashCommandParagraph,
   slashCommandPlainTextFromAttrs,
@@ -149,10 +150,6 @@ export function createChatPasteHandler(deps: ChatPasteHandlerDeps) {
           if (plain === null) return false;
           workingContent = plain;
         }
-        workingContent = ownChatMentionsAsText(
-          workingContent,
-          deps.pickerStore.getState().ownChatId,
-        );
         const capped = capPastedFileAttachments(view.state, workingContent);
         showTooManyFilesToast(capped.refusedNames);
         return validateAndPasteComposerContent(view, capped.content);
@@ -194,15 +191,6 @@ export function createChatPasteHandler(deps: ChatPasteHandlerDeps) {
             workingSlice.openEnd,
           );
         }
-        workingSlice = new Slice(
-          ownChatMentionFragmentAsText(
-            workingSlice.content,
-            view.state.schema,
-            deps.pickerStore.getState().ownChatId,
-          ),
-          workingSlice.openStart,
-          workingSlice.openEnd,
-        );
         const cappedFragment = capPastedFileAttachmentFragment(
           view.state,
           workingSlice.content,
@@ -373,6 +361,15 @@ export function createChatPasteHandler(deps: ChatPasteHandlerDeps) {
             },
           },
         }),
+        new Plugin({
+          appendTransaction: (transactions, _oldState, newState) =>
+            transactions.some(pastedOrDropped)
+              ? ownChatMentionsAsText(
+                  newState,
+                  deps.pickerStore.getState().ownChatId,
+                )
+              : null,
+        }),
       ];
     },
   });
@@ -469,6 +466,54 @@ function capPastedFileAttachmentFragment(
   return { fragment: visit(fragment), refusedNames };
 }
 
+/** Whether a transaction put pasted or dropped content in the document. */
+function pastedOrDropped(tr: Transaction): boolean {
+  if (!tr.docChanged) return false;
+  if (tr.getMeta(COMPOSER_PASTE_META) === true) return true;
+  const uiEvent: unknown = tr.getMeta("uiEvent");
+  return uiEvent === "paste" || uiEvent === "drop";
+}
+
+/**
+ * Every mention of the box's own chat, which the @-menu and a drop never
+ * offer it (`chatMentionableInBox`), replaced by its name as plain text, so
+ * a paste or a drop of a copied chip cannot bring one in by any route. The
+ * name carries no `@`, which would reopen the mention menu on it. `null`
+ * when there is none.
+ */
+function ownChatMentionsAsText(
+  state: EditorState,
+  ownChatId: string | null,
+): Transaction | null {
+  if (ownChatId === null) return null;
+  const found: {
+    readonly pos: number;
+    readonly node: ProseMirrorNode;
+    readonly label: string;
+  }[] = [];
+  state.doc.descendants((node, pos) => {
+    if (node.type.name !== "mention") return true;
+    const mention = mentionAttachmentFromAttrs(node.attrs);
+    if (
+      mention !== null &&
+      mention.contextType === "chat" &&
+      mention.chatId !== null &&
+      !chatMentionableInBox(mention.chatId, ownChatId)
+    ) {
+      found.push({ pos, node, label: mention.label });
+    }
+    return false;
+  });
+  if (found.length === 0) return null;
+  const tr = state.tr;
+  for (const { pos, node, label } of found.toReversed()) {
+    const end = pos + node.nodeSize;
+    if (label.length === 0) tr.delete(pos, end);
+    else tr.replaceWith(pos, end, state.schema.text(label, node.marks));
+  }
+  return tr.setMeta(COMPOSER_PASTE_META, true);
+}
+
 function plainSlashContent(node: JsonContent): JsonContent | null {
   if (node.type === "slashCommand") {
     const text = slashCommandPlainTextFromAttrs(node.attrs);
@@ -487,65 +532,6 @@ function plainSlashContent(node: JsonContent): JsonContent | null {
       return plain === null ? [] : [plain];
     }),
   };
-}
-
-/**
- * A pasted chat mention the box may not hold (its own chat, by
- * `chatMentionableInBox`), as the `@name` its chip showed. `null` text for
- * any other node.
- */
-function ownChatMentionText(
-  type: string | undefined,
-  attrs: Record<string, unknown> | undefined,
-  ownChatId: string | null,
-): string | null {
-  if (type !== "mention" || attrs === undefined) return null;
-  if (attrs.contextType !== "chat") return null;
-  const chatId = stringValue(attrs.chatId);
-  if (chatId === null || chatMentionableInBox(chatId, ownChatId)) return null;
-  return `@${stringValue(attrs.label) ?? chatId}`;
-}
-
-function ownChatMentionsAsText(
-  node: JsonContent,
-  ownChatId: string | null,
-): JsonContent {
-  const text = ownChatMentionText(node.type, node.attrs, ownChatId);
-  if (text !== null) {
-    return {
-      type: "text",
-      text,
-      ...(node.marks === undefined ? {} : { marks: node.marks }),
-    };
-  }
-  if (node.content === undefined) return node;
-  return {
-    ...node,
-    content: node.content.map((child) =>
-      ownChatMentionsAsText(child, ownChatId),
-    ),
-  };
-}
-
-function ownChatMentionFragmentAsText(
-  fragment: Fragment,
-  schema: Schema,
-  ownChatId: string | null,
-): Fragment {
-  const nodes: ProseMirrorNode[] = [];
-  fragment.forEach((node) => {
-    const text = ownChatMentionText(node.type.name, node.attrs, ownChatId);
-    if (text !== null) nodes.push(schema.text(text, node.marks));
-    else
-      nodes.push(
-        node.content.size === 0
-          ? node
-          : node.copy(
-              ownChatMentionFragmentAsText(node.content, schema, ownChatId),
-            ),
-      );
-  });
-  return Fragment.fromArray(nodes);
 }
 
 function plainSlashFragment(fragment: Fragment, schema: Schema): Fragment {
