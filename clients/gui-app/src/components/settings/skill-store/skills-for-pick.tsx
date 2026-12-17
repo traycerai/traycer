@@ -116,20 +116,13 @@ export function SkillsForPick(props: {
   // Deleted keeps the search.
   const [search, setSearch] = useState("");
   const [tab, setTab] = useState("skills");
-  // The bell's ask for Needs approval, held until the list takes it. Leaving
-  // Skills or the pick before then drops it, so a later return does not pull
-  // the person back to the list.
-  const [needsApprovalAsked, setNeedsApprovalAsked] = useState<number | null>(
-    null,
-  );
-  const needsApprovalShown = useCallback(() => setNeedsApprovalAsked(null), []);
   const pickKey = skillsPickKey(props.pick);
+  const needsApproval = useNeedsApprovalAsk(tab, pickKey);
   const [shownPick, setShownPick] = useState(pickKey);
   if (shownPick !== pickKey) {
     setShownPick(pickKey);
     setSearch("");
     setTab("skills");
-    setNeedsApprovalAsked(null);
   }
   const {
     open,
@@ -155,14 +148,10 @@ export function SkillsForPick(props: {
   // skills waiting, whose Needs approval list then comes into view.
   const pageOpen = useAskedPage(environmentId, (asked) => {
     setTab(asked.opens === "activity" ? "activity" : "skills");
-    setNeedsApprovalAsked(asked.opens === "needs approval" ? asked.id : null);
+    needsApproval.ask(asked.opens === "needs approval" ? asked.id : null);
     clearReview();
     setOpen(null);
   });
-  // Any move off Skills counts, also the page's own: a removal that lands on
-  // Deleted, or a skill card's open.
-  if (tab !== "skills" && needsApprovalAsked !== null)
-    setNeedsApprovalAsked(null);
   useReviewWithoutComputer({
     noComputer: listing.noComputer,
     deletedRefused,
@@ -217,8 +206,8 @@ export function SkillsForPick(props: {
             onPick={props.onPick}
             onOpen={openManually}
             onOpenSkill={openSkill}
-            needsApprovalAsked={needsApprovalAsked}
-            onNeedsApprovalShown={needsApprovalShown}
+            needsApprovalAsked={needsApproval.asked}
+            onNeedsApprovalShown={needsApproval.shown}
           />
         </TabsContent>
         <TabsContent value="deleted">
@@ -463,6 +452,34 @@ function sourceRow(
   return inUse === undefined
     ? null
     : { skill: inUse, opens: { kind: "skill", skillId: inUse.skillId } };
+}
+
+/**
+ * The bell's ask for Needs approval, held until the list takes it (`shown`).
+ * Any move off Skills or to another pick drops it first, also the page's own
+ * (a removal that lands on Deleted, a skill card's open), so a later return
+ * does not pull the person back to the list.
+ */
+function useNeedsApprovalAsk(
+  tab: string,
+  pickKey: string,
+): {
+  readonly asked: number | null;
+  readonly ask: (id: number | null) => void;
+  readonly shown: () => void;
+} {
+  const [held, setHeld] = useState<{
+    readonly id: number;
+    readonly pickKey: string;
+  } | null>(null);
+  if (held !== null && (tab !== "skills" || held.pickKey !== pickKey))
+    setHeld(null);
+  const shown = useCallback(() => setHeld(null), []);
+  return {
+    asked: held?.id ?? null,
+    ask: (id) => setHeld(id === null ? null : { id, pickKey }),
+    shown,
+  };
 }
 
 /**
