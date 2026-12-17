@@ -34,9 +34,10 @@
  *   committed.
  * A write is checked again at its send guard, so evidence already received
  * stops a stale write before its request goes out, and a move is abandoned
- * there once evidence contradicts a link of its destination path, or an
- * earlier move from this device, still judged, puts a link's artifact
- * elsewhere. Main checks once more as the request goes out. What was heard of an artifact is
+ * there once evidence contradicts a link of its destination path. A move is
+ * refused admission where the latest earlier move from this device of a
+ * link's artifact, still judged, puts it elsewhere. Main checks once more as
+ * the request goes out. What was heard of an artifact is
  * forgotten when a write naming it is admitted, since nothing was heard of it
  * while no write named it, and until main's answer arrives nothing decides.
  */
@@ -98,7 +99,8 @@ export interface LaneWriteOutcomes {
   ): CommandResolution | null;
   /**
    * Whether the queue may admit the lane write: a title that is not blank, a
-   * status for the artifact's own kind. Admitting it forgets what was
+   * status for the artifact's own kind, a move whose path no earlier move
+   * from this device changes. Admitting it forgets what was
    * heard of the artifacts it names, and main sends their current answers
    * after the admission.
    */
@@ -367,18 +369,12 @@ export function createLaneWriteOutcomes(
   ): Judgement {
     const value = heldValue(first.intent, seen.answer);
     const judged = judgedIdentities(chain);
-    // A write made before any baseline was taken is on the chain's first
-    // known artifact.
-    const firstKnown = judged.find((identity) => identity !== null) ?? null;
+    // A write with no baseline at or before it names no artifact, so its
+    // target anchors nothing.
     const anchors: LaneAnchor[] = chain.flatMap((command, index) =>
       phaseOf(command) === "unsent"
         ? []
-        : [
-            {
-              identity: judged[index] ?? firstKnown,
-              value: targetOf(command.intent),
-            },
-          ],
+        : [{ identity: judged[index], value: targetOf(command.intent) }],
     );
     const superseded: AdmittedCommand[] = [];
     const echoed: AdmittedCommand[] = [];
@@ -400,24 +396,27 @@ export function createLaneWriteOutcomes(
         echoed.push(command);
       }
     });
+    // A tail on another artifact than the pin's is superseded above.
     const tail = chain.at(-1);
     const done =
       tail !== undefined &&
+      judged.at(-1) !== null &&
       targetOf(tail.intent) === value &&
       chain.every((command) => command.state === "committed");
     return { superseded, echoed, finished: done ? chain : [] };
   }
 
   /**
-   * The parents earlier moves from this device put `artifactId` under, while
-   * the queue still judges them: pending, or committed and not yet shown by
-   * the pin nor past their bound.
+   * Where the latest earlier move from this device on the same authority
+   * puts `artifactId`, while the queue still judges it: pending, or
+   * committed and not yet shown by the pin nor past its bound. `undefined`
+   * where there is none.
    */
-  function earlierMoveTargets(
+  function latestEarlierMove(
     command: AdmittedCommand,
     artifactId: string,
-  ): readonly (string | null)[] {
-    const targets: (string | null)[] = [];
+  ): string | null | undefined {
+    let parentId: string | null | undefined = undefined;
     for (const earlier of queue.list()) {
       if (earlier.commandId === command.commandId) break;
       if (
@@ -429,28 +428,33 @@ export function createLaneWriteOutcomes(
         (earlier.state === "pending" ||
           (earlier.state === "committed" && !finished.has(earlier.commandId)))
       ) {
-        targets.push(earlier.intent.parentId);
+        parentId = earlier.intent.parentId;
       }
     }
-    return targets;
+    return parentId;
   }
 
   /**
-   * Whether a link of the move's destination path is contradicted: by
-   * evidence heard, or by an earlier move from this device that puts the
-   * link's artifact elsewhere, which the rows may not show yet.
+   * Whether an earlier move from this device puts a link of the move's
+   * destination path under another parent, which the rows may not show yet.
+   * Every earlier move is known when the move is admitted, so this is judged
+   * then, and a later dismissal of that move from the queue's history
+   * cannot hide it.
    */
-  function contradictsPath(command: AdmittedCommand): boolean {
+  function conflictsWithEarlierMove(command: AdmittedCommand): boolean {
     const path = command.intent.lane.destinationChain;
     if (path === null) return false;
-    const heardCurrent = refreshScope();
-    return path.some(
-      (link) =>
-        earlierMoveTargets(command, link.artifactId).some(
-          (parentId) => parentId !== link.parentId,
-        ) ||
-        (heardCurrent && heardContradicts(link)),
-    );
+    return path.some((link) => {
+      const parentId = latestEarlierMove(command, link.artifactId);
+      return parentId !== undefined && parentId !== link.parentId;
+    });
+  }
+
+  /** Whether evidence heard contradicts a link of the move's destination path. */
+  function contradictsPath(command: AdmittedCommand): boolean {
+    const path = command.intent.lane.destinationChain;
+    if (path === null || !refreshScope()) return false;
+    return path.some(heardContradicts);
   }
 
   function heardContradicts(link: LaneChainLink): boolean {
@@ -632,7 +636,13 @@ export function createLaneWriteOutcomes(
       };
     },
     admit(command) {
-      if (!isAdmitted(command) || !isWellFormed(command)) return false;
+      if (
+        !isAdmitted(command) ||
+        !isWellFormed(command) ||
+        conflictsWithEarlierMove(command)
+      ) {
+        return false;
+      }
       for (const artifactId of namedBy(command)) heard.delete(artifactId);
       return true;
     },

@@ -7,8 +7,9 @@
  * - **Holds.** A write holds its artifact's pin, and a move each pin on its
  *   destination path, from the moment it goes to the queue while the queue
  *   may still judge it: while it is pending, and once committed until the pin
- *   shows its value or 30 s pass. Any other outcome, or the queue no longer
- *   listing it, releases them. Drawing holds pins of its own.
+ *   shows its value on the same artifact and authority, or 30 s pass. Any
+ *   other outcome, or the queue no longer listing it, releases them, after
+ *   what was heard last has been sent. Drawing holds pins of its own.
  * - **Order.** Main numbers each answer when it first hears it. A resend
  *   keeps the number, across record-mode cycles too, so an answer heard
  *   before an attempt went out never reads as newer than that attempt's mark.
@@ -18,14 +19,16 @@
  * - **Coverage.** Answers go only under the current state@2 record mode;
  *   while the pins answer for another authority, every named artifact is sent
  *   as unanswered.
+ * - **The path.** A move's destination path is taken when it begins from raw
+ *   rows: a live pin, else a current listed row, for each link. A link whose
+ *   artifact the latest earlier move from this device on the same authority,
+ *   still holding evidence or not yet queued, puts elsewhere is not taken,
+ *   since the rows may not show that move yet.
  * - **The last check.** A move goes out only while current raw rows still
- *   show every link of its destination path: a live pin that matches, or,
- *   while the pin has no answer, a current listed row that matches. A link
- *   whose artifact an earlier move from this device still holding evidence
- *   puts elsewhere does not stand, since the rows may not show that move yet.
- *   A write whose artifact is deleted or replaced, or whose authority the
- *   pins no longer answer for, does not go out either. A path is taken on the
- *   same terms when the move begins.
+ *   show every link of its path: a live pin that matches, or, while the pin
+ *   has no answer, a current listed row that matches. A write whose artifact
+ *   is deleted or replaced, or whose authority the pins no longer answer for,
+ *   does not go out either.
  *
  * The server does not say who wrote a value. An answer equal to a write's
  * target, heard after the write went out, may be a peer's write of the same
@@ -130,6 +133,10 @@ const COMMITTED_EVIDENCE_MS = 30_000;
 /** The pins one write holds for evidence. */
 interface EvidenceHold {
   readonly intent: LaneWriteIntent;
+  /** The authority the pins answered for when the write began. */
+  readonly authorityEpoch: string | null;
+  /** The written artifact as a raw row showed it then, `null` where none did. */
+  readonly identity: LaneArtifactIdentity | null;
   readonly artifactIds: readonly string[];
   readonly releases: readonly (() => void)[];
   /** Whether the queue's records have listed the write. */
@@ -207,42 +214,33 @@ export function createLaneWriteEvidence(
   let disposed = false;
 
   /**
-   * The parents earlier moves of `artifactId` from this device put it under,
-   * those still holding evidence and stamped before `commandId`, or all of
-   * them for `null`.
+   * Where the latest earlier move from this device on the current authority
+   * puts `artifactId`, among those holding evidence or still on their way to
+   * the queue. `undefined` where there is none.
    */
-  function earlierMoveTargets(
-    artifactId: string,
-    commandId: string | null,
-  ): readonly (string | null)[] {
-    const targets: (string | null)[] = [];
-    for (const [heldId, hold] of holds) {
-      if (heldId === commandId) break;
+  function latestEarlierMove(artifactId: string): string | null | undefined {
+    const authorityEpoch = records.authorityEpoch();
+    let parentId: string | null | undefined = undefined;
+    // Stamped in queue order, and every write still on its way is behind them.
+    for (const hold of [...holds.values(), ...starting]) {
       if (
         hold.intent.kind === "reparent-artifact" &&
-        hold.intent.artifactId === artifactId
+        hold.intent.artifactId === artifactId &&
+        hold.authorityEpoch === authorityEpoch
       ) {
-        targets.push(hold.intent.parentId);
+        parentId = hold.intent.parentId;
       }
     }
-    return targets;
+    return parentId;
   }
 
-  /**
-   * The artifact as its live pin shows it, else as a current level lists it,
-   * while no earlier move from this device puts it elsewhere.
-   */
-  function rawRowAt(
-    artifactId: string,
-    commandId: string | null,
-  ): EpicIndexArtifact | null {
+  /** A link's raw row for a path being taken, `null` where it cannot be. */
+  function rawRowForPath(artifactId: string): EpicIndexArtifact | null {
     const row = rawRowOf(artifactId);
-    if (row === null) return null;
-    return earlierMoveTargets(artifactId, commandId).every(
-      (parentId) => parentId === row.parentId,
-    )
-      ? row
-      : null;
+    const moved = latestEarlierMove(artifactId);
+    return row === null || (moved !== undefined && moved !== row.parentId)
+      ? null
+      : row;
   }
 
   /** The artifact as its live pin shows it, else as a current level lists it. */
@@ -265,7 +263,7 @@ export function createLaneWriteEvidence(
     while (next !== null) {
       if (visited.has(next)) return "unproven";
       visited.add(next);
-      const row = rawRowAt(next, null);
+      const row = rawRowForPath(next);
       if (row === null) return "unproven";
       chain.push({
         artifactId: next,
@@ -277,8 +275,8 @@ export function createLaneWriteEvidence(
     return chain;
   }
 
-  function linkStands(link: LaneChainLink, commandId: string): boolean {
-    const row = rawRowAt(link.artifactId, commandId);
+  function linkStands(link: LaneChainLink): boolean {
+    const row = rawRowOf(link.artifactId);
     return (
       row !== null &&
       sameLaneIdentity(identityOf(row), link.identity) &&
@@ -376,7 +374,11 @@ export function createLaneWriteEvidence(
   function flush(): void {
     if (disposed) return;
     hear();
-    if (releaseSettled()) hear();
+    // What ends a hold, an echo among it, reaches the queue before the
+    // release stops hearing the artifact.
+    send();
+    if (!releaseSettled()) return;
+    hear();
     send();
   }
 
@@ -388,11 +390,23 @@ export function createLaneWriteEvidence(
     for (const releaseOne of hold.releases) releaseOne();
   }
 
-  /** Whether the pin shows the committed write's value. */
+  /**
+   * Whether the pin shows the committed write's value, on the artifact and
+   * authority the write was made on.
+   */
   function echoes(hold: EvidenceHold): boolean {
-    const answer = heard.get(hold.intent.artifactId)?.answer;
+    const last = heard.get(hold.intent.artifactId);
+    if (
+      last === undefined ||
+      last.authorityEpoch !== hold.authorityEpoch ||
+      hold.identity === null
+    ) {
+      return false;
+    }
+    const { answer } = last;
     return (
-      answer?.state === "live" &&
+      answer.state === "live" &&
+      sameLaneIdentity(answer.identity, hold.identity) &&
       answerField(hold.intent, answer) === writeTarget(hold.intent)
     );
   }
@@ -438,8 +452,11 @@ export function createLaneWriteEvidence(
         intent.artifactId,
         ...(destinationChain ?? []).map((link) => link.artifactId),
       ];
+      const raw = rawRowOf(intent.artifactId);
       const hold: EvidenceHold = {
         intent,
+        authorityEpoch: records.authorityEpoch(),
+        identity: raw === null ? null : identityOf(raw),
         artifactIds,
         releases: artifactIds.map((artifactId) => records.hold(artifactId)),
         listed: false,
@@ -490,7 +507,7 @@ export function createLaneWriteEvidence(
       }
       if (
         lane.destinationChain !== null &&
-        !lane.destinationChain.every((link) => linkStands(link, commandId))
+        !lane.destinationChain.every(linkStands)
       ) {
         return false;
       }

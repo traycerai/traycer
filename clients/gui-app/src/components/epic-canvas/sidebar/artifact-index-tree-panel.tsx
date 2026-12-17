@@ -378,14 +378,17 @@ function IndexedRow(props: IndexedRowProps) {
 
 /**
  * The selection chain of the level the lane serves the artifact in, which is
- * what a bulk action reads, not where a move in flight draws the row. `null`
- * where no current level serves it.
+ * what a bulk action reads, not where a move in flight draws the row. While
+ * no current range lists it, the level a stale range last listed it in,
+ * whose selection a bulk action still holds. `null` where none does.
  */
 function servedSelectionChain(
   served: ArtifactIndexTreeLayout,
   artifactId: string,
 ): readonly string[] | null {
-  const place = served.currentArtifacts.get(artifactId);
+  const place =
+    served.currentArtifacts.get(artifactId) ??
+    served.loadedArtifacts.get(artifactId);
   if (place === undefined) return null;
   return served.levels.get(place.level)?.selectionChain ?? null;
 }

@@ -175,6 +175,67 @@ describe("a lane write in the real runtime", () => {
     });
   });
 
+  describe("a move through a path an earlier move changes", () => {
+    function moveIntent(
+      artifactId: string,
+      parentId: string,
+      pathParent: string | null,
+    ) {
+      return {
+        kind: "reparent-artifact",
+        artifactId,
+        parentId,
+        lane: {
+          pair: "state2Index1",
+          authorityEpoch: EPOCH,
+          baseline: { identity: IDENTITY, value: null },
+          destinationChain: [
+            { artifactId: parentId, identity: IDENTITY, parentId: pathParent },
+          ],
+        },
+      };
+    }
+
+    it("is refused at admission, and is never sent, whatever becomes of the first move in the queue's history", async () => {
+      const { rig, held } = await openLane("worker-records-host");
+      try {
+        const first = await enqueue(rig, moveIntent("b", "a", null));
+        await vi.waitFor(() => {
+          expect(held).toHaveLength(1);
+        });
+        await enqueue(rig, renameIntent("blocker", "x", EPOCH));
+
+        await expect(
+          rig.handle.port.call(
+            "command/enqueue",
+            { intent: moveIntent("a", "b", null) },
+            [],
+          ),
+        ).resolves.toEqual({ outcome: "refused" });
+        held[0]?.answer(COMMITTED);
+        await vi.waitFor(() => {
+          expect(commandOf(rig, first).state).toBe("committed");
+        });
+        rig.handle.command({
+          kind: "discard-write-command",
+          payload: { commandId: first },
+        });
+        await vi.waitFor(() => {
+          expect(held).toHaveLength(2);
+        });
+        held[1]?.answer(COMMITTED);
+        await rig.settle();
+
+        expect(held.map((request) => request.intent)).toEqual([
+          moveIntent("b", "a", null),
+          renameIntent("blocker", "x", EPOCH),
+        ]);
+      } finally {
+        rig.handle.dispose();
+      }
+    });
+  });
+
   describe("the send guard", () => {
     it("keeps a write queued while the records gate is closed with no record mode, then sends it on the same cycle", async () => {
       const { rig, held } = await openLane("worker-records-host");

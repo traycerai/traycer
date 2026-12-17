@@ -76,6 +76,14 @@ function SelectionProbe() {
             index.dispatch({ type: "collapse", positionKey: holderKey });
         }}
       />
+      <button
+        type="button"
+        data-testid="probe-select-all"
+        onClick={() => {
+          index.dispatch({ type: "enter" });
+          index.dispatch({ type: "selectAll" });
+        }}
+      />
       <output data-testid="probe-selection">
         {JSON.stringify({
           include: selection.selection.include,
@@ -425,6 +433,104 @@ describe("the lane-backed artifact panel", () => {
 
       expect(screen.getByTestId("probe-selection").textContent).toBe(
         JSON.stringify({ include: [], exclude: [] }),
+      );
+    } finally {
+      view.unmount();
+      session.dispose();
+      handle.dispose();
+    }
+  });
+
+  it("keeps a row checked by Select All, and excludes it on a toggle, when its served source range goes stale during a move", async () => {
+    const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "queued" });
+    const holder = entryOf("holder", {});
+    lane.upsert([
+      entryOf("mover", {}),
+      { ...holder, artifact: { ...holder.artifact, layout: "folder" } },
+      entryOf("resident", { parentId: "holder" }),
+    ]);
+    const session = createArtifactIndexSession({
+      epicId: EPIC,
+      streamClientFactory: indexStreamClientFactory(lane),
+      schedule: (task) => {
+        queueMicrotask(task);
+      },
+      now: () => 0,
+    });
+    const handle = openSeededArtifactStore(EPIC, [], null);
+    const view = render(
+      <QueryClientProvider client={new QueryClient()}>
+        <EpicSessionContext value={handle}>
+          <ArtifactIndexSelectionProvider session={session} tabId={TAB}>
+            <ArtifactIndexTreePanelBody epicId={EPIC} tabId={TAB} />
+            <SelectionProbe />
+          </ArtifactIndexSelectionProvider>
+        </EpicSessionContext>
+      </QueryClientProvider>,
+    );
+    const answerLane = (): void => {
+      act(() => {
+        lane.flush();
+      });
+    };
+    try {
+      const holderRow = await waitFor(() => {
+        answerLane();
+        return screen.getByTestId("epic-sidebar-item-holder");
+      });
+      const chevron = holderRow.querySelector<HTMLElement>(
+        "span.cursor-pointer",
+      );
+      if (chevron === null) throw new Error("holder has no expansion control");
+      fireEvent.click(chevron);
+      await waitFor(() => {
+        answerLane();
+        screen.getByTestId("epic-sidebar-item-resident");
+      });
+      session.acquirePin("mover", "row");
+      const pin = await waitFor(() => {
+        answerLane();
+        const read = readArtifactPin(session, "mover", "row");
+        if (read.state !== "live") throw new Error("mover has no live pin");
+        return read.row;
+      });
+      fireEvent.click(screen.getByTestId("probe-select-all"));
+
+      // The move draws the row under the holder; then the root level's range
+      // goes stale, while the pin and the destination stay current.
+      act(() => {
+        handle.store.setState({
+          indexWrites: {
+            overlay: new Map([
+              [
+                "move-mover",
+                {
+                  kind: "reparent",
+                  requestId: "move-mover",
+                  nodeId: "mover",
+                  parentId: "holder",
+                  baseline: null,
+                  landed: false,
+                },
+              ],
+            ]),
+            pinnedRows: new Map([["mover", pin]]),
+            childDeltas: new Map(),
+          },
+        });
+        lane.upsert([entryOf("another", {})]);
+      });
+
+      const mover = await screen.findByTestId("epic-sidebar-item-mover");
+      expect(holderRow.contains(mover)).toBe(false);
+      expect(screen.getByTestId("epic-sidebar-select-mover")).toHaveProperty(
+        "checked",
+        true,
+      );
+      fireEvent.click(screen.getByTestId("epic-sidebar-select-mover"));
+
+      expect(screen.getByTestId("probe-selection").textContent).toBe(
+        JSON.stringify({ include: [], exclude: ["mover"] }),
       );
     } finally {
       view.unmount();

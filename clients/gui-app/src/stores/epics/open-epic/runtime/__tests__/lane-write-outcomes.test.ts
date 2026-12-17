@@ -997,6 +997,69 @@ describe("createLaneWriteOutcomes", () => {
     });
   });
 
+  describe("a write with no baseline", () => {
+    it("never anchors a replacement on the value it was sent with", async () => {
+      const h = makeHarness();
+      const noBaseline = h.enqueueRename("a", "t1", null);
+      await h.commit(noBaseline.commandId);
+      await h.settle();
+      // The artifact is replaced under the same id, and a write with a
+      // baseline of the replacement queues behind a sending one.
+      const blocker = h.enqueueRename("z", "blocker", baselineAt("base"));
+      const onReplacement = h.enqueueRename("a", "t2", {
+        identity: { kind: "ticket", createdAt: 101 },
+        value: "other",
+      });
+      await h.settle();
+
+      h.observe([
+        answered("a", {
+          state: "live",
+          identity: { kind: "ticket", createdAt: 101 },
+          title: "t1",
+          status: null,
+          parentId: null,
+        }),
+      ]);
+      await h.commit(blocker.commandId);
+      await h.settle();
+
+      expect(h.command(onReplacement.commandId)).toMatchObject({
+        state: "superseded",
+        resolution: SUPERSEDED_BY_PIN,
+      });
+      expect(h.sent).toEqual([
+        `${noBaseline.commandId}#1`,
+        `${blocker.commandId}#1`,
+      ]);
+    });
+  });
+
+  describe("a committed chain whose tail names no artifact", () => {
+    it("is not finished by an answer at its target: its move still counts against an admission until the bound", async () => {
+      const h = makeHarness();
+      const first = h.enqueueReparent("b", "a", null, pathThrough("a"));
+      await h.commit(first.commandId);
+      await h.settle();
+      h.observe([parentedUnder("b", "a")]);
+      await h.settle();
+
+      expect(
+        h.tryEnqueue({
+          kind: "reparent-artifact",
+          artifactId: "a",
+          parentId: "b",
+          lane: {
+            pair: "state2Index1",
+            authorityEpoch: EPOCH,
+            baseline: baselineAt(null),
+            destinationChain: pathThrough("b"),
+          },
+        }),
+      ).toBeNull();
+    });
+  });
+
   describe("main's marks", () => {
     function echoRig() {
       const h = makeHarness();
@@ -1148,7 +1211,7 @@ describe("createLaneWriteOutcomes", () => {
     const ancestor = (artifactId: string, parentId: string | null) =>
       [{ artifactId, identity: IDENTITY, parentId }] as const;
 
-    async function twoMoves() {
+    it("refuses to admit a move whose path link an earlier move puts elsewhere, pending or committed and not yet shown, and sends nothing for it", async () => {
       const h = makeHarness();
       const first = h.enqueueReparent(
         "b",
@@ -1156,25 +1219,49 @@ describe("createLaneWriteOutcomes", () => {
         { identity: IDENTITY, value: null },
         ancestor("a", null),
       );
-      const second = h.enqueueReparent(
-        "a",
-        "b",
-        { identity: IDENTITY, value: null },
-        ancestor("b", null),
-      );
-      const next = h.enqueueRename("y", "next", baselineAt("base"));
+      const intent: EpicWriteCommandIntent = {
+        kind: "reparent-artifact",
+        artifactId: "a",
+        parentId: "b",
+        lane: {
+          pair: "state2Index1",
+          authorityEpoch: EPOCH,
+          baseline: { identity: IDENTITY, value: null },
+          destinationChain: ancestor("b", null),
+        },
+      };
       await h.settle();
-      return { h, first, second, next };
-    }
 
-    it("abandons a move whose path link an earlier committed move puts elsewhere, with no request, before any echo", async () => {
-      const { h, first, second, next } = await twoMoves();
-
+      expect(h.tryEnqueue(intent)).toBeNull();
       await h.commit(first.commandId);
       await h.settle();
+      expect(h.tryEnqueue(intent)).toBeNull();
+      expect(h.sent).toEqual([`${first.commandId}#1`]);
+    });
 
-      expect(h.command(second.commandId).state).toBe("abandoned");
-      expect(h.sent).toEqual([`${first.commandId}#1`, `${next.commandId}#1`]);
+    it("judges a path against the latest earlier move of a link's artifact", async () => {
+      const h = makeHarness();
+      h.enqueueReparent(
+        "b",
+        "x",
+        { identity: IDENTITY, value: null },
+        ancestor("x", null),
+      );
+      h.enqueueReparent(
+        "b",
+        "a",
+        { identity: IDENTITY, value: null },
+        ancestor("a", null),
+      );
+      await h.settle();
+
+      // The path names `b` under `a`, where its latest earlier move put it.
+      expect(
+        h.enqueueReparent("c", "b", { identity: IDENTITY, value: null }, [
+          { artifactId: "b", identity: IDENTITY, parentId: "a" },
+          { artifactId: "a", identity: IDENTITY, parentId: null },
+        ]),
+      ).toBeTruthy();
     });
 
     it("sends a move whose path link the earlier move put where the path names it", async () => {

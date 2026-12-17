@@ -209,31 +209,57 @@ describe("a move queued behind another write whose destination path changes befo
   );
 });
 
-describe("a move queued behind a move of its own path's artifact from this device", () => {
-  it("abandons it when the first move succeeds before any pin or level shows it, with no host request, and sends the next write once", async () => {
+describe("a move through a path an earlier move from this device changes", () => {
+  it("is refused at enqueue, with no command and no host request, while the first move is queued behind another write and then succeeds before any echo", async () => {
     const seam = await open();
+    const blocker = await enqueue(seam, renameOf("p", "blocker"));
+    await sentCount(seam, 1);
+    const first = await enqueue(seam, {
+      kind: "reparent-artifact",
+      artifactId: "b",
+      parentId: "a",
+    });
+    const commandsBefore = seam.worker.view().writeCommands?.length;
 
-    // Both begin before either is stamped, so main's begin lets both queue.
-    const [first, second] = await Promise.all([
-      enqueue(seam, {
-        kind: "reparent-artifact",
-        artifactId: "b",
-        parentId: "a",
-      }),
-      enqueue(seam, {
+    // The same path in the other direction, begun and admitted behind both.
+    await expect(
+      seam.handle.store.getState().enqueueWriteCommand({
         kind: "reparent-artifact",
         artifactId: "a",
         parentId: "b",
       }),
-    ]);
+    ).resolves.toBeNull();
+    seam.requests.at(0)?.answer(COMMITTED_AT_SEAM);
+    await reached(seam, blocker, { state: "committed" });
+    await sentCount(seam, 2);
+    seam.requests.at(1)?.answer(COMMITTED_AT_SEAM);
+    await reached(seam, first, { state: "committed" });
+
+    expect(seam.worker.view().writeCommands).toHaveLength(commandsBefore ?? -1);
+    expect(seam.requests).toHaveLength(2);
+    expect(seam.refused).toEqual([]);
+    await expectNextWriteSentOnce(seam, 2);
+  });
+});
+
+describe("the echo that ends a committed write's evidence", () => {
+  it("reaches the worker, so a later peer value does not supersede the echoed write", async () => {
+    const seam = await open();
+    const echoed = await enqueue(seam, renameOf("a", "new"));
     await sentCount(seam, 1);
     seam.requests.at(0)?.answer(COMMITTED_AT_SEAM);
-    await reached(seam, first, { state: "committed" });
-    await reached(seam, second, { state: "abandoned" });
+    await reached(seam, echoed, { state: "committed" });
 
-    expect(seam.requests).toHaveLength(1);
-    // The worker's own send guard stopped it, before main's last check.
-    expect(seam.refused).toEqual([]);
-    await expectNextWriteSentOnce(seam, 1);
+    seam.records.lane.upsert([entryOf("a", { title: "new" })]);
+    seam.records.settle();
+    await seam.worker.settle();
+    const later = await enqueue(seam, renameOf("a", "newer"));
+    await sentCount(seam, 2);
+    seam.records.lane.upsert([entryOf("a", { title: "peer" })]);
+    seam.records.settle();
+    await seam.worker.settle();
+
+    expect(seam.commandOf(echoed).state).toBe("committed");
+    expect(seam.commandOf(later).delivery).toBe("sending");
   });
 });

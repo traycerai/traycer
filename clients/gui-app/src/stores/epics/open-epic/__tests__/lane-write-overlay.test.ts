@@ -954,6 +954,62 @@ describe("the evidence a committed write keeps", () => {
     expect(rig.holds.extraReleases).toBe(0);
   });
 
+  it("sends the echo that ends the last hold before it stops hearing the artifact", () => {
+    const rig = committedOnce();
+    rig.evidence.length = 0;
+
+    rig.lane.upsert([entryOf(ARTIFACT, { title: "new" })]);
+    rig.settle();
+
+    expect(
+      rig.evidence.flatMap((batch) => batch.pins).map((pin) => pin.answer),
+    ).toContainEqual(expect.objectContaining({ state: "live", title: "new" }));
+    expect(forwardsPeer(rig, "peer")).toBe(false);
+  });
+
+  it.each([
+    [
+      "another artifact under the same id",
+      (rig: Rig) =>
+        rig.lane.upsert([entryOf(ARTIFACT, { title: "new", createdAt: 9 })]),
+    ],
+    [
+      "another authority",
+      (rig: Rig) => {
+        rig.lane.changeAuthorityEpoch("another-authority");
+        rig.lane.upsert([entryOf(ARTIFACT, { title: "new" })]);
+      },
+    ],
+  ])("is not ended by the written value on %s", (_label, change) => {
+    const rig = committedOnce();
+
+    change(rig);
+    rig.settle();
+
+    expect(forwardsPeer(rig, "peer")).toBe(true);
+    rig.advance(TTL_MS);
+    rig.settle();
+    expect(rig.holds.released).toEqual(rig.holds.acquired);
+    expect(forwardsPeer(rig, "later peer")).toBe(false);
+  });
+
+  it("ends a hold begun with no raw row of the artifact only at 30 s, whatever the pin shows", () => {
+    const rig = openRig([entryOf(ARTIFACT, { title: "base" })]);
+    rig.scope = { authorityEpoch: rig.authority(), cycle: 1 };
+    write(rig, renameTo("new"), "c1");
+    rig.overlay.followCommands([committed(renameTo("new"), "c1")]);
+    rig.settle();
+
+    rig.lane.upsert([entryOf(ARTIFACT, { title: "new" })]);
+    rig.settle();
+
+    expect(forwardsPeer(rig, "peer")).toBe(true);
+    rig.advance(TTL_MS);
+    rig.settle();
+    expect(rig.holds.released).toEqual(rig.holds.acquired);
+    expect(forwardsPeer(rig, "later peer")).toBe(false);
+  });
+
   it.each(["rejected", "abandoned", "superseded"] as const)(
     "ends at once when the write ends %s",
     (state) => {
@@ -1012,23 +1068,52 @@ describe("a move whose path an earlier move from this device changes", () => {
     expect(rig.overlay.begin(movedUnder("a", "b"))).toBeNull();
   });
 
-  it("refuses the attempt at the last check, with the earlier move held and the rows not showing it", () => {
+  it("refuses to begin through the path while the earlier move has not been stamped, with an independent write begun in between", () => {
+    const rig = openRig([...ROW, entryOf("c", {})]);
+    rig.scope = { authorityEpoch: rig.authority(), cycle: 1 };
+    for (const id of ["a", "b", "c"]) rig.pin(id);
+
+    const first = begin(rig.overlay, movedUnder("b", "a"));
+    const blocker = begin(rig.overlay, {
+      kind: "rename-artifact",
+      artifactId: "c",
+      title: "blocker",
+    });
+
+    expect(rig.overlay.begin(movedUnder("a", "b"))).toBeNull();
+    first.cancel();
+    blocker.cancel();
+  });
+
+  it("is not refused by a move made under another authority", () => {
     const rig = openRig(ROW);
     rig.scope = { authorityEpoch: rig.authority(), cycle: 1 };
     for (const id of ["a", "b"]) rig.pin(id);
-    const second = begin(rig.overlay, movedUnder("a", "b"));
     write(rig, movedUnder("b", "a"), "c1");
-    second.stamp("c2");
+
+    rig.lane.changeAuthorityEpoch("another-authority");
+    rig.scope = { authorityEpoch: rig.authority(), cycle: 1 };
+    rig.settle();
+    for (const id of ["a", "b"]) rig.pin(id);
+
+    expect(rig.overlay.begin(movedUnder("a", "b"))).not.toBeNull();
+  });
+
+  it("judges a path against the latest earlier move of a link's artifact, when the pin jumps straight to the last target", () => {
+    const rig = openRig([
+      entryOf("x", {}),
+      entryOf("p", {}),
+      entryOf("q", {}),
+      entryOf("z", {}),
+    ]);
+    rig.scope = { authorityEpoch: rig.authority(), cycle: 1 };
+    for (const id of ["x", "p", "q", "z"]) rig.pin(id);
+    write(rig, movedUnder("x", "p"), "c1");
+    write(rig, movedUnder("x", "q"), "c2");
+    rig.lane.upsert([entryOf("x", { parentId: "q" })]);
     rig.settle();
 
-    expect(
-      rig.overlay.dispatch("c2", 1, movedUnder("a", "b"), {
-        pair: "state2Index1",
-        authorityEpoch: rig.authority(),
-        baseline: second.baseline,
-        destinationChain: second.destinationChain,
-      }),
-    ).toBe(false);
+    expect(rig.overlay.begin(movedUnder("z", "x"))).not.toBeNull();
   });
 });
 
