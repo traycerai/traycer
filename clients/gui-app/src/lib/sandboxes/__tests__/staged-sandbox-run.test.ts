@@ -7,7 +7,11 @@ import { createAppQueryClient } from "@/lib/query-client";
 import { hashAppQueryKey } from "@/lib/query/query-key-hash";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { createPendingStageStorage } from "@/lib/sandboxes/pending-stage-storage";
-import { persistKey, STORE_KEYS } from "@/lib/persist/keys";
+import {
+  persistKey,
+  recordMapStorageKey,
+  STORE_KEYS,
+} from "@/lib/persist/keys";
 import { useStagedSandboxSend } from "@/components/composer/use-staged-sandbox-send";
 import { useLandingReturnedSandbox } from "@/hooks/sandboxes/use-returned-sandbox-stage";
 import type { KeybindingRouter } from "@/lib/keybindings/dispatch";
@@ -2614,6 +2618,60 @@ describe("runStagedSandbox for a pending send that holds a durable Stop", () => 
 
       expect(stageOf().clientRequestId).toBe(requestId);
       expect(auth.requests).toEqual([]);
+    },
+  );
+
+  it.each([
+    ["changed message", "message"],
+    ["tombstoned message", "message"],
+    ["changed stage", "stage"],
+    ["tombstoned stage", "stage"],
+  ] as const)(
+    "does not create when the saved pending %s no longer matches",
+    async (change, record) => {
+      await pendingOwnerWith(false);
+      useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
+      const send = usePendingSandboxSendStore.getState().sends[SEND];
+      useStagedSandboxStore.getState().report(surfaceKey, { sendTaken: true });
+      const savedStage = stageOf();
+      const key = recordMapStorageKey(
+        persistKey(
+          record === "message"
+            ? STORE_KEYS.pendingSandboxSend
+            : STORE_KEYS.stagedSandboxSend,
+        ),
+        record === "message" ? SEND : surfaceKey,
+      );
+      const raw = localStorage.getItem(key);
+      if (raw === null) throw new Error(`no saved ${record}`);
+
+      if (change.startsWith("tombstoned")) {
+        localStorage.setItem(key, "null");
+      } else if (record === "message") {
+        const saved: unknown = JSON.parse(raw);
+        if (
+          typeof saved !== "object" ||
+          saved === null ||
+          Array.isArray(saved) ||
+          !Object.hasOwn(saved, "text")
+        )
+          throw new Error("saved message has no text");
+        localStorage.setItem(
+          key,
+          JSON.stringify({ ...saved, text: "changed" }),
+        );
+      } else {
+        const altered = raw.replace('"name":""', '"name":"changed"');
+        if (altered === raw) throw new Error(`could not alter saved ${record}`);
+        localStorage.setItem(key, altered);
+      }
+
+      const { auth, deps } = harness({}, true);
+      await run(false, deps);
+
+      expect(auth.requests).toEqual([]);
+      expect(stageOf()).toEqual(savedStage);
+      expect(usePendingSandboxSendStore.getState().sends[SEND]).toEqual(send);
     },
   );
 

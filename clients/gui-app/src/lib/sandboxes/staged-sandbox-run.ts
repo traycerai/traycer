@@ -35,6 +35,7 @@ import {
 } from "@traycer/protocol/host/sandbox-control";
 // A marked send's record is written through main; legacy sends reach the store as before.
 import {
+  beginSandboxStage,
   pendingSandboxStageRunAllowed,
   holdPendingSandboxStageObservation,
   pendingSandboxStageObservation,
@@ -269,9 +270,12 @@ export async function runStagedSandbox(
     lifetime: captureAccountWriteLifetime(),
     sessionGeneration: deps.auth.getAccountGeneration(),
   };
-  const clientRequestId = useStagedSandboxStore
-    .getState()
-    .begin(surfaceKey, freshCreate, deps.now(), request.resume);
+  const clientRequestId = beginSandboxStage(
+    surfaceKey,
+    freshCreate,
+    deps.now(),
+    request.resume,
+  );
   if (clientRequestId === null) return;
   running.set(surfaceKey, clientRequestId);
   if (landingDraftIdOfOwnSurfaceKey(surfaceKey) !== null)

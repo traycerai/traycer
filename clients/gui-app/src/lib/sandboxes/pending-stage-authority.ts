@@ -5,7 +5,10 @@ import {
 import { isFieldRecord } from "@traycer-clients/shared/preference-field-edits";
 import { persistKey, STORE_KEYS } from "@/lib/persist";
 import { recordMapStorageKey } from "@/lib/persist/keys";
-import { readUndeliveredSendAt } from "@/lib/persist/undelivered-sends-port";
+import {
+  desktopUndeliveredSends,
+  readUndeliveredSendAt,
+} from "@/lib/persist/undelivered-sends-port";
 import { captureMarkedStageProof } from "@/lib/sandboxes/marked-pending-driver-proof";
 import { pendingDispatchInFlight } from "@/lib/sandboxes/pending-sandbox-dispatch";
 import type { PendingSandboxObservation } from "@/lib/sandboxes/pending-sandbox-observation";
@@ -18,11 +21,15 @@ import {
 } from "@/lib/sandboxes/pending-sandbox-send-transition";
 import {
   PENDING_SEND_SURFACE_PREFIX,
+  beginStagedSandbox,
+  pendingStageSaved,
+  useStagedSandboxStore,
   readStagedSandbox,
 } from "@/stores/composer/staged-sandbox-store";
 import {
   holdPendingSandboxStageObservation as holdLegacyStageObservation,
   markedPendingSendFacts,
+  pendingMessageSaved,
   markPendingSandboxStageRowSeen as markLegacyStageRowSeen,
   pendingSandboxStageObservation,
   pendingSandboxStageRunAllowed as legacyStageRunAllowed,
@@ -70,6 +77,47 @@ function markedStagePlan(
       "served",
     ),
   );
+}
+
+/** Validate the saved pair before begin rewrites the stage, then verify its new key. */
+export function beginSandboxStage(
+  surfaceKey: string,
+  fresh: boolean,
+  now: number,
+  resume: boolean,
+): string | null {
+  const { begin } = useStagedSandboxStore.getState();
+  const send = surfaceKey.startsWith(PENDING_SEND_SURFACE_PREFIX)
+    ? readPendingSandboxSend(
+        surfaceKey.slice(PENDING_SEND_SURFACE_PREFIX.length),
+      )
+    : null;
+  if (send?.request.kind !== "message" && send?.request.kind !== "chat")
+    return begin(surfaceKey, fresh, now, resume);
+  const before = readStagedSandbox(surfaceKey);
+  if (
+    !before ||
+    !pendingStageSaved(surfaceKey, before) ||
+    !pendingMessageSaved(send)
+  )
+    return null;
+  try {
+    const key = beginStagedSandbox(surfaceKey, fresh, now, {
+      resume,
+      saveBeforeStart: !desktopUndeliveredSends(),
+    });
+    const after = readStagedSandbox(surfaceKey);
+    if (
+      after &&
+      key !== null &&
+      after.clientRequestId === key &&
+      pendingStageSaved(surfaceKey, after)
+    )
+      return key;
+  } catch {
+    // A refused publication is never authority to start.
+  }
+  return null;
 }
 
 export function pendingSandboxStageRunAllowed(surfaceKey: string): boolean {

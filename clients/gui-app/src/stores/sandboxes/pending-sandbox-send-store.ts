@@ -486,6 +486,14 @@ export function pendingSandboxSendRecordMatches(
   return storedJsonEquals(raw, record);
 }
 
+export function pendingMessageSaved(send: PendingSandboxSend): boolean {
+  const stored = storedSend(send.id);
+  return (
+    stored !== null &&
+    pendingSandboxSendRecordMatches(JSON.stringify(stored), send)
+  );
+}
+
 /** Presence is owner metadata; failed persistence never authorizes absence. */
 function persistSandboxPresence(
   id: string,

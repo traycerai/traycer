@@ -101,6 +101,95 @@ describe("undelivered sends on the desktop", () => {
     });
   });
 
+  it.each([
+    ["CAS refusal", "stage"],
+    ["fenced", "stage"],
+    ["undecided", "stage"],
+    ["undecided", "send"],
+  ] as const)(
+    "keeps the source pick and publishes no orphan when the staged chat save receives %s for its %s record",
+    async (outcome, record) => {
+      const main = await start(null, nodeUndeliveredSendsFs);
+      const window = await openWindow(main, "w1");
+      const pendingStagePrefix = `${STAGES}:records:pending-send%3A`;
+      const pendingSendPrefix = `${SENDS}:records:`;
+      const touched: string[] = [];
+      const applied: boolean[] = [];
+      const call = main.store.call.bind(main.store);
+      vi.spyOn(main.store, "call").mockImplementation((request, caller) => {
+        if (request.kind !== "write" || touched.length)
+          return call(request, caller);
+        const prefix =
+          record === "stage" ? pendingStagePrefix : pendingSendPrefix;
+        const targetWrite = request.writes.find(
+          (write) => write.kind === "put" && write.key.startsWith(prefix),
+        );
+        if (targetWrite?.kind !== "put") return call(request, caller);
+        touched.push(targetWrite.key);
+        if (outcome === "fenced") {
+          return {
+            response: { kind: "fenced", revision: 0 },
+            changedKeys: [],
+            evictedKeys: [],
+          };
+        }
+        const answer = call(
+          outcome === "CAS refusal"
+            ? {
+                ...request,
+                writes: request.writes.map((write) =>
+                  write === targetWrite
+                    ? { ...write, expected: "another writer's value" }
+                    : write,
+                ),
+              }
+            : request,
+          caller,
+        );
+        applied.push(main.read(targetWrite.key) === targetWrite.value);
+        return outcome === "undecided"
+          ? {
+              response: { kind: "undecided", reason: "not settled" },
+              changedKeys: [],
+              evictedKeys: [],
+            }
+          : answer;
+      });
+
+      expect(handSend(window, MESSAGE_CONTENT, true, 1_000)).toBeNull();
+
+      expect(touched).toHaveLength(1);
+      expect(applied).toEqual(
+        outcome === "fenced" ? [] : [outcome === "undecided"],
+      );
+      expect(main.read(touched[0])).toBe(
+        outcome === "undecided" ? UNDELIVERED_SEND_TOMBSTONE : null,
+      );
+      for (const name of [STAGES, SENDS] as const) {
+        const result = main.store.call(
+          { kind: "list", name },
+          { windowId: null },
+        ).response;
+        if (result.kind !== "list") throw new Error("records were not listed");
+        expect(
+          Object.entries(result.entries).filter(
+            ([key, value]) =>
+              key.startsWith(name + ":records:") &&
+              value !== UNDELIVERED_SEND_TOMBSTONE,
+          ),
+        ).toEqual([]);
+      }
+      expect(
+        window.staged.useStagedSandboxStore.getState().bySurface[
+          COMPOSER_SURFACE
+        ],
+      ).toMatchObject({ target: TARGET });
+      expect(
+        window.pending.usePendingSandboxSendStore.getState().sends,
+      ).toEqual({});
+    },
+  );
+
   it("lets no stale window roll back another window's create key or claim", async () => {
     const main = await start(null, nodeUndeliveredSendsFs);
     const owner = await openWindow(main, "w1");

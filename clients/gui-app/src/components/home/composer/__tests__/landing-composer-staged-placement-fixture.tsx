@@ -81,6 +81,10 @@ const CREATE_ANSWERS = {
     result: { roomInfo: null, task: null, initialTurnStarted: true },
     error: null,
   },
+  guardedSaveFailure: {
+    result: { roomInfo: null, task: null, initialTurnStarted: true },
+    error: null,
+  },
   // The first press's handoff is refused as in afterRefusedHand, but main
   // keeps its record; once the window drops it, the second press is accepted.
   afterKeptRecord: {
@@ -124,6 +128,7 @@ const CREATE_COMPLETIONS = {
   acceptedThenCancelled: "resolved",
   afterRefusedHand: "resolved",
   afterSupersededPress: "resolved",
+  guardedSaveFailure: "resolved",
   afterKeptRecord: "resolved",
   restingThenSent: "resolved",
   restingThenDeleted: "resolved",
@@ -138,6 +143,7 @@ const PRESSES = {
   acceptedThenCancelled: { presses: 1, launches: 1 },
   afterRefusedHand: { presses: 2, launches: 2 },
   afterSupersededPress: { presses: 2, launches: 1 },
+  guardedSaveFailure: { presses: 1, launches: 0 },
   afterKeptRecord: { presses: 2, launches: 2 },
   restingThenSent: { presses: 2, launches: 2 },
   restingThenDeleted: { presses: 1, launches: 1 },
@@ -180,6 +186,12 @@ function repeatedEpicCreate(requester: QueuedEpicRequester): boolean {
 // real undelivered-sends bridge is installed, the load that took 14 s of the
 // staged main-clear case on a loaded machine. The budget covers it, not a wait.
 vi.setConfig({ testTimeout: 60_000 });
+
+function endsAfterFirstPress(
+  outcome: keyof typeof CREATE_ANSWERS,
+): outcome is "guardedSaveFailure" | "restingThenDeleted" {
+  return outcome === "guardedSaveFailure" || outcome === "restingThenDeleted";
+}
 
 export const stagedSend = async (
   scenario:
@@ -1062,6 +1074,62 @@ export const stagedSend = async (
       );
       expect(withdrawn.map(([, value]) => value)).toEqual(["null"]);
     };
+    const pressGuardedSaveFailure = async (): Promise<void> => {
+      const { toast } = await load(import("sonner"));
+      const toastError = vi.spyOn(toast, "error");
+      testSpies.push(() => toastError.mockRestore());
+      const writeSends = sendsPort.writeUndeliveredSends;
+      const pendingStageRecords = recordMapStoragePrefix(stageName);
+      let refused = 0;
+      const writeSpy = vi
+        .spyOn(sendsPort, "writeUndeliveredSends")
+        .mockImplementation((writes, revision) => {
+          const isPendingStage = writes.some(
+            (write) =>
+              write.kind === "put" &&
+              write.key.startsWith(pendingStageRecords) &&
+              write.key.includes("pending-send%3A"),
+          );
+          if (!isPendingStage || refused > 0)
+            return writeSends(writes, revision);
+          refused += 1;
+          return { kind: "fenced" };
+        });
+      testSpies.push(() => writeSpy.mockRestore());
+      requireReadyStage();
+      const stageAtPress = readStagedSandbox(SURFACE);
+      fireEvent.click(screen.getByRole("button", { name: "Submit landing" }));
+      mark("observe-guarded-save-terminal");
+      expect(await observe(submitTerminal.promise)).toEqual({
+        kind: "resolved",
+        value: false,
+      });
+      expect(refused).toBe(1);
+      writeSpy.mockRestore();
+      await wait(
+        waitFor(() =>
+          expect(
+            screen.getByTestId("composer-host-notice").textContent,
+          ).toContain("Message not sent. Try again."),
+        ),
+      );
+      expect(screen.getAllByText("Message not sent. Try again.")).toHaveLength(
+        1,
+      );
+      expect(toastError).not.toHaveBeenCalled();
+      expect(readStagedSandbox(SURFACE)).toBe(stageAtPress);
+      expect(activeLedger.windows.get("window-1").landingDrafts).toContainEqual(
+        expect.objectContaining({ id: draftId, content: TYPED }),
+      );
+      expect(sendsPort.listUndeliveredSends(pendingName).entries).toEqual(
+        mainPendingBefore.entries,
+      );
+      expect(
+        requester
+          .requestCompletions()
+          .filter(({ method }) => method === "epic.create"),
+      ).toEqual([]);
+    };
     /**
      * Main kept the refused send with its stage. A reload reads both again,
      * and the window, owning the send as its driver does, finds its source
@@ -1313,6 +1381,7 @@ export const stagedSend = async (
       acceptedThenDriven: () => Promise.resolve(),
       acceptedThenCancelled: () => Promise.resolve(),
       afterRefusedHand: () => pressRefused("withdrawn"),
+      guardedSaveFailure: pressGuardedSaveFailure,
       afterKeptRecord: () => pressRefused("driver"),
       restingThenSent: () => pressRefused("resting"),
       restingThenDeleted: async () => {
@@ -1331,7 +1400,7 @@ export const stagedSend = async (
       }
     };
     // Teardown runs when the test finishes.
-    if (outcome === "restingThenDeleted") return;
+    if (endsAfterFirstPress(outcome)) return;
     await pressAgain();
     mark("observe-submit-terminal");
     const terminal = await observe(submitTerminal.promise);

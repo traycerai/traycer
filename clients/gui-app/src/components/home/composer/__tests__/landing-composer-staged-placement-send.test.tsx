@@ -14,6 +14,10 @@ describe("desktop staged placement", () => {
     signal,
   }) => stagedSend("afterRefusedHand", signal));
 
+  it("shows one inline message and no toast when the desktop guarded save is fenced", ({
+    signal,
+  }) => stagedSend("guardedSaveFailure", signal));
+
   it("sends a second press that waited out a superseded first press's staged attempt, once", ({
     signal,
   }) => stagedSend("afterSupersededPress", signal));

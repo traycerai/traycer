@@ -58,10 +58,12 @@ import {
   HostTransportFailureError,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import { HostBelowMinimumError } from "@/lib/host/host-below-minimum-error";
+import { beginSandboxStage } from "@/lib/sandboxes/pending-stage-authority";
 import { HOST_UPDATE_SKEW_COPY } from "@/lib/host/version-skew-copy";
 import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
+  PENDING_SEND_SURFACE_PREFIX,
   readStagedSandbox,
   useStagedSandboxStore,
   type StagedChatLaunch,
@@ -71,6 +73,12 @@ import {
   pendingSendSurfaceKey,
   usePendingSandboxSendStore,
 } from "@/stores/sandboxes/pending-sandbox-send-store";
+import {
+  persistKey,
+  recordMapStorageKey,
+  recordMapStoragePrefix,
+  STORE_KEYS,
+} from "@/lib/persist/keys";
 import { SurfacePresentationBoundary } from "@/components/layout/surface-presentation-boundary";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { createComposerPickerStore } from "@/components/chat/composer/picker/composer-picker-store";
@@ -113,6 +121,20 @@ interface ShownToast {
 }
 
 const { toastLog } = vi.hoisted(() => ({ toastLog: [] as ShownToast[] }));
+
+const PENDING_STAGE_STORE = persistKey(STORE_KEYS.stagedSandboxSend);
+const PENDING_SEND_STORE = persistKey(STORE_KEYS.pendingSandboxSend);
+const PENDING_STAGE_RECORDS = recordMapStorageKey(
+  PENDING_STAGE_STORE,
+  PENDING_SEND_SURFACE_PREFIX,
+);
+const PENDING_SEND_RECORDS = recordMapStoragePrefix(PENDING_SEND_STORE);
+
+function liveRecordKeys(prefix: string): string[] {
+  return Object.keys(localStorage).filter(
+    (key) => key.startsWith(prefix) && localStorage.getItem(key) !== "null",
+  );
+}
 
 vi.mock(
   "@/hooks/sandboxes/use-task-sandbox-placement",
@@ -250,7 +272,10 @@ const testState = vi.hoisted(() => ({
   providers: undefined as
     | ReadonlyArray<{ readonly providerId: string; readonly profiles: [] }>
     | undefined,
-  toolbarStore: null as { readonly setState: (patch: object) => void } | null,
+  toolbarStore: null as {
+    readonly setState: (patch: object) => void;
+    readonly getState: () => { readonly values: object };
+  } | null,
   createChat: vi.fn<
     (request: { readonly hostId: string }) => Promise<{
       readonly initialTurnStarted: boolean;
@@ -1692,6 +1717,160 @@ describe("new-conversation modal's send on a staged sandbox", () => {
     expect(
       readStagedSandbox(pendingSendSurfaceKey(onlyPendingSend().id)),
     ).not.toBeNull();
+  });
+
+  it.each([
+    ["destination stage", "throws"],
+    ["destination stage", "is silently dropped"],
+    ["pending message", "throws"],
+    ["pending message", "is silently dropped"],
+  ] as const)(
+    "keeps the editor and pick when the %s write %s",
+    async (record, behavior) => {
+      renderModal(null);
+      act(() => {
+        useStagedSandboxStore.getState().stage(SANDBOX_SURFACE, NEW_SANDBOX);
+      });
+      const source = readStagedSandbox(SANDBOX_SURFACE);
+      if (source === null) throw new Error("expected the source stage");
+      const values = testState.toolbarStore?.getState().values;
+      const originalSetItem = localStorage.setItem.bind(localStorage);
+      let refusedWrites = 0;
+      toastLog.length = 0;
+      const refusedWrite = vi
+        .spyOn(Storage.prototype, "setItem")
+        .mockImplementation(function (this: Storage, key, value) {
+          const isTarget =
+            (record === "destination stage" &&
+              key.startsWith(PENDING_STAGE_RECORDS) &&
+              value !== "null") ||
+            (record === "pending message" &&
+              key.startsWith(PENDING_SEND_RECORDS) &&
+              value !== "null");
+          if (isTarget) {
+            refusedWrites += 1;
+            if (behavior === "throws")
+              throw new DOMException("No room", "QuotaExceededError");
+            return;
+          }
+          originalSetItem.call(this, key, value);
+        });
+
+      try {
+        act(() => testState.bodySubmit?.());
+
+        await waitFor(() =>
+          expect(toastLog).toEqual([
+            {
+              via: "error",
+              message: "Your message couldn't be saved. Try again.",
+            },
+          ]),
+        );
+        expect(refusedWrites).toBeGreaterThan(0);
+        expect(usePendingSandboxSendStore.getState().sends).toEqual({});
+        expect(readStagedSandbox(SANDBOX_SURFACE)).toBe(source);
+        expect(liveRecordKeys(PENDING_STAGE_RECORDS)).toEqual([]);
+        expect(liveRecordKeys(PENDING_SEND_RECORDS)).toEqual([]);
+        expect(
+          useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"]
+            ?.content,
+        ).toEqual(DIRTY_CONTENT);
+        expect(testState.toolbarStore?.getState().values).toEqual(values);
+        expect(testState.onSubmitted).not.toHaveBeenCalled();
+        expect(testState.createChat).not.toHaveBeenCalled();
+      } finally {
+        refusedWrite.mockRestore();
+      }
+    },
+  );
+
+  it("saves the destination, request key, and message before the editor transfers the send", async () => {
+    renderModal(null);
+    act(() => {
+      useStagedSandboxStore.getState().stage(SANDBOX_SURFACE, NEW_SANDBOX);
+    });
+    const transfer: {
+      value: {
+        readonly stage: string | null;
+        readonly message: string | null;
+        readonly submittedCalls: number;
+      } | null;
+    } = { value: null };
+    let unsubscribe = (): void => undefined;
+    try {
+      unsubscribe = useStagedSandboxStore.subscribe((state) => {
+        const destination = Object.keys(state.bySurface).find((surfaceKey) =>
+          surfaceKey.startsWith(PENDING_SEND_SURFACE_PREFIX),
+        );
+        if (destination === undefined) return;
+        const sendId = destination.slice(PENDING_SEND_SURFACE_PREFIX.length);
+        transfer.value = {
+          stage: localStorage.getItem(
+            recordMapStorageKey(PENDING_STAGE_STORE, destination),
+          ),
+          message: localStorage.getItem(
+            recordMapStorageKey(PENDING_SEND_STORE, sendId),
+          ),
+          submittedCalls: testState.onSubmitted.mock.calls.length,
+        };
+        unsubscribe();
+      });
+      act(() => testState.bodySubmit?.());
+      await waitFor(() => expect(testState.onSubmitted).toHaveBeenCalledOnce());
+    } finally {
+      unsubscribe();
+    }
+    const send = onlyPendingSend();
+    const saved = transfer.value;
+    if (saved === null)
+      throw new Error("expected to observe the stage transfer");
+    expect(saved.submittedCalls).toBe(0);
+    const savedStage: unknown = JSON.parse(saved.stage ?? "null");
+    const savedMessage: unknown = JSON.parse(saved.message ?? "null");
+    expect(savedStage).toMatchObject({
+      target: NEW_SANDBOX,
+      clientRequestId: send.id,
+    });
+    expect(savedMessage).toMatchObject({
+      id: send.id,
+      text: "dirty",
+    });
+    expect(testState.createChat).not.toHaveBeenCalled();
+
+    const destination = pendingSendSurfaceKey(send.id);
+    const ordinaryStart: { id: string | null } = { id: null };
+    act(() => {
+      ordinaryStart.id = beginSandboxStage(destination, false, 1, false);
+    });
+    expect(ordinaryStart.id).toBe(send.id);
+
+    const recordKey = recordMapStorageKey(PENDING_STAGE_STORE, destination);
+    const originalSetItem = localStorage.setItem.bind(localStorage);
+    let droppedFreshKey = false;
+    const dropFreshKey = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation(function (this: Storage, key, value) {
+        if (key === recordKey && value !== "null") {
+          droppedFreshKey = true;
+          return;
+        }
+        originalSetItem.call(this, key, value);
+      });
+    try {
+      const refusedStart: { id: string | null } = { id: null };
+      act(() => {
+        refusedStart.id = beginSandboxStage(destination, true, 2, false);
+      });
+      expect(droppedFreshKey).toBe(true);
+      expect(refusedStart.id).toBeNull();
+      const persistedStage: unknown = JSON.parse(
+        localStorage.getItem(recordKey) ?? "null",
+      );
+      expect(persistedStage).toMatchObject({ clientRequestId: send.id });
+    } finally {
+      dropFreshKey.mockRestore();
+    }
   });
 
   it.each([

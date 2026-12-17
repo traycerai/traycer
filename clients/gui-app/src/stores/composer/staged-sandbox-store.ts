@@ -24,6 +24,7 @@ import type {
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   createPendingStageStorage,
+  savePendingSnapshot,
   requestPendingStageRetry,
   type PendingStageRetryRequest,
 } from "@/lib/sandboxes/pending-stage-storage";
@@ -651,45 +652,11 @@ export const useStagedSandboxStore = create<StagedSandboxStoreState>()(
             launchTokens.set(launch, token);
           return { bySurface };
         }),
-      begin: (surfaceKey, fresh, now, resume) => {
-        const stage = get().bySurface[surfaceKey];
-        if (stage === undefined) return null;
-        const creates = stageCreates.get(stage);
-        if (creates?.move !== undefined) return null;
-        const clientRequestId =
-          fresh || stage.clientRequestId === null
-            ? uuidv4()
-            : stage.clientRequestId;
-        const resumed = resume && !fresh && stage.startedAt !== null;
-        try {
-          set((state) => ({
-            bySurface: withStage(state.bySurface, surfaceKey, (current) => ({
-              ...current,
-              phase: "creating",
-              clientRequestId,
-              createdSandboxId: fresh ? null : current.createdSandboxId,
-              createdHostId: fresh ? null : current.createdHostId,
-              createAttempt: fresh ? null : (current.createAttempt ?? null),
-              rateLimit: fresh ? null : (current.rateLimit ?? null),
-              wakeOperationId: resumed
-                ? (current.wakeOperationId ?? null)
-                : null,
-              startedAt: resumed ? current.startedAt : now,
-              step: resumed ? current.step : "creating",
-              stepAt: resumed ? current.stepAt : now,
-              failure: null,
-            })),
-          }));
-        } catch (error) {
-          // On the desktop a create key main did not save is never used.
-          if (!desktopUndeliveredSends()) throw error;
-          return null;
-        }
-        if (!stagedCreateKeySaved(surfaceKey, clientRequestId)) return null;
-        if (creates !== undefined && clientRequestId !== stage.clientRequestId)
-          delete creates.request;
-        return clientRequestId;
-      },
+      begin: (surfaceKey, fresh, now, resume) =>
+        beginStagedSandbox(surfaceKey, fresh, now, {
+          resume,
+          saveBeforeStart: false,
+        }),
       rejoin: (surfaceKey) =>
         set((state) => ({
           bySurface: withStage(state.bySurface, surfaceKey, (stage) => ({
@@ -897,6 +864,95 @@ export function holdStagedSandboxMove(
   };
 }
 
+// A browser write can fail silently. Save the pending message's next stage
+// before notifying either driver, so a refusal cannot trigger another begin.
+function savePendingStart(surfaceKey: string, next: StagedSandbox): boolean {
+  const state = useStagedSandboxStore.getState();
+  return (
+    savePendingSnapshot(useStagedSandboxStore.persist.getOptions(), {
+      ...state,
+      bySurface: { ...state.bySurface, [surfaceKey]: next },
+    }) &&
+    pendingStageSaved(surfaceKey, next) &&
+    useStagedSandboxStore.getState() === state
+  );
+}
+
+function startingStage(
+  stage: StagedSandbox,
+  fresh: boolean,
+  now: number,
+  resume: boolean,
+): StagedSandbox & { readonly clientRequestId: string } {
+  const clientRequestId =
+    fresh || stage.clientRequestId === null ? uuidv4() : stage.clientRequestId;
+  const resumed = resume && !fresh && stage.startedAt !== null;
+  return {
+    ...stage,
+    phase: "creating",
+    clientRequestId,
+    createdSandboxId: fresh ? null : stage.createdSandboxId,
+    createdHostId: fresh ? null : stage.createdHostId,
+    createAttempt: fresh ? null : (stage.createAttempt ?? null),
+    rateLimit: fresh ? null : (stage.rateLimit ?? null),
+    wakeOperationId: resumed ? (stage.wakeOperationId ?? null) : null,
+    startedAt: resumed ? stage.startedAt : now,
+    step: resumed ? stage.step : "creating",
+    stepAt: resumed ? stage.stepAt : now,
+    failure: null,
+  };
+}
+
+export function beginStagedSandbox(
+  surfaceKey: string,
+  fresh: boolean,
+  now: number,
+  {
+    resume,
+    saveBeforeStart,
+  }: { readonly resume: boolean; readonly saveBeforeStart: boolean },
+): string | null {
+  const stage = useStagedSandboxStore.getState().bySurface[surfaceKey];
+  if (stage === undefined) return null;
+  const creates = stageCreates.get(stage);
+  if (creates?.move !== undefined) return null;
+  const next = startingStage(stage, fresh, now, resume);
+  const { clientRequestId } = next;
+  if (saveBeforeStart && !savePendingStart(surfaceKey, next)) return null;
+  try {
+    useStagedSandboxStore.setState((state) => ({
+      bySurface: withStage(state.bySurface, surfaceKey, () => next),
+    }));
+  } catch (error) {
+    // On the desktop a create key main did not save is never used.
+    if (!desktopUndeliveredSends()) throw error;
+    return null;
+  }
+  if (!stagedCreateKeySaved(surfaceKey, clientRequestId)) return null;
+  if (creates !== undefined && clientRequestId !== stage.clientRequestId)
+    delete creates.request;
+  return clientRequestId;
+}
+
+/** Read the actual record, independent of the map writer's last attempted value. */
+export function pendingStageSaved(
+  surfaceKey: string,
+  stage: StagedSandbox,
+): boolean {
+  try {
+    const key = recordMapStorageKey(
+      persistKey(STORE_KEYS.stagedSandboxSend),
+      surfaceKey,
+    );
+    const raw = desktopUndeliveredSends()
+      ? readUndeliveredSend(key)
+      : localStorage.getItem(key);
+    return stagedSandboxRecordMatches(raw, stage);
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Whether a pending send's stage holds `clientRequestId` on disk. On the
  * desktop a write another window's change refused is not an error, so the
@@ -943,6 +999,7 @@ export function handOverStagedSandbox(input: {
     "clientRequestId" | "ownerId" | "sendTaken" | "openTerminal"
   >;
   readonly restoreCurrent: (() => boolean) | null;
+  readonly saveBeforeTransfer?: (adopted: StagedSandbox) => boolean;
 }): {
   readonly restore: () => boolean;
   readonly isCurrent: () => boolean;
@@ -1025,17 +1082,20 @@ export function handOverStagedSandbox(input: {
         !current()
       )
         return state;
-      handover.lineage = stageLineages.get(stage);
-      if (launch !== null) launchToken = launchTokens.get(launch);
-      forgetStageLineage(stage);
-      stageCreates.delete(stage);
-      handover.adopted = {
+      const adopted = {
         ...stage,
         ...(patch.ownerId !== stage.ownerId ? { chatLaunch: null } : {}),
         ...patch,
         userId,
       };
-      const next = { ...state.bySurface, [toSurfaceKey]: handover.adopted };
+      if (input.saveBeforeTransfer?.(adopted) === false)
+        return useStagedSandboxStore.getState();
+      handover.lineage = stageLineages.get(stage);
+      if (launch !== null) launchToken = launchTokens.get(launch);
+      forgetStageLineage(stage);
+      stageCreates.delete(stage);
+      handover.adopted = adopted;
+      const next = { ...state.bySurface, [toSurfaceKey]: adopted };
       delete next[fromSurfaceKey];
       handover.adoptedMap = next;
       return { bySurface: next };
@@ -1045,7 +1105,7 @@ export function handOverStagedSandbox(input: {
     // its caller has fresh source authority and an exact settlement witness.
     if (restoreCurrent !== null && handover.adopted !== null)
       return { restore, isCurrent, canRestore, uncertain: true };
-    if (desktopUndeliveredSends()) restore();
+    if (desktopUndeliveredSends() || input.saveBeforeTransfer) restore();
     throw error;
   }
   return handover.adopted === null

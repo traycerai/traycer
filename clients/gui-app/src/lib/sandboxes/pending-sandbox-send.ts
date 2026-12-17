@@ -1,3 +1,4 @@
+import { savePendingSnapshot } from "@/lib/sandboxes/pending-stage-storage";
 import { logLandingSendStop } from "@/lib/sandboxes/landing-send-log";
 import {
   appendPromptQualification,
@@ -53,6 +54,7 @@ import {
 } from "@/lib/provider-ordering";
 import {
   handOverStagedSandbox,
+  pendingStageSaved,
   readStagedSandbox,
   stagedCreateKeySaved,
   stagedCreateNeedsFreshKey,
@@ -68,6 +70,7 @@ import {
 } from "@/stores/host/surface-host-selection-store";
 import {
   markedPendingSendFacts,
+  pendingMessageSaved,
   readPendingSandboxSend,
   pendingSendSurfaceKey,
   pendingSandboxSendFacts,
@@ -634,8 +637,18 @@ function releaseGuardedHand(context: HandContext, notify: boolean): boolean {
     }
     return false;
   }
+  if (transfer === null) return true;
+  // A saved message may not have been published to subscribers yet.
+  if (
+    carriesMessage(context.input.request) &&
+    !withdrawSavedMessage(handedSendRecord(context))
+  ) {
+    forgetPendingSandboxSendHanded(context.id);
+    context.ownership.release();
+    return false;
+  }
   try {
-    return transfer === null || restoreGuardedStage(context, transfer);
+    return restoreGuardedStage(context, transfer);
   } catch {
     return false;
   }
@@ -651,9 +664,14 @@ function withdrawUnguardedHand(context: HandContext): void {
       delete sends[context.id];
       return { sends };
     });
+  } catch {
+    if (!carriesMessage(context.input.request)) return;
+    // A failed send write must not prevent the pick from returning.
+  }
+  try {
     context.claim.restoreStage?.();
   } catch {
-    // Memory reloads from main after a failed write.
+    // The store updates memory before attempting persistence.
   }
 }
 
@@ -670,7 +688,7 @@ function notifyHandFailure(kind: PendingSandboxSendRequest["kind"]): void {
   }
 }
 
-// On the desktop a send main did not save stays the surface's: its stage
+// A send the device did not save stays the surface's: its stage
 // goes back, nothing is created, and the caller keeps the draft. A desktop
 // landing's composer says the message was not sent once its stage is back.
 function abandonHand(context: HandContext, notify: boolean): null {
@@ -723,15 +741,109 @@ function handedSendRecord(context: HandContext): PendingSandboxSend {
   };
 }
 
+function carriesMessage(request: PendingSandboxSendRequest): boolean {
+  return request.kind === "chat" || request.kind === "message";
+}
+
+/** A write can land without the map writer observing it. Only withdraw our own exact copy. */
+function withdrawSavedRecord(
+  key: string,
+  matches: (raw: string) => boolean,
+): boolean {
+  try {
+    const desktop = desktopUndeliveredSends();
+    const before = desktop ? readUndeliveredSendAt(key) : null;
+    const raw = before === null ? localStorage.getItem(key) : before.value;
+    if (raw === null || raw === UNDELIVERED_SEND_TOMBSTONE) return true;
+    if (!matches(raw)) return false;
+    if (before === null) {
+      localStorage.setItem(key, UNDELIVERED_SEND_TOMBSTONE);
+      return localStorage.getItem(key) === UNDELIVERED_SEND_TOMBSTONE;
+    }
+    try {
+      writeUndeliveredSends(
+        [
+          {
+            kind: "put",
+            key,
+            expected: raw,
+            value: UNDELIVERED_SEND_TOMBSTONE,
+          },
+        ],
+        before.revision,
+      );
+    } catch {
+      // An undecided withdrawal can itself have landed. Read once, never repeat it.
+    }
+    const after = readUndeliveredSendAt(key);
+    return (
+      after.revision === before.revision &&
+      after.value === UNDELIVERED_SEND_TOMBSTONE
+    );
+  } catch {
+    return false;
+  }
+}
+
+function withdrawSavedMessage(send: PendingSandboxSend): boolean {
+  return withdrawSavedRecord(
+    recordMapStorageKey(persistKey(STORE_KEYS.pendingSandboxSend), send.id),
+    (raw) => pendingSandboxSendRecordMatches(raw, send),
+  );
+}
+
+function saveBeforeTransfer(
+  surfaceKey: string,
+  stage: StagedSandbox,
+  send: PendingSandboxSend,
+): boolean {
+  const stages = useStagedSandboxStore.getState();
+  const sends = usePendingSandboxSendStore.getState();
+  const stageOptions = useStagedSandboxStore.persist.getOptions();
+  const sendOptions = usePendingSandboxSendStore.persist.getOptions();
+  if (
+    savePendingSnapshot(stageOptions, {
+      ...stages,
+      bySurface: { ...stages.bySurface, [surfaceKey]: stage },
+    }) &&
+    pendingStageSaved(surfaceKey, stage) &&
+    savePendingSnapshot(sendOptions, {
+      ...sends,
+      sends: { ...sends.sends, [send.id]: send },
+    }) &&
+    pendingMessageSaved(send) &&
+    useStagedSandboxStore.getState() === stages &&
+    usePendingSandboxSendStore.getState() === sends
+  )
+    return true;
+
+  // A record can land even when its header throws. Withdraw the message
+  // first so the driver never sees work without its destination.
+  if (withdrawSavedMessage(send))
+    withdrawSavedRecord(
+      recordMapStorageKey(persistKey(STORE_KEYS.stagedSandboxSend), surfaceKey),
+      (raw) => stagedSandboxRecordMatches(raw, stage),
+    );
+  return false;
+}
+
 function publishHandedSendUnchecked(
   context: HandContext,
 ): HandPublication | null {
   const { input, id, ownership } = context;
+  const send = handedSendRecord(context);
+  const save = { refused: false };
   const transfer = handOverStagedSandbox({
     fromSurfaceKey: input.fromSurfaceKey,
     toSurfaceKey: context.surfaceKey,
     userId: context.userId,
     stage: context.stage,
+    saveBeforeTransfer: carriesMessage(input.request)
+      ? (stage) => {
+          save.refused = !saveBeforeTransfer(context.surfaceKey, stage, send);
+          return !save.refused;
+        }
+      : undefined,
     current: () =>
       context.sourceStillCurrent() &&
       ownership.isCurrent() &&
@@ -755,6 +867,7 @@ function publishHandedSendUnchecked(
   if (transfer === null) {
     forgetPendingSandboxSendHanded(id);
     ownership.release();
+    if (save.refused && !context.guarded) notifyHandFailure(input.request.kind);
     return null;
   }
   context.claim.restoreStage = transfer.restore;
@@ -764,7 +877,6 @@ function publishHandedSendUnchecked(
     return abandonHand(context, false);
   // Publish the stage first: a different window must never see a send with
   // its stage missing, nor mint a different sandbox create key for it.
-  const send = handedSendRecord(context);
   usePendingSandboxSendStore.setState((state) => {
     if (
       !ownership.isCurrent() ||
@@ -794,7 +906,12 @@ function publishHandedSend(context: HandContext): HandPublication | null {
   try {
     return publishHandedSendUnchecked(context);
   } catch (error) {
-    if (!context.guarded && !desktopUndeliveredSends()) throw error;
+    if (
+      !context.guarded &&
+      !desktopUndeliveredSends() &&
+      !carriesMessage(context.input.request)
+    )
+      throw error;
     return abandonHand(context, true);
   }
 }

@@ -20,6 +20,7 @@ import {
   type UndeliveredSendWrite,
 } from "@traycer-clients/shared/undelivered-sends-operations";
 
+import type { PersistOptions } from "zustand/middleware";
 import type { PendingStageRetryAction } from "./pending-sandbox-send-transition";
 
 export interface PendingStageRetryRequest {
@@ -282,5 +283,22 @@ function writeRetryRequest(
       : null;
   } catch {
     return null;
+  }
+}
+
+/**
+ * Both record maps are synchronous. Use their own projections and write
+ * history before Zustand publishes either change to subscribers.
+ */
+export function savePendingSnapshot<S, P>(
+  { name, storage, partialize, version }: Partial<PersistOptions<S, P>>,
+  state: S,
+): boolean {
+  if (name === undefined || !storage || !partialize) return false;
+  try {
+    storage.setItem(name, { state: partialize(state), version });
+    return true;
+  } catch {
+    return false;
   }
 }

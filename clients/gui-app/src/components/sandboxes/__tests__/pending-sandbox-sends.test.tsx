@@ -2459,6 +2459,72 @@ describe("a send whose task may not exist yet", () => {
     });
   });
 
+  it.each(["throws", "drops"])(
+    "preserves the saved key for reload without looping when storage %s the start write",
+    async (mode) => {
+      const fromSurfaceKey = "landing:draft-1";
+      useStagedSandboxStore.getState().stage(fromSurfaceKey, NEW_TARGET);
+      mocks.createSandbox.mockResolvedValue(CREDITS_REFUSED);
+      const id = handPendingSandboxSend({
+        fromSurfaceKey,
+        epicId: "epic-1",
+        request: { kind: "chat", parentId: null, placement: null },
+        content: MESSAGE_CONTENT,
+        text: "fix the login bug",
+        settings: PICKED_SETTINGS,
+        epicConfirmed: true,
+        now: Date.now(),
+      });
+      if (id === null) throw new Error("Expected a saved handoff");
+      const surface = pendingSendSurfaceKey(id);
+      const before = readStagedSandbox(surface);
+      expect(before?.phase).toBe("staged");
+      const key = recordMapStorageKey(
+        persistKey(STORE_KEYS.stagedSandboxSend),
+        surface,
+      );
+      const write = localStorage.setItem.bind(localStorage);
+      let starts = 0;
+      const spy = vi
+        .spyOn(Storage.prototype, "setItem")
+        .mockImplementation((name, value) => {
+          if (name === key && value.includes('"phase":"creating"')) {
+            starts++;
+            // Bound the fixture even if a regression starts a render loop.
+            if (starts > 2) return write(name, value);
+            if (mode === "throws")
+              throw new DOMException("full", "QuotaExceededError");
+            return;
+          }
+          write(name, value);
+        });
+      try {
+        mount();
+        // The delivery and ownership effects can both observe the initial stage.
+        // A failed write must not publish another stage to either effect.
+        await waitFor(() => expect(starts).toBeGreaterThan(0));
+        const attempts = starts;
+        expect(attempts).toBeLessThanOrEqual(2);
+        await act(async () => {
+          await Promise.resolve();
+          await Promise.resolve();
+        });
+        expect(starts).toBe(attempts);
+        expect(readStagedSandbox(surface)).toBe(before);
+        expect(mocks.createSandbox).not.toHaveBeenCalled();
+      } finally {
+        cleanup();
+        spy.mockRestore();
+      }
+      await reloadPendingSandboxStores();
+      mount();
+      await waitFor(() => expect(mocks.createSandbox).toHaveBeenCalledTimes(1));
+      expect(mocks.createSandbox.mock.calls[0][0].clientRequestId).toBe(
+        before?.clientRequestId,
+      );
+    },
+  );
+
   it("starts a landing send's create only once its task's create has answered", async () => {
     const composerSurface = "landing:draft-1";
     useStagedSandboxStore.getState().stage(composerSurface, NEW_TARGET);
