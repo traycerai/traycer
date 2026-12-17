@@ -48,7 +48,6 @@ import {
 } from "../panels/computer-provider-section";
 import { TeamViewingHostBinding } from "./team-viewing-host-binding";
 import { catalogLineKnowsAutoMode } from "@/components/home/data/landing-options";
-import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
 import { useHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-method";
 import {
   PROVIDERS_COPY,
@@ -224,12 +223,11 @@ export function EnvironmentProviderSource(): ReactNode {
   const [preferredTab, setPreferredTab] = useState<ProviderTabKey | null>(null);
   const {
     canEditSignIns,
-    openPersonalProfileSignIn,
     signInRequest,
     setSignInRequest,
     personalLogin,
     setPersonalLogin,
-  } = useSignInRequests(source, scope.viewingHost, computers);
+  } = useSignInRequests(source);
   const [personalFocus, setPersonalFocus] = useState<string | null>(null);
   const [hostPickerOpen, setHostPickerOpen] = useState(false);
   const [os, setOs] = useState<EnvironmentOs>("any");
@@ -406,7 +404,12 @@ export function EnvironmentProviderSource(): ReactNode {
       focusProfileKey={personalFocusKey}
       onProfileSignIn={
         canPersonalSignIn
-          ? (profileId) => openPersonalProfileSignIn(providerId, profileId)
+          ? (profileId) =>
+              setPersonalLogin({
+                providerId,
+                profileId,
+                hostId: scope.viewingHost?.hostId ?? null,
+              })
           : undefined
       }
       matchedHostProfile={matchedHostProfile}
@@ -547,10 +550,6 @@ export function EnvironmentProviderSource(): ReactNode {
 
 interface SignInRequests {
   readonly canEditSignIns: boolean;
-  readonly openPersonalProfileSignIn: (
-    providerId: ProviderId,
-    profileId: string | null,
-  ) => void;
   readonly signInRequest: TeamSignInRequest | null;
   readonly setSignInRequest: (request: TeamSignInRequest | null) => void;
   readonly personalLogin: PersonalProfileLoginRequest | null;
@@ -559,19 +558,11 @@ interface SignInRequests {
   ) => void;
 }
 
-function useSignInRequests(
-  source: ConfigurationSource,
-  viewingHost: TeamViewingHost["viewingHost"],
-  computers: readonly EnvironmentProviderComputer[],
-): SignInRequests {
+function useSignInRequests(source: ConfigurationSource): SignInRequests {
   // A sign-in runs on the person's own session, so a computer that serves this
   // window read-only (Personal on a team computer) does not withhold it.
   const canEditSignIns =
     source.kind === "pool" && mayChangeConfiguration(source.effectiveRole);
-  const appHostId = useEffectiveHostId();
-  const servingHostId =
-    computers.find((computer) => computer.hostId === appHostId)?.hostId ?? null;
-  const viewingHostId = viewingHost?.hostId ?? null;
   const [signInRequest, setSignInRequest] = useState<TeamSignInRequest | null>(
     null,
   );
@@ -585,13 +576,6 @@ function useSignInRequests(
   }
   return {
     canEditSignIns,
-    openPersonalProfileSignIn: (providerId, profileId) => {
-      const hostId =
-        profileId === null
-          ? (servingHostId ?? viewingHostId)
-          : (viewingHostId ?? servingHostId);
-      setPersonalLogin({ providerId, profileId, hostId });
-    },
     signInRequest,
     setSignInRequest,
     personalLogin,

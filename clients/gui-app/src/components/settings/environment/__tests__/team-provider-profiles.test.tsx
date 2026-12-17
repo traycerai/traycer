@@ -11,12 +11,10 @@ import {
 import userEvent from "@testing-library/user-event";
 import { toast } from "sonner";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { ReactNode } from "react";
 import { EnvironmentProviderSource } from "@/components/settings/environment/environment-provider-source";
 import { PersonalPageFrame } from "@/components/settings/personal/personal-page-frame";
 import { ProvidersSettingsPanel } from "@/components/settings/panels/providers-settings-panel";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
-import { useTeamViewingHost } from "@/hooks/environment/team/use-team-viewing-host";
 import { PROVIDER_STATE_UNREADABLE_COPY } from "@/lib/providers/provider-settings-unreadable-error";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
@@ -31,11 +29,8 @@ import {
   teamProfileRecordsBody,
   teamProfileRecordHttpBoundary,
   teamProfileRecordReadCount,
-  serveAppFromCloud,
-  serveAppFromComputer,
   setTeamPageHostDirectoryAvailability,
   teamLoginStartedAnswer,
-  type TeamPageHarness,
   type TeamStartLoginWireAnswer,
   type TeamAwaitLoginWireAnswer,
   type TeamProfileRecordWireRow,
@@ -56,7 +51,6 @@ import {
   openProfileEditor,
   handlers,
   claudeLoginProviderRow,
-  personalClaudeProvidersList,
   personalClaudeSignInHandlers,
 } from "./team-providers-test-support";
 
@@ -64,46 +58,8 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-/**
- * Points the page at `hostId` through the viewing-host hook the page itself
- * reads, as a pick made elsewhere in Settings would. It names the host the
- * page reads, which a sign-in must not follow while a computer serves the app.
- */
-function ViewHostButton(props: {
-  readonly hostId: string;
-  readonly hostLabel: string;
-}): ReactNode {
-  const scope = useTeamViewingHost();
-  return (
-    <>
-      <button type="button" onClick={() => scope.selectHost(props.hostId)}>
-        View {props.hostLabel}
-      </button>
-      <p>Reading {scope.viewingHost?.hostLabel ?? "no computer"}</p>
-    </>
-  );
-}
-
 const DESKTOP_HOST = { hostId: "host-a", hostLabel: "Desktop" };
 const STUDIO_HOST = { hostId: "host-b", hostLabel: "Studio" };
-
-/** Renders Personal Providers on a page that reads the Studio computer. */
-async function renderPersonalProvidersReadingStudio(
-  harness: TeamPageHarness,
-): Promise<void> {
-  useSettingsEnvironmentPickStore.setState({ pick: { kind: "personal" } });
-  render(
-    <PersonalPageFrame section="providers">
-      <ViewHostButton {...STUDIO_HOST} />
-      <ProvidersSettingsPanel />
-    </PersonalPageFrame>,
-    { wrapper: harness.Wrapper },
-  );
-  await userEvent.click(
-    await screen.findByRole("button", { name: "View Studio" }),
-  );
-  await screen.findByText("Reading Studio");
-}
 
 async function signInFromAddProfile(): Promise<void> {
   await userEvent.click(
@@ -427,36 +383,7 @@ describe("EnvironmentProviderSource profiles", () => {
     });
   });
 
-  it("opens Add a profile with no sign-in while Traycer cloud serves the app and the page reads no computer", async () => {
-    const harness = mountPersonalProvidersThroughBoundary({
-      ...handlers(() => [profile(true, 4)]),
-    });
-    serveAppFromCloud();
-    useSettingsEnvironmentPickStore.setState({ pick: { kind: "personal" } });
-    render(
-      <PersonalPageFrame section="providers">
-        <ProvidersSettingsPanel />
-      </PersonalPageFrame>,
-      { wrapper: harness.Wrapper },
-    );
-
-    await userEvent.click(
-      await screen.findByRole("button", { name: "Add a profile" }),
-    );
-
-    const dialog = await screen.findByRole("dialog", { name: "Add a profile" });
-    expect(
-      within(dialog).getByText(
-        "Sign-in needs an available computer with this provider.",
-      ),
-    ).toBeTruthy();
-    expect(
-      within(dialog).queryByRole("button", { name: "Sign in" }),
-    ).toBeNull();
-    expect(harness.paramsOf("providers.startLogin")).toEqual([]);
-  });
-
-  it("keeps a Personal add attempt on the serving computer while its directory row returns", async () => {
+  it("keeps a Personal add attempt on its named computer while its directory row returns", async () => {
     const hostId = STUDIO_HOST.hostId;
     const startResolution: {
       resolve: ((answer: TeamStartLoginWireAnswer) => void) | null;
@@ -474,7 +401,6 @@ describe("EnvironmentProviderSource profiles", () => {
         },
       }),
     );
-    serveAppFromComputer(hostId);
     useSettingsEnvironmentPickStore.setState({ pick: { kind: "personal" } });
     render(
       <PersonalPageFrame section="providers">
@@ -517,82 +443,41 @@ describe("EnvironmentProviderSource profiles", () => {
     expect(harness.paramsOf("providers.awaitLogin")).toHaveLength(1);
   });
 
-  it("signs a Personal profile in on the computer serving the app, not the one the page reads", async () => {
+  it("signs a Personal profile in on the computer the page reads, and on the other once the page switches", async () => {
     const harness = mountPersonalProvidersThroughBoundary(
       personalClaudeSignInHandlers([DESKTOP_HOST, STUDIO_HOST], {
         "providers.startLogin": () => teamLoginStartedAnswer(),
       }),
     );
-    serveAppFromComputer(DESKTOP_HOST.hostId);
+    useSettingsEnvironmentPickStore.setState({ pick: { kind: "personal" } });
+    render(
+      <PersonalPageFrame section="providers">
+        <ProvidersSettingsPanel />
+      </PersonalPageFrame>,
+      { wrapper: harness.Wrapper },
+    );
 
-    await renderPersonalProvidersReadingStudio(harness);
+    await screen.findByText("as reported by Desktop");
     await signInFromAddProfile();
-
     await waitFor(() => {
       expect(hostIdsOf(harness, "providers.startLogin")).toEqual([
         DESKTOP_HOST.hostId,
       ]);
     });
-  });
 
-  it("signs a Personal profile in on the computer the page reads when the computer serving the app is not in Personal's list", async () => {
-    const harness = mountPersonalProvidersThroughBoundary(
-      personalClaudeSignInHandlers([STUDIO_HOST], {
-        "providers.startLogin": () => teamLoginStartedAnswer(),
-      }),
-    );
-    serveAppFromComputer(DESKTOP_HOST.hostId);
-
-    await renderPersonalProvidersReadingStudio(harness);
-    await signInFromAddProfile();
-
-    await waitFor(() => {
-      expect(hostIdsOf(harness, "providers.startLogin")).toEqual([
-        STUDIO_HOST.hostId,
-      ]);
-    });
-  });
-
-  it("signs an existing Personal profile in again on the computer the page reads when a different computer serves the app", async () => {
-    const mounted: { harness: TeamPageHarness | null } = { harness: null };
-    const callingHostId = (): string | undefined =>
-      mounted.harness?.messenger.calls.at(-1)?.authority.endpoint.hostId;
-    const harness = mountPersonalProvidersThroughBoundary(
-      personalClaudeSignInHandlers([DESKTOP_HOST, STUDIO_HOST], {
-        // Only the computer the page reads reports the account.
-        "providers.list": () =>
-          personalClaudeProvidersList(callingHostId() === STUDIO_HOST.hostId),
-        "providers.startLogin": () => teamLoginStartedAnswer(),
-      }),
-    );
-    mounted.harness = harness;
-    serveAppFromComputer(DESKTOP_HOST.hostId);
-
-    await renderPersonalProvidersReadingStudio(harness);
+    await userEvent.keyboard("{Escape}");
     await userEvent.click(
-      await screen.findByRole("button", { name: "Sign in again" }),
+      await screen.findByRole("combobox", { name: "Use another host" }),
     );
-
-    await waitFor(() => {
-      expect(hostIdsOf(harness, "providers.startLogin")).toEqual([
-        STUDIO_HOST.hostId,
-      ]);
+    const choice = await screen.findByRole("dialog", {
+      name: "Use another host",
     });
-  });
-
-  it("signs a Personal profile in on the computer the page reads while Traycer cloud serves the app", async () => {
-    const harness = mountPersonalProvidersThroughBoundary(
-      personalClaudeSignInHandlers([DESKTOP_HOST, STUDIO_HOST], {
-        "providers.startLogin": () => teamLoginStartedAnswer(),
-      }),
-    );
-    serveAppFromCloud();
-
-    await renderPersonalProvidersReadingStudio(harness);
+    await userEvent.click(within(choice).getByText("Studio"));
+    await screen.findByText("as reported by Studio");
     await signInFromAddProfile();
-
     await waitFor(() => {
       expect(hostIdsOf(harness, "providers.startLogin")).toEqual([
+        DESKTOP_HOST.hostId,
         STUDIO_HOST.hostId,
       ]);
     });

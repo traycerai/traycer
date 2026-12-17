@@ -72,7 +72,6 @@ import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { HostRuntimeContext } from "@/lib/host/runtime";
 import { signedInViewer } from "@/hooks/environment/use-save-notice";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { appLogger } from "@/lib/logger";
 import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
@@ -454,24 +453,6 @@ export const viewingHostBoundary: {
  * `windowHostScopeMock`; `null` is a window with no host of its own.
  */
 export const windowHostBoundary: { hostId: string | null } = { hostId: null };
-
-/**
- * The app is served by this computer (`useEffectiveHostId()`), whichever host
- * the page reads. The fixture detaches the authority when the test finishes.
- */
-export function serveAppFromComputer(hostId: string): void {
-  mountTestSelectionAuthority({
-    hosts: [{ hostId, kind: "local", teamOwned: false, route: "direct" }],
-    localHostId: hostId,
-    readyComputers: [hostId],
-    pool: "ready",
-  });
-}
-
-/** Traycer cloud serves the app, so no computer is its host. */
-export function serveAppFromCloud(): void {
-  mountTestSelectionAuthority({ hosts: [], pool: "ready" });
-}
 
 let environmentCloudOverride: EnvironmentCloud | null = null;
 
