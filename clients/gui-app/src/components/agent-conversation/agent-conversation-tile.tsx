@@ -163,11 +163,14 @@ function PairConversationGate(props: {
   const noRelay = directory !== undefined && relayHostIds.length === 0;
   const pairPossible = cloudAuthorized && !noRelay;
   // Before the paged read first runs, a missing verdict or relay only waits
-  // (a tab opened during sign-in still gets the paged read). Once it has run,
-  // losing either is a fallback like any other: the tab stays on the
-  // whole-feed view for its life rather than remount the paged body later.
+  // (a tab opened during sign-in, or before the task's hosts are known, still
+  // gets the paged read). It has run once it had a relay to page through;
+  // after that, losing either is a fallback like any other: the tab stays on
+  // the whole-feed view for its life rather than remount the paged body later.
   const [pairStarted, setPairStarted] = useState(false);
-  if (pairPossible && !pairStarted) setPairStarted(true);
+  if (cloudAuthorized && relayHostIds.length > 0 && !pairStarted) {
+    setPairStarted(true);
+  }
   const lostAfterStart = pairStarted && !pairPossible;
   useEffect(() => {
     if (lostAfterStart) onFallback();

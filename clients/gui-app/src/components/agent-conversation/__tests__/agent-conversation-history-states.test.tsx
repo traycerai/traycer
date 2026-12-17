@@ -637,6 +637,38 @@ describe("agent conversation history states", () => {
     await waitFor(() => expectBubble("Authorized pair page"));
   });
 
+  it("starts paging after a relay arrives following directory resolution", async () => {
+    pairReadFixture.pages = [
+      {
+        result: "page",
+        events: [
+          pairEvent({
+            id: 101,
+            from: CHAT_A,
+            to: CHAT_B,
+            messageText: "Directory-resolved pair row",
+            originRefId: "receipt-directory-resolved-pair",
+          }),
+        ],
+        before: null,
+        resumeCursor: pairCursor(101),
+      },
+    ];
+    configureFeed([], undefined, "host-a", false);
+    const { handle, view } = setup(true, true);
+
+    expect(pairReadFixture.requests).toHaveLength(0);
+    configureFeed([], [], "host-a", false);
+    view.rerender(tile(handle));
+    expect(pairReadFixture.requests).toHaveLength(0);
+
+    configureFeed(["host-a"], ["host-a"], "host-a", false);
+    view.rerender(tile(handle));
+
+    await waitFor(() => expect(pairReadFixture.requests).toHaveLength(1));
+    await waitFor(() => expectBubble("Directory-resolved pair row"));
+  });
+
   it("stops saved-anchor paging after the reader moves during an older read", async () => {
     const savedRowKey = "agent-conversation:host-a:49";
     saveChatTabState({
