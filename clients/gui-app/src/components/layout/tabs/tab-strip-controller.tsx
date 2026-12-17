@@ -326,9 +326,11 @@ function useTaskPinDispatch(
       // host's disk and spends no cloud capability, so it is admissible with
       // no verdict; everything else still needs one.
       const poolConfigured = readProcessHostRpcTierPlan().pool !== null;
-      const reading = poolConfigured
-        ? addressedReading
-        : taskPinnedStatesRef.current.get(epicId);
+      const reading = resolveDispatchPinReading(
+        poolConfigured,
+        addressedReading,
+        taskPinnedStatesRef.current.get(epicId),
+      );
       const isLocalHome = reading?.home === "local";
       const sessionHostId = poolConfigured
         ? getEpicSessionHostId(epicId)
@@ -402,8 +404,16 @@ function getHeaderTab(ref: TabRef): HeaderTab | null {
   );
 }
 
+function resolveDispatchPinReading(
+  poolConfigured: boolean,
+  addressedReading: TaskPinnedState | null,
+  cachedReading: TaskPinnedState | undefined,
+): TaskPinnedState | null | undefined {
+  if (poolConfigured) return addressedReading;
+  if (cachedReading?.pinnedKnown === true) return cachedReading;
+  return addressedReading ?? cachedReading;
+}
+
 function pinConfirmationMessage(displayName: string, pinned: boolean): string {
-  return pinned
-    ? `Pinned “${displayName}” to the top of History`
-    : `Unpinned “${displayName}” from History`;
+  return pinned ? `Pinned “${displayName}”` : `Unpinned “${displayName}”`;
 }

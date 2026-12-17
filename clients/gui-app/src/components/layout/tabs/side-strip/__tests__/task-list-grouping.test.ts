@@ -79,27 +79,39 @@ function group(rows: readonly TaskListGroupInput[], groupBy: TaskListGroupBy) {
   });
 }
 
-/** Each section as its key, its heading's title and its rows' ids, factories first. */
+/** Each section as its key, its heading's title and its rows' ids. */
 function layout(
   sections: readonly TaskListSection[],
 ): ReadonlyArray<readonly [string, string | null, readonly string[]]> {
   return sections.map((section) => [
     section.key,
     section.heading?.title ?? null,
-    [...section.factories, ...section.tasks].map((listed) => listed.id),
+    section.rows.map((listed) => listed.id),
   ]);
 }
 
 describe("none", () => {
-  it("draws every row in one run under no heading, factories first and each kind in the order it came", () => {
+  it("draws every row in one run under no heading, keeping factories in order among tasks", () => {
     const model = group(
       [own("t1"), ownFactory("f1"), inTeam("t2", VIEWER), ownFactory("f2")],
       "none",
     );
 
     expect(layout(model.sections)).toEqual([
-      ["all", null, ["f1", "f2", "t1", "t2"]],
+      ["all", null, ["t1", "f1", "t2", "f2"]],
     ]);
+  });
+
+  it("returns no sections when every row is omitted", () => {
+    const model = groupTaskList({
+      rows: [own("t1")],
+      environments: ALL,
+      viewerId: VIEWER,
+      groupBy: "none",
+      pinnedTaskIds: new Set(["t1"]),
+    });
+
+    expect(model.sections).toEqual([]);
   });
 });
 
@@ -116,7 +128,7 @@ describe("environment", () => {
     const model = group(rows, "environment");
 
     expect(layout(model.sections)).toEqual([
-      ["personal", "Personal", ["pf", "p1"]],
+      ["personal", "Personal", ["p1", "pf"]],
       [TEAM.environmentId, "acme", ["t1"]],
       [`local:${HOST_A}`, "Ada's Mac", ["c1"]],
       ["shared", "Shared", ["s1"]],
@@ -372,6 +384,37 @@ describe("environmentSections", () => {
       ["personal", "Personal", ["t1", "d1"]],
       [TEAM.environmentId, "acme", ["t2"]],
       ["shared", "Shared", ["s1"]],
+    ]);
+  });
+
+  it("omits pinned lone rows from drawn sections while keeping split pairs below and placing closed pinned rows in environmentSections", () => {
+    const openPinned = inTeam("p-open", VIEWER);
+    const splitPinned = row("p-split", { split: true });
+    const unpinned = own("u1");
+    const closedTeamPin = inTeam("p-closed-team", OTHER);
+    const closedSharedPin = shared("p-closed-shared");
+
+    const model = groupTaskList({
+      rows: [openPinned, splitPinned, unpinned],
+      environments: ALL,
+      viewerId: VIEWER,
+      groupBy: "environment",
+      pinnedTaskIds: new Set([
+        "p-open",
+        "p-split",
+        "p-closed-team",
+        "p-closed-shared",
+      ]),
+      pinnedRows: [openPinned, closedTeamPin, closedSharedPin],
+    });
+
+    expect(layout(model.sections)).toEqual([
+      ["personal", "Personal", ["p-split", "u1"]],
+    ]);
+    expect(layout(model.environmentSections)).toEqual([
+      ["personal", "Personal", ["p-split", "u1"]],
+      [TEAM.environmentId, "acme", ["p-open", "p-closed-team"]],
+      ["shared", "Shared", ["p-closed-shared"]],
     ]);
   });
 });

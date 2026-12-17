@@ -935,7 +935,7 @@ describe("useTabStripController", () => {
           ),
         ).toBe(true);
       });
-      expect(pin.textContent).toBe("Pin Task in History");
+      expect(pin.textContent).toBe("Pin");
       fireEvent.click(pin);
 
       await waitFor(() => {
@@ -978,7 +978,7 @@ describe("useTabStripController", () => {
         ),
       ).toBe(true);
     });
-    expect(pin.textContent).toBe("Unpin Task in History");
+    expect(pin.textContent).toBe("Unpin");
     fireEvent.click(pin);
 
     await waitFor(() => {
@@ -1016,7 +1016,7 @@ describe("useTabStripController", () => {
         ),
       ).toBe(true);
     });
-    expect(pin.textContent).toBe("Pin Task in History");
+    expect(pin.textContent).toBe("Pin");
     expect(
       messenger.calls.filter((call) => call.method === "epic.listTasks"),
     ).toEqual([]);
@@ -1041,7 +1041,7 @@ describe("useTabStripController", () => {
 
     fireEvent.contextMenu(await screen.findByText("Open task menu"));
     const reopenedPin = await screen.findByTestId(`tab-pin-history-${epicId}`);
-    expect(reopenedPin.textContent).toBe("Unpin Task in History");
+    expect(reopenedPin.textContent).toBe("Unpin");
   });
 
   it("re-reads the computer context when the local target becomes the serving peer", async () => {
@@ -1067,7 +1067,7 @@ describe("useTabStripController", () => {
         ),
       ).toBe(true);
     });
-    expect(pin.textContent).toBe("Pin Task in History");
+    expect(pin.textContent).toBe("Pin");
     expect(
       messenger.calls.filter((call) => call.method === "epic.listTasks"),
     ).toEqual([]);
@@ -1088,7 +1088,7 @@ describe("useTabStripController", () => {
             call.authority.endpoint.hostId === localEntry.hostId,
         ),
       ).toBe(true);
-      expect(pin.textContent).toBe("Pin Task in History");
+      expect(pin.textContent).toBe("Pin");
     });
 
     fireEvent.click(pin);

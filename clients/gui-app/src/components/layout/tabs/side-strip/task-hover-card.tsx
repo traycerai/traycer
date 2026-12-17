@@ -112,8 +112,8 @@ interface TaskCardTask {
    * card reads from; `null` for the one the app is on.
    */
   readonly servingHostId: string | null;
-  /** The open tab the card is for, whose session its status foot reads. */
-  readonly tabId: string;
+  /** The open tab the card is for, whose session its status foot reads; `null` for a row with no tab. */
+  readonly tabId: string | null;
   /** A factory's badge, beside its name; `null` for a task. */
   readonly factoryBadge: { readonly color: TaskListBadgeColor | null } | null;
   /**
@@ -122,8 +122,8 @@ interface TaskCardTask {
    * already names it, or the task is shared with them.
    */
   readonly environmentName: string | null;
-  /** The row's close, which the card draws where the row does not. */
-  readonly close: SideTabRowClose;
+  /** The row's close, which the card draws where the row does not; `null` when the row cannot be closed here. */
+  readonly close: SideTabRowClose | null;
 }
 
 /**
@@ -609,13 +609,14 @@ function CardNoBots(props: {
 function CardCloseButton(props: { readonly task: TaskCardTask }): ReactNode {
   const { task } = props;
   const inDrawer = useTaskListInDrawer();
-  if (!inDrawer || task.close.disabled) return null;
+  if (!inDrawer || task.close === null || task.close.disabled) return null;
+  const close = task.close;
   return (
     <PanelIconButton
       label={
         task.factoryBadge === null ? "Close this task" : "Close this factory"
       }
-      onClick={task.close.onClose}
+      onClick={close.onClose}
     >
       <X />
     </PanelIconButton>

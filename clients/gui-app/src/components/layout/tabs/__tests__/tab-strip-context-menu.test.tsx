@@ -12,6 +12,7 @@ import { ContextMenu, ContextMenuTrigger } from "@/components/ui/context-menu";
 import {
   HomeTabContextMenu,
   TabContextMenuContent,
+  type TaskListPinOverride,
 } from "@/components/layout/tabs/tab-strip-context-menu";
 import { installEditFirewall } from "@/components/layout-editor/canvas/edit-firewall";
 import type { TabStripPlacement } from "@/lib/layout/layout-arrangement";
@@ -229,7 +230,7 @@ describe("TabContextMenuContent preserved-orphan pin guard", () => {
     // `local-home` sentence, and pinning it here was pinning the
     // pre-split conflation. Updated to the surviving preserved-orphan
     // sentence, "task deleted".
-    expect(item.textContent).toContain("Pin Task in History — task deleted");
+    expect(item.textContent).toContain("Pin — task deleted");
     expect(item.textContent).not.toMatch(/cloud|device/i);
     fireEvent.click(item);
     expect(onSetTaskPinned).not.toHaveBeenCalled();
@@ -450,9 +451,7 @@ describe("TabContextMenuContent local-home pin gate (lane 9 item 5)", () => {
       item.getAttribute("data-preserved-orphan-pin-unavailable"),
     ).toBeNull();
     expect(item.getAttribute("aria-disabled")).toBe("true");
-    expect(item.textContent).toContain(
-      "Pin Task in History — needs a newer host",
-    );
+    expect(item.textContent).toContain("Pin — needs a newer host");
     expect(item.textContent).not.toMatch(/cloud|device/i);
     fireEvent.click(item);
     expect(onSetTaskPinned).not.toHaveBeenCalled();
@@ -476,7 +475,7 @@ describe("TabContextMenuContent local-home pin gate (lane 9 item 5)", () => {
       item.getAttribute("data-preserved-orphan-pin-unavailable"),
     ).toBeNull();
     expect(item.getAttribute("aria-disabled")).toBeNull();
-    expect(item.textContent).toContain("Pin Task in History");
+    expect(item.textContent).toContain("Pin");
     expect(item.textContent).not.toContain("needs a newer host");
     fireEvent.click(item);
     expect(onSetTaskPinned).toHaveBeenCalledWith(true);
@@ -504,9 +503,7 @@ describe("TabContextMenuContent local-home pin gate (lane 9 item 5)", () => {
       item.getAttribute("data-preserved-orphan-pin-unavailable"),
     ).toBeNull();
     expect(item.getAttribute("aria-disabled")).toBe("true");
-    expect(item.textContent).toContain(
-      "Pin Task in History — pin state unknown",
-    );
+    expect(item.textContent).toContain("Pin — pin state unknown");
     expect(item.textContent).not.toMatch(/newer host/i);
     expect(item.textContent).not.toMatch(/cloud|device/i);
     fireEvent.click(item);
@@ -590,9 +587,7 @@ describe("TabContextMenuContent local-home pin gate (lane 9 item 5)", () => {
     const item = await screen.findByTestId(`tab-pin-history-${EPIC_TAB.id}`);
     expect(item.getAttribute("data-local-home-pin-unavailable")).toBeNull();
     expect(item.getAttribute("aria-disabled")).toBe("true");
-    expect(item.textContent).toContain(
-      "Pin Task in History — pin state unknown",
-    );
+    expect(item.textContent).toContain("Pin — pin state unknown");
     expect(item.textContent).not.toMatch(/newer host/i);
     fireEvent.click(item);
     expect(onSetTaskPinned).not.toHaveBeenCalled();
@@ -963,9 +958,7 @@ describe("TabContextMenuContent cloud-homed pin reading unanswered (settled miss
     const item = await screen.findByTestId(`tab-pin-history-${EPIC_TAB.id}`);
     expect(item.getAttribute("aria-disabled")).toBe("true");
     expect(item.getAttribute("data-disabled")).toBeNull();
-    expect(item.textContent).toContain(
-      "Pin Task in History — pin state unknown",
-    );
+    expect(item.textContent).toContain("Pin — pin state unknown");
     expect(
       screen.queryByTestId(`tab-pin-history-spinner-${EPIC_TAB.id}`),
     ).toBeNull();
@@ -997,7 +990,153 @@ describe("TabContextMenuContent cloud-homed pin reading unanswered (settled miss
     });
 
     const item = await screen.findByTestId(`tab-pin-history-${EPIC_TAB.id}`);
-    expect(item.textContent).toContain("Unpin Task in History");
+    expect(item.textContent).toContain("Unpin");
     expect(item.getAttribute("aria-disabled")).toBeNull();
+  });
+});
+
+describe("TabContextMenuContent taskListPin override", () => {
+  const PROFILE = { userId: "user-1", userName: "U", email: "u@example.com" };
+  const CONTEXT = { userId: "user-1", username: "U" };
+
+  afterEach(() => {
+    cleanup();
+    useAuthStore.getState().setSignedOut();
+    pinSupportState.supported = false;
+    pinSupportState.supportedByHostId.clear();
+    pinSupportState.askedHostIds.length = 0;
+  });
+
+  function renderWithOverride(input: {
+    readonly taskPinnedState: TaskPinnedState | null;
+    readonly taskListPin: TaskListPinOverride | null;
+    readonly onSetTaskPinned: (pinned: boolean) => void;
+    readonly onSetAddressedTaskPinned: (
+      pinned: boolean,
+      reading: TaskPinnedState,
+    ) => void;
+  }): void {
+    renderWithQueryClient(
+      <ContextMenu open>
+        <ContextMenuTrigger>Open menu</ContextMenuTrigger>
+        <TabContextMenuContent
+          tab={EPIC_TAB}
+          canClose
+          canCloseOtherTabs
+          canOpenInNewWindow={false}
+          canEditTitle={false}
+          taskPinnedState={input.taskPinnedState}
+          taskListPin={input.taskListPin}
+          isTaskPinPending={false}
+          onClose={() => undefined}
+          onCloseOtherTabs={() => undefined}
+          onDuplicateTab={() => undefined}
+          onOpenInNewWindow={() => undefined}
+          onSplitCommand={() => undefined}
+          onEditTitle={() => undefined}
+          onSetTaskPinned={input.onSetTaskPinned}
+          onSetAddressedTaskPinned={input.onSetAddressedTaskPinned}
+        />
+      </ContextMenu>,
+    );
+  }
+
+  it("offers Unpin and dispatches pinned: false with the row's home when a Pinned row's taskPinnedState has not answered", async () => {
+    useAuthStore.getState().setSignedIn(PROFILE, CONTEXT, []);
+    const onSetTaskPinned = vi.fn<(pinned: boolean) => void>();
+    const onSetAddressedTaskPinned =
+      vi.fn<(pinned: boolean, reading: TaskPinnedState) => void>();
+
+    renderWithOverride({
+      taskPinnedState: null,
+      taskListPin: {
+        pinned: true,
+        pinnedRow: { home: "cloud", hostId: "host-a" },
+      },
+      onSetTaskPinned,
+      onSetAddressedTaskPinned,
+    });
+
+    const item = await screen.findByTestId(`tab-pin-history-${EPIC_TAB.id}`);
+    expect(item.textContent).toBe("Unpin");
+    expect(item.getAttribute("aria-disabled")).toBeNull();
+    expect(item.getAttribute("data-disabled")).toBeNull();
+
+    fireEvent.click(item);
+    expect(onSetAddressedTaskPinned).toHaveBeenCalledWith(false, {
+      pinned: true,
+      pinnedKnown: true,
+      home: undefined,
+      hostId: "host-a",
+    });
+    expect(onSetTaskPinned).not.toHaveBeenCalled();
+  });
+
+  it("uses the Pinned row's local home when taskPinnedState settled unanswered", async () => {
+    useAuthStore.getState().setSignedIn(PROFILE, CONTEXT, []);
+    pinSupportState.supportedByHostId.set("host-local", true);
+    const onSetTaskPinned = vi.fn<(pinned: boolean) => void>();
+    const onSetAddressedTaskPinned =
+      vi.fn<(pinned: boolean, reading: TaskPinnedState) => void>();
+
+    renderWithOverride({
+      taskPinnedState: {
+        pinned: false,
+        home: undefined,
+        hostId: null,
+        pinnedKnown: false,
+      },
+      taskListPin: {
+        pinned: true,
+        pinnedRow: { home: "local", hostId: "host-local" },
+      },
+      onSetTaskPinned,
+      onSetAddressedTaskPinned,
+    });
+
+    const item = await screen.findByTestId(`tab-pin-history-${EPIC_TAB.id}`);
+    expect(item.textContent).toBe("Unpin");
+    expect(item.textContent).not.toContain("pin state unknown");
+    expect(item.getAttribute("aria-disabled")).toBeNull();
+
+    fireEvent.click(item);
+    expect(onSetAddressedTaskPinned).toHaveBeenCalledWith(false, {
+      pinned: true,
+      pinnedKnown: true,
+      home: "local",
+      hostId: "host-local",
+    });
+  });
+
+  it("aligns word and action when taskListPin overrides a stale taskPinnedState", async () => {
+    useAuthStore.getState().setSignedIn(PROFILE, CONTEXT, []);
+    const onSetTaskPinned = vi.fn<(pinned: boolean) => void>();
+    const onSetAddressedTaskPinned =
+      vi.fn<(pinned: boolean, reading: TaskPinnedState) => void>();
+
+    renderWithOverride({
+      taskPinnedState: {
+        pinned: true,
+        home: undefined,
+        hostId: null,
+        pinnedKnown: true,
+      },
+      taskListPin: {
+        pinned: false,
+        pinnedRow: null,
+      },
+      onSetTaskPinned,
+      onSetAddressedTaskPinned,
+    });
+
+    const item = await screen.findByTestId(`tab-pin-history-${EPIC_TAB.id}`);
+    expect(item.textContent).toBe("Pin");
+    fireEvent.click(item);
+    expect(onSetAddressedTaskPinned).toHaveBeenCalledWith(true, {
+      pinned: false,
+      home: undefined,
+      hostId: null,
+      pinnedKnown: true,
+    });
   });
 });

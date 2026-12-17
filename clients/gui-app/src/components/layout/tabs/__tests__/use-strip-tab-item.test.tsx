@@ -577,7 +577,7 @@ describe("useStripTabItem through a bare presentation", () => {
     expect(contextMenus[0]?.clientX).toBe(12);
     expect(contextMenus[0]?.clientY).toBe(34);
     vi.useRealTimers();
-    expect(await screen.findByText("Pin Task in History")).toBeDefined();
+    expect(await screen.findByText("Pin")).toBeDefined();
   });
 
   it("renames through Edit Title and commits on the epic's write path", async () => {

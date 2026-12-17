@@ -91,11 +91,7 @@ describe("the Tasks list beside Settings, History and the one draft tab", () => 
     ]);
     expect(rows.map(({ draft }) => draft)).toEqual([false, true, false]);
     expect(
-      model.sections.reduce(
-        (total, section) =>
-          total + section.factories.length + section.tasks.length,
-        0,
-      ),
+      model.sections.reduce((total, section) => total + section.rows.length, 0),
     ).toBe(3);
   });
 

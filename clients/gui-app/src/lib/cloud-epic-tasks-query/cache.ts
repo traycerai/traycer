@@ -20,7 +20,6 @@ import {
 } from "@/stores/epics/cloud-epic-tasks-pages-store";
 import {
   isCloudEpicTasksQueryKey,
-  isCurrentTasksPinTailQueryKey,
   isEpicPinReadingQueryKey,
   isEpicTaskContextsQueryKey,
   queryKeys,
@@ -57,7 +56,6 @@ export async function restartCurrentTasksPinReads(
   scope: CloudEpicTasksCacheScope,
 ): Promise<void> {
   const matchesScope = (query: Query): boolean =>
-    currentTasksPinTailQueryKeyMatchesScope(query.queryKey, scope) ||
     epicPinReadingQueryKeyMatchesScope(query.queryKey, scope);
   await queryClient.cancelQueries(
     { predicate: matchesScope },
@@ -89,8 +87,7 @@ export function removeDeletedEpicsFromCloudTaskCaches(
     predicate: (query) =>
       cloudEpicTasksQueryKeyMatchesScope(query.queryKey, scope) ||
       cloudEpicTasksLastKnownQueryKeyMatchesScope(query.queryKey, scope) ||
-      epicPinReadingQueryKeyMatchesScope(query.queryKey, scope) ||
-      currentTasksPinTailQueryKeyMatchesScope(query.queryKey, scope),
+      epicPinReadingQueryKeyMatchesScope(query.queryKey, scope),
   })) {
     if (response === undefined) continue;
     const next = removeDeletedEpicsFromCloudTasksResponse(
@@ -276,8 +273,7 @@ export function readEpicTitlesFromCloudTaskCaches(
   for (const [, response] of queryClient.getQueriesData<ListTasksResponse>({
     predicate: (query) =>
       cloudEpicTasksQueryKeyMatchesScope(query.queryKey, scope) ||
-      epicPinReadingQueryKeyMatchesScope(query.queryKey, scope) ||
-      currentTasksPinTailQueryKeyMatchesScope(query.queryKey, scope),
+      epicPinReadingQueryKeyMatchesScope(query.queryKey, scope),
   })) {
     if (response === undefined) continue;
     for (const task of response.tasks) {
@@ -308,8 +304,7 @@ export function subscribeToCloudTaskListCaches(
     queryClient,
     (queryKey) =>
       cloudEpicTasksQueryKeyMatchesScope(queryKey, scope) ||
-      epicPinReadingQueryKeyMatchesScope(queryKey, scope) ||
-      currentTasksPinTailQueryKeyMatchesScope(queryKey, scope),
+      epicPinReadingQueryKeyMatchesScope(queryKey, scope),
     onChange,
   );
 }
@@ -327,8 +322,7 @@ export function readEpicOwningTeamIdFromCloudTaskCaches(
   for (const [, response] of queryClient.getQueriesData<ListTasksResponse>({
     predicate: (query) =>
       cloudEpicTasksQueryKeyMatchesScope(query.queryKey, scope) ||
-      epicPinReadingQueryKeyMatchesScope(query.queryKey, scope) ||
-      currentTasksPinTailQueryKeyMatchesScope(query.queryKey, scope),
+      epicPinReadingQueryKeyMatchesScope(query.queryKey, scope),
   })) {
     if (response === undefined) continue;
     const task = response.tasks.find(
@@ -352,8 +346,7 @@ export function cloudTaskCachesIncludeTeamTask(
     .getQueriesData<ListTasksResponse>({
       predicate: (query) =>
         cloudEpicTasksQueryKeyMatchesScope(query.queryKey, scope) ||
-        epicPinReadingQueryKeyMatchesScope(query.queryKey, scope) ||
-        currentTasksPinTailQueryKeyMatchesScope(query.queryKey, scope),
+        epicPinReadingQueryKeyMatchesScope(query.queryKey, scope),
     })
     .some(
       ([, response]) =>
@@ -375,8 +368,7 @@ export function updateEpicTitleInCloudTaskCaches(
   ] of queryClient.getQueriesData<ListTasksResponse>({
     predicate: (query) =>
       cloudEpicTasksQueryKeyMatchesScope(query.queryKey, scope) ||
-      epicPinReadingQueryKeyMatchesScope(query.queryKey, scope) ||
-      currentTasksPinTailQueryKeyMatchesScope(query.queryKey, scope),
+      epicPinReadingQueryKeyMatchesScope(query.queryKey, scope),
   })) {
     if (response === undefined) continue;
     const next = updateEpicTitleInCloudTasksResponse(
@@ -542,7 +534,6 @@ function holdsTaskIds(
   return (
     cloudEpicTasksQueryKeyMatchesScope(queryKey, scope) ||
     epicPinReadingQueryKeyMatchesScope(queryKey, scope) ||
-    currentTasksPinTailQueryKeyMatchesScope(queryKey, scope) ||
     epicTaskContextsQueryKeyMatchesScope(queryKey, scope)
   );
 }
@@ -555,8 +546,7 @@ function scanHeldTaskIds(
   for (const [, response] of queryClient.getQueriesData<ListTasksResponse>({
     predicate: (query) =>
       cloudEpicTasksQueryKeyMatchesScope(query.queryKey, scope) ||
-      epicPinReadingQueryKeyMatchesScope(query.queryKey, scope) ||
-      currentTasksPinTailQueryKeyMatchesScope(query.queryKey, scope),
+      epicPinReadingQueryKeyMatchesScope(query.queryKey, scope),
   })) {
     if (response === undefined) continue;
     for (const task of response.tasks) {
@@ -671,8 +661,7 @@ export function setEpicPinnedInCloudTaskCaches(
     // SUCCESSFUL write, and `staleTime: Infinity` meant nothing refetched it.
     (query) =>
       cloudEpicTasksQueryKeyMatchesScope(query.queryKey, scope) ||
-      epicPinReadingQueryKeyMatchesScope(query.queryKey, scope) ||
-      currentTasksPinTailQueryKeyMatchesScope(query.queryKey, scope),
+      epicPinReadingQueryKeyMatchesScope(query.queryKey, scope),
     (response: ListTasksResponse) =>
       setEpicPinnedInCloudTasksResponse(response, epicId, pinned),
   );
@@ -801,17 +790,6 @@ export function cloudEpicTasksQueryKeyMatchesScope(
     queryKey[0] === "host" &&
     (scope.hostId === null || queryKey[1] === scope.hostId) &&
     queryKey[5] === scope.userId
-  );
-}
-
-export function currentTasksPinTailQueryKeyMatchesScope(
-  queryKey: readonly unknown[],
-  scope: CloudEpicTasksCacheScope,
-): boolean {
-  return (
-    isCurrentTasksPinTailQueryKey(queryKey) &&
-    (scope.hostId === null || queryKey[1] === scope.hostId) &&
-    queryKey[3] === scope.userId
   );
 }
 

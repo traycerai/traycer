@@ -63,6 +63,13 @@ vi.mock("@/hooks/epics/use-cloud-epic-tasks-query", () => ({
     hostId: null,
   }),
 }));
+vi.mock("@/hooks/epic/use-epic-list-pinned-query", () => ({
+  useEpicListPinned: () => ({ data: undefined }),
+  useEpicListPinnedPeerId: () => null,
+}));
+vi.mock("@/hooks/epic/use-epic-reorder-pinned-mutation", () => ({
+  useEpicReorderPinned: () => ({ mutate: vi.fn() }),
+}));
 
 /**
  * The tab strip's own answer about its task tabs, as the strip's indicator

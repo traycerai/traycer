@@ -31,8 +31,10 @@ export function useNewConversationTargets(
         nextFactoryBadgeColor(
           (
             environmentSections.find((section) => section.key === environmentId)
-              ?.factories ?? []
-          ).map((row) => row.badgeColor),
+              ?.rows ?? []
+          )
+            .filter((row) => row.kind === "factory")
+            .map((row) => row.badgeColor),
         ),
       taskEnvironmentId: (taskId) =>
         listedTaskEnvironmentId(environmentSections, taskId),
@@ -101,10 +103,8 @@ function listedTaskEnvironmentId(
   environmentSections: readonly TaskListSection[],
   taskId: string,
 ): string | null {
-  const section = environmentSections.find(
-    (candidate) =>
-      candidate.factories.some((row) => row.id === taskId) ||
-      candidate.tasks.some((row) => row.id === taskId),
+  const section = environmentSections.find((candidate) =>
+    candidate.rows.some((row) => row.id === taskId),
   );
   return section === undefined || section.key === TASK_LIST_SHARED_KEY
     ? null

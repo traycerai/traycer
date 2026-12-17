@@ -44,6 +44,14 @@ import {
  */
 export function TaskCardStatus(props: {
   readonly epicId: string;
+  readonly tabId: string | null;
+}): ReactNode {
+  if (props.tabId === null) return null;
+  return <OpenTabCardStatus epicId={props.epicId} tabId={props.tabId} />;
+}
+
+function OpenTabCardStatus(props: {
+  readonly epicId: string;
   readonly tabId: string;
 }): ReactNode {
   const snapshot = useTabSessionSnapshot(props.epicId, props.tabId);

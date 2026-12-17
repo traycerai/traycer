@@ -40,6 +40,7 @@ import {
 } from "@/lib/host/app-serving-decision";
 import { authMutationKeys } from "@/lib/query-keys/auth-mutation-keys";
 import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
+import { invalidateEpicListPinned } from "@/hooks/epic/use-epic-list-pinned-query";
 import { useHostMutation, useHostQuery } from "@/hooks/host/use-host-query";
 import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
 import { useSurfaceHostStreamBinding } from "@/hooks/host/use-surface-host-stream-binding";
@@ -243,8 +244,10 @@ export function OrganizationProvider({
       ) {
         const previous = current.historyInvalidation;
         current.historyInvalidation = next.historyInvalidation;
-        if (previous !== null && previous !== next.historyInvalidation)
+        if (previous !== null && previous !== next.historyInvalidation) {
           revalidateIdentity(current);
+          void invalidateEpicListPinned(queryClient, hostId);
+        }
       }
       // Failure history is durable. Only fresh subscription/refresh answers
       // establish the baseline; the read cache may predate this mount.

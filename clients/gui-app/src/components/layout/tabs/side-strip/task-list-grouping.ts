@@ -43,6 +43,8 @@ export function computerGroupName(
 const SHARED_HEADING = "Shared";
 /** The key of the "Shared" section; no environment's id. */
 export const TASK_LIST_SHARED_KEY = "shared";
+/** The key of the "Pinned" section; no environment's id. */
+export const TASK_LIST_PINNED_KEY = "pinned";
 
 export type TaskListBucket = "personal" | "team" | "local";
 
@@ -102,6 +104,8 @@ export interface TaskListGroupInput {
   readonly localHostId: string | null;
   /** The row is a draft not yet sent. */
   readonly draft: boolean;
+  /** The row is a split pair, which stays in its place below Pinned. */
+  readonly split?: boolean;
 }
 
 /** How the person asked the list to be grouped, "none" being the default. */
@@ -114,7 +118,12 @@ export const TASK_LIST_GROUPINGS = [
 export type TaskListGroupBy = (typeof TASK_LIST_GROUPINGS)[number];
 
 /** What a heading names, which picks its icon. */
-export type TaskListHeadingKind = TaskListBucket | "shared" | "mine" | "others";
+export type TaskListHeadingKind =
+  | TaskListBucket
+  | "shared"
+  | "mine"
+  | "others"
+  | "pinned";
 
 export interface TaskListHeading {
   readonly title: string;
@@ -124,22 +133,21 @@ export interface TaskListHeading {
 }
 
 /**
- * A run of the list's rows under one heading, or under none: its factories
- * first, then its tasks, each in the strip's own order. Factories and tasks
- * are kept apart because each is a drag lane of its own.
+ * A run of the list's rows under one heading, or under none, in the strip's
+ * own order.
  */
 export interface TaskListSection<
   Row extends TaskListGroupInput = TaskListGroupInput,
 > {
   /**
    * What its fold is stored by: the environment's id,
-   * {@link TASK_LIST_SHARED_KEY}, an ownership's key, or an unheaded run's.
+   * {@link TASK_LIST_SHARED_KEY}, {@link TASK_LIST_PINNED_KEY}, an ownership's
+   * key, or an unheaded run's.
    */
   readonly key: string;
   /** `null` for rows drawn under no heading, which never fold. */
   readonly heading: TaskListHeading | null;
-  readonly factories: readonly Row[];
-  readonly tasks: readonly Row[];
+  readonly rows: readonly Row[];
 }
 
 export interface TaskListModel<
@@ -148,10 +156,11 @@ export interface TaskListModel<
   /** The sections drawn for the grouping asked for. */
   readonly sections: readonly TaskListSection<Row>[];
   /**
-   * Every row under its environment's heading, the draft included, whatever
-   * is drawn: where a task's environment and a new factory's colour are read.
+   * Every row under its environment's heading, the draft and pinned rows that
+   * are not open included, whatever is drawn: where a task's environment,
+   * people mark and a new factory's colour are read.
    */
-  readonly environmentSections: readonly TaskListSection<Row>[];
+  readonly environmentSections: readonly TaskListSection[];
 }
 
 /** The key of the flat list's one run of rows. */
@@ -221,6 +230,12 @@ export function taskListEnvironments(
  * - "ownership": "Mine", the rows the viewer created, the draft and a new
  *   task during its first sync among them; then "By others".
  *
+ * Rows whose id is in `pinnedTaskIds` are drawn in the Pinned block and left
+ * out of `sections`, except split pairs, which stay in their place below.
+ * `environmentSections` places every open row together with `pinnedRows`
+ * (pinned tasks that are not open) so every pinned row has an environment and
+ * people-mark placement.
+ *
  * A grouping draws its headings even when there is only one. Each section
  * keeps its rows in the order they came in.
  */
@@ -229,17 +244,28 @@ export function groupTaskList<Row extends TaskListGroupInput>(input: {
   readonly environments: readonly TaskListEnvironmentOption[];
   readonly viewerId: string | null;
   readonly groupBy: TaskListGroupBy;
+  readonly pinnedTaskIds?: ReadonlySet<string>;
+  readonly pinnedRows?: readonly TaskListGroupInput[];
 }): TaskListModel<Row> {
-  const { rows, viewerId } = input;
-  const environmentSections = sectionsByEnvironment(
-    rows,
-    input.environments,
+  const { rows, environments, viewerId, pinnedTaskIds, pinnedRows } = input;
+  const openIds = new Set(rows.map((row) => row.id));
+  const extraRows =
+    pinnedRows === undefined || pinnedRows.length === 0
+      ? []
+      : pinnedRows.filter((row) => !openIds.has(row.id));
+  const environmentSections = sectionsByEnvironment<TaskListGroupInput>(
+    [...rows, ...extraRows],
+    environments,
     viewerId,
   );
+  const drawnRows =
+    pinnedTaskIds === undefined || pinnedTaskIds.size === 0
+      ? rows
+      : rows.filter((row) => row.split === true || !pinnedTaskIds.has(row.id));
   return {
     sections: drawnSectionsFor(input.groupBy, {
-      rows,
-      environmentSections,
+      rows: drawnRows,
+      environments,
       viewerId,
     }),
     environmentSections,
@@ -250,23 +276,21 @@ function drawnSectionsFor<Row extends TaskListGroupInput>(
   groupBy: TaskListGroupBy,
   grouped: {
     readonly rows: readonly Row[];
-    readonly environmentSections: readonly TaskListSection<Row>[];
+    readonly environments: readonly TaskListEnvironmentOption[];
     readonly viewerId: string | null;
   },
 ): readonly TaskListSection<Row>[] {
   switch (groupBy) {
     case "none":
-      return [sectionOf(FLAT_KEY, null, grouped.rows)];
+      return grouped.rows.length === 0
+        ? []
+        : [sectionOf(FLAT_KEY, null, grouped.rows)];
     case "environment": {
-      const sentByEnvironment = grouped.environmentSections.flatMap(
-        (section) => {
-          const sent = [...section.factories, ...section.tasks].filter(
-            (row) => !row.draft,
-          );
-          return sent.length === 0
-            ? []
-            : [sectionOf(section.key, section.heading, sent)];
-        },
+      const sent = grouped.rows.filter((row) => !row.draft);
+      const sentByEnvironment = sectionsByEnvironment(
+        sent,
+        grouped.environments,
+        grouped.viewerId,
       );
       const drafts = grouped.rows.filter((row) => row.draft);
       return drafts.length === 0
@@ -389,8 +413,7 @@ function sectionOf<Row extends TaskListGroupInput>(
   return {
     key,
     heading,
-    factories: rows.filter((row) => row.kind === "factory"),
-    tasks: rows.filter((row) => row.kind !== "factory"),
+    rows,
   };
 }
 

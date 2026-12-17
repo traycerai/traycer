@@ -1,0 +1,253 @@
+import { expect, test, type Locator, type Page } from "@playwright/test";
+import { z } from "zod";
+
+import {
+  boxOf,
+  centreOf,
+  fixture,
+  nextFrames,
+  type Point,
+} from "./support/fixtures.ts";
+
+// Real pointer drags in Chrome for the task list's Pinned block and the
+// factory-ordering lane below it.
+
+test.use({ viewport: { width: 1100, height: 900 } });
+
+const PAGE_URL = fixture("task-list-pinned-drag");
+
+const reorderRequestSchema = z.object({
+  taskIds: z.array(z.string()),
+  expectedVersion: z.string(),
+});
+
+const probeStateSchema = z.object({
+  pinnedOrder: z.array(z.string()),
+  belowOrder: z.array(z.string()),
+  stripItems: z.array(z.array(z.string())),
+  reorderRequests: z.array(reorderRequestSchema),
+  setPinnedCount: z.number(),
+  detachRequests: z.array(z.string()),
+  tearOffPreview: z.boolean(),
+});
+
+type ProbeState = z.infer<typeof probeStateSchema>;
+
+async function readProbe(page: Page): Promise<ProbeState> {
+  return probeStateSchema.parse(
+    await page.evaluate(`(() => {
+      const p = window.__pinnedDragProbe;
+      return {
+        pinnedOrder: p.pinnedOrder(),
+        belowOrder: p.belowOrder(),
+        stripItems: p.stripItems(),
+        reorderRequests: p.reorderRequests(),
+        setPinnedCount: p.setPinnedRequests().length,
+        detachRequests: p.detachRequests(),
+        tearOffPreview: p.tearOffPreview(),
+      };
+    })()`),
+  );
+}
+
+async function openFixture(page: Page): Promise<void> {
+  await page.goto(PAGE_URL);
+  await page.waitForFunction("window.__pinnedDragProbe?.ready === true");
+  await page.locator('[data-task-list-section="pinned"]').waitFor();
+  await expect
+    .poll(async () => (await readProbe(page)).pinnedOrder)
+    .toEqual(["pin-open-a", "pin-closed-b", "pin-open-c", "pin-local-d"]);
+  await nextFrames(page, 4);
+}
+
+function rowLocator(page: Page, id: string): Locator {
+  return page.locator(`[data-task-list-row="${id}"]`);
+}
+
+async function dragByPointer(
+  page: Page,
+  from: Point,
+  to: Point,
+): Promise<void> {
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  await page.mouse.move(to.x, to.y, { steps: 14 });
+  await nextFrames(page, 2);
+  await page.mouse.up();
+  await nextFrames(page, 4);
+}
+
+test("dragging open and closed cloud rows inside Pinned reorders them and sends cloud ids only with expectedVersion", async ({
+  page,
+}) => {
+  await openFixture(page);
+
+  // 1. Drag closed cloud pin B above open cloud pin A.
+  const closedB = await centreOf(rowLocator(page, "pin-closed-b"));
+  const openA = await centreOf(rowLocator(page, "pin-open-a"));
+  await dragByPointer(page, closedB, { x: openA.x, y: openA.y - 4 });
+
+  await expect
+    .poll(async () => (await readProbe(page)).reorderRequests)
+    .toEqual([
+      {
+        taskIds: ["pin-closed-b", "pin-open-a", "pin-open-c"],
+        expectedVersion: "7",
+      },
+    ]);
+  expect((await readProbe(page)).pinnedOrder).toEqual([
+    "pin-closed-b",
+    "pin-open-a",
+    "pin-open-c",
+    "pin-local-d",
+  ]);
+
+  // 2. Drag open cloud pin C above closed cloud pin B; sends the adopted version "8".
+  const openC = await centreOf(rowLocator(page, "pin-open-c"));
+  const topRow = await centreOf(rowLocator(page, "pin-closed-b"));
+  await dragByPointer(page, openC, { x: topRow.x, y: topRow.y - 4 });
+
+  await expect
+    .poll(async () => (await readProbe(page)).reorderRequests)
+    .toEqual([
+      {
+        taskIds: ["pin-closed-b", "pin-open-a", "pin-open-c"],
+        expectedVersion: "7",
+      },
+      {
+        taskIds: ["pin-open-c", "pin-closed-b", "pin-open-a"],
+        expectedVersion: "8",
+      },
+    ]);
+  expect((await readProbe(page)).pinnedOrder).toEqual([
+    "pin-open-c",
+    "pin-closed-b",
+    "pin-open-a",
+    "pin-local-d",
+  ]);
+});
+
+test("a Pinned drag never splits, tears off, or leaves Pinned", async ({
+  page,
+}) => {
+  await openFixture(page);
+  const initialStrip = (await readProbe(page)).stripItems;
+
+  // 1. Pull an open pinned row sideways into the content pane: no tear-off preview or detach.
+  const openA = await centreOf(rowLocator(page, "pin-open-a"));
+  const content = await centreOf(page.locator("[data-fixture-content]"));
+  await page.mouse.move(openA.x, openA.y);
+  await page.mouse.down();
+  await page.mouse.move(content.x, content.y, { steps: 14 });
+  await nextFrames(page, 3);
+  expect((await readProbe(page)).tearOffPreview).toBe(false);
+  await page.mouse.up();
+  await nextFrames(page, 4);
+
+  let state = await readProbe(page);
+  expect(state.detachRequests).toEqual([]);
+  expect(state.stripItems).toEqual(initialStrip);
+  expect(state.pinnedOrder).toContain("pin-open-a");
+
+  // 2. Drop an open pinned row onto the middle of an unpinned task below: never splits.
+  const openAAgain = await centreOf(rowLocator(page, "pin-open-a"));
+  const task1 = await centreOf(rowLocator(page, "task-1"));
+  await dragByPointer(page, openAAgain, task1);
+
+  state = await readProbe(page);
+  expect(state.stripItems).toEqual(initialStrip);
+  expect(state.stripItems.every((item) => item.length === 1)).toBe(true);
+  expect(state.detachRequests).toEqual([]);
+  expect(state.pinnedOrder).toContain("pin-open-a");
+});
+
+test("tabs below cannot be dropped into Pinned", async ({ page }) => {
+  await openFixture(page);
+
+  const task1 = await centreOf(rowLocator(page, "task-1"));
+  const openA = await centreOf(rowLocator(page, "pin-open-a"));
+  await dragByPointer(page, task1, openA);
+
+  const state = await readProbe(page);
+  expect(state.pinnedOrder).toEqual([
+    "pin-open-a",
+    "pin-closed-b",
+    "pin-open-c",
+    "pin-local-d",
+  ]);
+  expect(state.belowOrder).toContain("task-1");
+  expect(state.reorderRequests).toEqual([]);
+  expect(state.setPinnedCount).toBe(0);
+});
+
+test("local pinned rows sit at the bottom of Pinned, cannot be dragged, and nothing drops below them", async ({
+  page,
+}) => {
+  await openFixture(page);
+
+  const cloudCBox = await boxOf(rowLocator(page, "pin-open-c"));
+  const localDBox = await boxOf(rowLocator(page, "pin-local-d"));
+  expect(localDBox.y).toBeGreaterThan(cloudCBox.y);
+
+  // 1. Attempt to drag the local pin upward above pin-open-a: ignored.
+  const localCentre = await centreOf(rowLocator(page, "pin-local-d"));
+  const openACentre = await centreOf(rowLocator(page, "pin-open-a"));
+  await dragByPointer(page, localCentre, {
+    x: openACentre.x,
+    y: openACentre.y - 4,
+  });
+
+  let state = await readProbe(page);
+  expect(state.pinnedOrder).toEqual([
+    "pin-open-a",
+    "pin-closed-b",
+    "pin-open-c",
+    "pin-local-d",
+  ]);
+  expect(state.reorderRequests).toEqual([]);
+
+  // 2. Drag cloud pin A below the local pin: local pin remains at the bottom.
+  const openABefore = await centreOf(rowLocator(page, "pin-open-a"));
+  const localBox = await boxOf(rowLocator(page, "pin-local-d"));
+  await dragByPointer(page, openABefore, {
+    x: openABefore.x,
+    y: Math.round(localBox.y + localBox.height + 8),
+  });
+
+  state = await readProbe(page);
+  expect(state.pinnedOrder.length).toBeGreaterThanOrEqual(2);
+  expect(state.pinnedOrder[state.pinnedOrder.length - 1]).toBe("pin-local-d");
+  const lastCloudId = state.pinnedOrder[state.pinnedOrder.length - 2];
+  const lastCloudBox = await boxOf(rowLocator(page, lastCloudId));
+  const localAfterBox = await boxOf(rowLocator(page, "pin-local-d"));
+  expect(localAfterBox.y).toBeGreaterThan(lastCloudBox.y);
+});
+
+test("a factory row can be dragged among regular tasks with no factories-first barrier", async ({
+  page,
+}) => {
+  await openFixture(page);
+  expect((await readProbe(page)).belowOrder).toEqual([
+    "task-1",
+    "factory-1",
+    "task-2",
+  ]);
+
+  // Drag factory-1 into task-2's far (bottom) quarter so it moves after task-2.
+  const factoryCentre = await centreOf(rowLocator(page, "factory-1"));
+  const task2Box = await boxOf(rowLocator(page, "task-2"));
+  await dragByPointer(page, factoryCentre, {
+    x: factoryCentre.x,
+    y: Math.round(task2Box.y + task2Box.height - 2),
+  });
+
+  await expect
+    .poll(async () => (await readProbe(page)).belowOrder)
+    .toEqual(["task-1", "task-2", "factory-1"]);
+  const stripItems = (await readProbe(page)).stripItems;
+  const flat = stripItems.flat();
+  expect(flat.indexOf("epic:task-1")).toBeLessThan(flat.indexOf("epic:task-2"));
+  expect(flat.indexOf("epic:task-2")).toBeLessThan(
+    flat.indexOf("epic:factory-1"),
+  );
+});
