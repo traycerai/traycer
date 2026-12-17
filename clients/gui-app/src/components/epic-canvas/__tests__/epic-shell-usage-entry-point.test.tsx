@@ -258,13 +258,13 @@ let previousWorkerFactory: (() => RuntimeWorkerLike) | null = null;
 
 interface ControlledSession {
   readonly lanes: LaneSessionDriver;
-  /** How many runtimes the provider has spawned for the task. */
-  readonly spawns: () => number;
+  /** How many times a session for the task has opened its lanes. */
+  readonly lanesOpened: () => number;
 }
 
 /** Installs a worker whose lanes the test serves; a worker per spawn. */
 function installControlledFactory(): ControlledSession {
-  let spawns = 0;
+  let lanesOpened = 0;
   previousWorkerFactory = getEpicRuntimeWorkerFactoryOverride();
   const lanes = createLaneSessionDriver({
     unaries: answeringWorkspaceContext({
@@ -282,13 +282,14 @@ function installControlledFactory(): ControlledSession {
         },
       ],
     }),
-    onLanesOpened: null,
+    onLanesOpened: () => {
+      lanesOpened += 1;
+    },
   });
-  __setEpicRuntimeWorkerFactoryForTests(() => {
-    spawns += 1;
-    return createInProcessEpicRuntimeWorker(lanes.factories).createWorker();
-  });
-  return { lanes, spawns: () => spawns };
+  __setEpicRuntimeWorkerFactoryForTests(() =>
+    createInProcessEpicRuntimeWorker(lanes.factories).createWorker(),
+  );
+  return { lanes, lanesOpened: () => lanesOpened };
 }
 
 /** Serves the live task once the session has opened both lanes. */
@@ -579,7 +580,7 @@ describe("<EpicUsageRequestDialog /> and <EpicUsageMenuItem /> - real host RPC r
     // The replacement really was started and really has not settled - a
     // re-point that never began would leave this passing for the wrong reason.
     await waitFor(() => {
-      expect(controlled.spawns()).toBeGreaterThan(1);
+      expect(controlled.lanesOpened()).toBeGreaterThan(1);
     });
 
     expect(screen.queryByTestId("epic-usage-menu-item")).not.toBeNull();

@@ -364,7 +364,7 @@ describe("useRenameCanvasTab", () => {
     );
 
     // The commit is a ROUND TRIP now: the overlay stamp is minted by the
-    // worker's queue and the doc write's verdict comes back over the
+    // worker's queue and the write's verdict comes back over the
     // bridge. Asserting straight after the call reads state still in
     // flight.
     await act(async () => {
@@ -395,7 +395,7 @@ describe("useRenameCanvasTab", () => {
     });
 
     // A "landed" retire is NOT a deletion (item 8 of the contract): the
-    // entry survives until the doc visibly echoes the ack, so the row keeps
+    // entry survives until the records lane echoes the ack, so the row keeps
     // showing the optimistic value here. If the hook wired success to
     // `retirePendingMutation(id, "failed")` instead of `"landed"` by
     // mistake, this would immediately revert to "New spec" and fail.
@@ -415,7 +415,7 @@ describe("useRenameCanvasTab", () => {
     );
 
     // The commit is a ROUND TRIP now: the overlay stamp is minted by the
-    // worker's queue and the doc write's verdict comes back over the
+    // worker's queue and the write's verdict comes back over the
     // bridge. Asserting straight after the call reads state still in
     // flight.
     await act(async () => {
@@ -459,7 +459,7 @@ describe("useRenameCanvasTab", () => {
     );
 
     // The commit is a ROUND TRIP now: the overlay stamp is minted by the
-    // worker's queue and the doc write's verdict comes back over the
+    // worker's queue and the write's verdict comes back over the
     // bridge. Asserting straight after the call reads state still in
     // flight.
     await act(async () => {
@@ -559,7 +559,7 @@ describe("useRenameCanvasTab", () => {
     );
 
     // The commit is a ROUND TRIP now: the overlay stamp is minted by the
-    // worker's queue and the doc write's verdict comes back over the
+    // worker's queue and the write's verdict comes back over the
     // bridge. Asserting straight after the call reads state still in
     // flight.
     await act(async () => {
@@ -722,7 +722,7 @@ describe("useRenameCanvasTab", () => {
     );
 
     // The commit is a ROUND TRIP now: the overlay stamp is minted by the
-    // worker's queue and the doc write's verdict comes back over the
+    // worker's queue and the write's verdict comes back over the
     // bridge. Asserting straight after the call reads state still in
     // flight.
     await act(async () => {
@@ -757,7 +757,7 @@ describe("useRenameCanvasTab", () => {
     );
 
     // The commit is a ROUND TRIP now: the overlay stamp is minted by the
-    // worker's queue and the doc write's verdict comes back over the
+    // worker's queue and the write's verdict comes back over the
     // bridge. Asserting straight after the call reads state still in
     // flight.
     await act(async () => {
@@ -791,7 +791,7 @@ describe("useRenameCanvasTab", () => {
     renameArtifactInTabSpy.mockClear();
     mocks.settleAs = "error";
     // The commit is a ROUND TRIP now: the overlay stamp is minted by the
-    // worker's queue and the doc write's verdict comes back over the
+    // worker's queue and the write's verdict comes back over the
     // bridge. Asserting straight after the call reads state still in
     // flight.
     await act(async () => {
@@ -971,7 +971,7 @@ describe("useRenameCanvasTab", () => {
     );
 
     // The commit is a ROUND TRIP now: the overlay stamp is minted by the
-    // worker's queue and the doc write's verdict comes back over the
+    // worker's queue and the write's verdict comes back over the
     // bridge. Asserting straight after the call reads state still in
     // flight.
     await act(async () => {
@@ -1004,7 +1004,7 @@ describe("useRenameCanvasTab", () => {
 
     // The later gesture follows the authoritative echo that clears the stamp.
     // The commit is a ROUND TRIP now: the overlay stamp is minted by the
-    // worker's queue and the doc write's verdict comes back over the
+    // worker's queue and the write's verdict comes back over the
     // bridge. Asserting straight after the call reads state still in
     // flight.
     await act(async () => {
@@ -1214,7 +1214,7 @@ describe("useRenameCanvasTab", () => {
     );
 
     // The commit is a ROUND TRIP now: the overlay stamp is minted by the
-    // worker's queue and the doc write's verdict comes back over the
+    // worker's queue and the write's verdict comes back over the
     // bridge. Asserting straight after the call reads state still in
     // flight.
     await act(async () => {
@@ -1293,7 +1293,7 @@ describe("useRenameCanvasTab", () => {
     );
 
     // The commit is a ROUND TRIP now: the overlay stamp is minted by the
-    // worker's queue and the doc write's verdict comes back over the
+    // worker's queue and the write's verdict comes back over the
     // bridge. Asserting straight after the call reads state still in
     // flight.
     await act(async () => {

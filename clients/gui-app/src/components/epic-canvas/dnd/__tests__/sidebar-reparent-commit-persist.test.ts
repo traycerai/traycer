@@ -94,7 +94,7 @@ function newSession(): OpenedStoreForTest {
   return handle;
 }
 
-describe("commitSidebarReparentDrop persists an artifact reparent on a live doc", () => {
+describe("commitSidebarReparentDrop persists an artifact reparent on a live session", () => {
   afterEach(() => {
     __getOpenEpicRegistryForTests().disposeAll();
   });
@@ -105,7 +105,7 @@ describe("commitSidebarReparentDrop persists an artifact reparent on a live doc"
     seam.hasClient = true;
   });
 
-  it("moves the projected parent optimistically and leaves the write to the queue", () => {
+  it("moves the projected parent optimistically and leaves the write to the queue", async () => {
     const handle = newSession();
     const parent = PARENT_ID;
     const child = CHILD_ID;
@@ -138,5 +138,16 @@ describe("commitSidebarReparentDrop persists an artifact reparent on a live doc"
 
     // The RPC is the queue's to send on its own schedule, not this commit's.
     expect(seam.request).not.toHaveBeenCalled();
+
+    // And the queued command is the only writer. This suite declares no write
+    // transport, so the command is refused when it is sent; the overlay goes
+    // with it and the row reads its served parent again. A local write beside
+    // the queue would have kept the move, and applied it twice.
+    const settled = await handle.store
+      .getState()
+      .waitForWriteCommand(queued[0].commandId);
+    expect(settled.state).toBe("rejected");
+    await handle.flush();
+    expect(handle.store.getState().tree.nodeById[child].parentId).toBeNull();
   });
 });

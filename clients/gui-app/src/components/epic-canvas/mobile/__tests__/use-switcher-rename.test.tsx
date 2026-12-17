@@ -300,7 +300,7 @@ describe("useSwitcherRename", () => {
     });
 
     // A "landed" retire is NOT a deletion (item 8 of the contract): the
-    // entry survives until the doc visibly echoes the ack, so the row keeps
+    // entry survives until the records lane echoes the ack, so the row keeps
     // showing the optimistic value here. If the hook wired success to
     // `retirePendingMutation(id, "failed")` instead of `"landed"` by
     // mistake, this would immediately revert to "New spec" and fail.

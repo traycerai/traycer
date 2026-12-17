@@ -348,15 +348,12 @@ describe("a memoized sidebar row, through the panel", () => {
     const rootsBefore = handle.store.getState().tree.rootIds;
     const burstedIds = rootsBefore.slice(0, FIELD_BUMPED_IDS.length);
 
-    await upsertRows(
-      session,
-      burstedIds.map((id, index) => ({
-        id,
-        title: `burst ${id}`,
-        parentId: null,
-        updatedAt: 2000 + index,
-      })),
-    );
+    // One commit per bursted row: the field's burst lands as separate writes.
+    for (const [index, id] of burstedIds.entries()) {
+      await upsertRows(session, [
+        { id, title: `burst ${id}`, parentId: null, updatedAt: 2000 + index },
+      ]);
+    }
 
     // Non-vacuity, and the whole premise: the burst must actually have
     // reordered the roots while leaving the membership alone. If this stops
