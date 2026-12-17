@@ -130,8 +130,8 @@ const NO_MODEL_CASES: ReadonlyArray<NoModelCase> = [
         ? null
         : {
             ultracode: false,
-            harnessId: "claude",
-            model: "opus",
+            harnessId: "codex",
+            model: "gpt-6.3-astra",
             permissionMode: "full_access",
             reasoningEffort: null,
             serviceTier: null,
@@ -158,8 +158,8 @@ const NO_MODEL_CASES: ReadonlyArray<NoModelCase> = [
           }
         : {
             ultracode: false,
-            harnessId: "claude",
-            model: "opus",
+            harnessId: "codex",
+            model: "gpt-6.3-astra",
             permissionMode: "full_access",
             reasoningEffort: null,
             serviceTier: null,
@@ -216,6 +216,7 @@ function fixture(options: FixtureOptions): FixtureResult {
   let requestId = 0;
   clientsByHost.clear();
   for (const hostId of hostIds) {
+    const hostUnsupported = options.unsupported && hostId === HOST_ID;
     const entry =
       hostId === HOST_ID
         ? mockLocalHostEntry
@@ -251,7 +252,7 @@ function fixture(options: FixtureOptions): FixtureResult {
             chatIds: null,
             profileId: null,
           });
-          if (options.unsupported)
+          if (hostUnsupported)
             throw new HostRpcError({
               code: "E_HOST_UNSUPPORTED",
               message: "unsupported",
@@ -334,7 +335,7 @@ function fixture(options: FixtureOptions): FixtureResult {
     clientsByHost.set(hostId, spine.createRequester(entry));
     recordNegotiatedHostMethods(
       hostId,
-      options.unsupported
+      hostUnsupported
         ? [
             "epic.getChatRunSettings",
             "agent.gui.listHarnesses",
@@ -478,10 +479,18 @@ describe("worker model names", () => {
   });
 
   it.each(NO_MODEL_CASES)("renders no model for $name", async (scenario) => {
-    const workers =
-      scenario.name === "unknown slugs" || scenario.name === "null settings"
-        ? [worker("one", "codex", {}), worker("known", "claude", {})]
-        : [worker("one", "codex", {})];
+    const workers = [worker("one", "codex", {})];
+    // A sibling whose label proves the outcome for "one" has settled: on the
+    // same model list, or on another host that does answer.
+    if (
+      scenario.name === "unknown slugs" ||
+      scenario.name === "null settings"
+    ) {
+      workers.push(worker("known", "codex", {}));
+    }
+    if (scenario.name === "unsupported hosts") {
+      workers.push(worker("supported", "claude", { hostId: "host-b" }));
+    }
     const view = fixture({
       workers,
       settingsFor: scenario.settingsFor,
@@ -490,21 +499,48 @@ describe("worker model names", () => {
       failBatchForChatId: scenario.failBatchForChatId,
     });
     view.renderLine("working", workers);
-    if (scenario.name === "unknown slugs") {
-      await screen.findByText("Claude Opus 5.5");
-      expect(row("known").textContent).toContain("Claude Opus 5.5");
-      expect(row("one").textContent).not.toContain("unlisted-model");
-    } else if (scenario.name === "null settings") {
-      await screen.findByText("Claude Opus 5.5");
+    if (
+      scenario.name === "unknown slugs" ||
+      scenario.name === "null settings"
+    ) {
+      await within(row("known")).findByText("GPT-6.3-Astra");
+      expect(row("known").textContent).toContain("GPT-6.3-Astra");
+      if (scenario.name === "unknown slugs") {
+        expect(callsFor(view, "agent.gui.listModels")).toHaveLength(1);
+        expect(row("one").textContent).not.toContain("unlisted-model");
+      }
+    } else if (scenario.name === "unsupported hosts") {
+      await within(row("supported")).findByText("Claude Opus 5.5");
+      expect(
+        within(row("one")).queryByTestId("courier-worker-model"),
+      ).toBeNull();
+      expect(
+        callsFor(view, "epic.getChatRunSettingsBatch").filter(
+          (call) => call.hostId === HOST_ID,
+        ),
+      ).toHaveLength(0);
+      expect(
+        callsFor(view, "epic.getChatRunSettings").filter(
+          (call) => call.hostId === HOST_ID,
+        ),
+      ).toHaveLength(0);
+      expect(
+        callsFor(view, "epic.getChatRunSettingsBatch").filter(
+          (call) => call.hostId === "host-b",
+        ),
+      ).toHaveLength(1);
     } else {
-      await waitFor(() =>
+      await waitFor(() => {
+        expect(
+          callsFor(view, "epic.getChatRunSettingsBatch").length,
+        ).toBeGreaterThanOrEqual(1);
         expect(
           view.queryClient
             .getQueryCache()
             .getAll()
             .some((query) => query.state.status === "error"),
-        ).toBe(scenario.batchError),
-      );
+        ).toBe(true);
+      });
     }
     expect(within(row("one")).queryByTestId("courier-worker-model")).toBeNull();
     expect(row("one").textContent.replace(/\s/g, "")).toBe(
@@ -515,9 +551,8 @@ describe("worker model names", () => {
     );
     expect(callsFor(view, "epic.getChatRunSettings")).toHaveLength(0);
     expect(callsFor(view, "agent.gui.listHarnesses")).toHaveLength(0);
-    expect(callsFor(view, "epic.getChatRunSettingsBatch")).toHaveLength(
-      scenario.unsupported ? 0 : 1,
-    );
+    if (scenario.name !== "unsupported hosts")
+      expect(callsFor(view, "epic.getChatRunSettingsBatch")).toHaveLength(1);
   });
 
   it("reads once per opening and makes no extra reads when closed", async () => {
