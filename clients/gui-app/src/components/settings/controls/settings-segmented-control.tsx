@@ -19,6 +19,11 @@ interface SettingsSegmentedControlProps<Value extends string> {
    * pressed segment keeps showing the stored value.
    */
   readonly disabled: boolean;
+  /**
+   * Span the row with equal segments, for a filter that heads a list, so the
+   * segments line up with the list's width instead of bunching at its start.
+   */
+  readonly fill?: boolean;
 }
 
 /**
@@ -34,14 +39,15 @@ interface SettingsSegmentedControlProps<Value extends string> {
 export function SettingsSegmentedControl<Value extends string>(
   props: SettingsSegmentedControlProps<Value>,
 ): ReactNode {
-  const { value, options, onChange, ariaLabel, disabled } = props;
+  const { value, options, onChange, ariaLabel, disabled, fill } = props;
   return (
     <div
       role="group"
       aria-label={ariaLabel}
       aria-disabled={disabled || undefined}
       className={cn(
-        "inline-flex items-center gap-1 rounded-md border border-border bg-foreground/3 p-0.5",
+        "items-center gap-1 rounded-md border border-border bg-foreground/3 p-0.5",
+        fill === true ? "flex w-full" : "inline-flex",
         disabled && "opacity-50",
       )}
     >
@@ -58,7 +64,10 @@ export function SettingsSegmentedControl<Value extends string>(
               onChange(option.value);
             }}
             className={cn(
-              "inline-flex items-center rounded-sm px-3 py-1 text-ui-sm transition-colors",
+              "inline-flex items-center rounded-sm py-1 text-ui-sm transition-colors",
+              fill === true
+                ? "flex-1 basis-0 justify-center px-2"
+                : "px-3",
               "focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50",
               active
                 ? "bg-card text-foreground shadow-sm"
