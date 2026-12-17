@@ -85,7 +85,7 @@ export function useArtifactIndexTree(
   session: ArtifactIndexSession | null,
   view: ArtifactIndexTreeView,
 ): ArtifactIndexTree {
-  const { sort, expanded, pendingCreates, acknowledgedCreates, deleted } = view;
+  const { sort, expanded, pendingCreates, acknowledgedCreates } = view;
   // The levels alone: a pin or a connection status that moves leaves them,
   // and the layout, as they were.
   const levels = useSyncExternalStore(
@@ -99,9 +99,8 @@ export function useArtifactIndexTree(
         expanded,
         ...(pendingCreates === undefined ? {} : { pendingCreates }),
         ...(acknowledgedCreates === undefined ? {} : { acknowledgedCreates }),
-        ...(deleted === undefined ? {} : { deleted }),
       }),
-    [levels, sort, expanded, pendingCreates, acknowledgedCreates, deleted],
+    [levels, sort, expanded, pendingCreates, acknowledgedCreates],
   );
   const holds = useRef(new Map<string, IndexLevelHold>());
   const drawnWindow = useRef<IndexLevelWindow | null>(null);

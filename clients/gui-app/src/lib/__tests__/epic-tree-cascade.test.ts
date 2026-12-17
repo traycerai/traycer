@@ -86,7 +86,7 @@ describe("describeTreeDeleteDisclosure", () => {
   ): TreeDeleteDisclosure {
     return describeTreeDeleteDisclosure({
       kind: "artifact",
-      nodeIds,
+      selectedCount: new Set(nodeIds).size,
       descendantsByKind: selectionDescendantCounts(tree, nodeIds),
       restoreAvailable: false,
     });
@@ -99,7 +99,7 @@ describe("describeTreeDeleteDisclosure", () => {
   ): TreeDeleteDisclosure {
     return describeTreeDeleteDisclosure({
       kind: "artifact",
-      nodeIds,
+      selectedCount: new Set(nodeIds).size,
       descendantsByKind: selectionDescendantCounts(tree, nodeIds),
       restoreAvailable: true,
     });

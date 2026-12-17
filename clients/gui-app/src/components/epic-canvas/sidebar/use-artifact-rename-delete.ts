@@ -67,9 +67,7 @@ export function useArtifactRenameDelete(args: {
   const epicHandle = useOpenEpicHandle();
 
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
-  // The lane's delete is checked against the summary the person confirmed
-  // (`epic.index.deleteSubtree`), never sent unchecked: until the app sends
-  // it, the dialog's Delete stays disabled there (`ArtifactRowDeleteDialog`).
+  // The index dialog owns the checked delete. This hook owns the tree write.
   const deleteBlocked = useArtifactIndexSession() !== null;
   // The artifacts the person confirmed the delete against, read only while
   // the dialog is open.

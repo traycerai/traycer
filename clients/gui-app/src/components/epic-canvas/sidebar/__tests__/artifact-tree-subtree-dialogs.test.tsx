@@ -18,6 +18,15 @@ import {
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { DEFAULT_TRANSPORT_RETRY_POLICY } from "@traycer-clients/shared/host-transport/retrying-messenger";
+import { markTargetAnswer } from "@traycer/protocol/host-transport/remote/rpc-types";
+import {
+  TILES_AFTER_CHECKED_DELETE,
+  TILES_UNTOUCHED,
+  twoTabArtifactTiles,
+} from "@/components/epic-canvas/sidebar/test-support/open-artifact-tiles-in-two-tabs";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { EpicIndexSummarizeSubtreesResponse } from "@traycer/protocol/host/epic/index-questions";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import { useArtifactRenameDelete } from "@/components/epic-canvas/sidebar/use-artifact-rename-delete";
@@ -54,6 +63,24 @@ vi.mock("@tanstack/react-virtual", async (importOriginal) =>
     await import("@/components/task-bots/task-panel/__tests__/task-panel-virtual-layout")
   ).mockReactVirtual(importOriginal),
 );
+
+const toasts = vi.hoisted(() => ({ messages: [] as string[] }));
+vi.mock("sonner", () => {
+  const record = (message: unknown): string => {
+    if (typeof message === "string") toasts.messages.push(message);
+    return "toast";
+  };
+  return {
+    toast: Object.assign(record, {
+      error: record,
+      message: record,
+      warning: record,
+      info: record,
+      success: record,
+      dismiss: () => undefined,
+    }),
+  };
+});
 
 const mutations = vi.hoisted(() => ({
   deletes: [] as unknown[],
@@ -126,6 +153,11 @@ vi.mock("@/hooks/host/use-effective-host-id", () => ({
 }));
 
 const EPIC_ID = "epic-subtree-dialogs";
+const tiles = twoTabArtifactTiles(
+  EPIC_ID,
+  "tab-subtree-dialogs",
+  "tab-subtree-dialogs-other",
+);
 const TAB_ID = "tab-subtree-dialogs";
 const TARGET = "p-target";
 
@@ -151,12 +183,27 @@ function answerOf(
   counts: ArtifactDescendantCounts,
   id: string,
 ): Extract<EpicIndexSummarizeSubtreesResponse, { kind: "answer" }> {
+  return answerWithToken(counts, id, undefined);
+}
+
+function answerWithToken(
+  counts: ArtifactDescendantCounts,
+  id: string,
+  read: string | undefined,
+): Extract<EpicIndexSummarizeSubtreesResponse, { kind: "answer" }> {
   return {
     kind: "answer",
     descendantsByKind: counts,
     selectedByKind: { ...NONE, file: 1 },
     notLive: [],
-    subtrees: [{ artifactId: id, subtreeToken: `token-${id}`, selected: 1 }],
+    subtrees: [
+      {
+        artifactId: id,
+        subtreeToken:
+          read === undefined ? `token-${id}` : `token-${read}-${id}`,
+        selected: 1,
+      },
+    ],
     nextCursor: null,
   };
 }
@@ -206,6 +253,12 @@ function summaryObservers(): number {
       })
       .reduce((count, query) => count + query.getObserversCount(), 0) ?? 0
   );
+}
+
+const DELETE_OK = { outcome: "deleted", descendantsByKind: NONE } as const;
+
+function deleteRequests() {
+  return rig?.questions.requests("deleteSubtree") ?? [];
 }
 
 function summaryRequests(): number {
@@ -270,6 +323,7 @@ async function openDeleteDialog(): Promise<void> {
 beforeEach(() => {
   taskPanelLayout.reset();
   mutations.deletes.length = 0;
+  toasts.messages.length = 0;
   mutations.exports.length = 0;
   mutations.finishExport = null;
   handle = openSeededArtifactStore(EPIC_ID, TREE, null);
@@ -277,6 +331,8 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
+  useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   handle?.dispose();
   handle = null;
   if (rig !== null) disposeIndexLaneRig();
@@ -385,23 +441,238 @@ describe("the Delete dialog of an artifact row on the index lane", () => {
     expect(within(dialog()).queryByText(/1 spec/)).toBeNull();
   });
 
-  it("disables Delete, and a keyboard submit sends no delete", async () => {
+  it("enables Delete for a complete answer about the row, and sends the checked delete with its token, never the unchecked one", async () => {
+    tiles.open([TARGET]);
     rig?.questions.answer(
       "summarizeSubtrees",
       answerOf({ ...NONE, ticket: 2 }, TARGET),
     );
+    rig?.questions.answer("deleteSubtree", DELETE_OK);
     renderOnLane();
     await openDeleteDialog();
     await waitFor(() =>
       expect(within(dialog()).getByText(/2 tickets/)).toBeTruthy(),
     );
+    await waitFor(() =>
+      expect(isDisabled(within(dialog()).getByTestId("confirm-action"))).toBe(
+        false,
+      ),
+    );
 
+    fireEvent.click(within(dialog()).getByTestId("confirm-action"));
+
+    await waitFor(() => expect(deleteRequests()).toHaveLength(1));
+    expect(deleteRequests()[0]).toMatchObject({
+      epicId: EPIC_ID,
+      artifactId: TARGET,
+      subtreeToken: `token-${TARGET}`,
+    });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(mutations.deletes).toEqual([]);
+    expect(tiles.stateOf(TARGET)).toEqual(TILES_AFTER_CHECKED_DELETE);
+  });
+
+  it("retires a closed preview of the deleted artifact in another tab of the same task when no matching tile is open in the acting tab, and keeps the same id's closed preview in another task", async () => {
+    const { sameTaskTabId, otherTaskTabId } = tiles.seedClosedPreviews(TARGET);
+    expect(tiles.stateOf(TARGET).openInActingTab).toBe(false);
+    expect(tiles.keepsClosedPreview(sameTaskTabId, TARGET)).toBe(true);
+    expect(tiles.keepsClosedPreview(otherTaskTabId, TARGET)).toBe(true);
+    rig?.questions.answer("summarizeSubtrees", answerOf(NONE, TARGET));
+    rig?.questions.answer("deleteSubtree", DELETE_OK);
+    renderOnLane();
+    await openDeleteDialog();
+    await waitFor(() =>
+      expect(isDisabled(within(dialog()).getByTestId("confirm-action"))).toBe(
+        false,
+      ),
+    );
+
+    fireEvent.click(within(dialog()).getByTestId("confirm-action"));
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(deleteRequests()).toHaveLength(1);
+    expect(tiles.keepsClosedPreview(sameTaskTabId, TARGET)).toBe(false);
+    expect(tiles.keepsClosedPreview(otherTaskTabId, TARGET)).toBe(true);
+    expect(tiles.stateOf(TARGET).globalDeleteMark).toBe(false);
+  });
+
+  it("asks again with the same action while the computer says pending, and applies the delete once it is terminal", async () => {
+    tiles.open([TARGET]);
+    vi.spyOn(DEFAULT_TRANSPORT_RETRY_POLICY, "sleep").mockResolvedValue();
+    rig?.questions.answer("summarizeSubtrees", answerOf(NONE, TARGET));
+    let asked = 0;
+    rig?.questions.answer("deleteSubtree", () => {
+      asked += 1;
+      return asked < 3 ? { outcome: "pending" } : DELETE_OK;
+    });
+    renderOnLane();
+    await openDeleteDialog();
+    await waitFor(() =>
+      expect(isDisabled(within(dialog()).getByTestId("confirm-action"))).toBe(
+        false,
+      ),
+    );
+
+    fireEvent.click(within(dialog()).getByTestId("confirm-action"));
+
+    await waitFor(() =>
+      expect(tiles.stateOf(TARGET)).toEqual(TILES_AFTER_CHECKED_DELETE),
+    );
+    expect(deleteRequests()).toHaveLength(3);
+    expect(new Set(deleteRequests().map((r) => r.actionId)).size).toBe(1);
+  });
+
+  it("reads the row again and keeps the dialog up when the row has changed, then sends the fresh token under a new action", async () => {
+    tiles.open([TARGET]);
+    let reads = 0;
+    rig?.questions.answer("summarizeSubtrees", () => {
+      reads += 1;
+      return answerWithToken(NONE, TARGET, `read${String(reads)}`);
+    });
+    let writes = 0;
+    rig?.questions.answer("deleteSubtree", () => {
+      writes += 1;
+      return writes === 1 ? { outcome: "changed" } : DELETE_OK;
+    });
+    renderOnLane();
+    await openDeleteDialog();
+    await waitFor(() =>
+      expect(isDisabled(within(dialog()).getByTestId("confirm-action"))).toBe(
+        false,
+      ),
+    );
+
+    fireEvent.click(within(dialog()).getByTestId("confirm-action"));
+    await waitFor(() => expect(summaryRequests()).toBe(2));
+    expect(screen.queryByRole("dialog")).not.toBeNull();
+    expect(tiles.stateOf(TARGET)).toEqual(TILES_UNTOUCHED);
+    await waitFor(() =>
+      expect(isDisabled(within(dialog()).getByTestId("confirm-action"))).toBe(
+        false,
+      ),
+    );
+    fireEvent.click(within(dialog()).getByTestId("confirm-action"));
+
+    await waitFor(() => expect(deleteRequests()).toHaveLength(2));
+    expect(deleteRequests().map((r) => r.subtreeToken)).toEqual([
+      `token-read1-${TARGET}`,
+      `token-read2-${TARGET}`,
+    ]);
+    expect(deleteRequests()[0].actionId).not.toBe(deleteRequests()[1].actionId);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("applies nothing when the confirmation moves while the delete is out", async () => {
+    tiles.open([TARGET]);
+    rig?.questions.answer("summarizeSubtrees", answerOf(NONE, TARGET));
+    const held = rig?.questions.holdNext("deleteSubtree");
+    renderOnLane();
+    await openDeleteDialog();
+    await waitFor(() =>
+      expect(isDisabled(within(dialog()).getByTestId("confirm-action"))).toBe(
+        false,
+      ),
+    );
+    fireEvent.click(within(dialog()).getByTestId("confirm-action"));
+    await waitFor(() => expect(deleteRequests()).toHaveLength(1));
+
+    act(() => {
+      rig?.lane.setIndexConfirmed(false);
+      rig?.lane.setIndexConfirmed(true);
+    });
+    act(() => held?.release(DELETE_OK));
+    await waitFor(() => expect(rig?.queryClient.isMutating()).toBe(0));
+
+    await waitFor(() => expect(rig?.queryClient.isFetching()).toBe(0));
+    expect(tiles.stateOf(TARGET)).toEqual(TILES_UNTOUCHED);
+    expect(deleteRequests()).toHaveLength(1);
+  });
+
+  it("leaves the newer summary alone when the old delete's reply lands after the new read was refused as too large", async () => {
+    tiles.open([TARGET]);
+    let reads = 0;
+    rig?.questions.answer("summarizeSubtrees", () => {
+      reads += 1;
+      return reads === 1
+        ? answerOf(NONE, TARGET)
+        : { kind: "unavailable", reason: "entryTooLarge" };
+    });
+    const held = rig?.questions.holdNext("deleteSubtree");
+    renderOnLane();
+    await openDeleteDialog();
+    await waitFor(() =>
+      expect(isDisabled(within(dialog()).getByTestId("confirm-action"))).toBe(
+        false,
+      ),
+    );
+    fireEvent.click(within(dialog()).getByTestId("confirm-action"));
+    await waitFor(() => expect(deleteRequests()).toHaveLength(1));
+
+    act(() => {
+      rig?.lane.setIndexConfirmed(false);
+      rig?.lane.setIndexConfirmed(true);
+    });
+    await waitFor(() => expect(summaryRequests()).toBe(2));
+    await waitFor(() => expect(rig?.queryClient.isFetching()).toBe(0));
+    act(() => held?.release(DELETE_OK));
+    await waitFor(() => expect(rig?.queryClient.isMutating()).toBe(0));
+    await waitFor(() => expect(rig?.queryClient.isFetching()).toBe(0));
+
+    expect(summaryRequests()).toBe(2);
     expect(isDisabled(within(dialog()).getByTestId("confirm-action"))).toBe(
       true,
     );
-    fireEvent.keyDown(dialog(), { key: "Enter" });
+    expect(tiles.stateOf(TARGET)).toEqual(TILES_UNTOUCHED);
+  });
+
+  it("says it could not confirm the deletion, never that no reply came back, and applies nothing, when the checked delete finds the row not live", async () => {
+    tiles.open([TARGET]);
+    rig?.questions.answer("summarizeSubtrees", answerOf(NONE, TARGET));
+    rig?.questions.answer("deleteSubtree", { outcome: "notLive" });
+    renderOnLane();
+    await openDeleteDialog();
+    await waitFor(() =>
+      expect(isDisabled(within(dialog()).getByTestId("confirm-action"))).toBe(
+        false,
+      ),
+    );
+
     fireEvent.click(within(dialog()).getByTestId("confirm-action"));
 
+    await waitFor(() =>
+      expect(toasts.messages).toEqual(["Couldn't confirm deletion."]),
+    );
+    expect(tiles.stateOf(TARGET)).toEqual(TILES_UNTOUCHED);
+    expect(mutations.deletes).toEqual([]);
+  });
+
+  it("leaves the row in place when the computer refuses the delete", async () => {
+    tiles.open([TARGET]);
+    rig?.questions.answer("summarizeSubtrees", answerOf(NONE, TARGET));
+    rig?.questions.answer("deleteSubtree", () => {
+      const error = new HostRpcError({
+        code: "FORBIDDEN",
+        message: "not allowed",
+        requestId: "refused-delete",
+        method: "epic.index.deleteSubtree",
+        fatalDetails: null,
+      });
+      markTargetAnswer(error);
+      throw error;
+    });
+    renderOnLane();
+    await openDeleteDialog();
+    await waitFor(() =>
+      expect(isDisabled(within(dialog()).getByTestId("confirm-action"))).toBe(
+        false,
+      ),
+    );
+
+    fireEvent.click(within(dialog()).getByTestId("confirm-action"));
+
+    await waitFor(() => expect(deleteRequests()).toHaveLength(1));
+    await waitFor(() => expect(rig?.queryClient.isFetching()).toBe(0));
+    expect(tiles.stateOf(TARGET)).toEqual(TILES_UNTOUCHED);
     expect(mutations.deletes).toEqual([]);
   });
 
@@ -814,7 +1085,7 @@ describe("an artifact row's menu and dialog without an index session, mounted wi
     render(
       <EpicSessionContext.Provider value={handle}>
         <ArtifactRowDeleteDialog
-          epicId={EPIC_ID}
+          tabId={TAB_ID}
           nodeId={TARGET}
           title="Delete spec?"
           open

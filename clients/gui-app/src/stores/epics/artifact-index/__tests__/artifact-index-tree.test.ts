@@ -396,33 +396,6 @@ function readLevel(
   });
 }
 
-it("does not subtract a stale deleted row again after a newer total arrives", () => {
-  const initial = readLevel(INITIAL_ARTIFACT_INDEX_STATE, ROOT_LEVEL, "r1", [
-    artifactRow("a", 0),
-    artifactRow("b", 0),
-    artifactRow("c", 0),
-  ]);
-  const view = {
-    sort: SORT_BY_NAME,
-    expanded: new Set<string>(),
-    deleted: new Set(["a"]),
-  };
-  const optimistic = layoutArtifactIndexTree(initial.levels, view);
-  expect(optimistic.root.flatSize).toBe(2);
-  expect(outline(optimistic)).toEqual(["b", "c"]);
-
-  const updated = applyIndexLevelChanged(
-    initial,
-    canonicalIndexLevelKey(ROOT_LEVEL),
-    "r2",
-    { total: 2, folders: 0 },
-  );
-  const afterTotal = layoutArtifactIndexTree(updated.levels, view);
-  expect(afterTotal.rootTotal).toBe(2);
-  expect(afterTotal.root.flatSize).toBe(2);
-  expect(artifactIndexTreeRowAt(afterTotal, 0)?.kind).toBe("loading");
-});
-
 describe("the layout of a level whose total went stale", () => {
   it("lays out and anchors the level of an expanded row that still counts children, though its cached total is 0", () => {
     let state = readLevel(INITIAL_ARTIFACT_INDEX_STATE, ROOT_LEVEL, "r1", [

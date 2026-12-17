@@ -46,7 +46,7 @@ import {
   countsNestedMarkdown,
   hasNestedMarkdownArtifacts,
 } from "@/lib/artifacts/artifact-export-selection";
-import { LaneSubtreeDescendants } from "@/components/epic-canvas/sidebar/lane-subtree-descendants";
+import { LaneArtifactDeleteDialog } from "@/components/epic-canvas/sidebar/lane-artifact-delete-dialog";
 import { useRemovedWhileOpen } from "@/components/epic-canvas/sidebar/use-removed-while-open";
 import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
 import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
@@ -293,34 +293,6 @@ function SwitcherRowMenuItems(props: SwitcherRowMenuItemsProps) {
 }
 
 /**
- * What the row's delete dialog says the delete also takes, on the index
- * lane: asked of the serving computer while the dialog is open (the body
- * mounts {@link LaneSubtreeDescendants} with `askingSession` only then, so
- * its host query observer lives no longer) and kept to draw while it closes.
- */
-function useLaneDeleteDescendants(
-  isArtifact: boolean,
-  dialogOpen: boolean,
-): {
-  readonly onLane: boolean;
-  readonly laneDescendants: ArtifactDescendantCounts | null;
-  readonly askingSession: ArtifactIndexSession | null;
-  readonly onLaneDescendants: (
-    descendants: ArtifactDescendantCounts | null,
-  ) => void;
-} {
-  const indexSession = useArtifactIndexSession();
-  const [laneDescendants, onLaneDescendants] =
-    useState<ArtifactDescendantCounts | null>(null);
-  return {
-    onLane: indexSession !== null,
-    laneDescendants,
-    askingSession: isArtifact && dialogOpen ? indexSession : null,
-    onLaneDescendants,
-  };
-}
-
-/**
  * The per-row "…" actions for the switcher's flat lists: Rename + Delete for
  * agents/artifacts (delete confirmed), Rename + Close for PTY terminals (Close
  * is immediate, matching desktop parity), and Export ahead of those on an
@@ -437,8 +409,8 @@ function SwitcherRowActionsBody(
   const deleteArtifact = useEpicDeleteArtifact(nodeId);
   const exportArtifacts = useEpicExportArtifacts();
   const isArtifact = kind === "artifact";
-  const { onLane, laneDescendants, askingSession, onLaneDescendants } =
-    useLaneDeleteDescendants(isArtifact, confirmOpen);
+  const indexSession = useArtifactIndexSession();
+  const laneDeleteSession = isArtifact ? indexSession : null;
   const restoreAvailable = useDeletedArtifactsAvailable(sessionHostId);
   // The sentence the sidebar row gives for the same tree, and subscribed to
   // its ANSWER as the sidebar rows are. `useShallow` is required, not
@@ -448,10 +420,11 @@ function SwitcherRowActionsBody(
       ...(isArtifact
         ? describeTreeDeleteDisclosure({
             kind: "artifact",
-            nodeIds: [nodeId],
-            descendantsByKind: onLane
-              ? laneDescendants
-              : selectionDescendantCounts(state.tree, [nodeId]),
+            selectedCount: 1,
+            descendantsByKind:
+              laneDeleteSession === null
+                ? selectionDescendantCounts(state.tree, [nodeId])
+                : null,
             restoreAvailable,
           })
         : describeTreeDeleteDisclosure({
@@ -462,14 +435,12 @@ function SwitcherRowActionsBody(
             nestedAgentsKnown: selectNestedAgentsKnown(state),
           })),
       confirmedArtifacts:
-        confirmOpen && isArtifact && !onLane ? state.artifacts : null,
+        confirmOpen && isArtifact && laneDeleteSession === null
+          ? state.artifacts
+          : null,
     })),
   );
   const { confirmedArtifacts } = deleteDisclosure;
-  // The lane's delete is checked against the summary the person confirmed
-  // (`epic.index.deleteSubtree`), never sent unchecked: until the app sends
-  // it, the dialog's Delete stays disabled there.
-  const artifactDeleteBlocked = isArtifact && onLane;
   // The row's terminal lives on the host the switcher LISTS (the Epic
   // session's), so kill goes to that same client - never the ambient one.
   const killTerminal = useTerminalKillFor(
@@ -522,8 +493,7 @@ function SwitcherRowActionsBody(
   );
 
   const confirmDelete = useCallback(() => {
-    // The confirm button is disabled then; a keyboard submit is not the button.
-    if (artifactDeleteBlocked) return;
+    if (laneDeleteSession !== null) return;
     if (kind === "chat")
       deleteChat.mutate({ epicId, chatId: nodeId, hostId: mutationHostId });
     else if (kind === "artifact")
@@ -541,13 +511,13 @@ function SwitcherRowActionsBody(
       );
     setConfirmOpen(false);
   }, [
-    artifactDeleteBlocked,
     closeOpenTile,
     confirmedArtifacts,
     deleteArtifact,
     deleteChat,
     epicId,
     kind,
+    laneDeleteSession,
     nodeId,
     mutationHostId,
   ]);
@@ -590,14 +560,6 @@ function SwitcherRowActionsBody(
 
   return (
     <>
-      {askingSession === null ? null : (
-        <LaneSubtreeDescendants
-          session={askingSession}
-          epicId={epicId}
-          artifactId={nodeId}
-          onDescendants={onLaneDescendants}
-        />
-      )}
       <DropdownMenu open={open} onOpenChange={props.onOpenChange}>
         <DropdownMenuTrigger asChild>{trigger}</DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="w-max">
@@ -618,9 +580,19 @@ function SwitcherRowActionsBody(
         onSubmit={submitRename}
         submitDisabled={renameBusy}
       />
-      {isTerminal ? null : (
+      {laneDeleteSession !== null ? (
+        <LaneArtifactDeleteDialog
+          session={laneDeleteSession}
+          tabId={tabId}
+          nodeId={nodeId}
+          title={`Delete "${name}"?`}
+          open={confirmOpen}
+          onOpenChange={setConfirmOpen}
+        />
+      ) : null}
+      {laneDeleteSession === null && !isTerminal ? (
         <ConfirmDestructiveDialog
-          blockedReason={artifactDeleteBlocked ? "" : null}
+          blockedReason={null}
           open={confirmOpen}
           onOpenChange={setConfirmOpen}
           title={`Delete "${name}"?`}
@@ -631,7 +603,7 @@ function SwitcherRowActionsBody(
           isPending={deletePending}
           onConfirm={confirmDelete}
         />
-      )}
+      ) : null}
     </>
   );
 }

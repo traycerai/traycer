@@ -213,8 +213,7 @@ export type TreeDeleteDisclosureInput =
     }
   | {
       readonly kind: "artifact";
-      /** Read as a set: only its size is read here. */
-      readonly nodeIds: readonly string[];
+      readonly selectedCount: number;
       /**
        * What deleting the selection also deletes, or `null` while that is not
        * known: the dialog then states no count and no caveat about one.
@@ -259,13 +258,17 @@ export function selectNestedAgentsKnown(
 export function describeTreeDeleteDisclosure(
   input: TreeDeleteDisclosureInput,
 ): TreeDeleteDisclosure {
-  const nodeIds = new Set(input.nodeIds);
-  const nestedUnder = nodeIds.size === 1 ? "it" : "them";
+  const selectedCount =
+    input.kind === "artifact"
+      ? input.selectedCount
+      : new Set(input.nodeIds).size;
+  const nestedUnder = selectedCount === 1 ? "it" : "them";
   if (
     input.kind === "agent" &&
     input.includeNestedAgents &&
     input.nestedAgentsKnown
   ) {
+    const nodeIds = new Set(input.nodeIds);
     const allIds = new Set(
       [...nodeIds].flatMap((id) => agentSubtreeDeleteIds(input.tree, id)),
     );
@@ -276,8 +279,8 @@ export function describeTreeDeleteDisclosure(
       cascadeNestedUnder: nestedUnder,
     };
   }
-  const nested = describeNestedRows(input, nodeIds.size, nestedUnder);
-  const cost = describeDeleteCost(input, nodeIds.size);
+  const nested = describeNestedRows(input, selectedCount, nestedUnder);
+  const cost = describeDeleteCost(input, selectedCount);
   // The one place the opening sentence is joined to anything. Two call sites
   // each joining it their own way is what let the dialogs drift apart.
   return {

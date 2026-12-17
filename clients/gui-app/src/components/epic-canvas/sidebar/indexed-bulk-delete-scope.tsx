@@ -1,0 +1,87 @@
+import { useState, type ReactNode } from "react";
+import { displayTitle } from "@/lib/display-title";
+import {
+  canonicalIndexLevelKey,
+  indexLevelOf,
+  indexLevelRowAt,
+  type IndexLevelRowAt,
+} from "@/stores/epics/artifact-index/artifact-index-store";
+import {
+  useArtifactIndexSelection,
+  useSidebarArtifactIndexTree,
+  type SidebarIndexTree,
+} from "./artifact-index-selection-context";
+import {
+  IndexedBulkDeleteDialog,
+  type IndexedDeleteSelection,
+  type SingleSelectedArtifact,
+} from "./indexed-bulk-delete-dialog";
+import { IndexedBulkDeleteRequestContext } from "./indexed-bulk-delete-request";
+
+function readHeldTitle(
+  index: SidebarIndexTree,
+  target: SingleSelectedArtifact,
+): string | null {
+  const state = index.session.store.getState();
+  if (!state.indexConfirmed) return null;
+  let known: IndexLevelRowAt | null;
+  if ("position" in target) {
+    const key = canonicalIndexLevelKey({
+      position: target.position,
+      sort: index.sort,
+    });
+    const level = indexLevelOf(state, key);
+    // The leading folders locate the single artifact while the count holds.
+    if (
+      level === null ||
+      level.folders === null ||
+      level.total !== level.folders + 1
+    )
+      return null;
+    known = indexLevelRowAt(level, level.folders);
+  } else {
+    const place = index.tree.layout.currentArtifacts.get(target.artifactId);
+    if (place === undefined) return null;
+    const level = indexLevelOf(state, place.level);
+    if (level === null) return null;
+    known = indexLevelRowAt(level, place.offset);
+  }
+  if (known?.current !== true || known.row.row !== "artifact") return null;
+  const { artifact } = known.row;
+  if ("artifactId" in target && artifact.id !== target.artifactId) return null;
+  return displayTitle(artifact.title, artifact.kind);
+}
+
+/** The Artifacts header opens the dialog beside the section it acts on. */
+export function IndexedBulkDeleteScope(props: {
+  readonly tabId: string;
+  readonly children: ReactNode;
+}) {
+  const index = useSidebarArtifactIndexTree();
+  const selection = useArtifactIndexSelection();
+  const [confirmation, setConfirmation] = useState<{
+    readonly selection: IndexedDeleteSelection;
+    readonly opener: HTMLElement;
+  } | null>(null);
+  if (index === null || selection === null) return props.children;
+  const requestDelete = (opener: HTMLElement): void => {
+    if (selection.selectedCount === 0) return;
+    setConfirmation((previous) => previous ?? { selection, opener });
+  };
+  return (
+    <IndexedBulkDeleteRequestContext.Provider value={requestDelete}>
+      {props.children}
+      {confirmation === null ? null : (
+        <IndexedBulkDeleteDialog
+          session={index.session}
+          tabId={props.tabId}
+          snapshot={confirmation.selection}
+          returnFocusTo={confirmation.opener}
+          readHeldTitle={(target) => readHeldTitle(index, target)}
+          onClose={() => setConfirmation(null)}
+          onDeletedSelection={selection.cancelSelection}
+        />
+      )}
+    </IndexedBulkDeleteRequestContext.Provider>
+  );
+}

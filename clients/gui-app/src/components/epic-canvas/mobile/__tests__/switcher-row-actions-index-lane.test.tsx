@@ -321,11 +321,15 @@ describe("a switcher artifact row on the index lane", () => {
     expect(screen.getByTestId(`switcher-delete-${ROW}`)).toBeTruthy();
   });
 
-  it("counts the Delete dialog from the summary, disables Delete, and sends nothing", async () => {
+  it("counts the Delete dialog from the summary, enables Delete, and sends the checked delete with its token, never the unchecked one", async () => {
     rig?.questions.answer(
       "summarizeSubtrees",
       answerOf({ ...NONE, ticket: 2 }),
     );
+    rig?.questions.answer("deleteSubtree", {
+      outcome: "deleted",
+      descendantsByKind: NONE,
+    });
     renderOnLane();
     await screen.findByTestId(`switcher-more-${ROW}`);
     openMenu();
@@ -335,14 +339,22 @@ describe("a switcher artifact row on the index lane", () => {
     await within(dialog).findByText(/2 tickets/);
     expect(within(dialog).queryByText(/1 spec/)).toBeNull();
     const confirm = within(dialog).getByTestId("confirm-action");
-    expect(isDisabled(confirm) || (confirm as HTMLButtonElement).disabled).toBe(
-      true,
+    await waitFor(() =>
+      expect(
+        isDisabled(confirm) || (confirm as HTMLButtonElement).disabled,
+      ).toBe(false),
     );
-    fireEvent.keyDown(dialog, { key: "Enter" });
     fireEvent.click(confirm);
 
+    await waitFor(() =>
+      expect(rig?.questions.requests("deleteSubtree")).toHaveLength(1),
+    );
+    expect(rig?.questions.requests("deleteSubtree")[0]).toMatchObject({
+      epicId: EPIC_ID,
+      artifactId: ROW,
+      subtreeToken: "token",
+    });
     expect(mutations.deletes).toEqual([]);
-    expect(summaryRequests()).toBeGreaterThan(0);
   });
 
   it.each([
@@ -363,7 +375,7 @@ describe("a switcher artifact row on the index lane", () => {
       openMenu();
       fireEvent.click(await screen.findByTestId(`switcher-delete-${ROW}`));
       const dialog = await screen.findByRole("dialog");
-      await waitFor(() => expect(summaryRequests()).toBe(1));
+      await waitFor(() => expect(summaryRequests()).toBeGreaterThan(0));
       await waitFor(() => expect(rig?.queryClient.isFetching()).toBe(0));
 
       expect(within(dialog).queryByText(/\d+ tickets?/)).toBeNull();
@@ -371,13 +383,16 @@ describe("a switcher artifact row on the index lane", () => {
       expect(
         isDisabled(confirm) || (confirm as HTMLButtonElement).disabled,
       ).toBe(true);
-      expect(rig?.questions.requests("summarizeSubtrees")).toEqual([
-        {
+      // The menu and the dialog each read the row; neither asks a next page.
+      for (const request of rig?.questions.requests("summarizeSubtrees") ??
+        []) {
+        expect(request).toEqual({
           epicId: EPIC_ID,
           selection: { positions: [], include: [ROW], exclude: [] },
           cursor: null,
-        },
-      ]);
+        });
+      }
+      expect(rig?.questions.requests("deleteSubtree")).toHaveLength(0);
       expect(mutations.deletes).toEqual([]);
     },
   );

@@ -1,10 +1,17 @@
 import { useMemo } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import type { EpicIndexSummarizeSubtreesResponse } from "@traycer/protocol/host/epic/index-questions";
+import type {
+  EpicIndexSubtreeToken,
+  EpicIndexSummarizeSubtreesResponse,
+} from "@traycer/protocol/host/epic/index-questions";
 import type { HostRpcRegistry } from "@/lib/host";
 import type { ArtifactDescendantCounts } from "@/lib/epic-tree-cascade";
-import { useEpicIndexQuestion } from "@/hooks/epic/use-epic-index-question";
+import {
+  useEpicIndexConfirmation,
+  useEpicIndexQuestion,
+} from "@/hooks/epic/use-epic-index-question";
 import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
+import type { EpicIndexSummaryAuthority } from "./use-epic-index-selection-summary";
 
 export interface UseEpicIndexSubtreeDescendantsArgs {
   /** The task's index session; `null` asks nothing. */
@@ -21,10 +28,10 @@ export interface UseEpicIndexSubtreeDescendantsArgs {
  * splits the selection between `subtrees` and `notLive`. A matching subtree
  * must have weight one because an outermost entry can cover more selected rows.
  */
-function descendantsOf(
+function summaryOf(
   data: EpicIndexSummarizeSubtreesResponse | undefined,
   artifactId: string,
-): ArtifactDescendantCounts | null {
+): Pick<EpicIndexSubtreeAnswer, "descendantsByKind" | "subtreeToken"> | null {
   if (data?.kind !== "answer" || data.nextCursor !== null) return null;
   const named = [
     ...data.notLive,
@@ -33,8 +40,17 @@ function descendantsOf(
   return named.length === 1 &&
     named[0] === artifactId &&
     data.subtrees.every((subtree) => subtree.selected === 1)
-    ? data.descendantsByKind
+    ? {
+        descendantsByKind: data.descendantsByKind,
+        subtreeToken: data.subtrees[0]?.subtreeToken ?? null,
+      }
     : null;
+}
+
+export interface EpicIndexSubtreeAnswer {
+  readonly descendantsByKind: ArtifactDescendantCounts;
+  readonly subtreeToken: EpicIndexSubtreeToken | null;
+  readonly authority: EpicIndexSummaryAuthority;
 }
 
 /**
@@ -51,7 +67,16 @@ function descendantsOf(
 export function useEpicIndexSubtreeDescendants(
   args: UseEpicIndexSubtreeDescendantsArgs,
 ): ArtifactDescendantCounts | null {
+  return useEpicIndexSubtreeAnswer(args, undefined)?.descendantsByKind ?? null;
+}
+
+export function useEpicIndexSubtreeAnswer(
+  args: UseEpicIndexSubtreeDescendantsArgs,
+  passId: string | undefined,
+): EpicIndexSubtreeAnswer | null {
   const { epicId, artifactId } = args;
+  const confirmation = useEpicIndexConfirmation(args.session);
+  const hostId = args.client?.getActiveHostId() ?? null;
   const params = useMemo(
     () => ({
       epicId,
@@ -71,16 +96,34 @@ export function useEpicIndexSubtreeDescendants(
     params,
     enabled: artifactId !== null,
     keepPreviousAnswer: false,
+    ...(passId === undefined ? {} : { passId }),
   });
   // A failed ask keeps Query's earlier answer beside the error, and a read
   // under way shows the stale answer it replaces: neither answers this one.
-  if (
-    artifactId === null ||
-    !question.isEnabled ||
-    question.isError ||
-    (question.isStale && question.fetchStatus !== "idle")
-  ) {
-    return null;
-  }
-  return descendantsOf(question.data, artifactId);
+  const { data, isEnabled, isError, isStale, fetchStatus } = question;
+  return useMemo(() => {
+    if (
+      artifactId === null ||
+      confirmation === null ||
+      hostId === null ||
+      !isEnabled ||
+      isError ||
+      (isStale && fetchStatus !== "idle")
+    ) {
+      return null;
+    }
+    const summary = summaryOf(data, artifactId);
+    return summary === null
+      ? null
+      : { ...summary, authority: { confirmation, hostId } };
+  }, [
+    artifactId,
+    confirmation,
+    data,
+    fetchStatus,
+    hostId,
+    isEnabled,
+    isError,
+    isStale,
+  ]);
 }
