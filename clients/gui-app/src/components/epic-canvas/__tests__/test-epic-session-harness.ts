@@ -34,7 +34,8 @@ export interface TestEpicHarness {
    * `seed` is what the host serves; `null` serves an empty task named
    * `Epic <epicId>` whose record list answers with no chats. A `null` role
    * serves a task whose role is not known. The record list is answered into
-   * the session a `TestEpicSessionWrapper` surface reads.
+   * the session a `TestEpicSessionWrapper` surface reads, when this harness's
+   * worker serves it: a session a case opens over another worker gets no rows.
    */
   readonly install: (
     seed: EpicHarnessSeed | null,
@@ -105,7 +106,11 @@ export function createEpicSessionTestHarness(epicId: string): TestEpicHarness {
         ).createWorker();
       };
       __setEpicRuntimeWorkerFactoryForTests(buildWorker);
-      installHarnessRecordList(epicId, seed === null ? [] : seed.chats);
+      installHarnessRecordList(
+        epicId,
+        seed === null ? [] : seed.chats,
+        buildWorker,
+      );
     },
     holdRecordList: () => holdHarnessRecordList(epicId),
     teardown: () => {

@@ -227,14 +227,21 @@ export interface ListedChatSpec {
 }
 
 /**
- * A chat row as `epic.listChatRecords` lists it at the current minor.
+ * A chat row as `epic.listChatRecords` lists it at the current minor, which
+ * states `publicId` explicitly (`null` here); a list negotiated at `@1.7`
+ * carries no `publicId` key.
  *
  * A store row is at revision 1; a later change lists it again at a higher
  * revision. A document-resident row is shaped as the host builds the document
  * remainder: revision 0 on every read (a document entry has no registry seq, so
  * the app accepts a later answer for it at that same revision), owned by the
- * viewer (`origin: "own"`), private, its owner as the starter, and an explicit
- * `publicId: null`. A list negotiated at `@1.7` carries no `publicId` key.
+ * viewer (`origin: "own"`), private, and its owner as the starter.
+ *
+ * Not modelled: the host names an environment owner with no creator `"system"`
+ * as the starter, where this takes any non-empty owner as a person; a
+ * configured document chat carries its harness id as `runSettingsSummary`, here
+ * always `null`; an archived document chat derives `archived` and `archivedAt`
+ * from its timestamp, here never archived. A case that needs one states it.
  */
 export function listedChatRecord(
   spec: ListedChatSpec,
@@ -259,7 +266,7 @@ export function listedChatRecord(
     pendingMove: false,
     head: null,
   };
-  if (!spec.docResident) return row;
+  if (!spec.docResident) return { ...row, publicId: null };
   return {
     ...row,
     // The host's rule for a chat with no creator fact: the owner started it,
@@ -275,11 +282,14 @@ export function listedChatRecord(
  *
  * It is not the record-list reader, and skips everything that reader does
  * around that entry: it issues no request and so captures no dispatch fence
- * (`issuedAtSeq` is `null`), checks neither the viewer the list was asked for
- * nor the session's reference generation, and ingests no public references
+ * (`issuedAtSeq` is `null`); checks neither the viewer the list was asked for
+ * nor the session's reference generation; ingests no public references
  * (`applyChatRecordRefs`), evictions (`applyChatRecordEvictions`), recency
- * touches or publication redirect revision. A suite whose subject is one of
- * those drives the reader (`useEpicSyncChatRecords`) instead.
+ * touches or publication redirect revision; keeps no list stamp and so never
+ * revalidates; has no failed or unsupported result (`setChatRecordListFailed`);
+ * and registers no reader (`chatRecordListReaders`), so a tile's wait on a
+ * reading tab never starts. A suite whose subject is one of those drives the
+ * reader (`useEpicSyncChatRecords`) instead.
  */
 export function listChatRecords(
   handle: OpenEpicStoreHandle,

@@ -178,6 +178,7 @@ import {
   type EpicHarnessSeed,
 } from "@/components/epic-canvas/__tests__/test-epic-session-harness";
 import { listedChatRecord } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import { chatRecordSummaryStreamV111Schema } from "@traycer/protocol/host/epic/chat-records";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import { openLoadedEpicSessionAtHost } from "@/lib/registries/test-support/epic-session-swap-test-support";
 import { TileFindContext } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
@@ -620,30 +621,68 @@ async function carryHostlessChats(
   chats: readonly { readonly chatId: string; readonly title: string }[],
 ): Promise<void> {
   const predecessor = openLoadedEpicSessionAtHost(EPIC_ID, HOST_A);
-  predecessor.store.getState().applyChatRecords(
-    chats.map((chat) =>
-      listedChatRecord({
-        chatId: chat.chatId,
-        title: chat.title,
-        parentChatId: null,
-        ownerUserId: PROFILE.userId,
-        originHostId: HOST_A,
-        docResident: true,
-      }),
-    ),
-    null,
-  );
-  await predecessor.flush();
-  await waitFor(() => {
-    expect(__getOpenEpicRegistryForTests().peek(EPIC_ID)).not.toBeNull();
+  try {
+    predecessor.store.getState().applyChatRecords(
+      chats.map((chat) =>
+        listedChatRecord({
+          chatId: chat.chatId,
+          title: chat.title,
+          parentChatId: null,
+          ownerUserId: PROFILE.userId,
+          originHostId: HOST_A,
+          docResident: true,
+        }),
+      ),
+      null,
+    );
+    await predecessor.flush();
+    await waitFor(() => {
+      expect(__getOpenEpicRegistryForTests().peek(EPIC_ID)).not.toBeNull();
+    });
+    const successor = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (successor === null) throw new Error("the session did not open");
+    const shown = predecessor.store.getState();
+    await act(async () => {
+      successor.store
+        .getState()
+        .carryProvisionalRecords(shown.chats, shown.recordStandIns);
+      await Promise.resolve();
+    });
+  } finally {
+    predecessor.dispose();
+  }
+}
+
+/**
+ * One chat the host pushed on `host.chatRecords.subscribe`, naming `hostId`.
+ * It reaches the mounted session through the delta entry the stream mount
+ * calls, without a list answer, so rows already carried stay.
+ */
+async function pushResolvedChat(
+  chatId: string,
+  title: string,
+  hostId: string,
+): Promise<void> {
+  const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+  if (handle === null) throw new Error("the session did not open");
+  const {
+    docResident: _home,
+    evicted: _evicted,
+    ...streamFields
+  } = listedChatRecord({
+    chatId,
+    title,
+    parentChatId: null,
+    ownerUserId: PROFILE.userId,
+    originHostId: hostId,
+    // A pushed row is a registry row, never the document remainder.
+    docResident: false,
   });
-  const successor = __getOpenEpicRegistryForTests().peek(EPIC_ID);
-  if (successor === null) throw new Error("the session did not open");
-  const shown = predecessor.store.getState();
+  const record = chatRecordSummaryStreamV111Schema.parse(streamFields);
   await act(async () => {
-    successor.store
+    handle.store
       .getState()
-      .carryProvisionalRecords(shown.chats, shown.recordStandIns);
+      .applyChatRecordDelta({ kind: "upsert", epicId: EPIC_ID, record });
     await Promise.resolve();
   });
 }
@@ -1092,7 +1131,41 @@ describe("CommGraphTile", () => {
     );
     expect(notice.textContent).toBe("Host unknown");
     // No subscription: an unresolved host is not a host to dial.
-    expect(Array.from(openedByHost.keys())).toEqual([]);
+    expect(openRequests).toEqual([]);
+  });
+
+  it("opens the relay for the resolved host while a carried chat stays captioned 'Host unknown'", async () => {
+    harness.install(EMPTY_SEED, "owner");
+    harness.holdRecordList();
+    await renderTile();
+    await carryHostlessChats([{ chatId: LEGACY_CHAT_ID, title: "Legacy" }]);
+    await waitFor(() => {
+      expect(
+        screen.getByTestId(`comm-graph-node-${LEGACY_CHAT_ID}`),
+      ).toBeDefined();
+    });
+    expect(openRequests).toEqual([]);
+
+    await pushResolvedChat(CHAT_ID, "Orchestrator", HOST_B);
+
+    await waitFor(() => {
+      expect(openRequests.map((request) => request.hostId)).toEqual([HOST_B]);
+    });
+    expect(openRequests.map((request) => request.epicId)).toEqual([EPIC_ID]);
+    expect(
+      screen
+        .getByTestId(`comm-graph-node-${LEGACY_CHAT_ID}`)
+        .getAttribute("data-host-status"),
+    ).toBe("host-unknown");
+    expect(
+      screen.getByTestId(`comm-graph-node-notice-${LEGACY_CHAT_ID}`)
+        .textContent,
+    ).toBe("Host unknown");
+    expect(
+      screen
+        .getByTestId(`comm-graph-node-${CHAT_ID}`)
+        .getAttribute("data-host-status"),
+    ).not.toBe("host-unknown");
   });
 
   // ONE relay serves every origin host now, so a degraded transport status
@@ -1209,7 +1282,7 @@ describe("CommGraphTile", () => {
       await waitFor(() => {
         expect(screen.getByTestId("comm-graph-office-canvas")).toBeDefined();
       });
-      expect(Array.from(openedByHost.keys())).toEqual([]);
+      expect(openRequests).toEqual([]);
 
       setIntersecting(true);
       setOfficeCanvasSize(OFFICE_CANVAS);

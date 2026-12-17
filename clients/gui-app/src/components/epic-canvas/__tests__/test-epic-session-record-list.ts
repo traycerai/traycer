@@ -4,9 +4,15 @@
  * which `TestEpicSessionWrapper` mounts.
  */
 import type { CompatibleChatRecordSummary } from "@traycer/protocol/host/epic/chat-records";
+import type { RuntimeWorkerLike } from "@/stores/epics/open-epic/runtime/worker/spawn-epic-runtime-worker";
 
 export interface HarnessRecordList {
   readonly rows: readonly CompatibleChatRecordSummary[];
+  /**
+   * The runtime-worker factory of the fixture whose host this list is. Only a
+   * session that fixture serves is answered with it.
+   */
+  readonly servedBy: () => RuntimeWorkerLike;
   /** Held back: no session is answered until the hold is released. */
   readonly held: boolean;
 }
@@ -31,30 +37,33 @@ export function readHarnessRecordList(
   return lists.get(epicId) ?? null;
 }
 
-/** The list every session of `epicId` is answered with, unheld. */
+/** The list the sessions `servedBy` serves for `epicId` are answered with. */
 export function installHarnessRecordList(
   epicId: string,
   rows: readonly CompatibleChatRecordSummary[],
+  servedBy: () => RuntimeWorkerLike,
 ): void {
-  lists.set(epicId, { rows, held: false });
+  lists.set(epicId, { rows, servedBy, held: false });
   publish();
 }
 
 /**
  * Holds back the answer for `epicId` until the returned release is called, as
- * a slow host would. A session already answered keeps its rows.
+ * a slow host would. A session already answered keeps its rows. The release
+ * acts only on the list it held: once that list is cleared or replaced by a
+ * later install, it does nothing.
  */
 export function holdHarnessRecordList(epicId: string): () => void {
   const list = lists.get(epicId);
   if (list === undefined) {
     throw new Error(`no record list is installed for ${epicId}`);
   }
-  lists.set(epicId, { ...list, held: true });
+  const held: HarnessRecordList = { ...list, held: true };
+  lists.set(epicId, held);
   publish();
   return () => {
-    const current = lists.get(epicId);
-    if (current === undefined) return;
-    lists.set(epicId, { ...current, held: false });
+    if (lists.get(epicId) !== held) return;
+    lists.set(epicId, { ...held, held: false });
     publish();
   };
 }
