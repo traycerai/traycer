@@ -310,31 +310,74 @@ describe("remote desktop placement vs streamed fallback in pending-browser-tab",
     expect(openTabOnWindow).toHaveBeenCalledTimes(1);
   });
 
-  it("openBrowserTabFromSessions rejects with outcome.reason when openTabOnWindow answers ok: false", async () => {
-    const openTab = vi.fn();
-    const stateWithRefusal: BrowserSessionsState = {
+  it.each(["not_accepted", "route_gone", "failed"] as const)(
+    "openBrowserTabFromSessions rejects a named session with outcome.reason when openTabOnWindow answers %s",
+    async (placement) => {
+      const openTab = vi.fn();
+      const stateWithRefusal: BrowserSessionsState = {
+        ...sessionsValue(openTab),
+        remoteDesktopAcceptance: {
+          desktopWindowId: "win-1",
+          accepted: true,
+          refusalReason: null,
+        },
+        openTabOnWindow: () =>
+          Promise.resolve({
+            ok: false,
+            placement,
+            reason: `Refused: ${placement}.`,
+          }),
+      };
+
+      await expect(
+        openBrowserTabFromSessions(
+          stateWithRefusal,
+          "sess-named",
+          "http://localhost:5173/",
+        ),
+      ).rejects.toThrow(`Refused: ${placement}.`);
+      expect(openTab).not.toHaveBeenCalled();
+    },
+  );
+
+  it("openBrowserTabFromSessions opens a named session through openTab and resolves that tab when no window can draw it", async () => {
+    const openTab = vi.fn(() =>
+      Promise.resolve({
+        sessionId: "sess-named",
+        tabId: "tab-named",
+        handoffToken: null,
+      }),
+    );
+    const openTabOnWindow = vi.fn(() =>
+      Promise.resolve({
+        ok: false as const,
+        placement: "session_not_native" as const,
+        reason: "The session is not drawn by a desktop window.",
+      }),
+    );
+    const state: BrowserSessionsState = {
       ...sessionsValue(openTab),
       remoteDesktopAcceptance: {
         desktopWindowId: "win-1",
         accepted: true,
         refusalReason: null,
       },
-      openTabOnWindow: () =>
-        Promise.resolve({
-          ok: false,
-          placement: "not_accepted",
-          reason: "Desktop window was superseded.",
-        }),
+      openTabOnWindow,
     };
 
     await expect(
-      openBrowserTabFromSessions(
-        stateWithRefusal,
-        null,
-        "http://localhost:5173/",
-      ),
-    ).rejects.toThrow("Desktop window was superseded.");
-    expect(openTab).not.toHaveBeenCalled();
+      openBrowserTabFromSessions(state, "sess-named", "http://localhost:5173/"),
+    ).resolves.toMatchObject({ sessionId: "sess-named", tabId: "tab-named" });
+    expect(openTabOnWindow).toHaveBeenCalledWith(
+      "sess-named",
+      null,
+      "http://localhost:5173/",
+      "win-1",
+    );
+    expect(openTab).toHaveBeenCalledExactlyOnceWith(
+      "sess-named",
+      "http://localhost:5173/",
+    );
   });
 
   it("preparePendingBrowserTile uses prepareOpenTabOnWindow when accepted and falls back to prepareOpenTab otherwise", () => {

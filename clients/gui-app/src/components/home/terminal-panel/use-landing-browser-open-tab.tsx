@@ -18,6 +18,7 @@ import {
 } from "@/hooks/use-write-press";
 import { toastSaveFailure } from "@/lib/host-error-toast";
 import type { BrowserSessionsState } from "@/lib/browser-view/sessions/browser-sessions-coordinator";
+import { openBrowserTabFromSessions } from "@/lib/browser-view/tiles/pending-browser-tab";
 import { browserSessionsRefusal } from "@traycer-clients/shared/platform/browser-view";
 import { browserMutationKeys } from "@/lib/query-keys/browser-mutation-keys";
 import { DEFAULT_BROWSER_TILE_URL } from "@/stores/epics/canvas/tile-schema/browser-tile";
@@ -250,7 +251,8 @@ export function useLandingBrowserOpenTab(args: {
             write,
             LANDING_BROWSER_OPEN_METHOD,
             LANDING_BROWSER_OPEN_FAILED,
-            () => live.openTab(null, DEFAULT_BROWSER_TILE_URL),
+            () =>
+              openBrowserTabFromSessions(live, null, DEFAULT_BROWSER_TILE_URL),
           );
           return {
             kind: "browser",

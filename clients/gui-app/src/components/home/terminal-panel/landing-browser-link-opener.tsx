@@ -8,6 +8,7 @@ import {
   type LandingBrowserTabRef,
 } from "@/stores/home/landing-panel-store";
 import { browserSessionsRefusal } from "@traycer-clients/shared/platform/browser-view";
+import { openBrowserTabFromSessions } from "@/lib/browser-view/tiles/pending-browser-tab";
 import type { LandingBrowserSessionEntries } from "./landing-terminal-authority-fleet";
 import { failedOnPress, sendOnPress } from "@/hooks/use-write-press";
 import { toastSaveFailure } from "@/lib/host-error-toast";
@@ -63,7 +64,12 @@ export function LandingBrowserLinkOpener(props: {
             pending.press,
             LANDING_BROWSER_OPEN_METHOD,
             LANDING_BROWSER_OPEN_FAILED,
-            () => sessions.openTab(pending.sessionId, pending.url),
+            () =>
+              openBrowserTabFromSessions(
+                sessions,
+                pending.sessionId,
+                pending.url,
+              ),
           );
           const store = useLandingPanelStore.getState();
           const tab: LandingBrowserTabRef = {

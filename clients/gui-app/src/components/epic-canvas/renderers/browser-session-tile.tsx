@@ -20,6 +20,7 @@ import type { TileOpenTarget } from "@/lib/canvas/tile-open/intent";
 import { convertBrowserTabToPip } from "@/lib/browser-view/pip/pip-store";
 import type { BrowserViewViewportPresetId } from "@traycer-clients/shared/platform/browser-view";
 import { browserSessionsRefusal } from "@traycer-clients/shared/platform/browser-view";
+import { openBrowserTabFromSessions } from "@/lib/browser-view/tiles/pending-browser-tab";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { makeBrowserSessionTileRef } from "@/stores/epics/canvas/tile-schema/browser-tile";
 import type {
@@ -177,8 +178,11 @@ function ResolvedBrowserSessionTile(
         toast.error(browserSessionsRefusal(browserSessions));
         return;
       }
-      void browserSessions
-        .openTab(props.node.sessionId, url)
+      void openBrowserTabFromSessions(
+        browserSessions,
+        props.node.sessionId,
+        url,
+      )
         .then((opened) => {
           // Browser semantics, never the placement setting (A4): the popup is
           // a tab of THIS pane's session, and a background disposition
