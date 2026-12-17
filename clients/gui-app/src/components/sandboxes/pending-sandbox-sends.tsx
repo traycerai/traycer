@@ -1675,6 +1675,13 @@ const settingsAnswered = (settings: {
   legacyReady: boolean;
 }) => settings.ready && (!!settings.data || settings.legacyReady);
 
+/** A claimed send's settings: answered, or confirmed by its claim for this start. */
+const claimSettingsReady = (
+  settings: Parameters<typeof settingsAnswered>[0],
+  dispatch: PendingSandboxSendDispatch,
+  row: SandboxSummary | null,
+) => settingsAnswered(settings) || claimedStartCurrent(dispatch, row);
+
 function useWatchedSandboxRow(
   sandboxId: string | null,
   surfaceKey: string,
@@ -3267,8 +3274,7 @@ function usePendingDispatchLifecycle(
   const environment = sandboxEnvironment(row, {
     ...UNKNOWN_PENDING_SEND_FACTS,
     clientReady: !clientMissing,
-    settingsReady:
-      settingsAnswered(settings) || claimedStartCurrent(dispatch, row.row),
+    settingsReady: claimSettingsReady(settings, dispatch, row.row),
     agentReady: true,
     modelReady: true,
     wakeInFlight: false,
@@ -3692,8 +3698,7 @@ function PendingDispatchItem(props: {
   );
   const stage = useStagedSandbox(pendingSendSurfaceKey(props.id));
   if (send === null) return null;
-  const settingsReady =
-    settingsAnswered(settings) || claimedStartCurrent(props.dispatch, row.row);
+  const settingsReady = claimSettingsReady(settings, props.dispatch, row.row);
   const { line, retryable, capacityWaitSummary } = pendingDispatchView(
     send,
     props.dispatch,
