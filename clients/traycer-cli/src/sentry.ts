@@ -1,3 +1,5 @@
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import * as Sentry from "@sentry/node";
 import {
   scrubSentryEventInPlace,
@@ -6,9 +8,15 @@ import {
 } from "@traycer-clients/shared/platform/sentry-scrub";
 import { config } from "./config";
 import { trackingHttpModule } from "./sentry-transport";
+import { hostHomeDir } from "./store/paths";
 
 const dsn = process.env.TRAYCER_CLI_SENTRY_DSN;
-if (dsn) {
+// A sandbox's network policy would judge this client's own dial. The host
+// marks the programs it starts there, and the image marks the host home.
+const inSandbox =
+  process.env.TRAYCER_SANDBOX === "1" ||
+  existsSync(join(hostHomeDir(config.environment), "host-kind"));
+if (dsn && !inSandbox) {
   const isProd = config.environment === "production";
   const samplingRate = isProd ? 0.1 : 1.0;
 
