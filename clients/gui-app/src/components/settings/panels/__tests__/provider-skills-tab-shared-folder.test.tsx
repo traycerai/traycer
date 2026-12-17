@@ -13,7 +13,6 @@ import {
   type ConfigurationSource,
 } from "@/components/settings/environment/configuration-source";
 import { ProviderSkillsTab } from "@/components/settings/panels/provider-skills-tab";
-import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 
 const shared = vi.hoisted(() => ({
   hostRunsEnvironments: true as boolean | null,
@@ -124,7 +123,6 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
-  useSettingsEnvironmentPickStore.setState({ pick: null });
 });
 
 function openRow(name: string): HTMLElement {
@@ -158,6 +156,14 @@ describe("a shared folder's skill on a host that runs environments", () => {
   });
 });
 
+const PERSONAL_OWNER_SOURCE: ConfigurationSource = {
+  kind: "pool",
+  configuration: "personal",
+  environmentId: "env-personal",
+  roomId: "room-personal",
+  providerHandle: null,
+  effectiveRole: "owner",
+};
 const VIEWER_SOURCE: ConfigurationSource = {
   kind: "pool",
   configuration: "team",
@@ -169,17 +175,21 @@ const VIEWER_SOURCE: ConfigurationSource = {
 
 describe("a shared folder's skill under Personal", () => {
   it("shows its path and says Traycer only reads that folder", () => {
-    useSettingsEnvironmentPickStore.setState({ pick: { kind: "personal" } });
-    render(<ProviderSkillsTab state={state()} />);
+    render(
+      <ConfigurationSourceContext.Provider value={PERSONAL_OWNER_SOURCE}>
+        <ProviderSkillsTab state={state()} />
+      </ConfigurationSourceContext.Provider>,
+    );
 
     const dialog = within(openRow("Open hand-placed (Shared)"));
 
     expect(dialog.getByText(HAND_PLACED.path)).toBeDefined();
     expect(dialog.getByText(/Traycer reads this folder/)).toBeDefined();
   });
+});
 
-  it("shows a viewer its path and no sentence about managing it elsewhere", () => {
-    useSettingsEnvironmentPickStore.setState({ pick: { kind: "personal" } });
+describe("a shared folder's skill for a viewer", () => {
+  it("shows its path and no sentence about managing it elsewhere", () => {
     render(
       <ConfigurationSourceContext.Provider value={VIEWER_SOURCE}>
         <ProviderSkillsTab state={state()} />
