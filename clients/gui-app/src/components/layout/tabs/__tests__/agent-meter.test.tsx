@@ -1,3 +1,6 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   act,
@@ -8,7 +11,6 @@ import {
 } from "@testing-library/react";
 import { TabBodySelectedContext } from "@/components/epic-canvas/canvas/tab-body-selected-context";
 import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
-import indexCss from "@/index.css?raw";
 import {
   SideTabMeter,
   type SideTabLiveAgents,
@@ -498,8 +500,23 @@ describe("SideTabMeter main-driven 20 Hz breathing pulse", () => {
 
   it("samples the 1.6 s ease-in-out pulse every 50 ms on one shared timer with steps <= 0.07, 250 ms stagger, and no compositor CSS rule", () => {
     vi.useFakeTimers();
-    expect(indexCss).not.toContain("@keyframes side-strip-pip-breathe");
-    expect(indexCss).not.toMatch(
+    const indexCss = readFileSync(
+      path.resolve(
+        path.dirname(fileURLToPath(import.meta.url)),
+        "..",
+        "..",
+        "..",
+        "..",
+        "index.css",
+      ),
+      "utf8",
+    );
+    const cssWithoutComments = indexCss.replace(/\/\*[\s\S]*?\*\//g, "");
+    expect(cssWithoutComments).toContain("@keyframes side-strip-waiting-pulse");
+    expect(cssWithoutComments).not.toContain(
+      "@keyframes side-strip-pip-breathe",
+    );
+    expect(cssWithoutComments).not.toMatch(
       /\[data-pip\]\[data-breathing="true"\][^}]*animation:/,
     );
 
