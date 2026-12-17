@@ -407,22 +407,88 @@ describe("built-ins on the Skills tab", () => {
       ).toBeTruthy();
     });
 
-    it("closes during the write when its change leaves the list while Deleted is still being read", async () => {
+    /** The write has taken the change out of the list; Deleted is still being read. */
+    async function afterTheWriteTookItsChange(): Promise<HTMLElement> {
+      await waitFor(() => {
+        const strip = screen.getByRole("region", {
+          name: "Needs approval",
+          hidden: true,
+        });
+        expect(
+          within(strip).queryByRole("button", {
+            name: "traycer-new",
+            hidden: true,
+          }),
+        ).toBeNull();
+      });
+      return screen.getByRole("dialog", { name: "traycer-new" });
+    }
+
+    it("holds the review through the write's re-read, then moves on to the next change once Deleted answers", async () => {
       const { shell, harness, releaseDeleted, releaseWrite } =
         await acceptWhileDeletedIsRead();
 
       releaseWrite();
 
-      await waitFor(() => {
-        expect(screen.queryByRole("dialog")).toBeNull();
-      });
-      expect(noticeIsShown(CHANGED)).toBe(false);
-      expect(shell.writes()).toHaveLength(1);
+      const held = await afterTheWriteTookItsChange();
+      for (const choice of ["Accept", "Decline"]) {
+        expect(
+          within(held)
+            .getByRole("button", { name: choice })
+            .hasAttribute("disabled"),
+        ).toBe(true);
+      }
       releaseDeleted();
+      expect(
+        await screen.findByRole("dialog", { name: "ordinary-skill" }),
+      ).toBeTruthy();
       await waitFor(() => {
         expect(harness.queryClient.isMutating()).toBe(0);
       });
+      expect(
+        screen.getByRole("dialog", { name: "ordinary-skill" }),
+      ).toBeTruthy();
+      expect(noticeIsShown(CHANGED)).toBe(false);
+      expect(shell.writes()).toHaveLength(1);
+    });
+
+    it("closes the review cleanly when Deleted is refused as the decision lands, and says nothing when it recovers", async () => {
+      const { shell, harness, releaseDeleted, releaseWrite } =
+        await acceptWhileDeletedIsRead();
+      releaseWrite();
+      await afterTheWriteTookItsChange();
+      shell.failing.set("deleted", {
+        kind: "answered",
+        status: 403,
+        text: JSON.stringify({ code: "environment_action_forbidden" }),
+      });
+
+      releaseDeleted();
+
+      await waitFor(() => {
+        expect(screen.queryByRole("dialog")).toBeNull();
+      });
+      await waitFor(() => {
+        expect(harness.queryClient.isMutating()).toBe(0);
+      });
+      expect(
+        await screen.findByText("Couldn't read Acme's skills."),
+      ).toBeTruthy();
+      expect(noticeIsShown(CHANGED)).toBe(false);
+
+      shell.failing.delete("deleted");
+      await act(async () => {
+        await harness.queryClient.invalidateQueries({
+          queryKey: skillStoreQueryKeys.deleted(SIGNED_IN_USER, ENVIRONMENT_ID),
+        });
+      });
+
+      await waitFor(() => {
+        expect(screen.queryByText("Couldn't read Acme's skills.")).toBeNull();
+      });
       expect(screen.queryByRole("dialog")).toBeNull();
+      expect(noticeIsShown(CHANGED)).toBe(false);
+      expect(shell.writes()).toHaveLength(1);
     });
   });
 
