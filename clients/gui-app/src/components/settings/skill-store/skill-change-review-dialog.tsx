@@ -352,10 +352,10 @@ function DecisionNotes(props: {
 /**
  * Decline and Accept, once the change is on screen: nobody settles a change
  * they have not been shown, so a comparison that cannot be drawn leaves both
- * off. Either choice moves the review on to the next change waiting, which
- * the page does as the list drops this one; a choice that came too late
- * closes it. While any write on the skill is on its way, neither can be
- * pressed.
+ * off. Either choice moves the review on to the next change waiting, or
+ * closes it after the last, as the page sees the list drop this one; a choice
+ * that came too late closes it. While any write on the skill is on its way,
+ * neither can be pressed.
  */
 function ReviewerFooter(props: {
   readonly environmentId: string;

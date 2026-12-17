@@ -150,11 +150,11 @@ export function reviewSteps(
 
 /**
  * Where a review goes once its own decision takes its change out of the list:
- * the next change still waiting below it in Needs approval, or the first from
- * the top when it stood last, so it closes only when none is left. The
- * decision settled every change on its skill, so those are passed over.
- * `decided` is the change as the review last showed it. `skills` is the list
- * the selection reads, which Needs approval's `lines` can trail by a read.
+ * the next change still waiting below it in Needs approval, which takes its
+ * place. Null after the last one, which closes the review. The decision
+ * settled every change on its skill, so those are passed over. `decided` is
+ * the change as the review last showed it. `skills` is the list the selection
+ * reads, which Needs approval's `lines` can trail by a read.
  */
 export function reviewAfterDecision(
   open: OpenOverList | null,
@@ -172,8 +172,7 @@ export function reviewAfterDecision(
   // Needs approval lists the oldest first, so what stood below it arrived no
   // earlier.
   return reviewOfLine(
-    stillWaiting.find((line) => line.change.at >= decided.at) ??
-      stillWaiting.at(0),
+    stillWaiting.find((line) => line.change.at >= decided.at),
   );
 }
 
