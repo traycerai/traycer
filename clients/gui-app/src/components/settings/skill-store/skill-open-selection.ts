@@ -5,11 +5,14 @@ import type {
   SkillWithCopy,
   WaitingChange,
 } from "@/lib/skill-store/skill-store-answers";
+import type { SkillReviewAsked } from "@/stores/tabs/settings-open-intent-store";
+import type { DeletedRow } from "./skill-list-model";
 
 /**
  * What is open over the list. Only which: the entry is looked up in the list
- * each time it is read. `gone`: it left the list without the person acting
- * on it, which the page says once.
+ * each time it is read. `history`: a skill opened on its History at a
+ * version, as a chat's card asks, also once it is under Deleted. `gone`: it
+ * left the list without the person acting on it, which the page says once.
  */
 export type OpenOverList =
   | {
@@ -28,6 +31,11 @@ export type OpenOverList =
       readonly version: string;
     }
   | { readonly kind: "skill"; readonly skillId: string }
+  | {
+      readonly kind: "history";
+      readonly skillId: string;
+      readonly version: string;
+    }
   | ReviewSelection
   | { readonly kind: "gone" };
 
@@ -37,18 +45,35 @@ type ReviewSelection = {
   readonly version: string;
 };
 
+/** `historyAt`: the version History opens at, null where it was not asked for. */
 export type ShownOverList =
   | { readonly kind: "following"; readonly name: string }
-  | { readonly kind: "skill"; readonly skill: SkillWithCopy }
+  | {
+      readonly kind: "skill";
+      readonly skill: SkillWithCopy;
+      readonly historyAt: string | null;
+    }
+  | {
+      readonly kind: "removed";
+      readonly row: DeletedRow;
+      readonly historyAt: string;
+    }
   | {
       readonly kind: "review";
       readonly skill: ListedSkill;
       readonly change: WaitingChange;
     };
 
+/**
+ * What the open selection shows, from the list and the Deleted rows
+ * (`deleted`, undefined until read). A skill asked for on its History shows
+ * as removed when it has no copy in use here and is under Deleted, also while
+ * the list holds it for a change waiting on it.
+ */
 export function shownOverList(
   open: OpenOverList | null,
   skills: readonly ListedSkill[],
+  deleted: readonly DeletedRow[] | undefined,
 ): ShownOverList | null {
   if (
     open === null ||
@@ -58,15 +83,60 @@ export function shownOverList(
   )
     return null;
   const skill = skills.find((entry) => entry.skillId === open.skillId);
-  if (skill === undefined) return null;
-  if (open.kind === "skill") {
-    if (skill.inUse !== null) return { kind: "skill", skill };
-    return skill.builtIn === null
-      ? null
-      : { kind: "following", name: skill.builtIn.name };
+  if (open.kind === "history") {
+    const removed = deleted?.find((row) => row.skill.skillId === open.skillId);
+    if (removed !== undefined && (skill === undefined || skill.inUse === null))
+      return { kind: "removed", row: removed, historyAt: open.version };
+    return skill === undefined ? null : skillShown(skill, open.version);
   }
+  if (skill === undefined) return null;
+  if (open.kind === "skill") return skillShown(skill, null);
   const change = skill.waiting.find((entry) => entry.version === open.version);
   return change === undefined ? null : { kind: "review", skill, change };
+}
+
+/** A listed skill opens its copy in use, or a built-in with none as Traycer's. */
+function skillShown(
+  skill: ListedSkill,
+  historyAt: string | null,
+): ShownOverList | null {
+  if (skill.inUse !== null) return { kind: "skill", skill, historyAt };
+  return skill.builtIn === null
+    ? null
+    : { kind: "following", name: skill.builtIn.name };
+}
+
+/** What an ask opens once the list, read again, confirms it. */
+export type ConfirmedAsk =
+  | { readonly kind: "skill"; readonly skill: ListedSkill }
+  | {
+      readonly kind: "review";
+      readonly skill: ListedSkill;
+      readonly version: string;
+    }
+  | Extract<OpenOverList, { readonly kind: "history" }>;
+
+/**
+ * What the bell's or a chat card's ask opens over `skills`, the list read
+ * again, or null when that list no longer holds it: the skill while listed,
+ * and a review while its change still waits, for an admin or a member, who
+ * sees it without Accept or Decline. History is asked of a skill the list
+ * may no longer hold, one removed since, so the page's reads of the list and
+ * of Deleted decide what it shows.
+ */
+export function confirmedAsk(
+  asked: SkillReviewAsked,
+  skills: readonly ListedSkill[],
+): ConfirmedAsk | null {
+  const { skillId, opens } = asked;
+  if (opens.kind === "history")
+    return { kind: "history", skillId, version: opens.version };
+  const skill = skills.find((entry) => entry.skillId === skillId);
+  if (skill === undefined) return null;
+  if (opens.kind === "skill") return { kind: "skill", skill };
+  return skill.waiting.some((change) => change.version === opens.version)
+    ? { kind: "review", skill, version: opens.version }
+    : null;
 }
 
 /** A confirmed review is valid over the displayed read that preceded it. */
@@ -76,20 +146,18 @@ export interface ConfirmedReview {
   readonly updateCount: number;
 }
 
-export function shownWithConfirmed(
+/** The review asked for, from the confirmed read, while the displayed list is still the one before it. */
+export function shownFromConfirmed(
   open: OpenOverList | null,
   skills: readonly ListedSkill[],
   updateCount: number,
   confirmed: ConfirmedReview | null,
 ): ShownOverList | null {
-  return (
-    shownOverList(open, skills) ??
-    (open?.kind === "review" &&
+  return open?.kind === "review" &&
     confirmed?.over === skills &&
     confirmed.updateCount === updateCount
-      ? shownOverList(open, [confirmed.skill])
-      : null)
-  );
+    ? shownOverList(open, [confirmed.skill], undefined)
+    : null;
 }
 
 export function followingName(shown: ShownOverList | null): string | null {
@@ -111,6 +179,27 @@ export function closedByRefusal(
   return (
     list === null ||
     (deletedRefused && shown?.kind === "skill" && shown.skill.builtIn !== null)
+  );
+}
+
+/**
+ * The selection went from the page's reads without the person acting: the
+ * list, once read, shows nothing for it. A skill asked for on its History
+ * may be under Deleted instead, so that waits for Deleted to be read again
+ * too (`deletedRead`).
+ */
+export function goneFromLists(
+  open: OpenOverList | null,
+  list: SkillList | null | undefined,
+  shown: ShownOverList | null,
+  deletedRead: boolean,
+): boolean {
+  return (
+    list !== undefined &&
+    list !== null &&
+    selectedSkillId(open) !== null &&
+    shown === null &&
+    (open?.kind !== "history" || deletedRead)
   );
 }
 

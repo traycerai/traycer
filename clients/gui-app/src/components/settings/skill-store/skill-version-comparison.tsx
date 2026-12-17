@@ -6,7 +6,7 @@ import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { useSkillFileTextQuery } from "@/hooks/skill-store/use-skill-store-reads";
 import type {
-  ListedSkill,
+  SkillOwner,
   SkillPlace,
 } from "@/lib/skill-store/skill-store-answers";
 import { placeWords } from "@/lib/skill-store/skill-store-words";
@@ -34,7 +34,9 @@ import {
  */
 export function SkillVersionComparison(props: {
   readonly environmentId: string;
-  readonly skill: ListedSkill;
+  readonly skillId: string;
+  /** Whose the skill is: a team's Everywhere skill goes by its team's name on a person's page. */
+  readonly owner: SkillOwner;
   readonly compared: ComparedChange;
   readonly headings: DiffHeadings;
   readonly readFailed: string;
@@ -61,7 +63,8 @@ export function SkillVersionComparison(props: {
   return (
     <ReadComparison
       environmentId={props.environmentId}
-      skill={props.skill}
+      skillId={props.skillId}
+      owner={props.owner}
       change={compared.change}
       headings={props.headings}
       readFailed={props.readFailed}
@@ -85,7 +88,8 @@ function useReportDrawn(
 
 function ReadComparison(props: {
   readonly environmentId: string;
-  readonly skill: ListedSkill;
+  readonly skillId: string;
+  readonly owner: SkillOwner;
   readonly change: VersionChange;
   readonly headings: DiffHeadings;
   readonly readFailed: string;
@@ -103,7 +107,7 @@ function ReadComparison(props: {
   useReportDrawn(props.onDrawn, chosen === undefined);
   const shift = shiftLine(
     props.change,
-    (place) => placeWords(place, props.skill.owner, personal).text,
+    (place) => placeWords(place, props.owner, personal).text,
   );
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3">
@@ -137,7 +141,7 @@ function ReadComparison(props: {
           <ChangedFileDiff
             key={chosen.path}
             environmentId={props.environmentId}
-            skillId={props.skill.skillId}
+            skillId={props.skillId}
             file={chosen}
             headings={props.headings}
             whole={chosenWhole}

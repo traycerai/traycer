@@ -3,10 +3,7 @@ import { matchQuery, useQueries, useQueryClient } from "@tanstack/react-query";
 import { Sparkles } from "lucide-react";
 import type { EnvironmentListResponseV11 } from "@traycer/protocol/host/environment/contracts";
 import type { ToolCallSkillChange } from "@traycer/protocol/persistence/epic/content-blocks";
-import {
-  openSkill,
-  openSkillReview,
-} from "@/components/settings/skill-store/open-skills-page";
+import { openSkill } from "@/components/settings/skill-store/open-skills-page";
 import { Button } from "@/components/ui/button";
 import { environmentReadData } from "@/hooks/environment/environment-read-data";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
@@ -17,12 +14,14 @@ import {
   useSkillListQuery,
   useSkillStoreViewer,
 } from "@/hooks/skill-store/use-skill-store-reads";
+import { skillOperationVerb } from "@/lib/chat/artifact-operation-verb";
 import { skillStoreQueryKeys } from "@/lib/query-keys";
 import {
   skillName,
   type ListedSkill,
 } from "@/lib/skill-store/skill-store-answers";
 import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
+import type { SkillOpened } from "@/stores/tabs/settings-open-intent-store";
 import { ObjectCardFrame } from "./artifact-card-segment";
 
 const SKILL_KIND = "Skill";
@@ -45,10 +44,11 @@ interface SkillHome {
 
 /**
  * The card for a skill an agent's skill tool changed, in the artifact card's
- * frame: the skill's name, the kind line and the Created, Updated or Deleted
- * badge. The name opens the skill on its environment's Skills page. While an
- * admin has the change to decide, the kind line says so, and an admin gets
- * Review, which opens the same review as the Skills page's.
+ * frame: the skill's name, the kind line and the Created, Updated or Removed
+ * badge. The name opens the change on its environment's Skills page
+ * (`cardOpens`). While an admin has the change to decide, the kind line says
+ * so, and an admin gets Review, which opens the same review as the Skills
+ * page's.
  *
  * What the change did is the stamp's. Where it stands now (a name changed or
  * a skill removed since, a change still waiting, a decision) comes only from
@@ -97,20 +97,18 @@ function SkillChangeCardAt(props: {
       change={change}
       home={home}
       state={state}
-      kindLine={
-        state.waiting ? `${SKILL_KIND} · Waiting for approval` : SKILL_KIND
-      }
+      declined={false}
       findUnitId={props.findUnitId}
     />
   );
 }
 
 /**
- * The card of a change whose wait has ended, as History says: "Declined" when
+ * The card of a change whose wait has ended, as History says: declined when
  * the settling that ended it settled on something else, plain otherwise
  * (taken as it was, made live by an unfreeze, replaced by a later change from
  * the same environment, or taken into a merge). A delete that took effect,
- * accepted or made live, is struck as an immediate one is.
+ * accepted or made live, reads as removed, as an immediate one does.
  */
 function DecidedSkillCard(props: {
   readonly change: ToolCallSkillChange;
@@ -135,9 +133,7 @@ function DecidedSkillCard(props: {
       change={change}
       home={props.home}
       state={tookEffect ? { ...state, gone: true } : state}
-      kindLine={
-        entry?.decided === "declined" ? `${SKILL_KIND} · Declined` : SKILL_KIND
-      }
+      declined={entry?.decided === "declined"}
       findUnitId={props.findUnitId}
     />
   );
@@ -147,27 +143,24 @@ function SkillCardFrame(props: {
   readonly change: ToolCallSkillChange;
   readonly home: SkillHome | null;
   readonly state: SkillCardState;
-  readonly kindLine: string;
+  /** An admin settled the change's wait on something else. */
+  readonly declined: boolean;
   readonly findUnitId: string | null;
 }): ReactNode {
   const { change, home, state } = props;
+  const opens = cardOpens(change, state, props.declined);
   return (
     <ObjectCardFrame
       tone="skill"
       findUnitId={props.findUnitId}
       icon={<Sparkles className="size-3.5" />}
       title={state.name}
-      struck={state.gone}
-      struckLabel="This skill was deleted."
-      kindLine={props.kindLine}
+      struck={false}
+      kindLine={kindLine(state, props.declined)}
       onOpen={
-        home === null || !state.openable
+        home === null || opens === null
           ? null
-          : () =>
-              openSkill(home.environment, {
-                environmentId: home.environment.environmentId,
-                skillId: change.skillId,
-              })
+          : () => openSkill(home.environment, change.skillId, opens)
       }
       action={
         home === null || !state.waiting || !state.reviewer ? null : (
@@ -176,9 +169,8 @@ function SkillCardFrame(props: {
             size="xs"
             className="shrink-0"
             onClick={() =>
-              openSkillReview(home.environment, {
-                environmentId: home.environment.environmentId,
-                skillId: change.skillId,
+              openSkill(home.environment, change.skillId, {
+                kind: "review",
                 version: change.version,
               })
             }
@@ -189,8 +181,33 @@ function SkillCardFrame(props: {
       }
       drag={null}
       operation={change.operation}
+      operationLabel={skillOperationVerb(change.operation)}
     />
   );
+}
+
+function kindLine(state: SkillCardState, declined: boolean): string {
+  if (state.waiting) return `${SKILL_KIND} · Waiting for approval`;
+  if (declined) return `${SKILL_KIND} · Declined`;
+  return state.gone ? `${SKILL_KIND} · Removed` : SKILL_KIND;
+}
+
+/**
+ * What a click opens, as the kind line reads: a waiting change's review, for
+ * an admin and a member alike; a declined change's skill, while there is one
+ * (a declined new skill never existed, so its card opens nothing); and any
+ * other change, a removal included, in the skill's History, chosen there
+ * even after later changes. Whether that skill is listed or under Deleted is
+ * the Skills page's to find.
+ */
+function cardOpens(
+  change: ToolCallSkillChange,
+  state: SkillCardState,
+  declined: boolean,
+): SkillOpened | null {
+  if (state.waiting) return { kind: "review", version: change.version };
+  if (declined) return state.openable ? { kind: "skill" } : null;
+  return { kind: "history", version: change.version };
 }
 
 /**
@@ -295,7 +312,7 @@ interface SkillCardState {
   readonly name: string;
   /** A delete that took effect. */
   readonly gone: boolean;
-  /** There is a skill to open: a copy in use, or one Traycer ships. */
+  /** There is a skill for a declined card to open: a copy in use, or one Traycer ships. */
   readonly openable: boolean;
   /** Still waiting for an admin. */
   readonly waiting: boolean;
@@ -310,11 +327,11 @@ interface SkillCardState {
  * answered them since the card was shown (`skills`, null until then). The
  * change's own environment shows where it stands; so does another of theirs
  * to the skill's reviewer, whose list holds every change waiting on it.
- * Otherwise the card shows what the change did: a delete made at once struck,
- * and nothing of whether it waits.
+ * Otherwise the card shows what the change did: a delete made at once
+ * removed, and nothing of whether it waits.
  *
  * A skill missing from a list is not one that was deleted: it may no longer
- * apply there. Only the stamp or History strikes a card through.
+ * apply there. Only the stamp or History reads a card as removed.
  */
 function skillCardState(
   change: ToolCallSkillChange,
@@ -338,7 +355,7 @@ function skillCardState(
   return {
     name: listed === undefined ? change.name : skillName(listed),
     gone: deletedAtOnce(change),
-    openable: listed !== undefined && opensIn(change, listed),
+    openable: listed !== undefined && opensIn(listed),
     waiting: false,
     decided: false,
     reviewer: false,
@@ -356,7 +373,7 @@ function seenState(
   return {
     name: skillName(listed),
     gone: deletedAtOnce(change),
-    openable: opensIn(change, listed),
+    openable: opensIn(listed),
     waiting,
     decided: change.waiting && !waiting,
     reviewer: listed.reviewer,
@@ -367,14 +384,7 @@ function deletedAtOnce(change: ToolCallSkillChange): boolean {
   return change.operation === "delete" && !change.waiting;
 }
 
-/**
- * A Deleted card never opens, as a deleted spec's does not, whether or not
- * the delete took effect. A new skill that only waits has nothing to open
- * yet; Review shows it.
- */
-function opensIn(change: ToolCallSkillChange, listed: ListedSkill): boolean {
-  return (
-    change.operation !== "delete" &&
-    (listed.inUse !== null || listed.builtIn !== null)
-  );
+/** A new skill that only waits has nothing to open yet; Review shows it. */
+function opensIn(listed: ListedSkill): boolean {
+  return listed.inUse !== null || listed.builtIn !== null;
 }

@@ -110,6 +110,7 @@ export function BuiltInFollowingDialog(props: {
         canChange,
         props.onClose,
       )}
+      opensOn="skill"
       onClose={props.onClose}
       onReview={props.onReview}
       onFreeze={(frozen) =>
@@ -134,6 +135,7 @@ function followingHistory(
       environmentId={environmentId}
       skill={skill}
       canRestore={canRestore}
+      openedAt={null}
       onClose={onClose}
     />
   );

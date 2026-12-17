@@ -123,6 +123,23 @@ export function removeDescription(skill: SkillWithCopy): string {
   return REMOVE_DESCRIPTION;
 }
 
+/** The line under a removed skill's name, opened from a chat's card. */
+export function removedLine(who: string, age: string): string {
+  return `Removed by ${who} · ${age}. Agents no longer use it.`;
+}
+
+/**
+ * A removal and a restore, each an entry of History's own: the entry's line,
+ * and what History says of it in place of a comparison.
+ */
+export const HISTORY_EVENTS = {
+  removed: {
+    reason: "Removed",
+    said: "Removed. Agents stopped using it, and it went under Deleted.",
+  },
+  restored: { reason: "Restored", said: "Brought back from Deleted." },
+} as const;
+
 export function waitingLine(who: string, removes: boolean): string {
   return removes
     ? `${who} wants to remove this.`

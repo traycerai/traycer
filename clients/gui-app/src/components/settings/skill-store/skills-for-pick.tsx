@@ -35,8 +35,12 @@ import { BuiltInFollowingDialog } from "./built-in-following-dialog";
 import { SkillListTab } from "./skill-list-tab";
 import { usePickListing, type PickListing } from "./use-pick-listing";
 import {
-  shownWithConfirmed,
+  shownOverList,
+  shownFromConfirmed,
   closedByRefusal,
+  goneFromLists,
+  confirmedAsk,
+  type ConfirmedAsk,
   type ConfirmedReview,
   selectedSkillId,
   resolveWaitingSelection,
@@ -46,20 +50,26 @@ import {
   type OpenOverList,
   type ShownOverList,
 } from "./skill-open-selection";
-import { SkillDialog } from "./skill-dialog";
+import { RemovedSkillDialog, SkillDialog } from "./skill-dialog";
 import { SkillChangeReviewDialog } from "./skill-change-review-dialog";
 import { useSkillWriteOnItsWay } from "@/hooks/skill-store/use-skill-store-writes";
 import { sayChangedWhileLooking } from "@/lib/skill-store/skill-store-words";
-import { skillsPickKey, type SkillsPick } from "@/lib/skill-store/skills-pick";
+import {
+  skillsPickKey,
+  type SkillsPick,
+  type SkillsPickEnvironment,
+} from "@/lib/skill-store/skills-pick";
 import type {
   DeletedSkill,
   ListedSkill,
   SkillDerivation,
   SkillList,
+  SkillOwner,
 } from "@/lib/skill-store/skill-store-answers";
 import {
   listedRows,
   skillListsForActions,
+  type DeletedRow,
   type ListRow,
   type SkillListsStatus,
 } from "./skill-list-model";
@@ -117,6 +127,7 @@ export function SkillsForPick(props: {
   } = usePageSelection({
     environmentId,
     listState,
+    deletedRows: deletedView.rows,
     deletedRefused,
     currentDeleted,
     setTab,
@@ -209,6 +220,7 @@ export function SkillsForPick(props: {
           key={shown.skill.skillId}
           environmentId={environmentId}
           skill={shown.skill}
+          historyAt={shown.historyAt}
           storeStatus={status}
           onClose={() => setOpen(null)}
           onRemoved={() => {
@@ -236,6 +248,16 @@ export function SkillsForPick(props: {
           }}
         />
       ) : null}
+      {shown?.kind === "removed" ? (
+        <RemovedSkillDialog
+          key={shown.row.skill.skillId}
+          environmentId={environmentId}
+          row={shown.row}
+          owner={ownerOf(props.pick.environment)}
+          historyAt={shown.historyAt}
+          onClose={() => setOpen(null)}
+        />
+      ) : null}
       {shown?.kind === "review" ? (
         <>
           <SkillChangeReviewDialog
@@ -249,6 +271,15 @@ export function SkillsForPick(props: {
       ) : null}
     </>
   );
+}
+
+/** A skill under Deleted belongs to the environment it was removed from. */
+function ownerOf(environment: SkillsPickEnvironment): SkillOwner {
+  return {
+    kind: environment.personal ? "user" : "team",
+    name: environment.name,
+    environmentId: environment.environmentId,
+  };
 }
 
 /**
@@ -401,6 +432,7 @@ interface SkillListState {
 function usePageSelection(input: {
   readonly environmentId: string;
   readonly listState: SkillListState | undefined;
+  readonly deletedRows: readonly DeletedRow[] | undefined;
   readonly deletedRefused: boolean;
   readonly currentDeleted: readonly DeletedSkill[] | undefined;
   readonly setTab: (tab: string) => void;
@@ -415,8 +447,14 @@ function usePageSelection(input: {
   readonly clearReview: () => void;
   readonly writing: boolean;
 } {
-  const { environmentId, listState, deletedRefused, currentDeleted, setTab } =
-    input;
+  const {
+    environmentId,
+    listState,
+    deletedRows,
+    deletedRefused,
+    currentDeleted,
+    setTab,
+  } = input;
   const [open, setOpen] = useState<OpenOverList | null>(null);
   const list = listState?.data;
   // A skill asked for by itself (a chat's skill card) opens as its row opens
@@ -439,26 +477,30 @@ function usePageSelection(input: {
     environmentId,
     listState,
     () => setTab("skills"),
-    (skill, version) => {
-      if (version === null) showSkill(skill);
-      else setOpen({ kind: "review", skillId: skill.skillId, version });
+    (asked) => {
+      if (asked.kind === "skill") showSkill(asked.skill);
+      else if (asked.kind === "review")
+        setOpen({
+          kind: "review",
+          skillId: asked.skill.skillId,
+          version: asked.version,
+        });
+      else setOpen(asked);
     },
   );
-  const shown = shownWithConfirmed(
-    open,
-    list?.skills ?? [],
-    listState?.dataUpdateCount ?? 0,
-    confirmed,
-  );
-  const openSkillId = selectedSkillId(open);
-  const writing = useSkillWriteOnItsWay(openSkillId);
+  const skills = list?.skills ?? [];
+  const shown =
+    shownOverList(open, skills, deletedRows) ??
+    shownFromConfirmed(
+      open,
+      skills,
+      listState?.dataUpdateCount ?? 0,
+      confirmed,
+    );
+  const writing = useSkillWriteOnItsWay(selectedSkillId(open));
+  const deletedRead = currentDeleted !== undefined || deletedRefused;
   if (closedByRefusal(open, list, shown, deletedRefused)) setOpen(null);
-  else if (
-    list !== undefined &&
-    list !== null &&
-    openSkillId !== null &&
-    shown === null
-  )
+  else if (goneFromLists(open, list, shown, deletedRead))
     setOpen(writing ? null : { kind: "gone" });
   else {
     const resolved =
@@ -500,7 +542,7 @@ function useBellReview(
   environmentId: string,
   listState: SkillListState | undefined,
   selectSkills: () => void,
-  openAsked: (skill: ListedSkill, version: string | null) => void,
+  openAsked: (asked: ConfirmedAsk) => void,
 ): {
   readonly confirmed: ConfirmedReview | null;
   readonly clearReview: () => void;
@@ -520,14 +562,14 @@ function useBellReview(
   useAskedReview(
     environmentId,
     list === null || list === undefined ? null : review,
-    (skill, version) => {
-      if (version !== null)
+    (asked) => {
+      if (asked.kind === "review")
         setConfirmed({
-          skill,
+          skill: asked.skill,
           over: list?.skills ?? [],
           updateCount: listState?.dataUpdateCount ?? 0,
         });
-      openAsked(skill, version);
+      openAsked(asked);
     },
     (answered) =>
       setReview((current) => (current?.id === answered ? null : current)),
@@ -538,7 +580,7 @@ function useBellReview(
 function useAskedReview(
   environmentId: string,
   review: SkillReviewIntent | null,
-  openAsked: (skill: ListedSkill, version: string | null) => void,
+  openAsked: (asked: ConfirmedAsk) => void,
   onAnswered: (reviewId: number) => void,
 ): void {
   const confirm = useConfirmedSkillList(environmentId);
@@ -553,18 +595,9 @@ function useAskedReview(
       onAnswered(asked.id);
       if (!skillReviewStillAsked(asked) || list === undefined || list === null)
         return;
-      const { skillId, version } = asked.review;
-      const skill = list.skills.find((entry) => entry.skillId === skillId);
-      // A skill opens while the list holds it; a review, for a reviewer,
-      // while its change still waits.
-      if (
-        skill !== undefined &&
-        (version === null ||
-          (skill.reviewer &&
-            skill.waiting.some((change) => change.version === version)))
-      )
-        openAsked(skill, version);
-      else sayChangedWhileLooking();
+      const opened = confirmedAsk(asked.review, list.skills);
+      if (opened === null) sayChangedWhileLooking();
+      else openAsked(opened);
     },
   );
   useEffect(() => {

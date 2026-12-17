@@ -176,7 +176,8 @@ export function SkillChangeReviewDialog(props: {
           <SkillVersionComparison
             key={pair}
             environmentId={props.environmentId}
-            skill={props.skill}
+            skillId={props.skill.skillId}
+            owner={props.skill.owner}
             compared={versions}
             headings={headings}
             readFailed={READ_CHANGE_FAILED}
