@@ -364,6 +364,33 @@
   }
 }
 
+/* A skill row just added by hand: a success tint that holds, then fades.
+   `useJustAddedSkillStore` takes the class away once it has faded; with no
+   motion the tint shows until then. */
+@keyframes skill-row-added {
+  from {
+    background-color: color-mix(in srgb, var(--color-success) 15%, transparent);
+  }
+  to {
+    background-color: transparent;
+  }
+}
+
+.skill-row-added {
+  background-color: color-mix(in srgb, var(--color-success) 15%, transparent);
+  animation: skill-row-added 2.4s ease-out 1.6s forwards;
+}
+
+:root[data-reduce-panel-motion] .skill-row-added {
+  animation: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .skill-row-added {
+    animation: none;
+  }
+}
+
 /* Transcript jump highlight (`.chat-navigation-highlight` and
    `.courier-navigation-highlight`): isolates the host so `::before` (`z-index: -1`)
    paints the tint above the bubble/row background and strictly below message

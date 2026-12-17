@@ -182,7 +182,6 @@ function skillWith(waiting: ListedSkill["waiting"]): ListedSkill {
       description: null,
       places: [{ kind: "environment" }],
       changedAt: 1_000,
-      usedInstead: null,
     },
     waiting,
   });
@@ -213,7 +212,6 @@ function draftWith(waiting: ListedSkill["waiting"]): ListedSkill {
       description: null,
       places: [{ kind: "environment" }],
       changedAt: 500,
-      usedInstead: null,
     },
     waiting,
   });
@@ -286,7 +284,7 @@ function armNotes(): void {
 
 async function openDeleted(user: UserEvent): Promise<void> {
   await user.click(screen.getByRole("tab", { name: "Deleted" }));
-  expect(await screen.findByText("Nothing deleted.")).toBeTruthy();
+  expect(await screen.findByText("Nothing removed.")).toBeTruthy();
 }
 
 afterEach(() => {
@@ -512,7 +510,6 @@ describe("a review opened from the bell onto the Skills page", () => {
         description: "Another skill.",
         places: [{ kind: "environment" }],
         changedAt: 1_000,
-        usedInstead: null,
       },
     });
     shell.skills = [skillWith([CHANGE]), otherSkill];
@@ -566,7 +563,6 @@ describe("a review opened from the bell onto the Skills page", () => {
         description: "Another skill.",
         places: [{ kind: "environment" }],
         changedAt: 1_000,
-        usedInstead: null,
       },
       waiting: [otherChange],
     });
@@ -843,7 +839,7 @@ describe("a review opened from the bell onto the Skills page", () => {
     await waitFor(() => {
       expect(
         screen
-          .getByRole("tab", { name: "Built-in", hidden: true })
+          .getByRole("tab", { name: /^Skills/, hidden: true })
           .getAttribute("aria-selected"),
       ).toBe("true");
     });
@@ -855,7 +851,7 @@ describe("a review opened from the bell onto the Skills page", () => {
 
     expect(
       screen
-        .getByRole("tab", { name: "Built-in", hidden: true })
+        .getByRole("tab", { name: /^Skills/, hidden: true })
         .getAttribute("aria-selected"),
     ).toBe("true");
     expect(screen.getByRole("dialog", { name: "traycer-review" })).toBe(detail);
@@ -952,7 +948,7 @@ describe("a skill opened from a chat's skill card onto the Skills page", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  it("opens a built-in that follows the app, with nothing waiting, as Traycer's on the Built-in tab", async () => {
+  it("opens a built-in that follows the app, with nothing waiting, as Traycer's on the Skills tab", async () => {
     const shell = shellWith([]);
     shell.skills = [
       skillWith([]),
@@ -1007,7 +1003,7 @@ describe("a skill opened from a chat's skill card onto the Skills page", () => {
     expect(await within(detail).findByText("Follows Traycer")).toBeTruthy();
     expect(
       screen
-        .getByRole("tab", { name: "Built-in", hidden: true })
+        .getByRole("tab", { name: /^Skills/, hidden: true })
         .getAttribute("aria-selected"),
     ).toBe("true");
     expect(screen.queryByText(CHANGED)).toBeNull();
@@ -1091,7 +1087,7 @@ describe("a skill opened from a chat's skill card onto the Skills page", () => {
     ).toBeTruthy();
     expect(
       screen
-        .getByRole("tab", { name: "Built-in", hidden: true })
+        .getByRole("tab", { name: /^Skills/, hidden: true })
         .getAttribute("aria-selected"),
     ).toBe("true");
     expect(screen.queryByText(CHANGED)).toBeNull();
