@@ -622,8 +622,7 @@ function retainCreatedChatUntilProjected(
     thread: request.thread ?? undefined,
     // The opening's settings supersede the create's on the host.
     harnessId:
-      request.initialMessage?.settings?.harnessId ??
-      request.settings?.harnessId,
+      request.initialMessage?.settings.harnessId ?? request.settings?.harnessId,
   });
 }
 
