@@ -128,7 +128,10 @@ export interface ReviewSteps {
   readonly next: ReviewSelection | null;
 }
 
-/** Null while the open review is not one of the changes listed, or is the only one. */
+/**
+ * Null while the open review is not one of the changes listed, or is the only
+ * one.
+ */
 export function reviewSteps(
   open: OpenOverList | null,
   lines: readonly WaitingLine[],
@@ -162,8 +165,7 @@ export function reviewAfterDecision(
   lines: readonly WaitingLine[],
   skills: readonly ListedSkill[],
 ): ReviewSelection | null {
-  if (open?.kind !== "review" || decided?.version !== open.version)
-    return null;
+  if (open?.kind !== "review" || decided?.version !== open.version) return null;
   const stillWaiting = lines.filter(
     (line) =>
       line.skill.skillId !== open.skillId &&
