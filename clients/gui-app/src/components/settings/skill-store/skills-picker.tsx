@@ -404,9 +404,9 @@ function PickEnvironment(props: { readonly name: string }): ReactNode {
 /**
  * A bot's name, then "<task> · <environment>" at the right, so two bots of one
  * name in different tasks are told apart. The environment is the same for
- * every bot of a team, so it gives way first: down to a 2rem sliver, and never
- * more than 40% of the row. The task's name is cut next, down to a sliver that
- * keeps its ellipsis and its tooltip to hover, and the bot's name last.
+ * every bot of a team, so it gives way first, down to a 2rem sliver. The
+ * task's name is cut next, down to a sliver that keeps its ellipsis and its
+ * tooltip to hover, and the bot's name last.
  */
 function BotPlaceLine(props: {
   readonly name: string;
@@ -437,7 +437,7 @@ function BotPlaceLine(props: {
       </span>
       {/* Shrinks so much faster than the name and task that it reaches its
           sliver before they lose a fraction of a pixel to an ellipsis. */}
-      <span className="max-w-[40%] min-w-8 shrink-1000000 truncate text-ui-xs font-normal text-muted-foreground">
+      <span className="min-w-8 shrink-1000000 truncate text-ui-xs font-normal text-muted-foreground">
         &nbsp;·&nbsp;{props.environmentName}
       </span>
     </span>
