@@ -455,6 +455,38 @@ describe("the search", () => {
     ).toBeNull();
   });
 
+  it("says the built-ins could not be read, not that they show when a computer is online, while the environment's computer list fails, and reads the list again on Retry", async () => {
+    let listFails = true;
+    mountSkillsPageForPick(
+      shellWith([skillOn(TEAM_OWNER, "style-guide", [WHOLE_ENVIRONMENT])]),
+      TEAM_PICK,
+      "admin",
+      {
+        "environment.host.list": () => {
+          if (listFails) throw new Error("computer list down");
+          return { hosts: [] };
+        },
+      },
+    );
+    const user = userEvent.setup();
+
+    expect(await findListRow("style-guide")).toBeTruthy();
+    const panel = screen.getByRole("tabpanel", { name: /^Skills/ });
+    expect(
+      await within(panel).findByText("Couldn't read traycerai's skills."),
+    ).toBeTruthy();
+    expect(screen.queryByText(BUILT_INS_SHOW_WHEN_ONLINE)).toBeNull();
+
+    listFails = false;
+    await user.click(within(panel).getByRole("button", { name: "Retry" }));
+
+    expect(await screen.findByText(BUILT_INS_SHOW_WHEN_ONLINE)).toBeTruthy();
+    expect(
+      within(panel).queryByText("Couldn't read traycerai's skills."),
+    ).toBeNull();
+    expect(within(panel).queryByRole("button", { name: "Retry" })).toBeNull();
+  });
+
   it("keeps showing built-ins' read failure and Retry while searching, and lists a matching one after Retry", async () => {
     let attempts = 0;
     mountSkillsPageForPick(shellWith([]), TEAM_PICK, "admin", {
