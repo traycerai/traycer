@@ -342,6 +342,29 @@ describe("what a copied skill's first entry says", () => {
     },
   );
 
+  it("keeps Created and the line on the oldest version when the copy in use here is that one, drawn on top of a newer shared version", async () => {
+    const shell = copyShell({
+      kind: "skill",
+      skillId: "base",
+      version: "base-v3",
+      name: "base-skill",
+    });
+    shell.skills = [skillInUse("v1", { shared: "v2" })];
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+
+    const dialog = await openHistory(user);
+
+    const [onTop, last] = entriesOf(dialog);
+    expect(onTop).toContain("Copied");
+    expect(onTop).toContain("Current");
+    expect(onTop).toContain("Created");
+    expect(onTop).toContain("Derived from base-skill");
+    expect(last).toContain("Reworded");
+    expect(last).not.toContain("Created");
+    expect(last).not.toContain("Derived from");
+  });
+
   it("leaves the line out when the source has no name to give", async () => {
     mountSkillsPage(
       copyShell({
