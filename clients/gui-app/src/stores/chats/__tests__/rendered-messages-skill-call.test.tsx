@@ -60,7 +60,11 @@ describe("an OpenCode skill call, projected from the host's block", () => {
       "traycer_list_skills",
       "traycer__env__x",
     ],
-    ["an id whose hash is not hex", "skill", "traycer__bot__nothex__x"],
+    [
+      "an id whose 24-character hash is not hex",
+      "skill",
+      `traycer__bot__${"Z".repeat(24)}__x`,
+    ],
   ])("leaves %s as the host recorded it", (_title, toolName, id) => {
     expect(segmentsOf(toolCallWithId(toolName, id))).toMatchObject([
       {
