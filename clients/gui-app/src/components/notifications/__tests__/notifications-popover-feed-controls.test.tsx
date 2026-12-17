@@ -46,6 +46,10 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { useSkillsPickStore } from "@/stores/settings/skills-pick-store";
 import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
+import {
+  resetSettingsOpenIntentForTests,
+  useSettingsOpenIntentStore,
+} from "@/stores/tabs/settings-open-intent-store";
 import { PERSONAL_CONFIGURATION_ID } from "@/lib/settings-environment-pages";
 import type { NotificationsStreamCallbacks } from "@traycer-clients/shared/host-transport/notifications-stream-client";
 import {
@@ -2272,6 +2276,43 @@ describe("NotificationsPopover feed controls (T05)", () => {
       }
     });
 
+    it("hands focus to the heading when the focused skill row leaves, and Down then reaches Recent", async () => {
+      applyHostSnapshot({
+        entries: [hostDone("recent", 100, null)],
+        summary: { unreadCount: 1, attentionCount: 0 },
+        recentCursor: null,
+        attentionCursor: null,
+      });
+      signInUserA();
+      useSkillReviewRequestsStore.setState({
+        userId: "user-a",
+        requests: [waitingRequestOf("notes", 300)],
+      });
+      renderPopover();
+      const review = await screen.findByTestId("skill-review-item");
+      review.focus();
+      expect(document.activeElement).toBe(review);
+
+      // Another reviewer decides the change: the last row of Attention goes.
+      act(() => {
+        useSkillReviewRequestsStore.setState({
+          userId: "user-a",
+          requests: [],
+        });
+      });
+
+      await waitFor(() =>
+        expect(screen.queryByTestId("skill-review-item")).toBeNull(),
+      );
+      expect(document.activeElement).toBe(
+        screen.getByRole("heading", { name: "Notifications" }),
+      );
+      fireEvent.keyDown(screen.getByTestId("notifications-popover"), {
+        key: "ArrowDown",
+      });
+      expect(focusedRowId()).toBe("host:recent");
+    });
+
     it("leaves modified arrows to the rest of the app", async () => {
       seedTraversalFeed();
       renderPopover();
@@ -2377,6 +2418,7 @@ describe("NotificationsPopover feed controls (T05)", () => {
       setSystemTabModalApi(null);
       useSkillsPickStore.setState({ pick: null });
       useSettingsEnvironmentPickStore.setState({ pick: null });
+      resetSettingsOpenIntentForTests();
     });
 
     it.each([
@@ -2429,6 +2471,42 @@ describe("NotificationsPopover feed controls (T05)", () => {
         );
       },
     );
+
+    it("opens Settings on the team's Skills from the grouped row, with no review asked, and asks for its Needs approval list", async () => {
+      useSkillReviewRequestsStore.setState({
+        userId: "user-a",
+        requests: [
+          waitingRequestOf("alpha", 300),
+          waitingRequestOf("gamma", 200),
+        ],
+      });
+      renderPopover();
+
+      fireEvent.click(
+        await screen.findByTestId("skill-review-environment-item"),
+      );
+
+      expect(settings.openSettings).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ section: "skills" }),
+      );
+      expect(useSkillsPickStore.getState().pick).toEqual({
+        kind: "environment",
+        environment: {
+          environmentId: "env-team",
+          name: "Acme",
+          personal: false,
+        },
+      });
+      expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
+        kind: "team",
+        environmentId: "env-team",
+      });
+      expect(useSettingsOpenIntentStore.getState().intent).toMatchObject({
+        section: "skills",
+        review: null,
+        page: { environmentId: "env-team", opens: "needs approval" },
+      });
+    });
   });
 });
 
