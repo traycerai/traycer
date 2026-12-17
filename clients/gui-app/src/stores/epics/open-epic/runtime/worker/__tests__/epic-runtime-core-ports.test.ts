@@ -433,6 +433,10 @@ describe("commands.apply", () => {
     ports.commands.apply({ kind: "reproject-for-viewer-change", payload: {} });
     ports.commands.apply({ kind: "discard-unsynced-edits", payload: {} });
     ports.commands.apply({ kind: "request-fresh-snapshot", payload: {} });
+    ports.commands.apply({
+      kind: "request-fresh-snapshot",
+      payload: { hostChanged: true },
+    });
     ports.commands.apply({ kind: "retry-migration", payload: {} });
     ports.commands.apply({ kind: "retry-chat-migration", payload: {} });
     ports.commands.apply({
@@ -454,7 +458,8 @@ describe("commands.apply", () => {
       "republish()",
       "reproject()",
       "discardUnsyncedEdits()",
-      "requestFreshSnapshot()",
+      "requestFreshSnapshot(false)",
+      "requestFreshSnapshot(true)",
       "retryMigration()",
       "retryChatMigration()",
       'retryWriteCommand("cmd-1")',
