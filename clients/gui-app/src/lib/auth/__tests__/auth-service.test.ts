@@ -31,6 +31,7 @@ import {
   seedAllAccountRoutes,
 } from "@/lib/persist/__tests__/desktop-state-test-bridge";
 import { composerSurfaceKey } from "@/stores/host/surface-host-selection-store";
+import { sandboxListQueryOptions } from "@/hooks/sandboxes/use-sandbox-list-query";
 import type { WorktreeStagingKey } from "@/stores/worktree/worktree-intent-staging-store";
 import {
   useStagedSandboxStore,
@@ -3040,7 +3041,7 @@ describe("AuthService", () => {
       run.release();
       settingsAnswer.resolve("unsupported");
     });
-    await settingsRequested.promise;
+    await run.waiting;
 
     expect(
       useStagedSandboxStore.getState().bySurface[surfaceKey]?.createdSandboxId,
@@ -3055,6 +3056,7 @@ describe("AuthService", () => {
     );
     useStagedSandboxStore.getState().clear(surfaceKey);
     settingsAnswer.resolve("unsupported");
+    run.release();
     await run.running;
 
     expect(stop).toHaveBeenCalledExactlyOnceWith(
@@ -3065,6 +3067,61 @@ describe("AuthService", () => {
       expect.any(Number),
     );
     expect(service.getCurrentSessionSnapshot().token).toBeNull();
+  });
+
+  it("signOut sends one Stop for a known awake create whose guest has never reported", async () => {
+    const { service, host } = makeService();
+    await host.tokenStore.signIn(
+      { token: "outgoing-token", refreshToken: "outgoing-refresh" },
+      { id: "user-1", email: "test@example.com", name: "Test User" },
+    );
+    await service.start();
+    vi.spyOn(host, "getSandboxCatalogue").mockResolvedValue({
+      kind: "ok",
+      catalogue: { providers: [] },
+    });
+    vi.spyOn(host, "createSandbox").mockResolvedValue(created);
+    const settingsAnswer = Promise.withResolvers<"unsupported">();
+    const stop = vi.spyOn(host, "runSandboxVerb").mockResolvedValue({
+      kind: "ok",
+      settled: false,
+      state: "stopped",
+    });
+    const surfaceKey = composerSurfaceKey("auth-sign-out-unreported-guest");
+    const run = startKnownSandboxCreate(service, host, surfaceKey, {
+      listState: "awake",
+      readSettings: () => settingsAnswer.promise,
+    });
+    onTestFinished(() => {
+      useStagedSandboxStore.getState().clear(surfaceKey);
+      run.release();
+      settingsAnswer.resolve("unsupported");
+    });
+    // The run has read its create's row awake, and the guest has never reported.
+    await vi.waitFor(() => {
+      expect(
+        run.queryClient.getQueryData(
+          sandboxListQueryOptions(service, "user-1", true).queryKey,
+        )?.sandboxes,
+      ).toMatchObject([{ state: "awake", guestConfigured: null }]);
+    });
+    expect(useStagedSandboxStore.getState().bySurface[surfaceKey]?.phase).toBe(
+      "creating",
+    );
+
+    await expect(service.signOut()).resolves.toBe(true);
+    await waitForReleaseStopSettled(
+      run.queryClient,
+      created.accepted.sandboxId,
+    );
+
+    expect(stop).toHaveBeenCalledExactlyOnceWith(
+      "outgoing-token",
+      created.accepted.sandboxId,
+      "stop",
+      null,
+      expect.any(Number),
+    );
   });
 
   it.each(["user-1", "user-2"])(
@@ -3101,7 +3158,7 @@ describe("AuthService", () => {
         run.release();
         settingsAnswer.resolve("unsupported");
       });
-      await settingsRequested.promise;
+      await run.waiting;
       const oldPress = service.captureLocalCredentialRemoval();
       if (oldPress === null) throw new Error("expected the original sign-in");
       expect(service.localCredentialIssueCurrent(oldPress)).toBe(true);
@@ -3282,7 +3339,7 @@ describe("AuthService", () => {
       run.release();
       settingsAnswer.resolve("unsupported");
     });
-    await settingsRequested.promise;
+    await run.waiting;
 
     await expect(service.signOut()).resolves.toBe(false);
     expect(stop).not.toHaveBeenCalled();
@@ -3317,6 +3374,7 @@ describe("AuthService", () => {
     );
 
     settingsAnswer.resolve("unsupported");
+    run.release();
     await run.running;
   });
 
@@ -3352,7 +3410,7 @@ describe("AuthService", () => {
       run.release();
       settingsAnswer.resolve("unsupported");
     });
-    await settingsRequested.promise;
+    await run.waiting;
 
     service.applyExternalSession(
       externalSessionForUser("user-2", "account-b-token"),
@@ -3366,6 +3424,7 @@ describe("AuthService", () => {
     );
     useStagedSandboxStore.getState().clear(surfaceKey);
     settingsAnswer.resolve("unsupported");
+    run.release();
     await run.running;
 
     expect(stop).toHaveBeenCalledExactlyOnceWith(

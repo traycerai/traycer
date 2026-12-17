@@ -1721,6 +1721,12 @@ afterEach(async () => {
   });
 });
 
+/** For a case that imports this fixture after the hooks ran: the host's settings read ready. */
+export function answerReadySettings(): void {
+  mocks.settingsStatus = READY_SETTINGS_STATUS;
+  mocks.settingsReady = true;
+}
+
 beforeEach(() => {
   mocks.useRuntimeBinding = false;
   mocks.setupAnswer = null;
