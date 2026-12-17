@@ -348,18 +348,24 @@ export function CourierWorkerList(props: {
       // long list leaves the conversation, its chip and the message box in
       // view and scrolls on its own. One grid whose columns every row
       // shares (each row is a subgrid of it): the harness icon; the title,
-      // taking what is left; the state, as wide as the widest state up to
-      // 40% of the row, so every state starts at one x; and, in the working
-      // list, Stop, whose column is there on every row so the states do not
-      // move when it shows. The outer columns are sized by their content:
-      // a row's own padding counts as a margin on its first and last cells,
-      // and a fixed column would let it run into the gap.
+      // taking what is left; the state, of a width set by the list's alone
+      // and never by what any row says, so every state starts at one x
+      // whatever the states are and a longer one is cut where the column
+      // ends; and, in the working list, Stop, whose column is there on every
+      // row so the states do not move when it shows. The outer columns are
+      // sized by their content: a row's own padding counts as a margin on its
+      // first and last cells, and a fixed column would let it run into the
+      // gap.
       className={cn(
-        "pointer-events-auto grid content-start gap-x-2.5 overflow-y-auto p-1.25",
+        // On touch a state may wrap to a second line and take the list past
+        // its cap; a scrollbar that takes room would then move every state, so
+        // its room is kept while there is none. A mouse's states are one line,
+        // and overlay scrollbars take no room.
+        "pointer-events-auto grid content-start gap-x-2.5 overflow-y-auto p-1.25 pointer-coarse:[scrollbar-gutter:stable]",
         CHAT_DOCK_LIST_MAX_HEIGHT_CLASS,
         list === "working"
-          ? "grid-cols-[auto_minmax(0,1fr)_fit-content(40%)_auto]"
-          : "grid-cols-[auto_minmax(0,1fr)_fit-content(40%)]",
+          ? "grid-cols-[auto_minmax(0,1fr)_min(40%,9rem)_auto]"
+          : "grid-cols-[auto_minmax(0,1fr)_min(40%,9rem)]",
       )}
     >
       {list === "working" ? (
