@@ -936,11 +936,13 @@ export function createEpicControlReplica(
         hasConnectedOnce,
       );
       hasFreshRootSnapshotForOpenCycle = false;
+      const { snapshotFetchError } = sink.read();
       publish({
         ...connectionStateSlice(),
-        snapshotFetchError: retainAdmittedRole
-          ? sink.read().snapshotFetchError
-          : null,
+        snapshotFetchError:
+          retainAdmittedRole && snapshotFetchError?.code === "INCOMPATIBLE"
+            ? snapshotFetchError
+            : null,
         // Reset eagerly for an explicit rebuild. Automatic reconnects repeat
         // this reset at their next `open` transition.
         ...cycleDurabilityState,

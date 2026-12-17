@@ -1899,8 +1899,7 @@ async function openCleanMountedComputerBodyRig(
   setTestEffectiveHost("host-a", true);
   openTestEpicTab(tabId, epicId, "Body carry race successor");
   controller.attachSurface(epicId, tabId);
-  await waitFor(() => expect(spy.sessions).toHaveLength(1));
-  const sourceSession = spy.sessions.at(0);
+  const sourceSession = await spy.waitForSession(0);
   assertPoolTaskLanes(sourceSession, "expected source task lanes");
   act(() => {
     sourceSession.status.onConnectionStatus("open", null, null, null);
@@ -1916,7 +1915,7 @@ async function openCleanMountedComputerBodyRig(
       }),
     );
   });
-  await waitFor(() => expect(registry.peek(epicId)).not.toBeNull());
+  await waitForRegistryState(registry, () => registry.peek(epicId) !== null);
   const sourceHandle = registry.peek(epicId);
   assertTestFixture(sourceHandle, "expected the source handle");
   const releaseSourceBody = sourceHandle.store
@@ -1928,9 +1927,7 @@ async function openCleanMountedComputerBodyRig(
     unmountSourceBody();
     releaseSourceBody();
   });
-  await waitFor(() => expect(sourceSession.bodyLanes).toHaveLength(1));
-  const sourceLane = sourceSession.bodyLanes.at(0);
-  assertTestFixture(sourceLane, "expected the source body lane");
+  const sourceLane = await spy.waitForBodyLane(0, artifactId, undefined);
   const sourceSeed = paragraphBodyDoc(
     artifactId,
     "published words",
@@ -1944,14 +1941,18 @@ async function openCleanMountedComputerBodyRig(
   });
   const sourceWorker = spy.workers.at(0);
   assertTestFixture(sourceWorker, "expected the source worker");
-  await act(async () => {
-    deliverArtifactDoc(sourceLane, sourceEpoch, sourceGuid, sourceSeed);
-    await sourceWorker.flush();
-  });
-  await waitFor(() =>
-    expect(
-      sourceHandle.store.getState().getArtifactBodyAvailability(artifactId),
-    ).toBe("ready"),
+  act(() =>
+    deliverArtifactDoc(sourceLane, sourceEpoch, sourceGuid, sourceSeed),
+  );
+  await waitForWorkerOutcome(
+    waitForStoreState(
+      sourceHandle,
+      () =>
+        sourceHandle.store
+          .getState()
+          .getArtifactBodyAvailability(artifactId) === "ready",
+    ),
+    sourceWorker,
   );
   expect(
     sourceHandle.store.getState().artifactRooms.docGuidByArtifactId?.[
@@ -20853,7 +20854,7 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
         ownerUserId: "synthetic-user",
       });
     });
-    await waitFor(() =>
+    await vi.waitFor(() =>
       expect(original.store.getState().holdsPendingChatCreations).toBe(true),
     );
     const outgoingWorker = spy.workers.at(0);
@@ -20890,10 +20891,10 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
         true,
       );
     });
-    await waitFor(() =>
+    await vi.waitFor(() =>
       expect(original.store.getState().poolTaskStatus).toBe("replace"),
     );
-    await waitFor(() => expect(spy.sessions).toHaveLength(2));
+    await vi.waitFor(() => expect(spy.sessions).toHaveLength(2));
     const candidate = spy.sessions.at(1);
     const candidateHandle = createdHandles.at(-1);
     assertTestFixture(candidateHandle, "expected the candidate store handle");
@@ -20903,7 +20904,7 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
     });
     openLanes(candidate, "restart-next-epoch");
     deliverTaskSnapshot(candidate, "restart-next-epoch", "Restart task");
-    await waitFor(() => expect(readSent).toBe(true));
+    await vi.waitFor(() => expect(readSent).toBe(true));
     return {
       candidate,
       candidateHandle,
@@ -20988,7 +20989,7 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
   it.each(["idle", "running"] as const)(
     "keeps the existing session and stops retries when the same-computer rebuild refuses during migration %s",
     async (migration) => {
-      vi.useFakeTimers({ shouldAdvanceTime: true });
+      vi.useFakeTimers();
       const epicId = "epic-restart-incompatible-lanes";
       const tabId = "tab-restart-incompatible-lanes";
       const controller = getEpicSessionController();
@@ -21055,7 +21056,7 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
   it.each(["writable", "read-only"] as const)(
     "keeps the serving pool and stops automatic retries when its computer refuses with a %s body",
     async (bodyMode) => {
-      vi.useFakeTimers({ shouldAdvanceTime: true });
+      vi.useFakeTimers();
       const epicId = "epic-return-incompatible-lanes";
       const tabId = "tab-return-incompatible-lanes";
       const { controller, registry, spy, poolHandle, poolSession } =
@@ -21084,7 +21085,7 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
       const doc = paragraphBodyDoc(artifactId, "Pool draft", 999);
       onTestFinished(() => doc.destroy());
       act(() => deliverArtifactDoc(lane, epoch, guid, doc));
-      await waitFor(() =>
+      await vi.waitFor(() =>
         expect(
           poolHandle.store.getState().getArtifactBodyAvailability(artifactId),
         ).toBe("ready"),
@@ -21103,7 +21104,7 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
       ).toBe(true);
       if (bodyMode === "read-only") {
         act(() => deliverReadOnlyArtifactDoc(lane, epoch, guid, doc));
-        await waitFor(() =>
+        await vi.waitFor(() =>
           expect(
             poolHandle.store.getState().artifactRooms.readOnlyByArtifactId?.[
               artifactId
@@ -21116,7 +21117,7 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
       }
       act(() => refuseComputerTaskLane(candidate.status));
 
-      await waitFor(() =>
+      await vi.waitFor(() =>
         expect(
           controller.readEntryStatusForTests(epicId)?.hasPendingSuccessor,
         ).toBe(false),
@@ -21155,7 +21156,7 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
   it.each(["transient endpoint", "typed version", "dead worker"] as const)(
     "automatically returns from the pool after a refused direct computer recovers from %s",
     async (scenario) => {
-      vi.useFakeTimers({ shouldAdvanceTime: true });
+      vi.useFakeTimers();
       resetStreamMethodSupportMemo();
       onTestFinished(resetStreamMethodSupportMemo);
       const epicId = "epic-refused-direct-return";
@@ -21261,10 +21262,12 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
         for (const client of clients) client.close("test finished");
       });
       act(() => setTestEffectiveHost(hostId, true));
-      const atSocketCount = (count: number) =>
-        waitFor(() => expect(sockets).toHaveLength(count));
       const advance = (ms: number) =>
         act(async () => vi.advanceTimersByTimeAsync(ms));
+      const atSocketCount = async (count: number): Promise<void> => {
+        await advance(1);
+        expect(sockets).toHaveLength(count);
+      };
       const notifyDirectory = (): void => {
         for (const listener of directoryListeners) listener();
       };
@@ -21311,7 +21314,7 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
             }),
           );
         }
-        await waitFor(() => expect(close).toHaveBeenCalledOnce());
+        await vi.waitFor(() => expect(close).toHaveBeenCalledOnce());
       };
       await atSocketCount(1);
       const typed = scenario === "typed version";
@@ -21396,6 +21399,9 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
 
       if (scenario === "transient endpoint") {
         act(() => probe.fireClose(1006, "dropped before handshake"));
+        await advance(9);
+        expect(sockets).toHaveLength(socketCount);
+        await advance(1);
         socketCount += 1;
         await atSocketCount(socketCount);
         probe = sockets[socketCount - 1];
@@ -21413,27 +21419,35 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
           ...endpoint,
           version: "2.0.2",
         });
+        act(() => completeHandshake(superseded));
+        await advance(1);
+        expect(subscribeFrame(superseded).method).toBe("epic.status.subscribe");
         const receiveRetired = superseded.onmessage;
         assertTestFixture(
           receiveRetired,
-          "expected the uncompleted probe callback",
+          "expected the negotiated probe callback",
         );
         const retiredClose = vi.spyOn(superseded, "close");
         probe = await changeEndpoint({ ...endpoint, version: "2.0.3" });
         expect(retiredClose).toHaveBeenCalledOnce();
-        act(() =>
+        act(() => {
+          receiveRetired({
+            type: "text",
+            data: JSON.stringify(statusLaneSnapshot("retired-probe-epoch")),
+          });
           receiveRetired({
             type: "text",
             data: JSON.stringify({
-              kind: "openAck",
-              manifest: {
-                "epic.status.subscribe": { major: 1, minor: 3 },
-                "epic.state.subscribe": { major: 1, minor: 1 },
-                "artifact.subscribe": { major: 1, minor: 3 },
+              kind: "fatalError",
+              details: {
+                code: "FORBIDDEN",
+                reason: "Retired probe cannot serve this task",
+                incompatibleMethods: null,
+                upgradeGuidance: null,
               },
             }),
-          }),
-        );
+          });
+        });
         await advance(0);
         expect(sockets).toHaveLength(socketCount);
         expect(candidate.store.getState().snapshotFetchError).toBe(refusal);
@@ -21462,7 +21476,7 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
       assertTestFixture(status, "expected the fresh status lane");
       assertTestFixture(records, "expected the fresh records lane");
       act(() => status.fireText(lead));
-      await waitFor(() =>
+      await vi.waitFor(() =>
         expect(candidate.store.getState().hostTransportStatus).toBe("open"),
       );
       act(() => candidate.requestFreshSnapshot());
@@ -21485,7 +21499,7 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
           }),
         ),
       );
-      await waitFor(() => expect(registry.peek(epicId)).toBe(candidate));
+      await vi.waitFor(() => expect(registry.peek(epicId)).toBe(candidate));
       expect(candidate.store.getState()).toMatchObject({
         snapshotFetchError: null,
         permissionRole: "owner",
@@ -21502,7 +21516,7 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
   );
 
   it("waits for fresh joined leads and the current pending-chat read after a restart refusal", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.useFakeTimers();
     const held = await prepareRestartWithHeldChatRead(
       "epic-restart-refusal-during-pending-chat-read",
       0,
@@ -21527,12 +21541,13 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
     onTestFinished(() => releaseCurrentRead.resolve());
 
     act(() => refuseComputerTaskLane(oldStatus));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ESTABLISHING_DEADLINE_MS);
+    });
     const candidateWorker = spy.workers.at(1);
     assertTestFixture(candidateWorker, "expected the candidate worker");
-    await act(async () => {
-      candidateHandle.requestFreshSnapshot();
-      await candidateWorker.flush();
-    });
+    act(() => candidateHandle.requestFreshSnapshot());
+    await waitForWorkerOutcome(Promise.resolve(), candidateWorker);
     expect(candidate.status).not.toBe(oldStatus);
     expect(candidate.state).not.toBe(oldRecords);
     act(() => {
@@ -21558,10 +21573,8 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
     await currentRead.promise;
     expect(readCount).toBe(1);
 
-    await act(async () => {
-      held.releaseRead();
-      await held.outgoingWorker.flush();
-    });
+    act(held.releaseRead);
+    await waitForWorkerOutcome(Promise.resolve(), held.outgoingWorker);
     expect(registry.peek(epicId)).toBe(original);
 
     const installed = waitForRegistryState(
@@ -21573,6 +21586,13 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
       await installed;
     });
     expect(registry.peek(epicId)).toBe(candidateHandle);
+    const adopted = await waitForWorkerOutcome(
+      candidateHandle.store.getState().readPendingChatCreations(),
+      candidateWorker,
+    );
+    expect(adopted).toMatchObject({
+      creations: [{ pending: { chatId: `${epicId}-chat`, hostId: "host-a" } }],
+    });
   });
 
   it("does not strand a same-computer restart when its ready candidate reconnects during the pending-chat read", async () => {

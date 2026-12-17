@@ -1749,14 +1749,39 @@ export function createEpicReplicaRuntime(
         });
       },
       onTransition: () => {},
-      onConnectionStatus: (status) => {
-        probeCycle += 1;
+      onConnectionStatus: (status, reason, _retryCause, continuity) => {
+        const cycle = ++probeCycle;
         if (status !== "open") handshakeSupportsLanes = null;
         if (
-          status === "closed" ||
-          (status === "open" && handshakeSupportsLanes === false)
+          status !== "closed" &&
+          !(status === "open" && handshakeSupportsLanes === false)
         )
-          environment.scheduler.scheduleMicrotask(stop);
+          return;
+        environment.scheduler.scheduleMicrotask(() => {
+          if (stopRefusalProbe !== stop || cycle !== probeCycle) return;
+          if (
+            status === "closed" &&
+            reason?.kind === "fatalError" &&
+            reason.details.retryable !== true &&
+            reason.details.code !== "INCOMPATIBLE"
+          ) {
+            // The probe is still parked, but the peer has now answered with
+            // a task or transport verdict. Apply the ordinary status policy.
+            refusalRequiresProbeHandshake = true;
+            delivery.batch(() =>
+              applyLaneTransportStatus({
+                kind: "transport-status",
+                status,
+                continuity,
+                reason,
+                durabilityStatusNegotiated: true,
+                ownsControlCycle: true,
+                carriesRecords: false,
+              }),
+            );
+          }
+          stop();
+        });
       },
     });
     if (stopRefusalProbe === stop) closeProbe = () => probe.close();
@@ -1954,28 +1979,13 @@ export function createEpicReplicaRuntime(
     requestFreshSnapshot,
 
     retryMigration(): void {
-      if (disposed || taskFenced || transportDetached || rejoiningRefusedLanes)
-        return;
-      // Nothing to retry until at least one migration has surfaced on this
-      // session. Modal-only paths gate the button on `migration.status ===
-      // "error"`, but this guard keeps the contract honest if a stray call
-      // slips through.
+      if (disposed || taskFenced || transportDetached) return;
       if (control.migrationStatus() !== "error") return;
-      // If the underlying WS session is no longer open (e.g. the migration
-      // error came from a fatal close transition rather than a
-      // `migrationFailed` server frame), an in-stream `retryMigration` would be
-      // sent to a dead session and silently dropped by `ws-stream-client` -
-      // permanently trapping the user on the Prepare step with no recovery.
-      // Fall back to a full session reopen instead; `requestFreshSnapshot`
-      // resets migration to idle then opens a fresh client, and the host
-      // re-runs migration if needed, emitting a fresh `migrationStarted` that
-      // snaps the slice back to running. Re-apply the optimistic running flip
-      // AFTER the reopen so the modal doesn't briefly flash to idle (which
-      // would unmount it) before the host's first progress frame.
-      if (control.facts.transportStatus() !== "open") {
+      // Migration can keep status open while the host withholds records.
+      // The unary needs a live status leg, even before task access can join.
+      if (control.sink.read().controlTransportStatus !== "open") {
         requestFreshSnapshot(false);
-        // The old modal keeps Retry while the probe is still refused. A
-        // successful reopen clears the old error before host progress arrives.
+        // Keep Retry available until a real reopen begins.
         if (!laneRefused && control.migrationStatus() === "idle")
           control.markMigrationRetrying();
         return;

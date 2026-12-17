@@ -171,7 +171,8 @@ interface RecoveryRig {
   /** Only the records lane drops and reopens; no lead frame follows. */
   reconnectRecords(): Promise<void>;
   openRecordsTransport(): Promise<void>;
-  refuseRecords(): Promise<void>;
+  refuseRecords(recordsSupport: "supported" | "unsupported"): Promise<void>;
+  closeStatusProbe(): Promise<void>;
   deliverStatus(): Promise<void>;
   /** The records lane's fresh lead frame at the current authority. */
   deliverRecords(basis: EpicStateSnapshotFrame["basis"]): Promise<void>;
@@ -502,8 +503,10 @@ function createRecoveryRig(input: {
     };
   };
 
+  let recordsSupport: "supported" | "unsupported" = "supported";
   const laneSelection: EpicLaneSelectionSources = {
-    support: () => "supported",
+    support: (method) =>
+      method === "epic.state.subscribe" ? recordsSupport : "supported",
     subscribeSupport: () => () => {},
     unaries: absentLaneUnaries(),
     stateStreamClientFactory: stateFactory,
@@ -792,7 +795,8 @@ function createRecoveryRig(input: {
       );
       await settle();
     },
-    async refuseRecords(): Promise<void> {
+    async refuseRecords(supportAfterRefusal): Promise<void> {
+      recordsSupport = supportAfterRefusal;
       liveState().onConnectionStatus(
         "closed",
         {
@@ -801,6 +805,28 @@ function createRecoveryRig(input: {
           details: {
             code: "INCOMPATIBLE",
             reason: "epic.state.subscribe is not served by this host",
+            incompatibleMethods: null,
+            upgradeGuidance: null,
+          },
+        },
+        null,
+        null,
+      );
+      await settle();
+    },
+    async closeStatusProbe(): Promise<void> {
+      const probe = liveStatus();
+      recordsSupport = "supported";
+      probe.onHandshake?.(() => true);
+      probe.onConnectionStatus("open", null, null, null);
+      probe.onConnectionStatus(
+        "closed",
+        {
+          kind: "fatalError",
+          signInVerdict: null,
+          details: {
+            code: "ROOM_UNINITIALIZED",
+            reason: "No room seed written",
             incompatibleMethods: null,
             upgradeGuidance: null,
           },
@@ -1033,6 +1059,44 @@ describe("a body whose room leaves ready while a lease is still held", () => {
     }
   });
 
+  it("keeps unacknowledged text and the exit guard when a refusal probe reports a room error", async () => {
+    const rig = rigUnderTest();
+    const { handle } = rig;
+    const registry = __getOpenEpicRegistryForTests();
+    await rig.announceEpoch();
+    const tile = await rig.mountTile();
+    const authority = await rig.seed("saved");
+    try {
+      await editBody(rig, " unacknowledged");
+      expect(rig.writes()).toHaveLength(1);
+      await rig.refuseRecords("unsupported");
+      expect(handle.store.getState().snapshotFetchError?.code).toBe(
+        "INCOMPATIBLE",
+      );
+      handle.requestFreshSnapshot();
+      await handle.flush();
+      await rig.closeStatusProbe();
+      expect(handle.store.getState()).toMatchObject({
+        snapshotFetchError: {
+          code: "ROOM_UNINITIALIZED",
+          message:
+            "This task cannot be opened because its collaboration room was never initialized.",
+        },
+        accessLost: false,
+        isDirty: true,
+        permissionRole: null,
+      });
+      expect(
+        handle.store.getState().getArtifactFragment(ARTIFACT)?.toJSON(),
+      ).toContain("saved unacknowledged");
+      expect(registry.hasUnsyncedEdits(handle.epicId)).toBe(true);
+      expect(rig.writes()).toHaveLength(1);
+    } finally {
+      tile.release();
+      authority.destroy();
+    }
+  });
+
   it("retains an unacknowledged edit on refusal and sends it only after the retry's status and records agree", async () => {
     const rig = createRecoveryRig({
       role: "editor",
@@ -1058,7 +1122,7 @@ describe("a body whose room leaves ready while a lease is still held", () => {
       expect(rig.writes()).toHaveLength(1);
       expect(registry.hasUnsyncedEdits(handle.epicId)).toBe(true);
 
-      await rig.refuseRecords();
+      await rig.refuseRecords("supported");
       expect(handle.store.getState().snapshotFetchError?.code).toBe(
         "INCOMPATIBLE",
       );

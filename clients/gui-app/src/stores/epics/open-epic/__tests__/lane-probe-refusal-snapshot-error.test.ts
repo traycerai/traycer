@@ -102,6 +102,94 @@ describe("required Epic lane refusal", () => {
     );
   });
 
+  it.each(["open", "reconnecting"] as const)(
+    "retries a failed pre-open migration with records %s and no lead",
+    async (recordsStatus) => {
+      const retryMigration = vi.fn(() => Promise.resolve());
+      const lanes = createLaneSessionDriver({
+        unaries: { ...absentLaneUnaries(), retryMigration },
+        onLanesOpened: null,
+      });
+      const handle = openStoreForTest({
+        epicId: "epic-pre-open-migration-retry",
+        userId: "owner",
+        factories: lanes.factories,
+        writeCommand: null,
+      });
+      onTestFinished(() => handle.dispose());
+      const initialStatus = lanes.statusCallbacks();
+      initialStatus.onConnectionStatus(
+        "closed",
+        INCOMPATIBLE_STATUS_CLOSE,
+        null,
+        null,
+      );
+      await handle.flush();
+      handle.requestFreshSnapshot();
+      await handle.flush();
+
+      const status = lanes.statusCallbacks();
+      const records = lanes.stateCallbacks();
+      expect(status).not.toBe(initialStatus);
+      status.onConnectionStatus("open", null, null, null);
+      records.onConnectionStatus(recordsStatus, null, null, null);
+      status.onSnapshot(
+        {
+          ...laneStatusSnapshot({
+            authorityEpoch: "pre-open-migration",
+            permissionRole: null,
+            deletion: { state: "unknown" },
+            chatMigrationGeneration: null,
+          }),
+          migration:
+            recordsStatus === "open"
+              ? { state: "running", progress: null }
+              : { state: "failed", reason: "Upload failed" },
+        },
+        true,
+      );
+      if (recordsStatus === "open")
+        status.onTransition(
+          {
+            kind: "migrationFailed",
+            authorityEpoch: "pre-open-migration",
+            hasBinaryPayload: false,
+            reason: "Upload failed",
+          },
+          true,
+        );
+      await handle.flush();
+      expect(handle.store.getState()).toMatchObject({
+        migration: { status: "error" },
+        controlTransportStatus: "open",
+        recordsTransportStatus: recordsStatus,
+        snapshotLoaded: false,
+        permissionRole: null,
+      });
+
+      handle.store.getState().retryMigration();
+      handle.store.getState().retryMigration();
+      handle.requestFreshSnapshot();
+      await handle.flush();
+
+      expect(retryMigration).toHaveBeenCalledOnce();
+      expect(lanes.statusCallbacks()).toBe(status);
+      expect(lanes.stateCallbacks()).toBe(records);
+      expect(handle.store.getState()).toMatchObject({
+        migration: { status: "running" },
+        snapshotLoaded: false,
+        permissionRole: null,
+      });
+      await expect(
+        handle.store.getState().enqueueWriteCommand({
+          kind: "update-epic-title",
+          title: "No authorization yet",
+          updatedAt: 2000,
+        }),
+      ).resolves.toBeNull();
+    },
+  );
+
   it.each(["new endpoint", "same endpoint after upgrade"] as const)(
     "finds restored lane support on manual Retry with no live sockets (%s)",
     async (mode) => {
