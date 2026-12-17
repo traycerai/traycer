@@ -20,6 +20,7 @@ import {
 } from "@/stores/epics/canvas/migrate-canvas";
 import { serializeTileRef } from "@/stores/epics/canvas/tile-schema";
 import { makeBlankTileRef } from "@/stores/epics/canvas/tile-schema/blank-tile";
+import { makeAgentConversationTileRef } from "@/stores/epics/canvas/tile-schema/agent-conversation-tile";
 import type {
   EpicCanvasState,
   EpicCanvasTileRef,
@@ -180,6 +181,33 @@ describe("parseEpicCanvasState", () => {
 });
 
 describe("parseEpicCanvasState current N-ary round-trip", () => {
+  it("restores a persisted agent conversation tab after a restart", () => {
+    const ref = makeAgentConversationTileRef({
+      epicId: "epic-restored-conversation",
+      fromChatId: "launch",
+      toChatId: "changelog",
+      name: "Launch lead ⇄ Changelog bot",
+    });
+    const pane: TilePane = {
+      kind: "pane",
+      id: "pane-conversation",
+      tabInstanceIds: [ref.instanceId],
+      activeTabId: ref.instanceId,
+      previewTabId: null,
+      activationHistory: [ref.instanceId],
+    };
+    const restored = requireParse(
+      serializeEpicCanvasState({
+        root: pane,
+        activePaneId: pane.id,
+        tilesByInstanceId: { [ref.instanceId]: ref },
+        sizesByGroupId: {},
+      }),
+    );
+
+    expect(restored.tilesByInstanceId[ref.instanceId]).toEqual(ref);
+  });
+
   it("round-trips a representative state (2 groups / 3 panes / preview / sizes)", () => {
     const paneA: TilePane = {
       kind: "pane",

@@ -20,7 +20,7 @@ afterEach(() => {
 });
 
 describe("<TreePanelActions /> for a sent task", () => {
-  it("draws Add artifact enabled while the role has not followed the snapshot", () => {
+  it("draws Add artifact disabled while the role has not followed the snapshot", () => {
     const handle = openStoreForTest({
       epicId: EPIC_ID,
       userId: null,
@@ -85,8 +85,10 @@ describe("<TreePanelActions /> for a sent task", () => {
       </QueryClientProvider>,
     );
 
-    expect(screen.getByTestId("add").dataset.retainEnabledAppearance).toBe(
-      "true",
-    );
+    const add = screen.getByTestId("add");
+    expect(add.getAttribute("aria-disabled")).toBe("true");
+    expect(add).toHaveProperty("disabled", false);
+    expect(add.className).toContain("aria-disabled:cursor-not-allowed");
+    expect(add.dataset.retainEnabledAppearance).toBeUndefined();
   });
 });

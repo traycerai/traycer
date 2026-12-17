@@ -649,7 +649,7 @@ describe("useNotificationActivation", () => {
   it("does not restore a closed chat tile after its row becomes pending", () => {
     const epicId = "epic-pending-notification";
     const chatId = "chat-pending-notification";
-    const session = newEmptyEpicSession(epicId, "stub-host");
+    const session = newEmptyEpicSession(epicId, "stub-host").handle;
     const row: ChatRecordSummaryV17 = {
       chatId,
       ownerUserId: "user-test",
@@ -722,7 +722,7 @@ describe("useNotificationActivation", () => {
   it("does not focus an open pending chat or park its jump before the fresh route hits the open gate", () => {
     const epicId = "epic-open-pending-notification";
     const chatId = "chat-open-pending-notification";
-    const session = newEmptyEpicSession(epicId, "stub-host");
+    const session = newEmptyEpicSession(epicId, "stub-host").handle;
     const row: ChatRecordSummaryV17 = {
       chatId,
       ownerUserId: "user-test",

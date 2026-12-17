@@ -191,12 +191,6 @@ function seedDraftTab(draftId: string): void {
 /** A New task draft's marker. */
 const TASK_INTRO: LandingDraftIntro = {
   kind: "task",
-  environment: {
-    id: "personal",
-    bucket: "personal",
-    ownerId: null,
-    hostId: null,
-  },
   badgeColor: null,
   openedAt: 1,
   accountId: null,

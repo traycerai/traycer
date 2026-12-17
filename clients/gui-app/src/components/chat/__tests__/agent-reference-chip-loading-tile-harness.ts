@@ -3,12 +3,10 @@
  * no current baseline (loading or reconnecting) selects that tile at once, and
  * judges what it then shows against the agent the chip named.
  */
-import * as Y from "yjs";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createElement, type ReactNode } from "react";
 import { afterEach, beforeEach, expect, onTestFinished, vi } from "vitest";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
-import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import { TestRouterProvider } from "@/__tests__/with-test-router";
 
 import { EpicSessionControllerBridge } from "@/providers/epic-session-controller-bridge";
@@ -20,6 +18,13 @@ import {
   getEpicRuntimeWorkerFactoryOverride,
 } from "@/lib/registries/epic-runtime-worker-factory-slot";
 import { createInProcessEpicRuntimeWorker } from "@/stores/epics/open-epic/test-support/in-process-epic-runtime-worker";
+import {
+  answeringWorkspaceContext,
+  createLaneSessionDriver,
+  emptyWorkspaceContext,
+  laneTask,
+  type LaneSessionDriver,
+} from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import type { RuntimeWorkerLike } from "@/stores/epics/open-epic/runtime/worker/spawn-epic-runtime-worker";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
@@ -347,36 +352,26 @@ vi.mock("@/hooks/host/use-reactive-host-readiness", async (importOriginal) => ({
   }),
 }));
 
-function encodeBase64(bytes: Uint8Array): string {
-  return btoa(String.fromCharCode(...bytes));
-}
-
-export function snapshotMeta(epicId: string): SnapshotMetaEpic {
-  const hostDoc = new Y.Doc();
-  return {
-    schemaVersion: "1.0",
-    epicLight: {
-      id: epicId,
-      title: `Epic ${epicId}`,
-      initialUserPrompt: "",
-      ticketCount: 0,
-      specCount: 0,
-      storyCount: 0,
-      reviewCount: 0,
-      status: "open",
-      createdAt: 0,
-      updatedAt: 0,
-      createdBy: "test-user",
-      version: "1",
+/** Lanes that serve the task, loaded and empty, once they open. */
+export function servedTaskLanes(
+  onOpened: (epicId: string) => void,
+): LaneSessionDriver {
+  const lanes: LaneSessionDriver = createLaneSessionDriver({
+    unaries: answeringWorkspaceContext(
+      emptyWorkspaceContext({
+        epicId: TASK,
+        title: `Epic ${TASK}`,
+        permissionRole: "editor",
+      }),
+    ),
+    onLanesOpened: (epicId) => {
+      onOpened(epicId);
+      queueMicrotask(() => {
+        lanes.serve(laneTask({ title: "", permissionRole: "editor" }));
+      });
     },
-    permissionRole: "editor",
-    repos: [],
-    workspaces: [],
-    repoMapping: [],
-    workspaceFolders: [],
-    unresolvedRepos: [],
-    hostStateVectorBase64: encodeBase64(Y.encodeStateVector(hostDoc)),
-  };
+  });
+  return lanes;
 }
 
 function openHeader(tabId: string, epicId: string): void {
@@ -564,27 +559,9 @@ export async function mountHiddenTile(input: {
   const chatStreams: ChatStreamCallbacks[] = [];
   const taskStreams: string[] = [];
   __setEpicRuntimeWorkerFactoryForTests(() =>
-    createInProcessEpicRuntimeWorker({
-      streamClientFactory: (epicId, callbacks) => {
-        taskStreams.push(epicId);
-        queueMicrotask(() => {
-          callbacks.onConnectionStatus("open", null, true, null);
-          callbacks.onSnapshot(
-            snapshotMeta(epicId),
-            Y.encodeStateAsUpdate(new Y.Doc()),
-          );
-        });
-        return {
-          applyUpdate() {},
-          awareness() {},
-          applyArtifactRoomUpdate() {},
-          artifactRoomAwareness() {},
-          retryMigration() {},
-          close() {},
-        };
-      },
-      laneSelection: null,
-    }).createWorker(),
+    createInProcessEpicRuntimeWorker(
+      servedTaskLanes((epicId) => taskStreams.push(epicId)).factories,
+    ).createWorker(),
   );
   __setChatStreamClientFactoryForTests((_epicId, chatId, callbacks) => {
     if (chatId === CHAT) chatStreams.push(callbacks);

@@ -244,8 +244,8 @@ vi.mock("@/hooks/sandboxes/use-sandbox-list-query", async (importOriginal) => {
     >();
   return {
     ...original,
-    useSandboxList: () => {
-      const query = original.useSandboxList();
+    useSandboxList: (...args: Parameters<typeof original.useSandboxList>) => {
+      const query = original.useSandboxList(...args);
       return mocks.binding === null
         ? {
             ...query,

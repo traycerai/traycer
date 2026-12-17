@@ -153,9 +153,24 @@ function sameTaskOrganization(
 const NO_COLORS: readonly string[] = [];
 
 /**
- * The colours of a task's labels, the person's own and other people's alike,
- * in the order the Labels panel lists them; none for no task. A system label
- * adds none. Re-renders only when the colours or their order change.
+ * A task's labels as the sidebar draws them, on a row's colour bar and its
+ * card's chips: its custom labels, the person's own and other people's
+ * alike, in the order the Labels panel lists them. A system label is a
+ * marker, and neither draws it.
+ */
+export function drawnTaskLabels(
+  labels: readonly TaskLabel[],
+  userId: string | null,
+): readonly TaskLabel[] {
+  return labels
+    .filter((label) => label.kind === "custom")
+    .sort(compareLabels(userId));
+}
+
+/**
+ * The colours of a task's drawn labels ({@link drawnTaskLabels}); none for
+ * no task, and none for a label with no colour. Re-renders only when the
+ * colours or their order change.
  */
 export function useTaskLabelColors(taskId: string | null): readonly string[] {
   const userId = useOrganization()?.userId ?? null;
@@ -163,13 +178,9 @@ export function useTaskLabelColors(taskId: string | null): readonly string[] {
     const labels =
       taskId === null ? undefined : view?.taskLabels[taskId]?.labels;
     if (labels === undefined) return NO_COLORS;
-    return labels
-      .filter(
-        (label): label is TaskLabel & { readonly color: string } =>
-          label.kind === "custom" && label.color !== null,
-      )
-      .sort(compareLabels(userId))
-      .map((label) => label.color);
+    return drawnTaskLabels(labels, userId).flatMap((label) =>
+      label.color === null ? [] : [label.color],
+    );
   }, sameColors);
 }
 

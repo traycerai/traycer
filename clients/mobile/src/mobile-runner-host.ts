@@ -206,6 +206,7 @@ import {
   listSandboxesViaHttp,
   openSandboxAutomationViaHttp,
   patchSandboxViaHttp,
+  cancelSandboxWakeViaHttp,
   runSandboxVerbViaHttp,
   updateSandboxVersionPolicyViaHttp,
   type SandboxAutomationFetchResult,
@@ -216,6 +217,7 @@ import {
   type SandboxFetchResult,
   type SandboxCreateFetchResult,
   type SandboxListFetchResult,
+  type SandboxCancelWakeFetchResult,
   type SandboxLifecycleVerbFetchResult,
   type SandboxVerbFetchResult,
   type SandboxVersionPolicyFetchResult,
@@ -1661,6 +1663,7 @@ export class MobileRunnerHost implements IRunnerHost {
     verb: SandboxLifecycleVerb,
     gesture: SandboxVerbGesture | null,
     timeoutMs: number,
+    waitForCapacity: boolean | void,
   ): Promise<SandboxLifecycleVerbFetchResult> {
     return runSandboxVerbViaHttp(
       this.serverBaseUrl,
@@ -1670,6 +1673,26 @@ export class MobileRunnerHost implements IRunnerHost {
       verb,
       gesture,
       timeoutMs,
+      waitForCapacity,
+    );
+  }
+
+  supportsCapacityWait(): boolean {
+    return true;
+  }
+
+  async cancelSandboxWake(
+    bearerToken: string,
+    sandboxId: string,
+    operationId: string,
+  ): Promise<SandboxCancelWakeFetchResult> {
+    return cancelSandboxWakeViaHttp(
+      this.serverBaseUrl,
+      bearerToken,
+      await this.iapProxyToken(),
+      sandboxId,
+      operationId,
+      null,
     );
   }
 

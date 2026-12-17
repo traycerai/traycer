@@ -745,26 +745,10 @@ function seedPhaseMigrationHeaderTabs(): void {
   });
 }
 
-/** Where a new task starts, as the app shell's `NewTaskActionHost` publishes it. */
+/** The navigation a new task opens with, as the app shell's `NewTaskActionHost` publishes it. */
 function NewTaskTarget(): null {
   const navigate = useNavigate();
-  useEffect(
-    () =>
-      registerNewTaskTarget({
-        spec: {
-          environment: {
-            id: "personal",
-            bucket: "personal",
-            ownerId: null,
-            hostId: null,
-          },
-        },
-        environments: [],
-        navigate,
-        answered: true,
-      }),
-    [navigate],
-  );
+  useEffect(() => registerNewTaskTarget({ navigate }), [navigate]);
   return null;
 }
 
@@ -2374,7 +2358,7 @@ describe("<TabStrip />", () => {
     expect(newTabButton.className).toContain("shrink-0");
   });
 
-  it("opens a new task from the trailing button, a draft marked as one under where the task list starts it", async () => {
+  it("opens a new task from the trailing button, a draft marked as one", async () => {
     openEpicFixture(EPIC_A);
     const router = buildRouter("/epics/e-a/e-a");
     render(<RouterProvider router={router} />);
@@ -2387,9 +2371,7 @@ describe("<TabStrip />", () => {
     await waitFor(() => {
       expect(
         useLandingDraftStore.getState().drafts.map((draft) => draft.intro),
-      ).toMatchObject([
-        { kind: "task", environment: { id: "personal", bucket: "personal" } },
-      ]);
+      ).toMatchObject([{ kind: "task" }]);
     });
   });
 

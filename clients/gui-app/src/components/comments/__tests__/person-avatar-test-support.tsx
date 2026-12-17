@@ -19,23 +19,12 @@ import {
   EpicSessionHostClientContext,
 } from "@/lib/registries/epic-session-registry";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import {
-  type EpicStreamClientFactory,
-  type OpenEpicStoreHandle,
-} from "@/stores/epics/open-epic/store";
+import { type OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 export const EPIC_ID = "epic-1";
 export const VIEWER_USER_ID = "user-1";
-
-const noopEpicStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
 
 export { collaboratorEntry } from "@/lib/identity/__tests__/collaborator-fixture";
 
@@ -121,10 +110,7 @@ export function createPersonAvatarHarness(): PersonAvatarHarness {
   const epicHandle: OpenEpicStoreHandle = openStoreForTest({
     epicId: EPIC_ID,
     userId: VIEWER_USER_ID,
-    factories: {
-      streamClientFactory: noopEpicStreamClientFactory,
-      laneSelection: null,
-    },
+    factories: silentLaneFactories(),
     writeCommand: null,
   });
   epicHandle.store.setState({ durabilityStatus: null });

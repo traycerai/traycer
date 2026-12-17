@@ -1,3 +1,9 @@
+import {
+  courierExchangeOf,
+  isExchangeOnly,
+  leadingExchangeCount,
+} from "@/components/courier/courier-bot-exchanges";
+import { CourierBotExchangeLine } from "@/components/courier/courier-bot-exchange-line";
 import { SandboxSetupTranscriptContext } from "@/components/sandbox-setup/sandbox-setup-transcript-context";
 import { OldHistoryFoldRow } from "@/components/courier/old-history-fold-row";
 import { SandboxSetupSwitchRows } from "@/components/sandbox-setup/sandbox-setup-transcript";
@@ -1418,6 +1424,16 @@ function CourierTimelineRow({
     ? (marks.cardRunTime.get(rowKey) ?? null)
     : null;
   const { actions } = share;
+  // The lines a turn opens with, above its first part's divider and face:
+  // they belong to no bubble. A turn of nothing but lines is only them.
+  const leading =
+    message.role === "assistant" && (part === null || part.index === 0)
+      ? message.segments.slice(0, leadingExchangeCount(message.segments))
+      : [];
+  // Messages bots or threads sent this chat: a line naming them, with no
+  // face, bubble or actions.
+  const received = message.role === "user" ? courierExchangeOf(message) : null;
+  const linesOnly = received !== null || isExchangeOnly(message.segments);
   return (
     <div
       data-message-id={message.id}
@@ -1439,16 +1455,27 @@ function CourierTimelineRow({
           {day}
         </span>
       )}
+      {leading.map((segment) => {
+        const exchange = courierExchangeOf(segment);
+        return exchange === null ? null : (
+          <CourierBotExchangeLine key={segment.id} exchange={exchange} />
+        );
+      })}
+      {received === null ? null : (
+        <CourierBotExchangeLine exchange={received} />
+      )}
       {marks.unreadFrom === rowKey ? <CourierNewDivider /> : null}
-      <CourierRowAuthor rowKey={rowKey} message={message} marks={marks}>
-        <ChatMessage
-          message={message}
-          actions={actions}
-          backgroundToolBlockIds={share.backgroundToolBlockIds}
-          nextStepActions={share.nextStepActions}
-          part={part}
-        />
-      </CourierRowAuthor>
+      {linesOnly ? null : (
+        <CourierRowAuthor rowKey={rowKey} message={message} marks={marks}>
+          <ChatMessage
+            message={message}
+            actions={actions}
+            backgroundToolBlockIds={share.backgroundToolBlockIds}
+            nextStepActions={share.nextStepActions}
+            part={part}
+          />
+        </CourierRowAuthor>
+      )}
       {cardRunTime === null ? null : (
         <span className={COURIER_CARD_RUN_TIME_CLASSNAME}>{cardRunTime}</span>
       )}

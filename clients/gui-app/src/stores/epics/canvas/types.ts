@@ -23,6 +23,7 @@ import {
   TILE_KIND_BROWSER_SESSION,
   TILE_KIND_COMM_GRAPH,
   TILE_KIND_DELETED_ARTIFACTS,
+  TILE_KIND_AGENT_CONVERSATION,
   TILE_KIND_GIT_DIFF,
   TILE_KIND_MANAGED_COMMAND_OUTPUT,
   TILE_KIND_PR_DETAIL,
@@ -675,6 +676,25 @@ export interface PublishedChatTileRef {
 }
 
 /**
+ * The messages two chats of a task sent each other: `fromChatId`, the chat it
+ * was opened from, and `toChatId`, the chat its line named. A bot's thread of
+ * another bot is part of that bot's side. Read from the task's communication
+ * log, so like the communication graph it has no host binding: `hostId` is
+ * the inert placeholder. `id` is derived from the task and the two chats in
+ * either order, so opening the same pair again focuses its tab.
+ */
+export interface AgentConversationTileRef {
+  readonly id: string;
+  readonly instanceId: string;
+  readonly type: typeof TILE_KIND_AGENT_CONVERSATION;
+  readonly name: string;
+  readonly hostId: string;
+  readonly epicId: string;
+  readonly fromChatId: string;
+  readonly toChatId: string;
+}
+
+/**
  * A blank tab. A real strip tab (titled "New tab", closable) whose body renders
  * the inline opener; picking content replaces it in place. `hostId` is a
  * placeholder - the opener binds the real default host at create time, and
@@ -773,6 +793,7 @@ export type EpicCanvasTileRef =
   | CommGraphTileRef
   | DeletedArtifactsTileRef
   | PublishedChatTileRef
+  | AgentConversationTileRef
   | PrDetailTileRef
   | PrDiffTileRef
   | SimulatorTileRef
@@ -788,6 +809,12 @@ export function isPublishedChatTileRef(
   value: EpicCanvasTileRef,
 ): value is PublishedChatTileRef {
   return value.type === TILE_KIND_PUBLISHED_CHAT;
+}
+
+export function isAgentConversationTileRef(
+  value: EpicCanvasTileRef,
+): value is AgentConversationTileRef {
+  return value.type === TILE_KIND_AGENT_CONVERSATION;
 }
 
 export function isBlankTileRef(

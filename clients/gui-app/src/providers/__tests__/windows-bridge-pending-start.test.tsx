@@ -61,7 +61,6 @@ import type { AppRouterContext } from "@/router";
 import { Route as IndexRoute } from "@/routes/index";
 import { DraftNewRoute } from "@/routes/draft-new-route-components";
 import { TabNavigationRouteBridge } from "@/components/layout/bridges/tab-navigation-route-bridge";
-import type { IntroDraftSpec } from "@/components/task-bots/intro-drafts";
 import {
   __resetNewTaskActionsForTesting,
   registerNewTaskTarget,
@@ -506,8 +505,6 @@ function expectFreshDraftAfterClear(
     "Empty editor document",
   ).toBe(true);
   expect(fresh.intro?.kind).toBe("task");
-  expect(fresh.intro?.provisional).toBe(true);
-  expect(fresh.intro?.environment.id).toBe("synthetic-unanswered-environment");
   expect(fresh.intro?.accountId === accountId, "Task owner").toBe(true);
   expect(activeDraftId === fresh.id, "New draft selected").toBe(true);
   return `/draft/${fresh.id}`;
@@ -870,20 +867,7 @@ async function mountVerifiedPendingStart(options: PendingStartOptions) {
     });
     if (options.seedNeutralSettingsBeforeBootstrap === true)
       tabCommandCoordinator.restoreHydratedLayout(neutralSettingsLayout(false));
-    const spec: IntroDraftSpec = {
-      environment: {
-        id: "synthetic-unanswered-environment",
-        bucket: "personal",
-        ownerId: null,
-        hostId: null,
-      },
-    };
-    stopTarget = registerNewTaskTarget({
-      spec,
-      environments: [],
-      navigate: router.navigate,
-      answered: false,
-    });
+    stopTarget = registerNewTaskTarget({ navigate: router.navigate });
     useLayoutStore.getState().setRegionValues("homeTab", { shown: "hidden" });
     const historyEntries: Array<{
       readonly action: string;
@@ -2107,10 +2091,6 @@ describe("<WindowsBridgeProvider />", () => {
             .drafts.find(({ id }) => id === draftId);
           expect(draft?.intro).toMatchObject({
             kind: "task",
-            environment: {
-              id: "synthetic-unanswered-environment",
-            },
-            provisional: true,
             accountId: pending.accountId,
           });
           const clickedHistoryCommit = pending.historyEntries

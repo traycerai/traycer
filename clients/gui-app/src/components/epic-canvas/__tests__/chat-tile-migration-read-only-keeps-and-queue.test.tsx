@@ -32,7 +32,7 @@ import {
 import {
   AGENT_NOTICE,
   liveHandle,
-  NAMED,
+  namedUnchecked,
   setResult,
   UNCHECKED_NOTICE,
 } from "./chat-tile-migration-reason-harness";
@@ -164,7 +164,7 @@ describe("what a chat with a reason keeps", () => {
     },
   );
 
-  it("keeps Try again and Report above a question drawn in full on a chat not checked", async () => {
+  it("keeps Try again and Report above a question drawn in full on an unreachable chat", async () => {
     useDesktopDialogStore.setState({ reportIssueAvailable: true });
     setCourierDetailedView(CHAT_ARTIFACT.id, true);
     hostState.turnRunning = true;
@@ -179,7 +179,7 @@ describe("what a chat with a reason keeps", () => {
     act(() => {
       handle.store.setState({ retryChatMigration: retry });
     });
-    giveReason({ uncheckedChatIds: NAMED });
+    giveReason({ uncheckedChatIds: namedUnchecked("unreachable") });
 
     emitPendingQuestion("Which path should we take?");
 

@@ -14,7 +14,6 @@ import {
 } from "@traycer-clients/shared/preference-field-edits";
 import {
   addToDeviceList,
-  changeEnvironmentTick,
   DEVICE_PREFERENCE_LISTS,
   removeFromDeviceList,
 } from "./device-preference-lists";
@@ -276,17 +275,6 @@ function applyRecordOperation(
   >,
 ): StateResult {
   switch (operation.kind) {
-    case "environment-tick":
-      return withFields(state, {
-        excludedEnvironmentIds: changeEnvironmentTick(
-          listOf(state.excludedEnvironmentIds).filter(
-            (item) => typeof item === "string",
-          ),
-          operation.id,
-          operation.ticked,
-          operation.visibleIds,
-        ),
-      });
     case "notification-filters-reset":
       return withFields(state, {
         unreadOnly: false,

@@ -954,12 +954,6 @@ function observedDraftEpoch(
 
 const moveIntro = {
   kind: "factory",
-  environment: {
-    id: "personal",
-    bucket: "personal",
-    ownerId: null,
-    hostId: null,
-  },
   accountId: ACCOUNT,
   hostId: "host-a",
   openedAt: 1,

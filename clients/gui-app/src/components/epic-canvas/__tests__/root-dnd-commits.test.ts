@@ -339,6 +339,7 @@ function resetStores(): void {
   useEpicSidebarExpansionStore.setState({
     userExpandedByScope: {},
     userCollapsedByScope: {},
+    collapseResetOccasionByScope: {},
   });
 }
 

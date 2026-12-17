@@ -1,3 +1,4 @@
+import { sandboxCapacityWait } from "@traycer-clients/shared/host-client/sandbox-control";
 import { SandboxSessionNotice } from "@/components/hosts/sandbox-session-notice";
 import { useState, type ReactNode } from "react";
 import {
@@ -16,6 +17,7 @@ import { Button } from "@/components/ui/button";
 import { SandboxRunwayWarningLine } from "@/components/hosts/sandbox-balance-banner";
 import { SandboxDestroyDialog } from "@/components/hosts/sandbox-confirm-dialogs";
 import { SandboxOperationFailure } from "@/components/hosts/sandbox-operation-failure";
+import { SandboxCapacityWait } from "@/components/hosts/sandbox-capacity-wait";
 import { toastSandboxVerbOutcome } from "@/components/hosts/sandbox-confirm-model";
 import {
   formatSandboxDay,
@@ -1121,6 +1123,12 @@ export function SandboxHeaderActions(props: {
 }): ReactNode {
   const summary = props.sandbox.summary;
   if (summary === null) return props.renderActions?.(null, null) ?? null;
+  if (sandboxCapacityWait(summary) !== null) {
+    const wait = <SandboxCapacityWait summary={summary} />;
+    return props.renderActions === null
+      ? wait
+      : props.renderActions(wait, null);
+  }
   return (
     <SandboxHeaderActionSet
       summary={summary}
@@ -1163,7 +1171,7 @@ function SandboxHeaderActionSet(props: {
   );
   const pendingVerb = operation?.kind === "pending" ? operation.verb : null;
   const visiblePendingVerb = headerPendingVerb(pendingVerb, actions);
-  const verb = useSandboxVerb(summary.id);
+  const verb = useSandboxVerb(summary);
   const destroy = useSandboxDestroy(summary);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const repairSupported = useHostSupportsMethod(
