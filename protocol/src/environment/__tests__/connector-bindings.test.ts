@@ -41,7 +41,14 @@ describe("connector binding wire schemas", () => {
       installKey,
     } = binding;
     const bots = [{ taskId, botOwnerKey, botChatId, title: "Release bot" }];
-    const known = { provider, installKey, bots, complete: true, total: 1 };
+    const known = {
+      provider,
+      installKey,
+      ownershipGeneration: "generation-1",
+      bots,
+      complete: true,
+      total: 1,
+    };
     const incomplete = {
       provider: "github",
       installKey: "install-2",
@@ -49,14 +56,44 @@ describe("connector binding wire schemas", () => {
       complete: false,
       total: null,
     };
-    const answer = { environmentId, installs: [known, incomplete] };
+    const directIncomplete = {
+      provider,
+      installKey,
+      ownershipGeneration: "generation-2",
+      bots: [],
+      complete: false,
+      total: null,
+    };
+    const answer = {
+      environmentId,
+      installs: [known, directIncomplete, incomplete],
+    };
     expect(connectorUsageResponseSchema.parse(answer)).toEqual(answer);
+    expect(
+      connectorUsageResponseSchema.parse({
+        environmentId,
+        installs: [
+          {
+            provider,
+            installKey,
+            bots,
+            complete: true,
+            total: 1,
+          },
+        ],
+      }),
+    ).toEqual({
+      environmentId,
+      installs: [{ provider, installKey, bots, complete: true, total: 1 }],
+    });
     for (const invalid of [
       { ...incomplete, total: 0 },
       { ...incomplete, bots },
+      { ...directIncomplete, bots },
       { ...known, total: 2 },
       { ...known, provider: "telegram" },
       { ...known, provider: "webhook" },
+      { ...known, ownershipGeneration: "" },
     ]) {
       expect(
         connectorUsageResponseSchema.safeParse({

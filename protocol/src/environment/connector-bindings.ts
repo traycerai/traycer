@@ -161,6 +161,9 @@ const usageInstall = lazySchema(() => {
   const identity = {
     provider: connectorProviderIdSchema.exclude(["telegram", "webhook"]),
     installKey: identifier,
+    // A new account can reuse the same direct install key. Managed GitHub
+    // accounts and older replies do not carry an ownership generation.
+    ownershipGeneration: identifier.optional(),
   };
   const bot = connectorBindingSchema
     .pick({ taskId: true, botOwnerKey: true, botChatId: true })

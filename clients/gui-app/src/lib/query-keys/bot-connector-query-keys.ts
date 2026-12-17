@@ -34,6 +34,9 @@ function botParts(bot: ConnectorBotKey): readonly string[] {
   return [bot.taskId, bot.botOwnerKey, bot.botChatId];
 }
 
+const bindingsPrefix = ["bot-connector-settings", "bindings"] as const;
+const usagePrefix = ["bot-connector-settings", "usage"] as const;
+
 /**
  * Keys for a bot's connector settings on traycer-server. Every read is keyed
  * to the client and sign-in session it went through and the bot's full key,
@@ -41,14 +44,17 @@ function botParts(bot: ConnectorBotKey): readonly string[] {
  * answer that lands after the session moved stays under the old key.
  */
 export const botConnectorQueryKeys = {
+  bindingsPrefix,
+  usagePrefix,
+  usage: (scope: BotConnectorReadScope, environmentId: string | null) =>
+    [...usagePrefix, ...scopeParts(scope), environmentId] as const,
   proposal: (
     scope: BotConnectorReadScope,
     bot: ConnectorBotKey,
     blockId: string,
   ) =>
     [
-      "bot-connector-settings",
-      "bindings",
+      ...bindingsPrefix,
       ...scopeParts(scope),
       ...botParts(bot),
       "proposal",
@@ -58,8 +64,7 @@ export const botConnectorQueryKeys = {
     scope: BotConnectorReadScope,
     bot: ConnectorBotKey,
   ): readonly unknown[] => [
-    "bot-connector-settings",
-    "bindings",
+    ...bindingsPrefix,
     ...scopeParts(scope),
     ...botParts(bot),
   ],
@@ -154,7 +159,10 @@ export function isBotConnectorRead(
   scope: BotConnectorReadScope,
   bot: ConnectorBotKey,
 ): boolean {
-  const owner = [...scopeParts(scope), ...botParts(bot)];
+  const owner =
+    queryKey[1] === usagePrefix[1]
+      ? scopeParts(scope)
+      : [...scopeParts(scope), ...botParts(bot)];
   return (
     queryKey[0] === "bot-connector-settings" &&
     owner.every((part, index) => queryKey[index + 2] === part)
