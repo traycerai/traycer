@@ -31,6 +31,10 @@ import {
 } from "@/components/settings/environment/__tests__/team-configuration-test-support";
 import { SkillsSettingsPage } from "@/components/settings/skill-store/skills-settings-page";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
+import {
+  __resetHostNotificationsStoreForTests,
+  useHostNotificationsStore,
+} from "@/stores/notifications/host-notifications-store";
 import { useSkillChangeLinesStore } from "@/stores/notifications/skill-change-lines-store";
 import { useSkillsPickStore } from "@/stores/settings/skills-pick-store";
 import { useSettingsOpenIntentStore } from "@/stores/tabs/settings-open-intent-store";
@@ -616,6 +620,7 @@ describe("the bell's row for several skills waiting in one environment", () => {
 
   afterEach(() => {
     scrollIntoView.mockRestore();
+    __resetHostNotificationsStoreForTests();
   });
 
   it("draws the team's two skills as one row named for its newest request, beside Personal's own row, among Needs attention's", async () => {
@@ -644,6 +649,12 @@ describe("the bell's row for several skills waiting in one environment", () => {
   });
 
   it("counts each skill row once in the red number, not each waiting change", async () => {
+    // A known summary: while the feed's state is unknown, skill rows leave it so.
+    useHostNotificationsStore.getState().applySnapshot({
+      attention: { entries: [], nextCursor: null },
+      recent: { entries: [], nextCursor: null },
+      summary: { unreadCount: 0, attentionCount: 0 },
+    });
     // alpha waits twice, gamma and journal once: four changes, two rows.
     mountWaitingInTeamAndPersonal();
 
@@ -654,6 +665,18 @@ describe("the bell's row for several skills waiting in one environment", () => {
       within(bell).getByTestId("mobile-notifications-attention-badge")
         .textContent,
     ).toBe("2");
+  });
+
+  it("leaves the bell unknown while the feed's state is unknown, though skills wait", async () => {
+    mountWaitingInTeamAndPersonal();
+
+    await screen.findByTestId("skill-review-environment-item");
+    const bell = screen.getByRole("button", {
+      name: "Notifications, status unavailable",
+    });
+    expect(
+      within(bell).queryByTestId("mobile-notifications-attention-badge"),
+    ).toBeNull();
   });
 
   it("opens the team's Needs approval list on the Skills tab with no review open, and brings it into view with focus", async () => {

@@ -2286,13 +2286,15 @@ describe("NotificationsPopover feed controls (T05)", () => {
   });
 
   describe("skill rows among Needs attention's", () => {
-    it("places a skill row by time, between a newer failure and an older one, inside Needs attention", async () => {
+    it("sorts a skill row as a blocking row of its time, after a newer prompt, before an older one and before every failure", async () => {
       applyHostSnapshot({
         entries: [
-          hostFailure("newer", 400, null),
-          hostFailure("older", 200, null),
+          hostPrompt("newer-prompt", 400),
+          hostPrompt("older-prompt", 200),
+          // Newer than the skill, yet after it: a failure is not blocking.
+          hostFailure("newer-failure", 350, null),
         ],
-        summary: { unreadCount: 2, attentionCount: 2 },
+        summary: { unreadCount: 3, attentionCount: 3 },
         recentCursor: null,
         attentionCursor: null,
       });
@@ -2310,9 +2312,10 @@ describe("NotificationsPopover feed controls (T05)", () => {
         /^(skill-review-item|notification-entry)$/,
       );
       expect(notificationIds(rows)).toEqual([
-        "host:newer",
+        "host:newer-prompt",
         "skill-review:notes:notes-w",
-        "host:older",
+        "host:older-prompt",
+        "host:newer-failure",
       ]);
     });
 
