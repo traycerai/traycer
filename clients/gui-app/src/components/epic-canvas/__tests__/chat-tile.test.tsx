@@ -19626,7 +19626,6 @@ describe("<ChatTile />", () => {
         script: "bot",
         mode: "fixed",
         at: GREETED_AT,
-        opensInTabId: null,
       });
     }
 

@@ -24,6 +24,7 @@ import type {
 import { appLogger } from "@/lib/logger";
 import {
   applyEpicCanvasDesktopProjection,
+  reconcileLocalChatDrafts,
   setEpicCanvasDesktopProjectionBridge,
 } from "@/stores/epics/canvas/store";
 import {
@@ -707,6 +708,7 @@ function installDesktopWindowsBridge(
           hydrationSnapshot.landingDrafts.length > 0,
       );
       bindRestoredChat(hydratedTabs.route);
+      if (tabsCompatible) reconcileLocalChatDrafts();
     } catch (error) {
       if (isCancelled()) return;
       // Fall back to not applying a snapshot (empty/absent snapshot

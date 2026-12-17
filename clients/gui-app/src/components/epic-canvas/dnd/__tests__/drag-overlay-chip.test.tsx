@@ -275,6 +275,13 @@ describe("<EpicRootDragOverlayContent />", () => {
     // Every chip variant that renders its tile's `name`, published-chat first:
     // that is the one the per-chip markers missed.
     const namedTileVariants: NonNodeTileRefs = {
+      "chat-draft": {
+        type: "chat-draft",
+        id: "chat-draft:thread",
+        instanceId: "draft",
+        name: "New thread",
+        hostId: "host-1",
+      },
       blank: makeBlankTileRef(),
       "browser-session": makeBrowserSessionTileRef({
         hostId: "host-1",

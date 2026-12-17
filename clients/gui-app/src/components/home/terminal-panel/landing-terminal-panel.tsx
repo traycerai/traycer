@@ -1,3 +1,4 @@
+import type { BrowserLinkSelection } from "@/lib/browser-view/tiles/window-focus-restore";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { useServingPeerHostId } from "@/lib/host/serving-decision";
 import {
@@ -2051,6 +2052,7 @@ interface LandingTerminalPanelContentsProps {
     tab: LandingBrowserTabRef,
     url: string,
     disposition: "foreground" | "background",
+    select: BrowserLinkSelection,
   ) => void;
   readonly authorityEntries: LandingTerminalAuthorityEntries;
   readonly terminalViewModels: Readonly<
@@ -2937,6 +2939,7 @@ function LandingTerminalPanelBody(props: {
     tab: LandingBrowserTabRef,
     url: string,
     disposition: "foreground" | "background",
+    select: BrowserLinkSelection,
   ) => void;
   readonly onPickNewTabKind: (kind: LandingNewTabKind) => void;
   readonly onDismissPlaceholder: () => void;
@@ -3033,8 +3036,13 @@ function LandingTerminalPanelBody(props: {
                     tab.hostId,
                   )}
                   onRequestClose={() => props.onCloseTab(tab)}
-                  onOpenLinkInNewTile={(url, disposition) => {
-                    props.onOpenBrowserLink(tab, url, disposition);
+                  onOpenLinkInNewTile={(
+                    url,
+                    disposition,
+                    _provenance,
+                    select,
+                  ) => {
+                    props.onOpenBrowserLink(tab, url, disposition, select);
                   }}
                   onRequestNewTab={props.onOpenNewTab}
                 />

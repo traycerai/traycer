@@ -37,6 +37,11 @@ const conversationRows = vi.hoisted(
 vi.mock("@/lib/host/use-durable-stream-transport", () => ({
   useDurableStreamTransportFactory: () => vi.fn(),
 }));
+vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
+  useHostClientForHostId: () => ({
+    requestWithSignal: () => Promise.reject(new Error("pair read unavailable")),
+  }),
+}));
 vi.mock("@/hooks/host/use-host-directory-list-query", () => ({
   useHostDirectoryList: () => ({ data: [] }),
 }));
@@ -103,6 +108,7 @@ vi.mock("@/components/epic-canvas/tile-find/tile-find-adapter-context", () => ({
   useRegisterTileFindAdapter: () => undefined,
 }));
 vi.mock("@/components/chat/chat-messages", () => ({
+  COURIER_KEY_PREFIX: "courier:",
   ChatMessages: (props: { readonly messages: ReadonlyArray<ChatMessage> }) => {
     conversationRows.current = props.messages;
     return null;

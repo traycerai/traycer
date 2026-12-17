@@ -11,6 +11,7 @@ import type {
   PrDetailTileRef,
   PrDiffTileRef,
   PublishedChatTileRef,
+  ChatDraftTileRef,
   SimulatorTileRef,
   SnapshotDiffTileRef,
   WorkspaceFileRef,
@@ -26,6 +27,7 @@ import type { TileKindId } from "./tile-kinds";
  * missing or extra key fails the registry assignment.
  */
 export interface TileKindToRefMap {
+  readonly "chat-draft": ChatDraftTileRef;
   readonly chat: EpicArtifactRef;
   readonly spec: EpicArtifactRef;
   readonly ticket: EpicArtifactRef;

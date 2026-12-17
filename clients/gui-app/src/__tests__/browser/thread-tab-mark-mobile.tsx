@@ -11,24 +11,17 @@ import {
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { useHostBinding } from "@/lib/host";
 import { createRendererContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
-import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { useCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
 import { useMobileHeaderStore } from "@/stores/layout/mobile-header-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { useTabsStore } from "@/stores/tabs/store";
-import { getChatSessionRegistry } from "@/lib/registries/chat-session-registry";
-import { createChatSessionStore } from "@/stores/chats/chat-session-store";
-import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
-import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
-import {
-  readChatGreeting,
-  recordChatGreeting,
-} from "@/stores/task-bots/chat-greeting-store";
 import { FixtureProviders } from "./chat-tree-fixture-providers";
 import {
   createFixtureMessengerFactory,
@@ -55,12 +48,9 @@ import "@/index.css";
  * and the bot itself (`bot`), which keeps its mascot. The task's session holds
  * the same chats. `window.__threadMarkProbe.showFront(id)` puts a tile in
  * front; `?front=<tile id>` starts with that tile in front instead.
- * `?create=ok` answers the host's `epic.createChat`, `?create=refuse` fails it
- * with an error and `?create=refuse-typed` answers with a refusal, for "Add a
- * bot" when no unused bot is open. `?newbot=1` adds one more bot, `new-bot`,
- * that is unused: the viewer's own bot this device added, its session loaded
- * with nothing in it, so "Add a bot" reuses its tab rather than opening
- * another. `?form=row` names the front tile in the tile bar's own row
+ * "Add a bot" opens a draft tab and sends nothing to the host: the probe counts
+ * the `epic.createChat` requests the host was sent and names the draft tabs.
+ * `?form=row` names the front tile in the tile bar's own row
  * (`MobileCurrentTileBar`, as a narrow window with a menu bar and the second of
  * two panes draw it) instead of in the header.
  */
@@ -71,11 +61,8 @@ interface ThreadMarkProbe {
   readonly openTileIds: () => ReadonlyArray<string>;
   /** How many `epic.createChat` requests the host was sent. */
   readonly createChatCount: () => number;
-  /**
-   * Whether the last create was sent and its requested greeting is cleared,
-   * as a failed create leaves it.
-   */
-  readonly createFailureHandled: () => boolean;
+  /** The names of the draft tabs open in the task's canvas. */
+  readonly draftTabNames: () => ReadonlyArray<string>;
   readonly showFront: (tileId: string) => void;
 }
 
@@ -115,10 +102,7 @@ function chat(
   };
 }
 
-const CREATE = new URLSearchParams(window.location.search).get("create");
 const FRONT = new URLSearchParams(window.location.search).get("front");
-const NEW_BOT = new URLSearchParams(window.location.search).has("newbot");
-const NEW_BOT_ID = "new-bot";
 
 const CHATS: ReadonlyArray<ChatProjection> = [
   chat("bot", "Builder", { chatKind: "bot" }),
@@ -145,7 +129,6 @@ const CHATS: ReadonlyArray<ChatProjection> = [
     userId: "env_team",
     hostId: "host-team",
   }),
-  ...(NEW_BOT ? [chat(NEW_BOT_ID, "New bot", { chatKind: "bot" })] : []),
 ];
 
 function chatTile(id: string, name: string): EpicCanvasTileRef {
@@ -178,7 +161,6 @@ const TILES: ReadonlyArray<EpicCanvasTileRef> = [
   chatTile("thread-legacy", "Legacy thread"),
   chatTile("bot-legacy", "Legacy bot"),
   PUBLISHED,
-  ...(NEW_BOT ? [chatTile(NEW_BOT_ID, "New bot")] : []),
 ];
 
 const queryClient = new QueryClient({
@@ -210,25 +192,6 @@ const messengerFactory = createFixtureMessengerFactory({
     "worktree.listBindingsForEpic": () => ({ rows: [], folderlessCwd: null }),
     "epic.createChat": (request) => {
       createChatRequests.push(request.chatId);
-      if (CREATE === "refuse") {
-        throw new HostRpcError({
-          code: "CHAT_STORE_FEATURE_UNAVAILABLE",
-          message: "The host refused this create. Nothing was changed.",
-          requestId: "thread-tab-mark-refuse",
-          method: "epic.createChat",
-          fatalDetails: null,
-        });
-      }
-      if (CREATE === "refuse-typed") {
-        return {
-          chatId: request.chatId,
-          refusal: {
-            kind: "local-store-unavailable",
-            message: "Store unavailable",
-            remedy: "Repair",
-          },
-        };
-      }
       return { chatId: request.chatId };
     },
   },
@@ -305,57 +268,28 @@ function seedCanvas(frontInstanceId: string): void {
     },
   });
 }
-seedCanvas(FRONT ?? (NEW_BOT ? NEW_BOT_ID : "thread-live"));
-
-if (NEW_BOT) {
-  recordChatGreeting({
-    chatId: NEW_BOT_ID,
-    taskId: EPIC_ID,
-    script: "bot",
-    mode: "none",
-    at: Date.now(),
-    opensInTabId: TAB_ID,
-  });
-  // The session the bot's open tab would hold, loaded and empty.
-  getChatSessionRegistry()
-    .acquire(
-      {
-        epicId: EPIC_ID,
-        chatId: NEW_BOT_ID,
-        hostId: HOST_ID,
-        scopeKey: "thread-mark-new-bot",
-      },
-      (epicId, chatId) =>
-        createChatSessionStore({
-          environment: CHAT_STORE_TEST_ENVIRONMENT,
-          hostId: HOST_ID,
-          epicId,
-          chatId,
-          userId: OWNER_ID,
-          onAuthError: null,
-          onProviderAuthError: null,
-          wakeTransport: null,
-          streamFlushCoordinator: IMMEDIATE_STREAM_FLUSH_COORDINATOR,
-          streamClientFactory: () => ({
-            sendAction: () => undefined,
-            sameTurnSteeringProtocolSupported: () => true,
-            draftBlobBridgeSupported: () => true,
-            requestTranscriptRange: () => undefined,
-            requestResnapshot: () => undefined,
-            heldRecordsLine: () => null,
-            close: () => undefined,
-          }),
-        }),
-    )
-    .store.setState({ snapshotLoaded: true });
-}
+seedCanvas(FRONT ?? "thread-live");
+useAuthStore
+  .getState()
+  .setSignedIn(
+    { userId: OWNER_ID, userName: OWNER_ID, email: `${OWNER_ID}@test.dev` },
+    { userId: OWNER_ID, username: OWNER_ID },
+    [],
+  );
 
 window.__threadMarkProbe = {
   ready: true,
   createChatCount: () => createChatRequests.length,
-  createFailureHandled: () => {
-    const last = createChatRequests.at(-1);
-    return last !== undefined && readChatGreeting(last) === null;
+  draftTabNames: () => {
+    const canvas = useEpicCanvasStore.getState().canvasByTabId[TAB_ID];
+    if (canvas === undefined)
+      throw new Error("the task's canvas is not seeded");
+    return collectPanes(canvas.root).flatMap((pane) =>
+      pane.tabInstanceIds.flatMap((instanceId) => {
+        const ref = canvas.tilesByInstanceId[instanceId];
+        return ref?.type === "chat-draft" ? [ref.name] : [];
+      }),
+    );
   },
   openTileIds: () => {
     const canvas = useEpicCanvasStore.getState().canvasByTabId[TAB_ID];

@@ -27,23 +27,56 @@ let focusedAtWindowBlur: EventTarget | null = null;
  */
 let awayWithoutInput = false;
 
+// Electron returns focus to the parent document only after the opener's
+// webview has been hidden. Carry that focus through one successful link open.
+export type BrowserLinkSelection = ((target: string) => void) | null;
+
+let linkRevision = 0;
+let linkTarget: string | null = null;
+
+function clearLinkFocus(): void {
+  linkRevision++;
+  linkTarget = null;
+}
+
+/** Only called for a local foreground gesture on the focused guest. */
+export function captureBrowserLinkOpener(guest: Element): BrowserLinkSelection {
+  clearLinkFocus();
+  awayWithoutInput = false;
+  focusedAtWindowBlur = null;
+  const revision = linkRevision;
+  return (target) => {
+    if (revision !== linkRevision || document.activeElement !== guest) return;
+    linkRevision++;
+    linkTarget = target;
+  };
+}
+
+export function browserWindowHasFocus(instanceId: string): boolean {
+  return document.hasFocus() || linkTarget === instanceId;
+}
+
+export function endBrowserLinkOpening(instanceId: string): void {
+  if (linkTarget === instanceId) linkTarget = null;
+}
+
 if (typeof window !== "undefined") {
-  window.addEventListener("blur", (event) => {
-    // A blur bubbling from an element is not the window losing focus.
-    if (event.target !== event.currentTarget) return;
+  const leftWindow = (): void => {
+    clearLinkFocus();
     focusedAtWindowBlur = document.activeElement;
     awayWithoutInput = true;
+  };
+  window.addEventListener("blur", (event) => {
+    if (event.target === event.currentTarget) leftWindow();
   });
   document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "hidden") {
-      focusedAtWindowBlur = document.activeElement;
-      awayWithoutInput = true;
-    }
+    if (document.visibilityState === "hidden") leftWindow();
   });
   const endRestoreWindow = (): void => {
     focusedAtWindowBlur = null;
   };
   const personInput = (): void => {
+    clearLinkFocus();
     focusedAtWindowBlur = null;
     awayWithoutInput = false;
   };
