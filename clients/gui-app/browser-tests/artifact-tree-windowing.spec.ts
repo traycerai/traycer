@@ -40,6 +40,13 @@ const EDGE_ZONE_PX = 100;
 /** The most rows the window may mount: a viewport, its overscan and the rows held for focus. */
 const MOUNTED_ROW_LIMIT = 70;
 
+/**
+ * The checkout's files for the walk of the whole list: enough for it to be
+ * over 50,000px of rows and take more than 50 stops, and no more, since each
+ * stop is paid for in frames.
+ */
+const WALKED_FILE_COUNT = 1700;
+
 async function open(page: Page, query: string): Promise<void> {
   await page.setViewportSize({ width: 1000, height: 1400 });
   await page.goto(`${fixture("artifact-tree-windowing")}${query}`);
@@ -174,11 +181,11 @@ async function scanList(
 test("scrolling the whole list leaves no blank band and no overlapping rows", async ({
   page,
 }) => {
-  await open(page, "");
+  await open(page, `?files=${String(WALKED_FILE_COUNT)}`);
   await page.evaluate(() => {
     window.__artifactTreeProbe?.expandAllFolders();
   });
-  // Every folder open: the list is now thousands of rows long.
+  // Every folder open: the list is now well over a thousand rows long.
   await expect
     .poll(() => region(page).evaluate((node) => node.scrollHeight))
     .toBeGreaterThan(50_000);
@@ -195,7 +202,7 @@ test("scrolling the whole list leaves no blank band and no overlapping rows", as
   const report = await scanList(page, null);
 
   expect(report.problems).toEqual([]);
-  // The task is thousands of rows long, and every stop mounted only a window.
+  // The list is over 50,000px long, and every stop mounted only a window.
   expect(report.total).toBeGreaterThan(50_000);
   expect(report.stops).toBeGreaterThan(50);
   expect(report.mostMounted).toBeLessThan(MOUNTED_ROW_LIMIT);
