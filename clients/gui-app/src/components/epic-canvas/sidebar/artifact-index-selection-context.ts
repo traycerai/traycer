@@ -30,6 +30,8 @@ export interface SidebarIndexTree {
   readonly collapse: (position: EpicIndexPosition) => void;
   readonly collapseAll: () => void;
   readonly pendingCreates: ReadonlyMap<string | null, string>;
+  readonly childCreates: ReadonlyMap<string, string>;
+  readonly outstandingCreateCount: number;
   readonly onPendingChildChange: (
     parentId: string,
     name: string | null,

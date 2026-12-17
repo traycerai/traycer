@@ -178,16 +178,17 @@ describe("the lane-backed artifact panel", () => {
           .getState()
           .setLocalRootCreatePending(EPIC, "artifacts", "Draft");
       });
-      expect(
-        screen.getByTestId("epic-sidebar-pending-create").textContent,
-      ).toContain("Draft");
+      const progress = screen.getByTestId("epic-sidebar-create-progress");
+      expect(progress.getAttribute("role")).toBe("status");
+      expect(progress.closest('[role="tree"]')).toBeNull();
+      expect(screen.queryByTestId("epic-sidebar-pending-create")).toBeNull();
       expect(screen.getByTestId("epic-sidebar-item-existing")).toBeTruthy();
       act(() => {
         useLeftPanelStore
           .getState()
           .clearLocalRootCreatePending(EPIC, "artifacts");
       });
-      expect(screen.queryByTestId("epic-sidebar-pending-create")).toBeNull();
+      expect(screen.queryByTestId("epic-sidebar-create-progress")).toBeNull();
     } finally {
       useLeftPanelStore
         .getState()
