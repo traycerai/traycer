@@ -84,10 +84,10 @@ function canReadGuardedBodies(
 
 function captureAuthority(
   handle: OpenEpicStoreHandle,
-  session: ArtifactIndexSession | null,
+  session: ArtifactIndexSession,
   requester: HostClient<HostRpcRegistry> | null,
 ): ExportAuthority | null {
-  if (session === null || requester === null) return null;
+  if (requester === null) return null;
   const host = getEpicSessionHandleHostId(handle);
   const stream = handleStreamClients.get(handle);
   const context = requester.getRequestContext();
@@ -211,7 +211,7 @@ async function exportWithAuthority(
   }
 }
 
-export function useIndexArtifactExport(session: ArtifactIndexSession | null) {
+export function useIndexArtifactExport(session: ArtifactIndexSession) {
   const handle = useOpenEpicHandle();
   const requester = useEpicSessionHostClient();
   const fileSave = useFileSaveHost();
@@ -259,7 +259,7 @@ export function useIndexArtifactExport(session: ArtifactIndexSession | null) {
     confirm: (() => Promise<boolean>) | undefined,
   ): void {
     if (running.current) return;
-    if (input.request.epicId !== session?.epicId) return;
+    if (input.request.epicId !== session.epicId) return;
     const request = epicIndexExportSelectionOpenRequestSchemaV10.safeParse(
       input.request,
     );
