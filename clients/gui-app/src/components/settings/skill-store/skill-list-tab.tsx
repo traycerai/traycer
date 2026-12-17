@@ -2,7 +2,6 @@ import type { ReactNode } from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
 import { Bot, ChevronRight, Lock, Search } from "lucide-react";
 import { skillsReadFailed } from "@/components/settings/environment/mcp-skills-copy";
-import { TeamContentNeedsHost } from "@/components/settings/environment/team-content-needs-host";
 import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
 import { UnreadCountBadge } from "@/components/notifications/unread-count-badge";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
@@ -287,12 +286,14 @@ function ShippedState(props: {
   return (
     <div className="border-t border-border/60 px-3 py-2.5">
       {shipped.kind === "reading" ? <MutedAgentSpinner /> : null}
+      {/* The rest of the page is read from the cloud and needs no computer;
+          only Traycer's built-ins come from one. So this says when they
+          show, and sends nobody off to start a computer for them. */}
       {shipped.kind === "needs-host" ? (
-        <TeamContentNeedsHost
-          content="skills"
-          teamName={props.environmentName}
-          onPickHost={null}
-        />
+        <p role="status" className="text-ui-sm text-muted-foreground">
+          Built-in skills show when a computer in {props.environmentName} is
+          online.
+        </p>
       ) : null}
       {shipped.kind === "failed" ? (
         <TeamReadFailed
