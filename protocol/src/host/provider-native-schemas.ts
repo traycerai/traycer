@@ -2239,7 +2239,12 @@ const modelProviderEntryBaseSchema = lazySchema(() =>
  * `refineProviderNativeScope` above: a state nothing downstream can act on
  * should be unrepresentable, not just unasserted.
  */
-export const modelProviderEntrySchema = lazySchema(() =>
+export const modelProviderOriginSchema = lazySchema(() =>
+  z.enum(["traycer_cloud", "local_native"]),
+);
+export type ModelProviderOrigin = z.infer<typeof modelProviderOriginSchema>;
+
+export const modelProviderEntrySchemaV10 = lazySchema(() =>
   modelProviderEntryBaseSchema.superRefine((entry, ctx) => {
     if (entry.configDeclaredCustom && entry.custom === null) {
       ctx.addIssue({
@@ -2257,6 +2262,31 @@ export const modelProviderEntrySchema = lazySchema(() =>
       });
     }
   }),
+);
+export type ModelProviderEntryV10 = z.infer<typeof modelProviderEntrySchemaV10>;
+
+export const modelProviderEntrySchema = lazySchema(() =>
+  modelProviderEntryBaseSchema
+    .extend({
+      origin: modelProviderOriginSchema.optional(),
+    })
+    .superRefine((entry, ctx) => {
+      if (entry.configDeclaredCustom && entry.custom === null) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["custom"],
+          message:
+            "configDeclaredCustom: true requires the declared custom values",
+        });
+      }
+      if (!entry.configDeclaredCustom && entry.custom !== null) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["custom"],
+          message: "custom values require configDeclaredCustom: true",
+        });
+      }
+    }),
 );
 export type ModelProviderEntry = z.infer<typeof modelProviderEntrySchema>;
 
@@ -2369,6 +2399,23 @@ export const modelProviderListErrorResultSchema = lazySchema(() =>
 );
 export type ModelProviderListErrorResult = z.infer<
   typeof modelProviderListErrorResultSchema
+>;
+
+const modelProvidersListSuccessResultSchemaV10 = lazySchema(() =>
+  z.object({
+    ok: z.literal(true),
+    providers: z.array(modelProviderEntrySchemaV10),
+  }),
+);
+
+export const modelProvidersListResultSchemaV10 = lazySchema(() =>
+  z.union([
+    modelProvidersListSuccessResultSchemaV10,
+    modelProviderListErrorResultSchema,
+  ]),
+);
+export type ModelProvidersListResultV10 = z.infer<
+  typeof modelProvidersListResultSchemaV10
 >;
 
 const modelProvidersListSuccessResultSchema = lazySchema(() =>

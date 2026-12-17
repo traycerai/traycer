@@ -57,6 +57,7 @@ import {
 } from "@traycer/protocol/host/environment/contracts";
 import {
   environmentMoveAcceptV10,
+  environmentMoveExecuteV10,
   environmentMovePlanUpgradeV10ToV11,
   environmentMoveOutcomeV10,
   environmentMovePlanUpgradeV11ToV12,
@@ -82,6 +83,7 @@ import {
   environmentMoveStopV12,
   environmentMoveStopV13,
 } from "@traycer/protocol/host/environment/move-contracts";
+import { hostEffectiveSettingsReadV10 } from "@traycer/protocol/host/environment/effective-settings-contracts";
 
 /**
  * `environment.review.record@1.0`: the retrospective sheet shown, or
@@ -728,6 +730,32 @@ export const ENVIRONMENT_REDESIGN_RPC_METHODS = {
       versions: {
         0: {
           contract: environmentConfigurationGuideResetV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "host.effectiveSettings.read": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: hostEffectiveSettingsReadV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "environment.move.execute": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: environmentMoveExecuteV10,
           upgradeFromPreviousVersion: null,
         },
       },
