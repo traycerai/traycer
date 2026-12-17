@@ -12,7 +12,6 @@ import { providerCanStartProfileOauth } from "@/components/providers/provider-si
 import { useScopedHostBinding } from "@/components/settings/host-scope/use-scoped-host-binding";
 import { AddProviderProfileDialog } from "@/components/settings/panels/add-provider-profile-dialog";
 import { ProviderProfileReauthPanel } from "@/components/settings/panels/provider-profile-reauth-panel";
-import { Button } from "@/components/ui/button";
 import {
   Dialog,
   DialogContent,
@@ -98,11 +97,10 @@ export function PersonalProviderProfileLogin(
   props: PersonalProfileLoginProps,
 ): ReactNode {
   const { request, onClose } = props;
-  const [hostId, setHostId] = useState(request.hostId);
   const pendingComputer = props.computers.find(
-    (computer) => computer.hostId === hostId,
+    (computer) => computer.hostId === request.hostId,
   );
-  const client = useHostClientForHostId(hostId);
+  const client = useHostClientForHostId(request.hostId);
   const { state, profile, available, isLocal } = personalLoginCandidate({
     computer: pendingComputer,
     request,
@@ -150,51 +148,11 @@ export function PersonalProviderProfileLogin(
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>
           <DialogDescription>
-            {hostId === null
-              ? "Choose a computer to sign in on."
-              : "Sign-in needs an available computer with this provider."}
+            Sign-in needs an available computer with this provider.
           </DialogDescription>
         </DialogHeader>
-        {request.hostId === null
-          ? props.computers.map((computer) => (
-              <ProfileLoginComputerButton
-                key={computer.hostId}
-                computer={computer}
-                request={request}
-                profileRowsById={props.profileRowsById}
-                onChoose={setHostId}
-              />
-            ))
-          : null}
       </DialogContent>
     </Dialog>
-  );
-}
-
-function ProfileLoginComputerButton(props: {
-  readonly computer: EnvironmentProviderComputer;
-  readonly request: PersonalProfileLoginRequest;
-  readonly profileRowsById: ReadonlyMap<string, string>;
-  readonly onChoose: (hostId: string) => void;
-}): ReactNode {
-  const { computer, request } = props;
-  const client = useHostClientForHostId(computer.hostId);
-  const { available } = personalLoginCandidate({
-    computer,
-    request,
-    profileRowsById: props.profileRowsById,
-    client,
-  });
-  return (
-    <Button
-      type="button"
-      variant="outline"
-      disabled={!available}
-      onClick={() => props.onChoose(computer.hostId)}
-    >
-      {computer.name}
-      {computer.offline ? " · Offline" : ""}
-    </Button>
   );
 }
 
