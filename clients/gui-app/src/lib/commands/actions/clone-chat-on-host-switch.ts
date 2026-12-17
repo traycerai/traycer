@@ -17,10 +17,11 @@ import {
   resolveClonedChatSettings,
   type ClonedChatPermissionModeUnsupported,
   type ClonedChatSettingsResolution,
+  type CloneRetryTuple,
 } from "@/lib/commands/actions/resolve-cloned-chat-settings";
 import type { NavigateNestedFocus } from "@/lib/epic-nested-focus-navigation";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
-import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
+import { readHostOwnLastProfile } from "@/stores/composer/composer-harness-memory-store";
 
 // `classifyRecoverableForkFailure` - which of the two client-visible ways a
 // latest-checkpoint fork request can fail this flow recovers from, if any -
@@ -73,10 +74,11 @@ import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harnes
  * whatever this window holds, which can be older.
  *
  * The settings-only retry has no copy for the target to read, so it carries
- * {@link CloneChatOnHostSwitchArgs.readRetrySettings} instead, resolved
- * against the target by {@link resolveClonedChatSettings}. Reading or
- * resolving settings never fails the clone: anything that cannot answer
- * leaves the retry on the target's defaults.
+ * {@link CloneChatOnHostSwitchArgs.readRetryTuple} instead, resolved against
+ * the target by {@link resolveClonedChatSettings}. Once a tuple is known,
+ * nothing later in that resolution drops it: a read that cannot answer only
+ * narrows what is known. With no tuple at all the retry names no settings and
+ * lands on the target's defaults.
  */
 export interface CloneChatOnHostSwitchArgs {
   readonly epicId: string;
@@ -108,16 +110,25 @@ export interface CloneChatOnHostSwitchArgs {
   /**
    * The source chat's run settings for the settings-only retry, or `null` when
    * nothing answers. Called only when the retry fires; whatever it waits on
-   * must already be bounded, and it must not reject.
+   * must already be bounded by {@link sourceReadDeadline}.
    */
-  readonly readRetrySettings: () => Promise<ChatRunSettings | null>;
+  readonly readRetryTuple: () => Promise<CloneRetryTuple | null>;
+  /** The clone's one deadline for reads from the source computer, started at
+   *  the click. */
+  readonly sourceReadDeadline: AbortSignal;
+  /** Whether the person who pressed Clone is still the one signed in. A tuple
+   *  read for one person is never sent for another: the retry is abandoned. */
+  readonly signInUnchanged: () => boolean;
   /** App-wide client used to mint throwaway clients against the source and
    *  target hosts for the retry's catalog and account reads (never bound as
    *  the active host - see `buildDialableHostClient`). */
   readonly globalClient: HostClient<HostRpcRegistry>;
-  /** The retry's tuple named an account the target could not match, and the
-   *  clone runs on the target's Terminal sign-in instead. */
+  /** The settings-only retry was created on the target's Terminal sign-in
+   *  because the target does not hold the source's account. Fired only once
+   *  that create has succeeded. */
   readonly onProfileFallbackToAmbient: () => void;
+  /** A clone was created, by either attempt. */
+  readonly onCloneCreated: () => void;
   /** The target harness runs neither the retry tuple's permission mode nor
    *  any mode below it, so nothing was created. The caller reports it and
    *  stops. */
@@ -188,13 +199,13 @@ export function cloneChatOnHostSwitch(
 
   let cancelled = false;
   let innerCancel: CancelFn | null = null;
-  // Ends the retry's account read on the source computer when the clone is
-  // cancelled while it is still out.
+  // Ends the retry's reads when the clone is cancelled while they are out.
   const abort = new AbortController();
 
   const openWithForkSource = (
     settings: ChatRunSettings | null,
     forkSource: CreateChatMutationInput["forkSource"] | null,
+    fallenBackToAmbient: boolean,
   ): void => {
     if (cancelled) return;
     // No app-wide-selection guard any more (redesign P1.2): the clone
@@ -214,7 +225,17 @@ export function cloneChatOnHostSwitch(
       forkSource,
       source: "direct_ui",
       provenance: "user",
-      createChat: args.createChat,
+      createChat: (request, callbacks) => {
+        args.createChat(request, {
+          onSuccess: (response) => {
+            callbacks.onSuccess(response);
+            if (cancelled) return;
+            args.onCloneCreated();
+            if (fallenBackToAmbient) args.onProfileFallbackToAmbient();
+          },
+          onError: callbacks.onError,
+        });
+      },
       onCreateError:
         forkSource === null
           ? // No `forkSource` on this attempt ⇒ no checkpoint to be
@@ -256,36 +277,47 @@ export function cloneChatOnHostSwitch(
   };
 
   const retryWithoutHistory = (reason: "no-checkpoint" | "host-too-old") => {
-    void resolveRetrySettings(args, abort.signal)
-      // A settings read never fails the clone: anything that throws leaves
-      // the retry on the target's defaults.
-      .catch((): ClonedChatSettingsResolution | null => null)
+    void args
+      .readRetryTuple()
+      .catch((): CloneRetryTuple | null => null)
+      .then((tuple) =>
+        tuple === null ? null : resolveRetryTuple(args, tuple, abort.signal),
+      )
       .then((resolution) => {
         if (cancelled) return;
+        if (!args.signInUnchanged()) {
+          args.onCloneFailed();
+          return;
+        }
         if (resolution?.status === "permission-mode-unsupported") {
           args.onPermissionModeUnsupported(resolution);
           return;
         }
-        if (resolution?.fallenBackToAmbient === true) {
-          args.onProfileFallbackToAmbient();
-        }
         args.onHistoryUnavailable(reason);
-        openWithForkSource(resolution?.settings ?? null, null);
+        openWithForkSource(
+          resolution?.settings ?? null,
+          null,
+          resolution?.fallenBackToAmbient === true,
+        );
       });
   };
 
-  openWithForkSource(null, {
-    boundary: "latest",
-    sourceChatId: args.sourceChatId,
-    // Whatever owner this surface was ACTUALLY rendering, so the
-    // host's cloud tier has an expectation to check when it holds no local
-    // registry facts of its own (a post-restart swept chat, a fresh
-    // identity) - without it the clone silently degrades to settings-only
-    // and loses the history. Passed straight through from the caller and
-    // `null` when that caller genuinely does not know: a fabricated guess
-    // is worse than none, because the host would trust it.
-    sourceOwnerUserId: args.sourceOwnerUserId,
-  });
+  openWithForkSource(
+    null,
+    {
+      boundary: "latest",
+      sourceChatId: args.sourceChatId,
+      // Whatever owner this surface was ACTUALLY rendering, so the
+      // host's cloud tier has an expectation to check when it holds no local
+      // registry facts of its own (a post-restart swept chat, a fresh
+      // identity) - without it the clone silently degrades to settings-only
+      // and loses the history. Passed straight through from the caller and
+      // `null` when that caller genuinely does not know: a fabricated guess
+      // is worse than none, because the host would trust it.
+      sourceOwnerUserId: args.sourceOwnerUserId,
+    },
+    false,
+  );
 
   return () => {
     if (cancelled) return;
@@ -299,31 +331,49 @@ export function cloneChatOnHostSwitch(
 }
 
 /**
- * The retry's tuple as the target can run it, or `null` when nothing the app
- * could read holds one - the retry then names no settings and lands on the
- * target's defaults.
+ * The retry's `tuple` as the target can run it. A directory that cannot
+ * address the source or the target leaves only what is known without them;
+ * the tuple itself is never dropped.
  */
-async function resolveRetrySettings(
+function resolveRetryTuple(
   args: CloneChatOnHostSwitchArgs,
-  abort: AbortSignal,
-): Promise<ClonedChatSettingsResolution | null> {
-  const sourceSettings = await args.readRetrySettings();
-  if (sourceSettings === null) return null;
-  const targetEntry = args.directory.findById(args.targetHostId);
-  const sourceEntry = args.directory.findById(args.sourceHostId);
-  return resolveClonedChatSettings({
-    sourceSettings,
-    sourceClient:
-      sourceEntry === null
-        ? null
-        : buildDialableHostClient(args.globalClient, sourceEntry),
-    targetClient:
-      targetEntry === null
-        ? null
-        : buildDialableHostClient(args.globalClient, targetEntry),
-    targetLastUsedProfileId: useComposerHarnessMemoryStore
-      .getState()
-      .resolveLastProfile(args.targetHostId, sourceSettings.harnessId),
-    abort,
-  });
+  tuple: CloneRetryTuple,
+  cancel: AbortSignal,
+): Promise<ClonedChatSettingsResolution> {
+  const resolve = (
+    sourceClient: HostClient<HostRpcRegistry> | null,
+    targetClient: HostClient<HostRpcRegistry> | null,
+  ): Promise<ClonedChatSettingsResolution> =>
+    resolveClonedChatSettings({
+      tuple,
+      sourceHostId: args.sourceHostId,
+      sourceClient,
+      sourceReadDeadline: args.sourceReadDeadline,
+      targetHostId: args.targetHostId,
+      targetClient,
+      targetRememberedProfile: readHostOwnLastProfile(
+        args.targetHostId,
+        tuple.settings.harnessId,
+      ),
+      cancel,
+    });
+  return resolve(
+    dialableClientOrNull(args.directory, args.globalClient, args.sourceHostId),
+    dialableClientOrNull(args.directory, args.globalClient, args.targetHostId),
+  ).catch(() => resolve(null, null));
+}
+
+/** A throwaway client for `hostId`, or `null` when the directory cannot
+ *  address it. */
+export function dialableClientOrNull(
+  directory: IHostDirectoryService,
+  globalClient: HostClient<HostRpcRegistry>,
+  hostId: string,
+): HostClient<HostRpcRegistry> | null {
+  try {
+    const entry = directory.findById(hostId);
+    return entry === null ? null : buildDialableHostClient(globalClient, entry);
+  } catch {
+    return null;
+  }
 }

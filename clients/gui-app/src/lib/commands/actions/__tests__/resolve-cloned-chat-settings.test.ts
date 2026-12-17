@@ -20,7 +20,10 @@ import type {
   ProviderProfile,
 } from "@traycer/protocol/host/provider-schemas";
 import type { RemovedProviderProfile } from "@/components/providers/provider-profile-model";
-import { CLONE_SOURCE_READ_BUDGET_MS } from "../clone-source-read";
+import {
+  CLONE_SETTINGS_READ_BUDGET_MS,
+  cloneReadDeadline,
+} from "../clone-settings-read";
 import { resolveClonedChatSettings } from "../resolve-cloned-chat-settings";
 
 const BASE_SETTINGS: ChatRunSettings = {
@@ -155,6 +158,13 @@ function targetHostKnowsAutoMode(): void {
   });
 }
 
+/** The source computer's negotiated catalog line knows `auto`. */
+function sourceHostKnowsAutoMode(): void {
+  recordNegotiatedHostManifest(SOURCE_HOST_ID, {
+    "agent.gui.listHarnesses": agentGuiListHarnessesV91.schemaVersion,
+  });
+}
+
 function harnessOption(overrides: Partial<GuiHarnessOption>): GuiHarnessOption {
   return guiHarnessOptionSchema.parse({
     id: "claude",
@@ -227,15 +237,47 @@ function buildClientWithRemovedProfiles(
   return spine.createRequester(mockLocalHostEntry);
 }
 
-const NEVER_ABORTED = new AbortController().signal;
+const NEVER_ENDS = new AbortController().signal;
 
-function resolve(input: {
+/** A source computer this window holds no manifest for unless a case records one. */
+const SOURCE_HOST_ID = "source-host";
+
+interface ResolveInput {
   readonly sourceSettings: ChatRunSettings;
   readonly sourceClient: HostClient<HostRpcRegistry> | null;
   readonly targetClient: HostClient<HostRpcRegistry> | null;
+  /** The account the target itself remembers for the harness, `null` for none. */
   readonly targetLastUsedProfileId: string | null;
-}) {
-  return resolveClonedChatSettings({ ...input, abort: NEVER_ABORTED });
+}
+
+function resolveWith(
+  input: ResolveInput,
+  live: boolean,
+  sourceReadDeadline: AbortSignal,
+) {
+  return resolveClonedChatSettings({
+    tuple: { settings: input.sourceSettings, live },
+    sourceHostId: SOURCE_HOST_ID,
+    sourceClient: input.sourceClient,
+    sourceReadDeadline,
+    targetHostId: mockLocalHostEntry.hostId,
+    targetClient: input.targetClient,
+    targetRememberedProfile:
+      input.targetLastUsedProfileId === null
+        ? null
+        : { profileId: input.targetLastUsedProfileId },
+    cancel: new AbortController().signal,
+  });
+}
+
+/** A tuple the source computer answered during the clone. */
+function resolve(input: ResolveInput) {
+  return resolveWith(input, true, NEVER_ENDS);
+}
+
+/** A tuple from a retained session, a cached answer or a frozen document. */
+function resolveStale(input: ResolveInput) {
+  return resolveWith(input, false, NEVER_ENDS);
 }
 
 /** The source's tuple on the target's Terminal sign-in, with the notice. */
@@ -468,7 +510,7 @@ describe("resolveClonedChatSettings account", () => {
     expect(result).toEqual(onTerminalSignIn(sourceSettings));
   });
 
-  it("falls to Terminal with the notice when another account only shares the display email", async () => {
+  it("lands on the target's first enabled managed account, without the notice, when another account only shares the display email and Terminal is off", async () => {
     const sourceSettings = { ...BASE_SETTINGS, profileId: "source-work-uuid" };
     const result = await resolve({
       sourceSettings,
@@ -494,10 +536,25 @@ describe("resolveClonedChatSettings account", () => {
       ),
       targetLastUsedProfileId: null,
     });
-    expect(result).toEqual(onTerminalSignIn(sourceSettings));
+    expect(result).toEqual({
+      status: "ready",
+      settings: {
+        ...sourceSettings,
+        profileId: "destination-work",
+        profileBinding: {
+          kind: "key",
+          key: {
+            providerId: "claude-code",
+            accountId: "acct-9",
+            organizationId: null,
+          },
+        },
+      },
+      fallenBackToAmbient: false,
+    });
   });
 
-  it("falls to Terminal with the notice when the target cannot list its accounts, and the clone is not stopped", async () => {
+  it("takes the target's remembered account as it stands, silently, when the target cannot list its accounts", async () => {
     const sourceSettings = { ...BASE_SETTINGS, profileId: "source-work-uuid" };
     const result = await resolve({
       sourceSettings,
@@ -505,18 +562,89 @@ describe("resolveClonedChatSettings account", () => {
       targetClient: buildClient(null, []),
       targetLastUsedProfileId: "target-work-uuid",
     });
-    expect(result).toEqual(onTerminalSignIn(sourceSettings));
+    expect(result).toEqual({
+      status: "ready",
+      settings: {
+        ...sourceSettings,
+        profileId: "target-work-uuid",
+        profileBinding: undefined,
+      },
+      fallenBackToAmbient: false,
+    });
   });
 
-  it("falls to Terminal with the notice when the target cannot be addressed", async () => {
+  it("lands on Terminal, silently, when the target cannot be addressed and remembers no account", async () => {
     const sourceSettings = { ...BASE_SETTINGS, profileId: "source-work-uuid" };
     const result = await resolve({
       sourceSettings,
       sourceClient: null,
       targetClient: null,
-      targetLastUsedProfileId: "target-work-uuid",
+      targetLastUsedProfileId: null,
     });
-    expect(result).toEqual(onTerminalSignIn(sourceSettings));
+    expect(result).toEqual({
+      status: "ready",
+      settings: {
+        ...sourceSettings,
+        profileId: null,
+        profileBinding: undefined,
+      },
+      fallenBackToAmbient: false,
+    });
+  });
+
+  it("lands on the remembered account, silently, when the source's account is not on the target and Terminal is off", async () => {
+    const sourceSettings = { ...BASE_SETTINGS, profileId: "source-work-uuid" };
+    const result = await resolve({
+      sourceSettings,
+      sourceClient: null,
+      targetClient: buildClient(
+        [
+          profile("ambient", "ambient", "Terminal account", {
+            accountUuid: "acct-9",
+            enabled: false,
+            displayEmail: null,
+          }),
+          profile("target-first", "managed", "First", "acct-2"),
+          profile("target-remembered", "managed", "Remembered", "acct-3"),
+        ],
+        [],
+      ),
+      targetLastUsedProfileId: "target-remembered",
+    });
+    expect(result).toMatchObject({
+      settings: { profileId: "target-remembered" },
+      fallenBackToAmbient: false,
+    });
+  });
+
+  it("lands on the first enabled managed account, silently, when Terminal is off and the remembered account is gone", async () => {
+    const sourceSettings = { ...BASE_SETTINGS, profileId: "source-work-uuid" };
+    const result = await resolve({
+      sourceSettings,
+      sourceClient: null,
+      targetClient: buildClient(
+        [
+          profile("ambient", "ambient", "Terminal account", {
+            accountUuid: "acct-9",
+            enabled: false,
+            displayEmail: null,
+          }),
+          profile("target-off", "managed", "Off", {
+            accountUuid: "acct-2",
+            enabled: false,
+            displayEmail: null,
+          }),
+          profile("target-first", "managed", "First", "acct-3"),
+          profile("target-second", "managed", "Second", "acct-4"),
+        ],
+        [],
+      ),
+      targetLastUsedProfileId: "target-removed",
+    });
+    expect(result).toMatchObject({
+      settings: { profileId: "target-first" },
+      fallenBackToAmbient: false,
+    });
   });
 
   // What a released host sends: `epic.getChatRunSettings@4.1` is frozen
@@ -625,7 +753,10 @@ describe("resolveClonedChatSettings account", () => {
         [],
       ),
       targetClient: buildClient(
-        [profile("target-work-uuid", "managed", "Work", "acct-1")],
+        [
+          profile("ambient", "ambient", "Terminal account", "acct-9"),
+          profile("target-work-uuid", "managed", "Work", "acct-1"),
+        ],
         [],
       ),
       targetLastUsedProfileId: null,
@@ -643,7 +774,10 @@ describe("resolveClonedChatSettings account", () => {
         [{ providerId: "claude-code", profileId: "R-gone", aliases: ["F"] }],
       ),
       targetClient: buildClient(
-        [profile("target-work-uuid", "managed", "Work", "acct-1")],
+        [
+          profile("ambient", "ambient", "Terminal account", "acct-9"),
+          profile("target-work-uuid", "managed", "Work", "acct-1"),
+        ],
         [],
       ),
       targetLastUsedProfileId: null,
@@ -675,7 +809,10 @@ describe("resolveClonedChatSettings account", () => {
       sourceSettings,
       sourceClient: clientForMessenger(sourceMessenger),
       targetClient: buildClient(
-        [profile("target-work", "managed", "Work", "acct-1")],
+        [
+          profile("ambient", "ambient", "Terminal account", "acct-9"),
+          profile("target-work", "managed", "Work", "acct-1"),
+        ],
         [],
       ),
       targetLastUsedProfileId: null,
@@ -710,20 +847,24 @@ describe("resolveClonedChatSettings account", () => {
         }),
       );
       let settled = false;
-      const pending = resolve({
-        sourceSettings,
-        sourceClient,
-        targetClient: buildClient(
-          [profile("target-other", "managed", "Other", "acct-2")],
-          [],
-        ),
-        targetLastUsedProfileId: "target-other",
-      }).then((result) => {
+      const pending = resolveWith(
+        {
+          sourceSettings,
+          sourceClient,
+          targetClient: buildClient(
+            [profile("target-other", "managed", "Other", "acct-2")],
+            [],
+          ),
+          targetLastUsedProfileId: "target-other",
+        },
+        true,
+        cloneReadDeadline(new AbortController().signal),
+      ).then((result) => {
         settled = true;
         return result;
       });
 
-      await vi.advanceTimersByTimeAsync(CLONE_SOURCE_READ_BUDGET_MS - 1);
+      await vi.advanceTimersByTimeAsync(CLONE_SETTINGS_READ_BUDGET_MS - 1);
       expect(settled).toBe(false);
       await vi.advanceTimersByTimeAsync(1);
       const result = await pending;
@@ -733,6 +874,163 @@ describe("resolveClonedChatSettings account", () => {
         settings: { profileId: "target-other" },
         fallenBackToAmbient: false,
       });
+    });
+  });
+});
+
+describe("resolveClonedChatSettings last-used account that moved", () => {
+  beforeEach(() => {
+    resetNegotiatedManifests();
+  });
+
+  const namedSource: ChatRunSettings = {
+    ...BASE_SETTINGS,
+    profileId: "source-work-uuid",
+    profileBinding: {
+      kind: "key",
+      key: {
+        providerId: "claude-code",
+        accountId: "acct-1",
+        organizationId: null,
+      },
+    },
+  };
+
+  it("lands on the enabled target row that lists the remembered id as an alias, under the row's current id, without the notice", async () => {
+    const result = await resolve({
+      sourceSettings: namedSource,
+      sourceClient: null,
+      targetClient: buildClient(
+        [{ ...profile("R", "managed", "Other", "acct-2"), aliases: ["F"] }],
+        [],
+      ),
+      targetLastUsedProfileId: "F",
+    });
+    expect(result).toEqual({
+      status: "ready",
+      settings: {
+        ...namedSource,
+        profileId: "R",
+        profileBinding: {
+          kind: "key",
+          key: {
+            providerId: "claude-code",
+            accountId: "acct-2",
+            organizationId: null,
+          },
+        },
+      },
+      fallenBackToAmbient: false,
+    });
+  });
+
+  it("falls to Terminal with the notice when two target rows list the remembered id as an alias", async () => {
+    const result = await resolve({
+      sourceSettings: namedSource,
+      sourceClient: null,
+      targetClient: buildClient(
+        [
+          profile("ambient", "ambient", "Terminal account", "acct-9"),
+          { ...profile("R1", "managed", "One", "acct-2"), aliases: ["F"] },
+          { ...profile("R2", "managed", "Two", "acct-3"), aliases: ["F"] },
+        ],
+        [],
+      ),
+      targetLastUsedProfileId: "F",
+    });
+    expect(result).toEqual(onTerminalSignIn(namedSource));
+  });
+});
+
+describe("resolveClonedChatSettings when the target is slow to answer", () => {
+  beforeEach(() => {
+    resetNegotiatedManifests();
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  function silentTarget(
+    method: "agent.gui.listHarnesses" | "providers.list",
+  ): HostClient<HostRpcRegistry> {
+    return clientForMessenger(
+      new MockHostMessenger<HostRpcRegistry>({
+        registry: hostRpcRegistry,
+        requestId: () => "req-silent",
+        handlers: {
+          [method]: () =>
+            new Promise<never>(() => {
+              // Never answers.
+            }),
+        },
+      }),
+    );
+  }
+
+  it("keeps the mode once the budget passes when the target's harness catalog never answers", async () => {
+    const sourceSettings: ChatRunSettings = {
+      ...BASE_SETTINGS,
+      permissionMode: "auto",
+    };
+    let settled = false;
+    const pending = resolve({
+      sourceSettings,
+      sourceClient: null,
+      targetClient: silentTarget("agent.gui.listHarnesses"),
+      targetLastUsedProfileId: null,
+    }).then((result) => {
+      settled = true;
+      return result;
+    });
+
+    await vi.advanceTimersByTimeAsync(CLONE_SETTINGS_READ_BUDGET_MS - 1);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+
+    expect(await pending).toEqual({
+      status: "ready",
+      settings: sourceSettings,
+      fallenBackToAmbient: false,
+    });
+  });
+
+  it("takes the target's remembered choice, silently, once the budget passes when the target's account list never answers", async () => {
+    const sourceSettings: ChatRunSettings = {
+      ...BASE_SETTINGS,
+      profileId: "source-work-uuid",
+      profileBinding: {
+        kind: "key",
+        key: {
+          providerId: "claude-code",
+          accountId: "acct-1",
+          organizationId: null,
+        },
+      },
+    };
+    let settled = false;
+    const pending = resolve({
+      sourceSettings,
+      sourceClient: null,
+      targetClient: silentTarget("providers.list"),
+      targetLastUsedProfileId: null,
+    }).then((result) => {
+      settled = true;
+      return result;
+    });
+
+    await vi.advanceTimersByTimeAsync(CLONE_SETTINGS_READ_BUDGET_MS - 1);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+
+    expect(await pending).toEqual({
+      status: "ready",
+      settings: {
+        ...sourceSettings,
+        profileId: null,
+        profileBinding: undefined,
+      },
+      fallenBackToAmbient: false,
     });
   });
 });
@@ -892,7 +1190,8 @@ describe("resolveClonedChatSettings permission mode", () => {
     });
   });
 
-  it("keeps a stored supervised, unchanged, on a target that knows auto and runs it as auto", async () => {
+  it("keeps a stored supervised, unchanged, from a source that ran it as auto onto a target that knows auto", async () => {
+    sourceHostKnowsAutoMode();
     targetHostKnowsAutoMode();
     const supervised: ChatRunSettings = {
       ...BASE_SETTINGS,
@@ -902,6 +1201,44 @@ describe("resolveClonedChatSettings permission mode", () => {
       harnessOption({
         id: "claude",
         supportedPermissionModes: ["auto", "full_access"],
+      }),
+    ]);
+    expect(result).toEqual({
+      status: "ready",
+      settings: supervised,
+      fallenBackToAmbient: false,
+    });
+    if (result.status !== "ready") throw new Error("expected ready");
+    expect(result.settings).toBe(supervised);
+  });
+
+  it("refuses a stored supervised from a source that ran it as itself onto a target that would run it as auto, and never widens it", async () => {
+    targetHostKnowsAutoMode();
+    const result = await resolveAgainst(
+      { ...BASE_SETTINGS, permissionMode: "supervised" },
+      [
+        harnessOption({
+          id: "claude",
+          supportedPermissionModes: ["auto", "full_access"],
+        }),
+      ],
+    );
+    expect(result).toEqual({
+      status: "permission-mode-unsupported",
+      harnessId: "claude",
+      attemptedModes: ["supervised"],
+    });
+  });
+
+  it("keeps a stored supervised, unchanged, from a pre-auto source onto a pre-auto target that runs it", async () => {
+    const supervised: ChatRunSettings = {
+      ...BASE_SETTINGS,
+      permissionMode: "supervised",
+    };
+    const result = await resolveAgainst(supervised, [
+      harnessOption({
+        id: "claude",
+        supportedPermissionModes: ["supervised", "full_access"],
       }),
     ]);
     expect(result).toEqual({
@@ -947,6 +1284,89 @@ describe("resolveClonedChatSettings permission mode", () => {
       status: "ready",
       settings: autoTerminalSettings,
       fallenBackToAmbient: false,
+    });
+  });
+
+  describe("for a stale tuple, whose mode may have been narrowed since", () => {
+    const staleFullAccess: ChatRunSettings = {
+      ...BASE_SETTINGS,
+      model: "kept-model",
+      permissionMode: "full_access",
+    };
+
+    function resolveStaleAgainst(
+      sourceSettings: ChatRunSettings,
+      harnesses: ReadonlyArray<GuiHarnessOption> | null,
+    ) {
+      return resolveStale({
+        sourceSettings,
+        sourceClient: null,
+        targetClient: buildClient(
+          [profile("ambient", "ambient", "Terminal account", "acct-9")],
+          harnesses,
+        ),
+        targetLastUsedProfileId: null,
+      });
+    }
+
+    it("does not carry Full access: the clone takes the least permissive mode the target runs, with harness and model carried", async () => {
+      targetHostKnowsAutoMode();
+      const result = await resolveStaleAgainst(staleFullAccess, [
+        harnessOption({
+          id: "claude",
+          supportedPermissionModes: ["auto", "full_access"],
+        }),
+      ]);
+      expect(result).toEqual({
+        status: "ready",
+        settings: { ...staleFullAccess, permissionMode: "auto" },
+        fallenBackToAmbient: false,
+      });
+    });
+
+    it("takes the least permissive mode on a pre-auto target too, unchanged when the stored mode is that one", async () => {
+      const staleSupervised: ChatRunSettings = {
+        ...BASE_SETTINGS,
+        permissionMode: "supervised",
+      };
+      const result = await resolveStaleAgainst(staleSupervised, [
+        harnessOption({
+          id: "claude",
+          supportedPermissionModes: ["supervised", "full_access"],
+        }),
+      ]);
+      expect(result).toEqual({
+        status: "ready",
+        settings: staleSupervised,
+        fallenBackToAmbient: false,
+      });
+    });
+
+    it("refuses when even the least permissive mode the target runs is above what the source ran", async () => {
+      targetHostKnowsAutoMode();
+      const result = await resolveStaleAgainst(
+        { ...BASE_SETTINGS, permissionMode: "supervised" },
+        [
+          harnessOption({
+            id: "claude",
+            supportedPermissionModes: ["auto", "full_access"],
+          }),
+        ],
+      );
+      expect(result).toEqual({
+        status: "permission-mode-unsupported",
+        harnessId: "claude",
+        attemptedModes: ["supervised"],
+      });
+    });
+
+    it("takes the least permissive mode when the target's catalog could not be read, never the stored Full access", async () => {
+      const result = await resolveStaleAgainst(staleFullAccess, null);
+      expect(result).toEqual({
+        status: "ready",
+        settings: { ...staleFullAccess, permissionMode: "supervised" },
+        fallenBackToAmbient: false,
+      });
     });
   });
 });

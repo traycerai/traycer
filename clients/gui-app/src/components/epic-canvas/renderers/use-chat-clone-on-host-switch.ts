@@ -1,12 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import type { IHostDirectoryService } from "@traycer-clients/shared/host-client/host-runtime";
-import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
+import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
+import { useHostBinding } from "@/lib/host";
 import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
-import { buildDialableHostClient } from "@/hooks/host/use-host-client-for";
 import { readHostMethodSupport } from "@/hooks/host/use-host-supports-method";
 import {
   readPoolComputerUnavailable,
@@ -14,12 +12,19 @@ import {
 } from "@/hooks/host/use-pool-computer-unavailable";
 import { useEpicCreateChatForHostClient } from "@/hooks/epic/use-epic-chat-mutations";
 import { useEpicNestedFocusNavigation } from "@/hooks/epic/use-epic-nested-focus-navigation";
-import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
-import { cloneChatOnHostSwitch } from "@/lib/commands/actions/clone-chat-on-host-switch";
+import {
+  readCloudChatViewerId,
+  useCloudChatViewerId,
+} from "@/hooks/chats/use-cloud-chat-queries";
+import {
+  cloneChatOnHostSwitch,
+  dialableClientOrNull,
+} from "@/lib/commands/actions/clone-chat-on-host-switch";
+import { cloneReadDeadline } from "@/lib/commands/actions/clone-settings-read";
 import {
   askSourceComputerForRunSettings,
   cachedRunSettings,
-  openSessionRunSettings,
+  sessionRunSettings,
   type CloneSourceChat,
 } from "@/components/epic-canvas/renderers/clone-retry-settings";
 import { findPermissionLabel } from "@/components/home/data/landing-options";
@@ -49,11 +54,15 @@ export interface UseChatCloneOnHostSwitchArgs {
   readonly sourceHostId: string;
   /**
    * Whether to ask the chat's own computer for its run settings at the click,
-   * for a settings-only retry, when no open session of the chat holds them.
+   * for a settings-only retry, when no session connected to it holds them.
    * Only for a surface offered while that computer answers; anywhere else it
    * is down or does not hold the chat, and the read only costs the budget.
    */
   readonly askSourceComputer: boolean;
+  /** The tuple a pre-pivot document entry still holds for the chat, or
+   *  `null`. Frozen when that entry was, so it is the last and stalest
+   *  source for a settings-only retry, and never sent on the fork attempt. */
+  readonly documentSettings: ChatRunSettings | null;
   /** The source chat's RAW stored title, or `""` when this banner has no
    *  record to read one from - a dead tile whose record was retracted is
    *  exactly that case. Empty leaves the clone's name to the host's
@@ -83,17 +92,18 @@ export function useChatCloneOnHostSwitch(
 ): ChatCloneOnHostSwitch {
   const binding = useHostBinding();
   const noun = chatNoun(useChatTitleKind(args.chatId));
-  // Resolved at RENDER, not in the click handler: `cloneChatOnHostSwitch`
-  // can create twice - the fork attempt, then, after reading settings, the
-  // settings-only retry - and the app-wide selection can move inside that
-  // window. Reading the target here and binding the
-  // mutation to THAT host up front means the clone lands where the button was
-  // pressed for, or refuses - it can never be re-pointed mid-flight. (A
-  // mutation pinned to the app-wide active host instead would reject the
-  // whole clone on a move, which is safe but loses the user's action for no
-  // reason - `useEpicCreateChatForHostClient` is what lets the target be
-  // frozen here instead.)
-  const cloneTargetHostId = useEffectiveHostId();
+  // `cloneChatOnHostSwitch` can create twice - the fork attempt, then, after
+  // reading settings, the settings-only retry - and the app-wide selection can
+  // move inside that window. The host a running clone was pressed for is held
+  // until that clone ends, and the mutation stays bound to it, so the retry
+  // lands where the button was pressed for, or refuses - it is never
+  // re-pointed mid-flight, and a move does not void it.
+  // (`useEpicCreateChatForHostClient` is what lets the target be held here.)
+  const effectiveHostId = useEffectiveHostId();
+  const [pressedTargetHostId, setPressedTargetHostId] = useState<string | null>(
+    null,
+  );
+  const cloneTargetHostId = pressedTargetHostId ?? effectiveHostId;
   const cloneTargetClient = useHostClientForHostId(cloneTargetHostId);
   const unavailableOnPool = usePoolComputerUnavailable(cloneTargetHostId);
   const createChat = useEpicCreateChatForHostClient(cloneTargetClient);
@@ -148,17 +158,23 @@ export function useChatCloneOnHostSwitch(
     }
     if (cancelRef.current !== null) cancelRef.current();
     setCloning(true);
+    setPressedTargetHostId(targetHostId);
     const source: CloneSourceChat = {
       epicId: args.epicId,
       chatId: args.chatId,
       sourceHostId: args.sourceHostId,
     };
+    const documentSettings = args.documentSettings;
+    // One deadline from the click for everything asked of the source, so the
+    // retry never waits on it longer than the budget whatever it asks.
+    const cancel = new AbortController();
+    const sourceReadDeadline = cloneReadDeadline(cancel.signal);
     // Asked NOW, beside the fork attempt rather than after it, so a retry
-    // finds the answer already in or at most the rest of the budget away.
-    const sourceRead = new AbortController();
+    // finds the answer already in or at most the rest of the budget away. A
+    // session that is no longer connected does not stand in for the answer.
     const sourceClient =
       args.askSourceComputer &&
-      openSessionRunSettings(source) === null &&
+      sessionRunSettings(source)?.live !== true &&
       readHostMethodSupport(args.sourceHostId, "epic.getChatRunSettings") ===
         true
         ? dialableClientOrNull(
@@ -170,11 +186,20 @@ export function useChatCloneOnHostSwitch(
     const sourceAnswer =
       sourceClient === null
         ? Promise.resolve(null)
-        : askSourceComputerForRunSettings(
-            sourceClient,
+        : askSourceComputerForRunSettings({
+            queryClient,
+            client: sourceClient,
             source,
-            sourceRead.signal,
-          );
+            viewerUserId,
+            deadline: sourceReadDeadline,
+          });
+    // The clone has ended: release its target and end anything still asked
+    // of the source under its deadline.
+    const settle = (): void => {
+      cancel.abort();
+      setCloning(false);
+      setPressedTargetHostId(null);
+    };
     const cancelClone = cloneChatOnHostSwitch({
       epicId: args.epicId,
       tabId: args.tabId,
@@ -184,12 +209,23 @@ export function useChatCloneOnHostSwitch(
       sourceTitle: args.sourceTitle,
       targetHostId,
       directory: binding.directory,
-      // The open session first: it is the tuple the chat runs on now. Then
-      // the computer's own answer, then whatever this window last heard.
-      readRetrySettings: async () =>
-        openSessionRunSettings(source) ??
-        (await sourceAnswer) ??
-        cachedRunSettings(queryClient, source, viewerUserId),
+      // Live first: a session connected to the source now, then the source's
+      // own answer. Then the stale tiers, newest kind first: a session kept
+      // from before the computer went away, this window's cached answers,
+      // and the frozen document tuple.
+      readRetryTuple: async () => {
+        const session = sessionRunSettings(source);
+        if (session?.live === true) return session;
+        const answered = await sourceAnswer;
+        if (answered !== null) return { settings: answered, live: true };
+        const stale =
+          session?.settings ??
+          cachedRunSettings(queryClient, source, viewerUserId) ??
+          documentSettings;
+        return stale === null ? null : { settings: stale, live: false };
+      },
+      sourceReadDeadline,
+      signInUnchanged: () => readCloudChatViewerId() === viewerUserId,
       globalClient: binding.hostClient,
       onProfileFallbackToAmbient: () => {
         toast(
@@ -197,7 +233,7 @@ export function useChatCloneOnHostSwitch(
         );
       },
       onPermissionModeUnsupported: (resolution) => {
-        setCloning(false);
+        settle();
         // Named modes, not a generic failure: the honest message says which
         // host and what was tried rather than leaving them to guess.
         //
@@ -217,8 +253,10 @@ export function useChatCloneOnHostSwitch(
             : `This device can't send this ${noun}'s history to that host version - continuing with settings only.`,
         );
       },
-      onCloneFailed: () => {
-        setCloning(false);
+      onCloneFailed: settle,
+      onCloneCreated: () => {
+        cancel.abort();
+        setPressedTargetHostId(null);
       },
       navigateNestedFocus,
       createChat: (request, callbacks) => {
@@ -229,7 +267,7 @@ export function useChatCloneOnHostSwitch(
       },
     });
     cancelRef.current = () => {
-      sourceRead.abort();
+      cancel.abort();
       cancelClone();
     };
   }, [
@@ -250,6 +288,7 @@ export function useChatCloneOnHostSwitch(
     args.sourceOwnerUserId,
     args.sourceHostId,
     args.askSourceComputer,
+    args.documentSettings,
     args.sourceTitle,
   ]);
 
@@ -272,19 +311,4 @@ export function useChatCloneTargetLabel(): string | null {
     targetHostId ?? UNKNOWN_HOST_PLACEHOLDER,
   );
   return targetHostId === null ? null : resolvedHostLabel(reachability);
-}
-
-/** A throwaway client for `hostId`, or `null` when the directory cannot
- *  address it. */
-function dialableClientOrNull(
-  directory: IHostDirectoryService,
-  globalClient: HostClient<HostRpcRegistry>,
-  hostId: string,
-): HostClient<HostRpcRegistry> | null {
-  try {
-    const entry = directory.findById(hostId);
-    return entry === null ? null : buildDialableHostClient(globalClient, entry);
-  } catch {
-    return null;
-  }
 }

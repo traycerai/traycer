@@ -45,7 +45,12 @@ import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-st
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
-import { recordNegotiatedHostMethods } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import {
+  recordNegotiatedHostMethods,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { MINIMUM_HOST_VERSION } from "@traycer-clients/shared/host-client/minimum-host-version";
+import { readHostMethodSupport } from "@/hooks/host/use-host-supports-method";
 import {
   hostRpcRegistry,
   type HostRpcRegistry,
@@ -109,7 +114,18 @@ import {
  * and mutation edges are severed, everything the file is about stays real.
  */
 
+/** A computer the directory can address as the chat's own, for the cases that
+ *  need the source reachable; `null` leaves it unaddressable. */
+const addressableSource = vi.hoisted(
+  (): { current: HostDirectoryEntry | null } => ({ current: null }),
+);
+
 const MOCK_HOST_CLIENT = {
+  createRequester: (entry: HostDirectoryEntry) => ({
+    ...MOCK_HOST_CLIENT,
+    getActiveHostId: () => entry.hostId,
+    getActiveHost: () => entry,
+  }),
   createRequesterForHostId: (hostId: string) => ({
     ...MOCK_HOST_CLIENT,
     getActiveHostId: () => hostId,
@@ -128,7 +144,16 @@ const MOCK_HOST_CLIENT = {
 const MOCK_HOST_DIRECTORY = {
   onChange: () => ({ dispose() {} }),
   getLocalHostId: () => null,
-  findById: (hostId: string) => (hostId === POOL_HOST_ID ? poolEntry : null),
+  findById: (hostId: string) => {
+    if (hostId === POOL_HOST_ID) return poolEntry;
+    return hostId === addressableSource.current?.hostId
+      ? addressableSource.current
+      : null;
+  },
+  list: () => Promise.resolve([]),
+  refresh: () => Promise.resolve([]),
+  refreshForEra: () => Promise.resolve([]),
+  invalidateInFlightRefresh: () => undefined,
 };
 const WINDOW_COMPUTER = {
   hostId: "host-test",
@@ -270,12 +295,18 @@ vi.mock("@/hooks/host/use-host-directory-list-query", () => {
   };
 });
 
-vi.mock("@/lib/commands/actions/clone-chat-on-host-switch", () => ({
-  cloneChatOnHostSwitch: (args: CloneChatOnHostSwitchArgs) => {
-    cloneTargetState.cloneAttempt(args);
-    return () => undefined;
-  },
-}));
+vi.mock(
+  "@/lib/commands/actions/clone-chat-on-host-switch",
+  async (importActual) => ({
+    ...(await importActual<
+      typeof import("@/lib/commands/actions/clone-chat-on-host-switch")
+    >()),
+    cloneChatOnHostSwitch: (args: CloneChatOnHostSwitchArgs) => {
+      cloneTargetState.cloneAttempt(args);
+      return () => undefined;
+    },
+  }),
+);
 
 // The container runs the real sandbox-state hook. Its external reads are
 // controlled here so the tests can exercise both answered and offline hosts;
@@ -536,6 +567,65 @@ function renderContainer(input: {
     </TestRouterProvider>,
   );
   return rendered;
+}
+
+/** An open epic store whose host delivered `document` as the epic's replica,
+ *  the way an unrecorded host does: the document is a chat source there. */
+function openStoreWithDocument(
+  epicId: string,
+  document: Y.Doc,
+): OpenedStoreForTest {
+  const capturedCallbacks: { value: EpicStreamCallbacks | null } = {
+    value: null,
+  };
+  const streamClientFactory: EpicStreamClientFactory = (_id, value) => {
+    capturedCallbacks.value = value;
+    return {
+      applyUpdate: () => undefined,
+      awareness: () => undefined,
+      applyArtifactRoomUpdate: () => undefined,
+      artifactRoomAwareness: () => undefined,
+      retryMigration: () => undefined,
+      close: () => undefined,
+    };
+  };
+  const opened = openStoreForTest({
+    epicId,
+    userId: null,
+    factories: { streamClientFactory, laneSelection: null },
+    writeCommand: null,
+  });
+  if (capturedCallbacks.value === null)
+    throw new Error("expected the epic stream client");
+  const snapshotMeta: SnapshotMetaEpic = {
+    schemaVersion: "1.0",
+    epicLight: {
+      id: epicId,
+      title: "Ownership epic",
+      initialUserPrompt: "",
+      ticketCount: 0,
+      specCount: 0,
+      storyCount: 0,
+      reviewCount: 0,
+      status: "open",
+      createdAt: 0,
+      updatedAt: 0,
+      createdBy: "viewer-user",
+      version: "1",
+    },
+    permissionRole: "editor",
+    repos: [],
+    workspaces: [],
+    repoMapping: [],
+    workspaceFolders: [],
+    unresolvedRepos: [],
+    hostStateVectorBase64: "AA==",
+  };
+  capturedCallbacks.value.onSnapshot(
+    snapshotMeta,
+    Y.encodeStateAsUpdate(document),
+  );
+  return opened;
 }
 
 /** The harness delivers its snapshot on a `setTimeout(0)`; flush it so the
@@ -883,56 +973,7 @@ describe("ChatDeadTileBannerContainer - ownership resolution", () => {
       },
       contextMetadata: { userId: VIEWER_USER_ID, username: "Viewer" },
     });
-    const capturedCallbacks: { value: EpicStreamCallbacks | null } = {
-      value: null,
-    };
-    const streamClientFactory: EpicStreamClientFactory = (_id, value) => {
-      capturedCallbacks.value = value;
-      return {
-        applyUpdate: () => undefined,
-        awareness: () => undefined,
-        applyArtifactRoomUpdate: () => undefined,
-        artifactRoomAwareness: () => undefined,
-        retryMigration: () => undefined,
-        close: () => undefined,
-      };
-    };
-    accountSwitchSession = openStoreForTest({
-      epicId,
-      userId: null,
-      factories: { streamClientFactory, laneSelection: null },
-      writeCommand: null,
-    });
-    if (capturedCallbacks.value === null)
-      throw new Error("expected the epic stream client");
-    const snapshotMeta: SnapshotMetaEpic = {
-      schemaVersion: "1.0",
-      epicLight: {
-        id: epicId,
-        title: "Ownership epic",
-        initialUserPrompt: "",
-        ticketCount: 0,
-        specCount: 0,
-        storyCount: 0,
-        reviewCount: 0,
-        status: "open",
-        createdAt: 0,
-        updatedAt: 0,
-        createdBy: "viewer-user",
-        version: "1",
-      },
-      permissionRole: "editor",
-      repos: [],
-      workspaces: [],
-      repoMapping: [],
-      workspaceFolders: [],
-      unresolvedRepos: [],
-      hostStateVectorBase64: "AA==",
-    };
-    capturedCallbacks.value.onSnapshot(
-      snapshotMeta,
-      Y.encodeStateAsUpdate(new Y.Doc()),
-    );
+    accountSwitchSession = openStoreWithDocument(epicId, new Y.Doc());
     const creatorRow: ChatRecordSummaryV17 = {
       chatId: CHAT_ID,
       ownerUserId: "team-env",
@@ -1273,6 +1314,35 @@ describe("ChatDeadTileBannerContainer - answered-host reasons", () => {
 });
 
 describe("ChatDeadTileBannerContainer - the clone's run settings", () => {
+  const SOURCE_HOST_ID = "owner-host-1";
+  const DOC_SETTINGS: ChatRunSettings = {
+    ultracode: false,
+    harnessId: "codex",
+    model: "gpt-doc",
+    permissionMode: "full_access",
+    reasoningEffort: null,
+    serviceTier: null,
+    agentMode: "regular",
+    profileId: null,
+  };
+
+  beforeEach(() => {
+    useAuthStore.setState({
+      status: "signed-in",
+      profile: {
+        userId: VIEWER_USER_ID,
+        userName: "Viewer",
+        email: "viewer@example.com",
+      },
+      contextMetadata: { userId: VIEWER_USER_ID, username: "Viewer" },
+    });
+  });
+
+  afterEach(() => {
+    addressableSource.current = null;
+    resetNegotiatedManifests();
+  });
+
   function forkRefusal(): HostRpcError {
     return new HostRpcError({
       code: "E_FORK_CHECKPOINT_UNAVAILABLE",
@@ -1283,43 +1353,20 @@ describe("ChatDeadTileBannerContainer - the clone's run settings", () => {
     });
   }
 
-  /** Press Clone, then replay the args the tile handed the clone flow through
-   *  the REAL `cloneChatOnHostSwitch`, against a target that refuses the
-   *  history fork. Resolves with every request that flow sent. */
-  async function cloneAndReplay() {
+  function mountCloneTarget(): void {
     mountTestSelectionAuthority({
       hosts: [WINDOW_COMPUTER],
       readyComputers: [WINDOW_COMPUTER.hostId],
     });
     cloneTargetState.client = MOCK_HOST_CLIENT;
     cloneTargetState.hasBinding = true;
-    const user = userEvent.setup();
-    const epicId = `epic-banner-container-${++epicSeq}`;
-    renderContainer({
-      epicId,
-      ownerUserId: VIEWER_USER_ID,
-      providedOwnerUserId: undefined,
-      showsPublishedCopy: false,
-      reason: "chat-not-visible",
-    });
-    await settleEpicSession();
-    const handle = __getOpenEpicRegistryForTests().get(epicId);
-    if (handle === null) throw new Error("expected live epic handle");
-    // A registry row a host can send (revision >= 1), listing the chat's
-    // harness.
-    act(() => {
-      handle.store.getState().applyChatRecords(
-        [
-          {
-            ...chatListRow(CHAT_ID, "Owned chat", 1),
-            ownerUserId: VIEWER_USER_ID,
-            originHostId: "owner-host-1",
-          },
-        ],
-        null,
-      );
-    });
+  }
 
+  /** Press Clone, then replay the args the tile handed the clone flow through
+   *  the REAL `cloneChatOnHostSwitch`, against a target that refuses the
+   *  history fork. Resolves with every request that flow sent. */
+  async function pressCloneAndReplay() {
+    const user = userEvent.setup();
     await user.click(await screen.findByRole("button", { name: "Clone" }));
     expect(cloneTargetState.cloneAttempt).toHaveBeenCalledTimes(1);
     const args = cloneTargetState.cloneAttempt.mock.calls[0][0];
@@ -1345,15 +1392,53 @@ describe("ChatDeadTileBannerContainer - the clone's run settings", () => {
           callbacks.onError(forkRefusal());
           return;
         }
+        callbacks.onSuccess({ chatId: "cloned-chat" });
         resolveRetry();
       },
     });
     await retried;
-    return { requests, handle };
+    return requests;
+  }
+
+  /** The dead tile for a listed chat the viewer owns, once the epic store
+   *  holds it. */
+  async function renderListedChat() {
+    mountCloneTarget();
+    const epicId = `epic-banner-container-${++epicSeq}`;
+    renderContainer({
+      epicId,
+      ownerUserId: VIEWER_USER_ID,
+      providedOwnerUserId: undefined,
+      showsPublishedCopy: false,
+      reason: "chat-not-visible",
+    });
+    const handle = await waitFor(() => {
+      const live = __getOpenEpicRegistryForTests().get(epicId);
+      if (live === null) throw new Error("expected live epic handle");
+      expect(live.store.getState().chats.byId[CHAT_ID]).toBeDefined();
+      return live;
+    });
+    // A registry row a host can send (revision >= 1), listing the chat's
+    // harness.
+    act(() => {
+      handle.store.getState().applyChatRecords(
+        [
+          {
+            ...chatListRow(CHAT_ID, "Owned chat", 1),
+            ownerUserId: VIEWER_USER_ID,
+            originHostId: SOURCE_HOST_ID,
+          },
+        ],
+        null,
+      );
+    });
+    return handle;
   }
 
   it("sends the latest-checkpoint fork with no settings, and the retry names none either, though the listed chat names a harness", async () => {
-    const { requests, handle } = await cloneAndReplay();
+    const handle = await renderListedChat();
+
+    const requests = await pressCloneAndReplay();
 
     expect(handle.store.getState().chats.byId[CHAT_ID].settings).toBeNull();
     expect(requests).toEqual([
@@ -1369,11 +1454,76 @@ describe("ChatDeadTileBannerContainer - the clone's run settings", () => {
     ]);
   });
 
-  it("never asks the chat's computer for its settings: it is offered when that computer cannot answer", async () => {
-    await cloneAndReplay();
+  it("never asks the chat's computer for its settings, though that computer is addressable and serves them: it is offered when that computer cannot answer", async () => {
+    addressableSource.current = {
+      hostId: SOURCE_HOST_ID,
+      label: "Owner",
+      kind: "local",
+      websocketUrl: "ws://127.0.0.1:0/owner",
+      version: MINIMUM_HOST_VERSION,
+      transportDialability: "dialable",
+    };
+    recordNegotiatedHostMethods(SOURCE_HOST_ID, ["epic.getChatRunSettings"]);
+    // Every other gate is open: the source is in the directory, serves the
+    // method, and a request on the window's client for it reaches the client.
+    expect(
+      readHostMethodSupport(SOURCE_HOST_ID, "epic.getChatRunSettings"),
+    ).toBe(true);
+    expect(MOCK_HOST_DIRECTORY.findById(SOURCE_HOST_ID)).not.toBeNull();
+    await MOCK_HOST_CLIENT.createRequesterForHostId(SOURCE_HOST_ID).request(
+      "epic.getChatRunSettings",
+      { epicId: "control", chatId: CHAT_ID },
+    );
+    expect(
+      cloneTargetState.continueRequest.mock.calls.map(([method]) => method),
+    ).toEqual(["epic.getChatRunSettings"]);
+    cloneTargetState.continueRequest.mockClear();
+    await renderListedChat();
+
+    await pressCloneAndReplay();
 
     expect(
       cloneTargetState.continueRequest.mock.calls.map(([method]) => method),
     ).not.toContain("epic.getChatRunSettings");
+  });
+
+  it("retries on the frozen document tuple's harness and model, with the least permissive mode, though the fork attempt named none", async () => {
+    mountCloneTarget();
+    const epicId = `epic-banner-container-${++epicSeq}`;
+    const document = new Y.Doc();
+    const chats = new Y.Map<unknown>();
+    const chat = new Y.Map<unknown>();
+    chat.set("id", CHAT_ID);
+    chat.set("title", "Owned chat");
+    chat.set("parentId", null);
+    chat.set("createdAt", 0);
+    chat.set("updatedAt", 0);
+    chat.set("userId", VIEWER_USER_ID);
+    chat.set("messages", new Y.Array<unknown>());
+    // A pre-pivot entry: the host persisted its settings as a nested map.
+    chat.set("settings", new Y.Map(Object.entries(DOC_SETTINGS)));
+    chats.set(CHAT_ID, chat);
+    document.getMap("epic").set("title", "Ownership epic");
+    document.getMap("epic").set("artifacts", new Y.Map<unknown>());
+    document.getMap("epic").set("chats", chats);
+    accountSwitchSession = openStoreWithDocument(epicId, document);
+    expect(
+      accountSwitchSession.store.getState().chats.byId[CHAT_ID].settings,
+    ).toEqual(DOC_SETTINGS);
+    renderContainer({
+      epicId,
+      ownerUserId: VIEWER_USER_ID,
+      providedOwnerUserId: VIEWER_USER_ID,
+      showsPublishedCopy: false,
+      reason: "chat-not-visible",
+      session: accountSwitchSession,
+    });
+
+    const requests = await pressCloneAndReplay();
+
+    expect(requests.map((request) => request.settings)).toEqual([
+      null,
+      { ...DOC_SETTINGS, permissionMode: "supervised" },
+    ]);
   });
 });

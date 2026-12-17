@@ -17,7 +17,7 @@ import {
 import { forgetChatCreatedHere } from "@/lib/bots-in-tasks/created-here";
 import { BASE_COMPUTER_METHODS } from "@/lib/bots-in-tasks/test-support/negotiated-methods";
 import type { ChatMigrationResult } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
-import { openSessionRunSettings } from "./../renderers/clone-retry-settings";
+import { sessionRunSettings } from "./../renderers/clone-retry-settings";
 import type { UseChatCloneOnHostSwitchArgs } from "./../renderers/use-chat-clone-on-host-switch";
 import {
   CHAT_ARTIFACT,
@@ -235,22 +235,24 @@ describe("a chat that states no kind, on a computer this app reached that runs a
     });
     expect(typeof args.tabId).toBe("string");
     // The clone's retry reads the chat's settings when it needs them: this
-    // entry point asks the chat's computer, and hands the hook no tuple.
+    // entry point asks the chat's computer, and hands the hook only the
+    // document entry's tuple, which a registry chat has none of.
     expect(args.askSourceComputer).toBe(true);
+    expect(args.documentSettings).toBeNull();
     expect(Object.keys(args)).not.toContain("sourceSettings");
     expect(Object.keys(args)).not.toContain("settings");
   });
 
-  it("leaves the open tile's own session as the first place a clone's retry reads the chat's settings", async () => {
+  it("leaves the open tile's own connected session as the first place a clone's retry reads the chat's settings", async () => {
     await openChat(OLDER_BY_HANDSHAKE);
 
     expect(
-      openSessionRunSettings({
+      sessionRunSettings({
         epicId: EPIC_ID,
         chatId: CHAT_ARTIFACT.id,
         sourceHostId: CHAT_ARTIFACT.hostId,
       }),
-    ).toEqual(QUEUED_SETTINGS);
+    ).toEqual({ settings: QUEUED_SETTINGS, live: true });
   });
 
   it("offers no Clone for a chat that states a kind there, which keeps the notice and Update now", async () => {

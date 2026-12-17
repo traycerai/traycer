@@ -1821,6 +1821,7 @@ function useDeadTileCloneOffer(props: DeadTileOfferSource) {
     // A dead tile's computer is gone or does not hold the chat, so it has
     // nothing to answer.
     askSourceComputer: false,
+    documentSettings: chatRecord?.settings ?? null,
     // Raw stored title, `""` when this dead tile has no record left to read
     // one from - the host's fork-seed gap-fill names the clone in that case.
     sourceTitle,

@@ -57,6 +57,7 @@ const ARGS = {
   chatId: "chat-1",
   sourceHostId: "host-A",
   askSourceComputer: false,
+  documentSettings: null,
   sourceTitle: "",
   sourceOwnerUserId: "user-1",
 };
