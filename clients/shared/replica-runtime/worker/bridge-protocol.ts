@@ -652,6 +652,15 @@ export interface LanePinObservation {
    * that request's {@link LaneDispatchMark}.
    */
   readonly seq: number;
+  /**
+   * The record mode main first heard this answer under, kept with `seq` on
+   * a resend; `null` where none was current. Only an answer heard under the
+   * mode its evidence is sent under can show an attempt.
+   */
+  readonly heardUnder: {
+    readonly authorityEpoch: string;
+    readonly cycle: number;
+  } | null;
   readonly answer:
     | {
         readonly state: "live";
@@ -671,25 +680,16 @@ export interface LanePinEvidence {
   /** The index lane authority the answers come from. */
   readonly authorityEpoch: string;
   /**
-   * The worker's artifact-record cycle the answers were heard in: answers
-   * from an earlier declaration of the same authority decide nothing.
+   * The worker's artifact-record cycle main held when it sent this: answers
+   * sent under an earlier declaration of the same authority judge nothing.
+   * Evidence sent under the declaration the worker held just before its
+   * current one, still in transit when the worker left it, may show only
+   * the attempts its answers show.
    */
   readonly cycle: number;
   /** Each named artifact's current answer, where it changed. */
   readonly pins: readonly LanePinObservation[];
   readonly dispatches: readonly LaneDispatchMark[];
-  /** Earlier answers sent again as committed writes' echoes, before `pins`. */
-  readonly echoes: readonly LaneEchoReplay[];
-}
-
-/**
- * An answer main heard earlier that showed committed lane write `commandId`'s
- * value, on the artifact and authority it was made on, sent again under a new
- * record mode. It may end that write's chain, and decides nothing else.
- */
-export interface LaneEchoReplay {
-  readonly commandId: string;
-  readonly answer: Extract<LanePinObservation["answer"], { state: "live" }>;
 }
 
 /**

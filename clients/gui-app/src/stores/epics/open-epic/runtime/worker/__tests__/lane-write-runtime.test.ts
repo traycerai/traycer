@@ -78,7 +78,10 @@ function commandOf(rig: RecordsWorker, commandId: string) {
 /** Main numbers each answer it hears, in order. */
 let heardCount = 0;
 
-function titled(artifactId: string, title: string): LanePinObservation {
+/** An answer before main says which record mode it was heard under. */
+type HeardPin = Omit<LanePinObservation, "heardUnder">;
+
+function titled(artifactId: string, title: string): HeardPin {
   heardCount += 1;
   return {
     artifactId,
@@ -102,13 +105,34 @@ function currentCycle(rig: RecordsWorker): number {
 function observe(
   rig: RecordsWorker,
   cycle: number,
-  pins: readonly LanePinObservation[],
+  pins: readonly HeardPin[],
   dispatches: readonly LaneDispatchMark[],
 ): void {
   rig.handle.command({
     kind: "observe-lane-pins",
-    payload: { authorityEpoch: EPOCH, cycle, pins, dispatches, echoes: [] },
+    payload: {
+      authorityEpoch: EPOCH,
+      cycle,
+      // Heard under the mode the evidence is sent under.
+      pins: pins.map((pin) => ({
+        ...pin,
+        heardUnder: { authorityEpoch: EPOCH, cycle },
+      })),
+      dispatches,
+    },
   });
+}
+
+/** A same-epoch re-declare: the worker's record mode takes a new cycle. */
+async function redeclare(rig: RecordsWorker): Promise<void> {
+  const records = rig.latest(RECORDS);
+  records.emitStatus("reconnecting", null);
+  await rig.settle();
+  openOn(records, 2, 0);
+  rig.status.emitFrame(statusSnapshot(EPOCH, "state2Index1"), null);
+  await rig.settle();
+  resumeState(records, EPOCH, 4);
+  await rig.settle();
 }
 
 const COMMITTED: WriteCommandOutcome = {
@@ -409,36 +433,58 @@ describe("a lane write in the real runtime", () => {
       }
     });
 
-    it("ends a committed write's chain on a replayed echo, so a later peer value in the same message supersedes nothing", async () => {
-      const { rig, held } = await openLane("worker-records-host");
-      try {
-        const written = await enqueue(
-          rig,
-          renameIntent("artifact", "New", EPOCH),
-        );
-        held[0]?.answer(COMMITTED);
+    describe("record modes passing before main sends under the current one", () => {
+      async function unknownMarked() {
+        const { rig, held } = await openLane("worker-records-host");
+        const sent = await enqueue(rig, renameIntent("artifact", "New", EPOCH));
+        held[0]?.answer({
+          ok: false,
+          failure: { kind: "unknown-outcome", reason: "dropped" },
+        });
         await vi.waitFor(() => {
-          expect(commandOf(rig, written).state).toBe("committed");
+          expect(commandOf(rig, sent).delivery).toBe("unknown-outcome");
         });
-        const echo = titled("artifact", "New");
-        if (echo.answer.state !== "live") throw new Error("a live answer");
-
-        rig.handle.command({
-          kind: "observe-lane-pins",
-          payload: {
-            authorityEpoch: EPOCH,
-            cycle: currentCycle(rig),
-            pins: [titled("artifact", "peer")],
-            dispatches: [],
-            echoes: [{ commandId: written, answer: echo.answer }],
-          },
-        });
-        await rig.settle();
-
-        expect(commandOf(rig, written).state).toBe("committed");
-      } finally {
-        rig.handle.dispose();
+        const first = currentCycle(rig);
+        observe(
+          rig,
+          first,
+          [],
+          [{ commandId: sent, attempt: 1, observedThrough: 0 }],
+        );
+        await redeclare(rig);
+        const second = currentCycle(rig);
+        await redeclare(rig);
+        return { rig, sent, first, second, third: currentCycle(rig) };
       }
+
+      it("ignores evidence of the mode two handoffs back, and shows an attempt by an in-flight observation of the one just left", async () => {
+        const { rig, sent, first, second } = await unknownMarked();
+        try {
+          observe(rig, first, [titled("artifact", "New")], []);
+          await rig.settle();
+          expect(commandOf(rig, sent).state).toBe("pending");
+
+          observe(rig, second, [titled("artifact", "New")], []);
+          await vi.waitFor(() => {
+            expect(commandOf(rig, sent).state).toBe("committed");
+          });
+        } finally {
+          rig.handle.dispose();
+        }
+      });
+
+      it("ignores a late observation of the mode just left once evidence of the current one has arrived", async () => {
+        const { rig, sent, second, third } = await unknownMarked();
+        try {
+          observe(rig, third, [], []);
+          observe(rig, second, [titled("artifact", "New")], []);
+          await rig.settle();
+
+          expect(commandOf(rig, sent).state).toBe("pending");
+        } finally {
+          rig.handle.dispose();
+        }
+      });
     });
 
     it("lets evidence carrying the old cycle decide nothing after a same-epoch re-declare, and the new cycle decide", async () => {

@@ -1547,6 +1547,7 @@ export function createEpicReplicaRuntime(
         : null;
     if (next?.cycle === currentArtifactRecordMode?.cycle) return;
     currentArtifactRecordMode = next;
+    laneOutcomes.followRecordMode();
     delivery.publish({ artifactRecordMode: next });
     if (next === null) return;
     if (next.pair === "state2Index1") hasUsedState2Records = true;

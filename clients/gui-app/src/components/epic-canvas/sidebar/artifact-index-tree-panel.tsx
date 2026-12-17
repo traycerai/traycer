@@ -8,7 +8,10 @@ import {
   type CSSProperties,
   type RefObject,
 } from "react";
-import type { EpicIndexPosition } from "@traycer/protocol/host/epic/index-subscribe";
+import type {
+  EpicIndexPinnedRow,
+  EpicIndexPosition,
+} from "@traycer/protocol/host/epic/index-subscribe";
 import {
   OverlayAnchorHoldContext,
   registerOverlayAnchor,
@@ -23,12 +26,14 @@ import {
   indexArtifactFileViewer,
   indexArtifactStatus,
 } from "@/stores/epics/artifact-index/pinned-artifact";
-import { isArtifactIndexRowSelected } from "@/stores/epics/artifact-index/artifact-index-selection";
+import {
+  isArtifactIndexRowSelected,
+  retainedSelectionChain,
+} from "@/stores/epics/artifact-index/artifact-index-selection";
 import { canonicalIndexLevelKey } from "@/stores/epics/artifact-index/artifact-index-store";
 import { pinnedPosition } from "@/stores/epics/artifact-index/index-write-overlay";
 import {
   artifactIndexTreeIndexOf,
-  type ArtifactIndexTreeLayout,
   type ArtifactIndexTreeRow,
 } from "@/stores/epics/artifact-index/artifact-index-tree";
 import type {
@@ -379,18 +384,37 @@ function IndexedRow(props: IndexedRowProps) {
 }
 
 /**
- * The selection chain of the level the lane serves the artifact in, which is
- * what a bulk action reads, not where a move in flight draws the row: the
- * level a current range lists it in, else `servedLevel`. `null` where that
- * level is not laid out.
+ * The selection chain a row is shown and toggled through: the level the lane
+ * serves it in, which is what a bulk action reads, not where a move in
+ * flight draws it. In order:
+ * - the level a current range lists it in;
+ * - for a row a move in flight names, the level its pin lists it in, laid
+ *   out, else kept selected by the selection with its ancestry still laid
+ *   out;
+ * - for any other row, the level it is drawn in;
+ * - the chain of a pick the selection keeps for it.
  */
-function servedSelectionChain(
-  served: ArtifactIndexTreeLayout,
+function rowSelectionChain(
+  index: SidebarIndexTree,
   artifactId: string,
-  servedLevel: string,
+  drawnLevel: string,
+  pinned: EpicIndexPinnedRow | null,
 ): readonly string[] | null {
-  const level = served.currentArtifacts.get(artifactId)?.level ?? servedLevel;
-  return served.levels.get(level)?.selectionChain ?? null;
+  const served = index.tree.servedLayout;
+  const position = pinned === null ? null : pinnedPosition(pinned);
+  const level =
+    served.currentArtifacts.get(artifactId)?.level ??
+    (position === null
+      ? drawnLevel
+      : canonicalIndexLevelKey({ position, sort: index.sort }));
+  return (
+    served.levels.get(level)?.selectionChain ??
+    (position === null
+      ? null
+      : retainedSelectionChain(index.state, position)) ??
+    index.state.picks.get(artifactId)?.chain ??
+    null
+  );
 }
 
 function IndexedArtifactRow(
@@ -419,20 +443,7 @@ function IndexedArtifactRow(
   const canMutate = canEdit && !disconnected;
   const childPending = index.childCreates.get(id) ?? null;
   if (level === undefined) return null;
-  // While no current range lists it, a row a move in flight names is served
-  // where its pin lists it, and any other where it is drawn. A pick the
-  // selection keeps is shown, and toggled, through the chain it was made in.
-  const servedLevel =
-    pinned === null
-      ? row.level
-      : canonicalIndexLevelKey({
-          position: pinnedPosition(pinned),
-          sort: index.sort,
-        });
-  const selectionChain =
-    servedSelectionChain(index.tree.servedLayout, id, servedLevel) ??
-    index.state.picks.get(id)?.chain ??
-    null;
+  const selectionChain = rowSelectionChain(index, id, row.level, pinned);
   const positionKey = selectionChain?.at(-1);
   const toggleSelection = (): void => {
     if (canMutate && selectionChain !== null)

@@ -1,5 +1,6 @@
 import {
   EPIC_INDEX_MAX_OPAQUE_VALUE_LENGTH,
+  epicIndexSelectionPositionKey,
   type EpicIndexSelection,
 } from "@traycer/protocol/host/epic/index-questions";
 import {
@@ -124,6 +125,26 @@ export function isArtifactIndexRowSelected(
   return state.picks.get(id)?.selected ?? state.positions.has(positionKey);
 }
 
+/**
+ * The chain of a level the selection keeps selected while the layout no
+ * longer lays it out, where the layout still lays out the level above it
+ * with the same ancestry. `null` otherwise.
+ */
+export function retainedSelectionChain(
+  state: ArtifactIndexSelectionState,
+  position: EpicIndexPosition,
+): readonly string[] | null {
+  const retained = state.positions.get(epicIndexSelectionPositionKey(position));
+  if (retained === undefined) return null;
+  const ancestry = retained.chain.slice(0, -1);
+  const parentKey = ancestry.at(-1);
+  if (parentKey === undefined) return retained.chain;
+  const parent = state.layout.levels.get(parentKey);
+  return parent !== undefined && sameKeys(parent.chain, ancestry)
+    ? retained.chain
+    : null;
+}
+
 export function artifactIndexSelectedCount(
   state: ArtifactIndexSelectionState,
 ): number {
@@ -240,7 +261,14 @@ function togglePick(
   chain: readonly string[],
 ): ArtifactIndexSelectionState {
   const key = levelKeyOf(chain);
-  if (key === undefined || !state.layout.levels.has(key)) return state;
+  // A selected level the selection keeps while it is not laid out still
+  // takes picks.
+  if (
+    key === undefined ||
+    (!state.layout.levels.has(key) && !state.positions.has(key))
+  ) {
+    return state;
+  }
   const picks = new Map(state.picks);
   const levelSelected = state.positions.has(key);
   const selected = !isArtifactIndexRowSelected(state, id, key);

@@ -540,7 +540,7 @@ describe("the evidence the overlay forwards", () => {
     rig.scope = { authorityEpoch: "not-the-lanes", cycle: 2 };
     rig.overlay.recordModeChanged();
 
-    expect(live).toMatchObject({ answer: { state: "live" } });
+    expect(live).toMatchObject({ answer: { state: "live" }, heardUnder: null });
     expect(rig.evidence.at(-1)).toEqual({
       authorityEpoch: "not-the-lanes",
       cycle: 2,
@@ -548,11 +548,11 @@ describe("the evidence the overlay forwards", () => {
         {
           artifactId: ARTIFACT,
           seq: live?.seq,
+          heardUnder: null,
           answer: { state: "unanswered" },
         },
       ],
       dispatches: [],
-      echoes: [],
     });
   });
 
@@ -571,6 +571,7 @@ describe("the evidence the overlay forwards", () => {
           {
             artifactId: ARTIFACT,
             seq: 1,
+            heardUnder: { authorityEpoch: rig.authority(), cycle: 1 },
             answer: {
               state: "live",
               identity: { kind: "spec", createdAt: 1 },
@@ -581,7 +582,6 @@ describe("the evidence the overlay forwards", () => {
           },
         ],
         dispatches: [],
-        echoes: [],
       },
     ]);
   });
@@ -972,69 +972,25 @@ describe("the evidence a committed write keeps", () => {
     expect(forwardsPeer(rig, "peer")).toBe(true);
   });
 
-  /** The kept echoes and current answers of the artifact in a batch, by title. */
-  function titlesOf(batch: LanePinEvidence | undefined) {
-    const title = (answer: {
-      readonly state: string;
-      readonly title?: string;
-    }) => (answer.state === "live" ? answer.title : answer.state);
-    return {
-      echoes: batch?.echoes.map((echo) => [echo.commandId, title(echo.answer)]),
-      pins: batch?.pins.map((pin) => title(pin.answer)),
-    };
-  }
-
-  it("sends a kept echo ahead of the current answer when the record mode returns after a gap in which both were heard", () => {
+  it("sends nothing heard while it had no scope, and after the gap only the current answer, as heard then", () => {
     const rig = committedOnce();
     rig.scope = null;
     rig.overlay.recordModeChanged();
+    rig.evidence.length = 0;
     rig.lane.upsert([entryOf(ARTIFACT, { title: "new" })]);
     rig.settle();
     rig.lane.upsert([entryOf(ARTIFACT, { title: "peer" })]);
     rig.settle();
-    rig.evidence.length = 0;
+    expect(rig.evidence).toHaveLength(0);
 
     rig.scope = { authorityEpoch: rig.authority(), cycle: 2 };
     rig.overlay.recordModeChanged();
 
-    const batch = rig.evidence.at(-1);
-    expect(batch?.cycle).toBe(2);
-    expect(titlesOf(batch)).toEqual({
-      echoes: [["c1", "new"]],
-      pins: ["peer"],
-    });
-  });
-
-  it("replays an echo sent under the old cycle as the write's echo, ahead of the current answer, when the record mode moves on", () => {
-    const rig = committedOnce();
-    rig.lane.upsert([entryOf(ARTIFACT, { title: "new" })]);
-    rig.settle();
-    rig.lane.upsert([entryOf(ARTIFACT, { title: "peer" })]);
-    rig.settle();
-    rig.evidence.length = 0;
-
-    rig.scope = { authorityEpoch: rig.authority(), cycle: 2 };
-    rig.overlay.recordModeChanged();
-
-    expect(titlesOf(rig.evidence.at(-1))).toEqual({
-      echoes: [["c1", "new"]],
-      pins: ["peer"],
-    });
-  });
-
-  it("sends the echo as the current answer, not as a replay, while it is still the artifact's answer", () => {
-    const rig = committedOnce();
-    rig.lane.upsert([entryOf(ARTIFACT, { title: "new" })]);
-    rig.settle();
-    rig.evidence.length = 0;
-
-    rig.scope = { authorityEpoch: rig.authority(), cycle: 2 };
-    rig.overlay.recordModeChanged();
-
-    expect(titlesOf(rig.evidence.at(-1))).toEqual({
-      echoes: [],
-      pins: ["new"],
-    });
+    expect(rig.evidence).toHaveLength(1);
+    expect(rig.evidence[0]?.cycle).toBe(2);
+    expect(rig.evidence[0]?.pins).toMatchObject([
+      { answer: { state: "live", title: "peer" }, heardUnder: null },
+    ]);
   });
 
   it.each([
@@ -1225,6 +1181,79 @@ describe("a move whose path an earlier move from this device changes", () => {
     rig.settle();
 
     expect(rig.overlay.begin(movedUnder("z", "x"))).toBeNull();
+  });
+});
+
+describe("an answer that shows a committed move", () => {
+  const ROW = [
+    entryOf("x", {}),
+    entryOf("p", {}),
+    entryOf("q", {}),
+    entryOf("z", {}),
+  ];
+  const toP: LaneWriteIntent = {
+    kind: "reparent-artifact",
+    artifactId: "x",
+    parentId: "p",
+  };
+
+  /**
+   * ACK x→p with the pin showing `p` after the attempt went out, then a peer
+   * moves x to q: whether a move through x under q may begin.
+   */
+  function beginsThroughX(
+    scopeFromStart: boolean,
+    peerPlacedItBeforeDispatch: boolean,
+  ): boolean {
+    const rig = openRig(ROW);
+    const scope = { authorityEpoch: rig.authority(), cycle: 1 };
+    if (scopeFromStart) rig.scope = scope;
+    for (const id of ["x", "p", "q", "z"]) rig.pin(id);
+    const start = begin(rig.overlay, toP);
+    start.stamp("c1");
+    if (peerPlacedItBeforeDispatch) {
+      rig.lane.upsert([entryOf("x", { parentId: "p" })]);
+      rig.settle();
+    }
+    expect(
+      rig.overlay.dispatch("c1", 1, toP, {
+        pair: "state2Index1",
+        authorityEpoch: rig.authority(),
+        baseline: start.baseline,
+        destinationChain: start.destinationChain,
+      }),
+    ).toBe(true);
+    if (!peerPlacedItBeforeDispatch) {
+      rig.lane.upsert([entryOf("x", { parentId: "p" })]);
+      rig.settle();
+    }
+    if (!scopeFromStart) {
+      // The scope resumes under a new cycle, with the answer cached.
+      rig.scope = { ...scope, cycle: 2 };
+      rig.overlay.recordModeChanged();
+    }
+    rig.overlay.followCommands([committed(toP, "c1")]);
+    rig.lane.upsert([entryOf("x", { parentId: "q" })]);
+    rig.settle();
+    return (
+      rig.overlay.begin({
+        kind: "reparent-artifact",
+        artifactId: "z",
+        parentId: "x",
+      }) !== null
+    );
+  }
+
+  it("lets a later peer move of the artifact stand, when the answer was heard under the mode main holds", () => {
+    expect(beginsThroughX(true, false)).toBe(true);
+  });
+
+  it("does not count an answer first heard while main had no scope, though it is sent again unchanged under the new cycle", () => {
+    expect(beginsThroughX(false, false)).toBe(false);
+  });
+
+  it("does not count an answer showing the target that was heard before the attempt went out", () => {
+    expect(beginsThroughX(true, true)).toBe(false);
   });
 });
 

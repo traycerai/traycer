@@ -23,23 +23,33 @@
  *   write being sent is judged again once it settles. A write with no
  *   baseline at or before it is judged on a deletion alone, and an id the
  *   lane does not know decides nothing.
- * - **Echo:** an answer equal to an unknown attempt's target, on the same
- *   artifact, commits that attempt to the host it went to, whatever is queued
- *   behind it, once main has marked that very attempt and numbered the answer
- *   after the mark. A missing, older or mismatched mark confirms nothing.
- * - **Expiry:** an unknown attempt with no echo settles 30 s after it became
+ * - **Echo:** an answer main first heard after it marked an attempt, under
+ *   the record mode the evidence carrying it was sent under, showing that
+ *   attempt's target on the artifact it was made on, shows the attempt.
+ *   A shown attempt of unknown outcome commits to the host it went to,
+ *   whatever is queued behind it or heard since. A missing, older or
+ *   mismatched mark shows nothing, and a retried attempt is shown afresh.
+ * - **Expiry:** an unknown attempt never shown settles 30 s after it became
  *   unknown as {@link UNCONFIRMED_WRITE_EXPIRY}, which is never success; a
  *   retry ends that bound. A chain whose writes are all committed stops being
- *   judged once the pin shows its last value, or 30 s after the last of them
- *   committed. An earlier answer main sends again as a committed write's
- *   echo, after a new record mode, may end that write's chain and decides
- *   nothing else.
+ *   judged once its last write's attempt has been shown, or 30 s after the
+ *   last of them committed.
+ * - **Handoff:** answers sent under another record mode judge nothing.
+ *   Evidence main sent under the mode this side held just before its current
+ *   one, arriving before any sent under the current one, was in transit at
+ *   the handoff: it may still show an attempt, which settles that attempt
+ *   alone. Main stamps evidence with the mode it holds as it sends, follows
+ *   this side's modes in order, and the bridge keeps order, so nothing
+ *   stamped with that mode can follow evidence stamped with the current one,
+ *   and anything stamped with an older mode was sent before main took the
+ *   previous one. Both are ignored.
  * A write is checked again at its send guard, so evidence already received
  * stops a stale write before its request goes out, and a move is abandoned
  * there once evidence contradicts a link of its destination path. A move is
- * refused admission where the latest earlier move from this device of a
- * link's artifact, still judged, puts it elsewhere. Main checks once more as
- * the request goes out. What was heard of an artifact is
+ * refused admission where an earlier move from this device of a link's
+ * artifact puts it elsewhere: any still pending, or the latest committed one
+ * still judged that no answer has shown. Main checks once more as the
+ * request goes out. What was heard of an artifact is
  * forgotten when a write naming it is admitted, since nothing was heard of it
  * while no write named it, and until main's answer arrives nothing decides.
  */
@@ -109,16 +119,14 @@ export interface LaneWriteOutcomes {
   admit(command: CommandRecord<EpicWriteCommandIntent>): boolean;
   /** The command's current attempt went to main. */
   sent(command: CommandRecord<EpicWriteCommandIntent>): void;
+  /** The record mode may have changed: the one left is noted at once. */
+  followRecordMode(): void;
   dispose(): void;
 }
 
 type Phase = "unsent" | "sending" | "unknown" | "committed";
 
-interface HeardAnswer {
-  readonly answer: LanePinObservation["answer"];
-  /** Main's number for the answer, against which a mark is placed. */
-  readonly seq: number;
-}
+type PinAnswer = LanePinObservation["answer"];
 
 interface Judgement {
   readonly superseded: readonly AdmittedCommand[];
@@ -152,7 +160,7 @@ function targetOf(intent: LaneWriteIntent): string | number | null {
   }
 }
 
-type LiveAnswer = Extract<LanePinObservation["answer"], { state: "live" }>;
+type LiveAnswer = Extract<PinAnswer, { state: "live" }>;
 
 function heldValue(
   intent: LaneWriteIntent,
@@ -205,6 +213,17 @@ function chainKeyOf(command: AdmittedCommand): string {
   return JSON.stringify([command.intent.kind, command.intent.artifactId]);
 }
 
+function sameScope(
+  held: LaneRecordScope | null,
+  scope: LaneRecordScope,
+): boolean {
+  return (
+    held !== null &&
+    held.authorityEpoch === scope.authorityEpoch &&
+    held.cycle === scope.cycle
+  );
+}
+
 /** The artifacts whose pins the write is judged on. */
 function namedBy(command: AdmittedCommand): readonly string[] {
   const { artifactId, lane } = command.intent;
@@ -253,7 +272,8 @@ export function createLaneWriteOutcomes(
 ): LaneWriteOutcomes {
   const { environment, queue } = sources;
   let heardScope: LaneRecordScope | null = null;
-  const heard = new Map<string, HeardAnswer>();
+  /** Each named artifact's current answer, under the current record mode. */
+  const heard = new Map<string, PinAnswer>();
   /** Each command's attempt that went to main. */
   const sentAttempts = new Map<string, number>();
   /** Each command's latest attempt main marked as handed to the transport. */
@@ -263,6 +283,13 @@ export function createLaneWriteOutcomes(
     string,
     { readonly attempt: number; readonly timer: RuntimeTimer }
   >();
+  /** Each command's attempt an answer has shown. */
+  const shown = new Map<string, number>();
+  /**
+   * The record mode this side held just before its current one, until main
+   * sends evidence under the current one.
+   */
+  let left: LaneRecordScope | null = null;
   /** Committed chains no longer judged, by their last write's id. */
   const finished = new Set<string>();
   const chainTimers = new Map<string, RuntimeTimer>();
@@ -292,36 +319,34 @@ export function createLaneWriteOutcomes(
   }
 
   /**
-   * Whether main marked this very attempt, and heard `seen` after it. Main
+   * Whether main marked this very attempt, and heard `pin` after it. Main
    * marks only an attempt this side sent it.
    */
   function heardAfterDispatch(
     command: AdmittedCommand,
-    seen: HeardAnswer,
+    pin: LanePinObservation,
   ): boolean {
     const mark = marks.get(command.commandId);
-    return (
-      mark?.attempt === command.attempts && seen.seq > mark.observedThrough
-    );
+    return mark?.attempt === command.attempts && pin.seq > mark.observedThrough;
+  }
+
+  /** Whether an answer has shown the command's current attempt. */
+  function isShown(command: AdmittedCommand): boolean {
+    return shown.get(command.commandId) === command.attempts;
   }
 
   /**
    * Forgets what was heard under any other record mode than the current
-   * one; `true` when what is held was heard under the current one.
+   * one, and notes the one left; `true` when what is held was heard under
+   * the current one.
    */
   function refreshScope(): boolean {
     const scope = sources.scope();
-    if (
-      scope === null ||
-      heardScope === null ||
-      scope.authorityEpoch !== heardScope.authorityEpoch ||
-      scope.cycle !== heardScope.cycle
-    ) {
-      heard.clear();
-      heardScope = scope;
-      return false;
-    }
-    return true;
+    if (scope !== null && sameScope(heardScope, scope)) return true;
+    if (heardScope !== null) left = heardScope;
+    heard.clear();
+    heardScope = scope;
+    return false;
   }
 
   /**
@@ -330,7 +355,12 @@ export function createLaneWriteOutcomes(
    * later authority never settles an earlier one's write.
    */
   function chains(): Map<string, AdmittedCommand[]> {
-    const authorityEpoch = sources.scope()?.authorityEpoch;
+    return chainsOn(sources.scope()?.authorityEpoch);
+  }
+
+  function chainsOn(
+    authorityEpoch: string | undefined,
+  ): Map<string, AdmittedCommand[]> {
     const byChain = new Map<string, AdmittedCommand[]>();
     for (const command of queue.list()) {
       if (!isAdmitted(command) || finished.has(command.commandId)) continue;
@@ -346,30 +376,34 @@ export function createLaneWriteOutcomes(
 
   function judge(chain: readonly AdmittedCommand[]): Judgement {
     const first = chain.at(0);
-    if (first === undefined || !refreshScope()) return NO_JUDGEMENT;
-    const seen = heard.get(first.intent.artifactId);
-    if (seen === undefined) return NO_JUDGEMENT;
-    const { answer, seq } = seen;
-    if (answer.state === "unanswered" || answer.state === "unknownId") {
-      return NO_JUDGEMENT;
-    }
-    if (answer.state === "deleted") {
+    if (first === undefined) return NO_JUDGEMENT;
+    if (endsChain(chain)) return { ...NO_JUDGEMENT, finished: chain };
+    const answer = refreshScope()
+      ? heard.get(first.intent.artifactId)
+      : undefined;
+    if (answer?.state === "deleted") {
       return { ...NO_JUDGEMENT, superseded: chain.filter(isSettleable) };
     }
-    return judgeLive(first, chain, { answer, seq });
+    if (answer?.state === "live") return judgeLive(first, chain, answer);
+    return {
+      ...NO_JUDGEMENT,
+      echoed: chain.filter(
+        (command) => phaseOf(command) === "unknown" && isShown(command),
+      ),
+    };
   }
 
   /**
    * Each write judged on its own anchors: the baselines up to it, and the
    * target of every write of the chain that went out, each only for the
-   * artifact it was made on.
+   * artifact it was made on. A shown attempt of unknown outcome commits.
    */
   function judgeLive(
     first: AdmittedCommand,
     chain: readonly AdmittedCommand[],
-    seen: HeardAnswer & { readonly answer: LiveAnswer },
+    answer: LiveAnswer,
   ): Judgement {
-    const value = heldValue(first.intent, seen.answer);
+    const value = heldValue(first.intent, answer);
     const judged = judgedIdentities(chain);
     // A write with no baseline at or before it names no artifact, so its
     // target anchors nothing.
@@ -384,51 +418,79 @@ export function createLaneWriteOutcomes(
       const { baseline } = command.intent.lane;
       if (baseline !== null) anchors.push(baseline);
       const identity = judged[index];
-      if (identity === null) return;
-      if (
-        !sameLaneIdentity(identity, seen.answer.identity) ||
-        !isAnchored(anchors, identity, value)
-      ) {
-        if (isSettleable(command)) superseded.push(command);
-      } else if (
-        phaseOf(command) === "unknown" &&
-        targetOf(command.intent) === value &&
-        heardAfterDispatch(command, seen)
-      ) {
+      if (phaseOf(command) === "unknown" && isShown(command)) {
         echoed.push(command);
+      } else if (
+        identity !== null &&
+        (!sameLaneIdentity(identity, answer.identity) ||
+          !isAnchored(anchors, identity, value)) &&
+        isSettleable(command)
+      ) {
+        superseded.push(command);
       }
     });
-    return {
-      superseded,
-      echoed,
-      finished: endsChain(chain, seen.answer) ? chain : [],
-    };
+    return { superseded, echoed, finished: [] };
   }
 
   /**
-   * Whether `answer` shows the value of the chain's last write, on its
-   * artifact, with every write of the chain committed.
+   * Whether an answer has shown the attempt of the chain's last write, with
+   * every write of the chain committed.
    */
-  function endsChain(
-    chain: readonly AdmittedCommand[],
-    answer: LiveAnswer,
-  ): boolean {
+  function endsChain(chain: readonly AdmittedCommand[]): boolean {
     const tail = chain.at(-1);
-    const identity = judgedIdentities(chain).at(-1) ?? null;
     return (
       tail !== undefined &&
-      identity !== null &&
-      sameLaneIdentity(identity, answer.identity) &&
-      targetOf(tail.intent) === heldValue(tail.intent, answer) &&
+      isShown(tail) &&
       chain.every((command) => command.state === "committed")
+    );
+  }
+
+  /**
+   * Notes each attempt an answer of `evidence` shows: first heard under the
+   * record mode `evidence` was sent under, on the artifact the write was made
+   * on, under the authority it was admitted under, numbered after main
+   * marked that very attempt.
+   */
+  function noteShown(evidence: LanePinEvidence): void {
+    for (const chain of chainsOn(evidence.authorityEpoch).values()) {
+      const judged = judgedIdentities(chain);
+      chain.forEach((command, index) => {
+        const identity = judged[index];
+        if (
+          identity !== null &&
+          evidence.pins.some(
+            (pin) =>
+              sameScope(pin.heardUnder, evidence) &&
+              showsAttempt(command, identity, pin),
+          )
+        ) {
+          shown.set(command.commandId, command.attempts);
+        }
+      });
+    }
+  }
+
+  function showsAttempt(
+    command: AdmittedCommand,
+    identity: LaneArtifactIdentity,
+    pin: LanePinObservation,
+  ): boolean {
+    const { answer } = pin;
+    return (
+      pin.artifactId === command.intent.artifactId &&
+      answer.state === "live" &&
+      sameLaneIdentity(identity, answer.identity) &&
+      targetOf(command.intent) === heldValue(command.intent, answer) &&
+      heardAfterDispatch(command, pin)
     );
   }
 
   /**
    * Whether an earlier move from this device on the same authority, still
    * judged, puts `link`'s artifact under another parent: the latest committed
-   * one not yet shown by the pin nor past its bound, or any still pending. A
-   * pending move cannot undo a committed one until it commits too.
+   * one whose attempt no answer has shown and whose chain is not past its
+   * bound, or any still pending. A pending move cannot undo a committed one
+   * until it commits too.
    */
   function earlierMovesConflict(
     command: AdmittedCommand,
@@ -452,7 +514,8 @@ export function createLaneWriteOutcomes(
         earlier.state === "committed" &&
         !finished.has(earlier.commandId)
       ) {
-        committed = earlier.intent.parentId;
+        // A move the rows have shown is no longer ahead of them.
+        committed = isShown(earlier) ? undefined : earlier.intent.parentId;
       }
     }
     return committed !== undefined && committed !== link.parentId;
@@ -480,7 +543,7 @@ export function createLaneWriteOutcomes(
   }
 
   function heardContradicts(link: LaneChainLink): boolean {
-    const answer = heard.get(link.artifactId)?.answer;
+    const answer = heard.get(link.artifactId);
     if (answer === undefined || answer.state === "unanswered") return false;
     return (
       answer.state !== "live" ||
@@ -579,8 +642,14 @@ export function createLaneWriteOutcomes(
           command.delivery === "unknown-outcome");
       if (!stillSent) sentAttempts.delete(commandId);
     }
-    for (const commandId of [...marks.keys()]) {
-      if (listed.get(commandId)?.state !== "pending") marks.delete(commandId);
+    // A committed write keeps its mark and what was shown of it: its chain
+    // ends on an answer shown after that mark.
+    for (const commandId of [...marks.keys(), ...shown.keys()]) {
+      const state = listed.get(commandId)?.state;
+      if (state !== "pending" && state !== "committed") {
+        marks.delete(commandId);
+        shown.delete(commandId);
+      }
     }
     for (const [commandId, armed] of [...expiries]) {
       if (!isUnknownAttempt(listed.get(commandId), armed.attempt)) {
@@ -621,24 +690,14 @@ export function createLaneWriteOutcomes(
   return {
     observe(evidence) {
       if (disposed) return;
-      const scope = sources.scope();
-      if (
-        scope === null ||
-        scope.authorityEpoch !== evidence.authorityEpoch ||
-        scope.cycle !== evidence.cycle
-      ) {
-        return;
-      }
       refreshScope();
-      // A replayed echo may end its own write's chain, and decides nothing
-      // else: only current answers judge other writes.
-      for (const { commandId, answer } of evidence.echoes) {
-        const chain = [...chains().values()].find((candidate) =>
-          candidate.some((command) => command.commandId === commandId),
-        );
-        if (chain !== undefined && endsChain(chain, answer)) {
-          for (const command of chain) finished.add(command.commandId);
-        }
+      const current = sameScope(heardScope, evidence);
+      if (current) {
+        left = null;
+      } else if (!sameScope(left, evidence)) {
+        // Sent under an older mode, or under the one left after main had sent
+        // under the current one: no ordered delivery yields either.
+        return;
       }
       for (const mark of evidence.dispatches) {
         const known = marks.get(mark.commandId);
@@ -646,8 +705,13 @@ export function createLaneWriteOutcomes(
           marks.set(mark.commandId, mark);
         }
       }
-      for (const { artifactId, answer, seq } of evidence.pins) {
-        heard.set(artifactId, { answer, seq });
+      noteShown(evidence);
+      // Only answers under the current mode judge; one in transit at the
+      // handoff shows an attempt and nothing more.
+      if (current) {
+        for (const { artifactId, answer } of evidence.pins) {
+          heard.set(artifactId, answer);
+        }
       }
       settle([...chains().values()].map(judge));
     },
@@ -682,6 +746,9 @@ export function createLaneWriteOutcomes(
       if (isAdmitted(command)) {
         sentAttempts.set(command.commandId, command.attempts);
       }
+    },
+    followRecordMode() {
+      if (!disposed) refreshScope();
     },
     dispose() {
       disposed = true;
