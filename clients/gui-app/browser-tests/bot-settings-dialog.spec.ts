@@ -4,18 +4,59 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 
 const BOT_ID = "bot-row-idle";
 
-async function loadFixture(page: Page): Promise<Locator> {
-  await page.goto(`${fixture("task-panel-bot-row")}?settings-dialog`);
+type MentionFixture =
+  | false
+  | "linear"
+  | "linear-taken"
+  | "linear-update-taken"
+  | "gitlab";
+
+type BotRowConnectorProbe = {
+  readonly connectorOperations: () => ReadonlyArray<string>;
+};
+
+function connectorOperationsInPage(): ReadonlyArray<string> {
+  const probe = (window as Window & { __botRowProbe?: BotRowConnectorProbe })
+    .__botRowProbe;
+  return probe?.connectorOperations() ?? [];
+}
+
+async function loadFixture(
+  page: Page,
+  settingsMentions: MentionFixture,
+): Promise<Locator> {
+  let provider = "";
+  if (
+    typeof settingsMentions === "string" &&
+    settingsMentions.startsWith("linear")
+  ) {
+    provider = "linear";
+  } else if (settingsMentions === "gitlab") {
+    provider = "gitlab";
+  }
+  const mentionQuery = provider ? `&settings-mentions=${provider}` : "";
+  const takenQuery =
+    settingsMentions === "linear-taken" ? "&settings-name-taken=1" : "";
+  const updateTakenQuery =
+    settingsMentions === "linear-update-taken"
+      ? "&settings-name-update-taken=1"
+      : "";
+  await page.goto(
+    `${fixture("task-panel-bot-row")}?settings-dialog${mentionQuery}${takenQuery}${updateTakenQuery}`,
+  );
   await page.waitForFunction("window.__botRowProbe?.ready === true");
   return page
     .locator(`[data-testid="task-panel-bot-row"][data-chat-id="${BOT_ID}"]`)
     .getByTestId(`epic-sidebar-more-${BOT_ID}`);
 }
 
-async function openSettings(page: Page): Promise<Locator> {
-  await (await loadFixture(page)).click();
+async function openSettings(
+  page: Page,
+  settingsMentions: MentionFixture,
+): Promise<Locator> {
+  await (await loadFixture(page, settingsMentions)).click();
   await page.getByTestId(`task-panel-bot-edit-${BOT_ID}`).click();
-  const dialog = page.getByRole("dialog");
+  const dialog = page.getByRole("dialog", { name: "Chat settings" });
   await expect(dialog).toBeVisible();
   await expect(dialog.getByRole("tab", { name: "Profile" })).toHaveAttribute(
     "aria-selected",
@@ -54,8 +95,7 @@ async function expectAnchoredGap(
   await expect.poll(gap).toBeLessThanOrEqual(10);
 }
 
-async function expectNoHorizontalOverflow(page: Page): Promise<void> {
-  const dialog = page.getByRole("dialog");
+async function expectNoHorizontalOverflow(dialog: Locator): Promise<void> {
   const sizes = await dialog.evaluate((surface) => {
     const scrollContainers = Array.from(surface.querySelectorAll("*"))
       .filter((element) => {
@@ -99,7 +139,7 @@ for (const viewport of [
     test(`opens as a ${viewport.kind} with Profile selected and all three tabs`, async ({
       page,
     }) => {
-      const dialog = await openSettings(page);
+      const dialog = await openSettings(page, false);
 
       await expect(
         dialog.getByRole("tablist", { name: "Edit bot" }),
@@ -117,13 +157,13 @@ for (const viewport of [
       const expectedSurface =
         viewport.kind === "sheet" ? "sheet-content" : "dialog-content";
       await expect(dialog).toHaveAttribute("data-slot", expectedSurface);
-      await expectNoHorizontalOverflow(page);
+      await expectNoHorizontalOverflow(dialog);
     });
 
     test("switches between Channels and Triggers without horizontal overflow", async ({
       page,
     }) => {
-      const dialog = await openSettings(page);
+      const dialog = await openSettings(page, false);
 
       await dialog.getByRole("tab", { name: "Channels" }).click();
       await expect(
@@ -132,23 +172,180 @@ for (const viewport of [
       await expect(
         dialog.getByRole("button", { name: "Connect Slack" }),
       ).toBeVisible();
-      await expectNoHorizontalOverflow(page);
+      await expectNoHorizontalOverflow(dialog);
 
       await dialog.getByRole("tab", { name: "Triggers" }).click();
       await expect(
         dialog.getByRole("region", { name: "Triggers" }),
       ).toBeVisible();
-      await expectNoHorizontalOverflow(page);
+      await expectNoHorizontalOverflow(dialog);
 
       await dialog.getByRole("tab", { name: "Profile" }).click();
       await expect(dialog.getByLabel("Name")).toBeVisible();
-      await expectNoHorizontalOverflow(page);
+      await expectNoHorizontalOverflow(dialog);
+    });
+
+    test("loads mention names only when editing from the Linear service submenu", async ({
+      page,
+    }) => {
+      const dialog = await openSettings(page, "linear");
+      await dialog.getByRole("tab", { name: "Channels" }).click();
+      const linear = dialog.getByRole("button", {
+        name: "Linear",
+        exact: true,
+      });
+      await expect(linear).toBeVisible();
+      const mentionReads = () =>
+        page
+          .evaluate(connectorOperationsInPage)
+          .then(
+            (operations) =>
+              operations.filter((op) => op === "mention-name.get").length,
+          );
+      await expect.poll(mentionReads).toBe(0);
+
+      await linear.click();
+      const submenu = page.getByRole("dialog", { name: "Linear" });
+      await expect(submenu).toBeVisible();
+      await expect(
+        submenu.getByRole("button", { name: "Copy", exact: true }),
+      ).toBeVisible();
+      await expect(
+        submenu.getByRole("button", { name: "Edit mention name" }),
+      ).toHaveCount(1);
+      await submenu.getByRole("button", { name: "Edit mention name" }).click();
+      await expect(
+        submenu.getByRole("textbox", { name: "Mention name" }),
+      ).toHaveValue("Release helper 2");
+      await expect.poll(mentionReads).toBe(1);
+      await expectNoHorizontalOverflow(submenu);
+    });
+
+    test("checks and saves an edited mention name while the submenu is open", async ({
+      page,
+    }) => {
+      const dialog = await openSettings(page, "linear");
+      await dialog.getByRole("tab", { name: "Channels" }).click();
+      await dialog.getByRole("button", { name: "Linear", exact: true }).click();
+      const submenu = page.getByRole("dialog", { name: "Linear" });
+      await submenu.getByRole("button", { name: "Edit mention name" }).click();
+      const input = submenu.getByRole("textbox", { name: "Mention name" });
+      await input.fill("Release helper 3");
+      if (viewport.kind === "sheet") {
+        await submenu
+          .getByRole("button", { name: "Done", exact: true })
+          .click();
+        await expect(submenu).not.toBeVisible();
+      }
+      await dialog.getByRole("button", { name: "Save", exact: true }).click();
+      await expect(dialog).not.toBeVisible();
+      const operations = await page.evaluate(connectorOperationsInPage);
+      expect(
+        operations.filter((op) => op === "mention-name.check"),
+      ).toHaveLength(1);
+      expect(
+        operations.filter((op) => op === "mention-name.update"),
+      ).toHaveLength(1);
+    });
+
+    test("keeps a taken workspace name open when Save checks the active editor", async ({
+      page,
+    }) => {
+      const dialog = await openSettings(page, "linear-taken");
+      await dialog.getByRole("tab", { name: "Channels" }).click();
+      await dialog.getByRole("button", { name: "Linear", exact: true }).click();
+      const submenu = page.getByRole("dialog", { name: "Linear" });
+      await submenu.getByRole("button", { name: "Edit mention name" }).click();
+      await submenu
+        .getByRole("textbox", { name: "Mention name" })
+        .fill("Occupied");
+      if (viewport.kind === "sheet") {
+        await submenu
+          .getByRole("button", { name: "Done", exact: true })
+          .click();
+      } else {
+        await dialog.getByRole("button", { name: "Save", exact: true }).click();
+      }
+      await expect(
+        submenu.getByText("Taken in Linear · Traycer"),
+      ).toBeVisible();
+      await expect(submenu).toBeVisible();
+      const operations = await page.evaluate(connectorOperationsInPage);
+      expect(
+        operations.filter((op) => op === "mention-name.check"),
+      ).toHaveLength(1);
+      expect(
+        operations.filter((op) => op === "mention-name.update"),
+      ).toHaveLength(0);
+    });
+
+    test("returns to the owning submenu when the Save-time name update is taken", async ({
+      page,
+    }) => {
+      const dialog = await openSettings(page, "linear-update-taken");
+      await dialog.getByRole("tab", { name: "Channels" }).click();
+      await dialog.getByRole("button", { name: "Linear", exact: true }).click();
+      let submenu = page.getByRole("dialog", { name: "Linear" });
+      await submenu.getByRole("button", { name: "Edit mention name" }).click();
+      await submenu
+        .getByRole("textbox", { name: "Mention name" })
+        .fill("Release helper 3");
+      await submenu
+        .getByRole("textbox", { name: "Mention name" })
+        .press("Enter");
+      await expect(
+        submenu.getByRole("button", { name: "Edit mention name" }),
+      ).toBeVisible();
+      if (viewport.kind === "sheet") {
+        await submenu
+          .getByRole("button", { name: "Done", exact: true })
+          .click();
+        await expect(submenu).not.toBeVisible();
+        await dialog.getByRole("tab", { name: "Profile" }).click();
+        await dialog.getByRole("button", { name: "Save", exact: true }).click();
+      } else {
+        await dialog.getByRole("tab", { name: "Profile" }).click();
+        await dialog.getByRole("button", { name: "Save", exact: true }).click();
+      }
+      submenu = page.getByRole("dialog", { name: "Linear" });
+      await expect(
+        submenu.getByText("Taken in Linear · Traycer"),
+      ).toBeVisible();
+      if (viewport.kind === "dialog") {
+        await expect(
+          dialog.getByRole("tab", { name: "Channels" }),
+        ).toHaveAttribute("aria-selected", "true");
+      }
+      const operations = await page.evaluate(connectorOperationsInPage);
+      expect(
+        operations.filter((op) => op === "mention-name.update"),
+      ).toHaveLength(1);
+    });
+
+    test("groups GitLab projects by workspace label in the service submenu", async ({
+      page,
+    }) => {
+      const dialog = await openSettings(page, "gitlab");
+      await dialog.getByRole("tab", { name: "Channels" }).click();
+      await dialog.getByRole("button", { name: "GitLab", exact: true }).click();
+      const submenu = page.getByRole("dialog", { name: "GitLab" });
+      await expect(submenu).toBeVisible();
+      await expect(
+        submenu.getByText("Workspace One", { exact: true }),
+      ).toBeVisible();
+      await expect(
+        submenu.getByText("Workspace Two", { exact: true }),
+      ).toBeVisible();
+      await expect(
+        submenu.getByRole("button", { name: "Edit mention name" }),
+      ).toHaveCount(2);
+      await expectNoHorizontalOverflow(submenu);
     });
 
     test("keeps the footer actions inside the editor surface", async ({
       page,
     }) => {
-      const dialog = await openSettings(page);
+      const dialog = await openSettings(page, false);
       await expect(dialog.getByRole("button", { name: "Save" })).toBeEnabled();
       const buttons = ["Archive bot", "Delete bot", "Cancel", "Save"].map(
         (name) => dialog.getByRole("button", { name, exact: true }),
@@ -183,14 +380,14 @@ for (const viewport of [
       await expect(
         dialog.getByRole("button", { name: "Delete bot", exact: true }),
       ).toBeEnabled();
-      await expectNoHorizontalOverflow(page);
+      await expectNoHorizontalOverflow(dialog);
     });
 
     for (const closeWith of ["Cancel", "Escape"] as const) {
       test(`returns focus to the menu opener when ${closeWith} closes the editor`, async ({
         page,
       }) => {
-        const more = await loadFixture(page);
+        const more = await loadFixture(page, false);
         const elsewhere = page
           .locator(
             `[data-testid="task-panel-bot-row"]:not([data-chat-id="${BOT_ID}"])`,
@@ -233,6 +430,39 @@ for (const viewport of [
 
 test.describe("desktop Slack channel submenu", () => {
   test.use({ viewport: { width: 1280, height: 900 } });
+
+  test("leaves a Linear name edit for the Slack row in one click after one check", async ({
+    page,
+  }) => {
+    await page.goto(
+      `${fixture("task-panel-bot-row")}?settings-dialog&settings-channels=slack&settings-mentions=linear`,
+    );
+    await page.waitForFunction("window.__botRowProbe?.ready === true");
+    await page
+      .locator(`[data-testid="task-panel-bot-row"][data-chat-id="${BOT_ID}"]`)
+      .getByTestId(`epic-sidebar-more-${BOT_ID}`)
+      .click();
+    await page.getByTestId(`task-panel-bot-edit-${BOT_ID}`).click();
+    const editor = page.getByRole("dialog").filter({
+      has: page.getByRole("tablist", { name: "Edit bot" }),
+    });
+    await editor.getByRole("tab", { name: "Channels" }).click();
+    await editor.getByRole("button", { name: "Linear", exact: true }).click();
+    const linear = page.getByRole("dialog", { name: "Linear" });
+    await linear.getByRole("button", { name: "Edit mention name" }).click();
+    await linear
+      .getByRole("textbox", { name: "Mention name" })
+      .fill("Release helper 3");
+
+    await editor.getByRole("button", { name: "Slack", exact: true }).click();
+
+    await expect(page.getByRole("dialog", { name: "Slack" })).toBeVisible();
+    await expect(linear).toBeHidden();
+    const operations = await page.evaluate(connectorOperationsInPage);
+    expect(operations.filter((op) => op === "mention-name.check")).toHaveLength(
+      1,
+    );
+  });
 
   test("opens outside the editor on the right, edits nested Starts on choices, and closes outside without saving", async ({
     page,
@@ -333,17 +563,7 @@ test.describe("desktop Slack channel submenu", () => {
     await expect(
       page.getByRole("button", { name: "Save", exact: true }),
     ).toBeEnabled();
-    const writes = (
-      await page.evaluate<string[]>(() => {
-        const probeWindow = window as Window & {
-          readonly __botRowProbe?: {
-            readonly connectorOperations: () => ReadonlyArray<string>;
-          };
-        };
-        const operations = probeWindow.__botRowProbe?.connectorOperations();
-        return operations === undefined ? [] : [...operations];
-      })
-    ).filter(
+    const writes = (await page.evaluate(connectorOperationsInPage)).filter(
       (operation) =>
         !operation.endsWith(".list") &&
         operation !== "audience.get" &&

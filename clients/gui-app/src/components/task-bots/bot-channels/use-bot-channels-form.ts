@@ -74,7 +74,12 @@ import {
 /** One field's write on the bot settings Save; answers whether it landed. */
 export interface BotSettingsFieldWrite {
   readonly field: string;
-  readonly phase?: "trigger" | "restriction" | "install";
+  readonly phase?:
+    | "trigger"
+    | "restriction"
+    | "mention-name"
+    | "mentions"
+    | "install";
   readonly activatesDestination?: boolean;
   readonly write: () => Promise<boolean>;
 }
@@ -270,6 +275,9 @@ function channelsFormSave(args: {
  * viewer they were made for: another bot or account starts clean.
  */
 export function useBotChannelsForm(args: {
+  readonly mentionRows?: boolean;
+  /** A mention submenu or sheet is open; it closes any channel panel. */
+  readonly mentionOpen: boolean;
   readonly bot: ConnectorBotKey;
   readonly botName: string;
   /** The bot's look as saved, whose picture a Connect sends when needed. */
@@ -287,8 +295,8 @@ export function useBotChannelsForm(args: {
   const installKey = slack?.installKey ?? null;
   const bindings = useSlackChannelBindingsQuery(bot, installKey);
   const options = useSlackChannelOptionsQuery(bot, installKey);
-  const offered = (channels.data ?? []).length > 0;
-  const audience = useBotAudienceQuery(bot, offered);
+  const offered = channelOffers(args.mentionRows, channels.data);
+  const audience = useBotAudienceQuery(bot, offered.any);
   const pictures = useBotPictures({
     bot,
     saved: args.saved,
@@ -296,13 +304,14 @@ export function useBotChannelsForm(args: {
     canEdit,
     channels,
     slack,
-    offered,
+    offered: offered.chat,
   });
 
   const { draft, update, updateLater, discardUnavailable } = useChannelDraft(
     viewer,
     stamp,
     channels,
+    { rows: args.mentionRows === true, open: args.mentionOpen },
   );
   const channelList = readStatusOf(bindings);
   const audienceRead = readStatusOf(audience);
@@ -523,7 +532,10 @@ function useBotPictures(args: {
   readonly channels: UseQueryResult<ReadonlyArray<BotChannel>>;
   /** The connected Slack the last channels answer named. */
   readonly slack: SlackConnectedChannel | null;
-  /** The server offers the bot a chat platform. */
+  /**
+   * The channels read names a chat platform for the bot. Mentions alone do
+   * not count: nothing but a live Slack sends a picture.
+   */
   readonly offered: boolean;
 }): {
   pictureStep: BotChannelsForm["pictureStep"];
@@ -1541,6 +1553,7 @@ function useChannelDraft(
   viewer: BotConnectorViewer,
   stamp: string,
   channels: UseQueryResult<readonly BotChannel[]>,
+  mentions: MentionPanels,
 ) {
   const { client } = viewer;
   const owns = (candidate: Draft): boolean =>
@@ -1562,6 +1575,7 @@ function useChannelDraft(
   const checked = reconcilePanel(
     channels.isSuccess ? markUnavailable(draft, channels.data) : draft,
     channels,
+    mentions,
   );
   if (checked !== draft) setHeld(checked);
   // Keep unavailable choices in the held draft. Never apply them to the
@@ -1573,6 +1587,21 @@ function useChannelDraft(
     updateLater,
     discardUnavailable: () => update(withoutUnavailable),
   };
+}
+
+/** A chat platform the channels read names, and any destination at all. */
+function channelOffers(
+  mentionRows: boolean | undefined,
+  channels: readonly BotChannel[] | undefined,
+): { readonly chat: boolean; readonly any: boolean } {
+  const chat = Boolean(channels?.length);
+  return { chat, any: chat || mentionRows === true };
+}
+
+interface MentionPanels {
+  /** Mention rows are listed, so Add channel keeps an anchor. */
+  readonly rows: boolean;
+  readonly open: boolean;
 }
 
 export function hasInstalledRow(
@@ -1588,17 +1617,22 @@ export function hasInstalledRow(
 
 // A menu belongs to the install it opened on. Retire it independently of
 // any edits, including when a failed refresh leaves old data in the cache.
+// The editor shows one menu at a time: an open mention menu, including one a
+// refresh restored for a held name edit, retires the channel menu.
 function reconcilePanel(
   draft: Draft,
   channels: UseQueryResult<readonly BotChannel[]>,
+  mentions: MentionPanels,
 ): Draft {
   const { panel } = draft;
-  if (panel === null || channels.isPending) return draft;
+  if (panel === null) return draft;
+  if (mentions.open) return { ...draft, panel: null };
+  if (channels.isPending) return draft;
   if (channels.isError) return { ...draft, panel: null };
   if (panel === "add") {
-    const hasAnchor = channels.data.some((entry) =>
-      hasInstalledRow(entry, draft.installs),
-    );
+    const hasAnchor =
+      mentions.rows ||
+      channels.data.some((entry) => hasInstalledRow(entry, draft.installs));
     return hasAnchor ? draft : { ...draft, panel: null };
   }
   const { provider, installKey } = panel;

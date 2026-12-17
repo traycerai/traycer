@@ -120,8 +120,15 @@ export function BotTriggerService(props: {
     useTriggerServiceScope(props.bot, service, controller);
   const { inactive, showConnectors, provider, account, serviceName } =
     triggerServiceChrome(service, scope, controller.canEdit, optionsClosed);
-  const rows = controller.bindings.filter((binding) =>
-    bindingBelongsToCard(binding, service),
+  const rows = controller.bindings.filter(
+    (binding) =>
+      bindingBelongsToCard(binding, service) &&
+      binding.triggers.some(
+        (trigger) =>
+          !service.descriptor.triggers.some(
+            (def) => def.kind === trigger.kind && def.addressesBot,
+          ),
+      ),
   );
   const adding =
     props.adding || (newDraft !== null && hasNewDraftEdit(newDraft));
@@ -289,16 +296,7 @@ function ExistingTrigger(props: {
       {editing && !webhook ? (
         <>
           <TriggerEditor
-            descriptor={
-              mentions === null && !draft.paused && !binding.paused
-                ? descriptor
-                : {
-                    ...descriptor,
-                    triggers: descriptor.triggers.filter(
-                      (def) => !def.addressesBot,
-                    ),
-                  }
-            }
+            descriptor={descriptor}
             triggers={props.draft.triggers}
             disabled={props.disabled}
             idPrefix={props.draft.bindingId}
@@ -602,46 +600,52 @@ function TriggerEditor(props: {
 }) {
   return (
     <div className="flex flex-col gap-3">
-      {props.descriptor.triggers.map((definition) => {
-        const selected = props.triggers.some(
-          (trigger) => trigger.kind === definition.kind,
-        );
-        return (
-          <div key={definition.kind} className="flex flex-col gap-1.5">
-            <label className="flex items-center gap-2">
-              <Checkbox
-                checked={selected}
-                disabled={props.disabled}
-                data-testid={`bot-trigger-kind-${props.idPrefix}-${definition.kind}`}
-                onCheckedChange={(value) => {
-                  if (value === "indeterminate") return;
-                  props.onTriggers(
-                    withTriggerToggled(props.triggers, definition.kind, value),
-                  );
-                }}
-              />
-              <span className="min-w-0 text-ui-sm text-foreground">
-                {shownLabel(definition.label, definition.kind)}
-              </span>
-            </label>
-            {selected
-              ? definition.parameters.map((parameter) => (
-                  <ParameterField
-                    key={parameter.key}
-                    kind={definition.kind}
-                    parameterKey={parameter.key}
-                    parameterType={parameter.type}
-                    triggers={props.triggers}
-                    disabled={props.disabled}
-                    idPrefix={props.idPrefix}
-                    listKey={props.listKey}
-                    onTriggers={props.onTriggers}
-                  />
-                ))
-              : null}
-          </div>
-        );
-      })}
+      {props.descriptor.triggers
+        .filter((def) => !def.addressesBot)
+        .map((definition) => {
+          const selected = props.triggers.some(
+            (trigger) => trigger.kind === definition.kind,
+          );
+          return (
+            <div key={definition.kind} className="flex flex-col gap-1.5">
+              <label className="flex items-center gap-2">
+                <Checkbox
+                  checked={selected}
+                  disabled={props.disabled}
+                  data-testid={`bot-trigger-kind-${props.idPrefix}-${definition.kind}`}
+                  onCheckedChange={(value) => {
+                    if (value === "indeterminate") return;
+                    props.onTriggers(
+                      withTriggerToggled(
+                        props.triggers,
+                        definition.kind,
+                        value,
+                      ),
+                    );
+                  }}
+                />
+                <span className="min-w-0 text-ui-sm text-foreground">
+                  {shownLabel(definition.label, definition.kind)}
+                </span>
+              </label>
+              {selected
+                ? definition.parameters.map((parameter) => (
+                    <ParameterField
+                      key={parameter.key}
+                      kind={definition.kind}
+                      parameterKey={parameter.key}
+                      parameterType={parameter.type}
+                      triggers={props.triggers}
+                      disabled={props.disabled}
+                      idPrefix={props.idPrefix}
+                      listKey={props.listKey}
+                      onTriggers={props.onTriggers}
+                    />
+                  ))
+                : null}
+            </div>
+          );
+        })}
     </div>
   );
 }
@@ -884,11 +888,18 @@ function TriggerSummary({
     binding.taskId,
     binding.createdByUserId,
   );
-  const events = draft.triggers.map(
-    (trigger) =>
-      descriptor.triggers.find((def) => def.kind === trigger.kind)?.label ??
-      trigger.kind,
-  );
+  const events = draft.triggers
+    .filter(
+      (trigger) =>
+        !descriptor.triggers.some(
+          (def) => def.kind === trigger.kind && def.addressesBot,
+        ),
+    )
+    .map(
+      (trigger) =>
+        descriptor.triggers.find((def) => def.kind === trigger.kind)?.label ??
+        trigger.kind,
+    );
   const origin = binding.origin === "chat" ? "From chat" : "By hand";
   return (
     <div className="flex min-w-0 flex-1 flex-col gap-0.5">

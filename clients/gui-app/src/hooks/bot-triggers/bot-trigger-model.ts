@@ -94,7 +94,9 @@ export function visibleTriggerServices(
   return services.filter(
     (service) =>
       connectorProviderIdSchema.safeParse(service.provider).success &&
-      !CHANNEL_PROVIDERS.has(service.provider),
+      !CHANNEL_PROVIDERS.has(service.provider) &&
+      (service.provider === "webhook" ||
+        service.descriptor.triggers.some((def) => !def.addressesBot)),
   );
 }
 

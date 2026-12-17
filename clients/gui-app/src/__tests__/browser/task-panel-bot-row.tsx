@@ -27,6 +27,11 @@ import type {
   ConnectorBindingDetails,
   SlackConnectedChannel,
 } from "@traycer/protocol/environment/connector-bot-settings";
+import type {
+  ConnectorMentionChoice,
+  ConnectorMentionNameResponse,
+} from "@traycer/protocol/environment/connector-mentions";
+import type { ConnectorTriggerDescriptor } from "@traycer/protocol/environment/connector-trigger-descriptors";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { TaskPanelBotsTab } from "@/components/task-bots/task-panel/task-panel-bots-tab";
 import {
@@ -114,6 +119,8 @@ const UNCHECKED_BOT_ID = "bot-row-unchecked";
 const SET_ASIDE_BOT_ID = "bot-row-set-aside";
 const UNCHECKED_THREAD_ID = "bot-row-thread-unchecked";
 const SET_ASIDE_THREAD_ID = "bot-row-thread-set-aside";
+const PARAMS = new URLSearchParams(window.location.search);
+const SETTINGS_MENTIONS = PARAMS.get("settings-mentions");
 const OWNER_ID = "bot-row-owner";
 const NOW = Date.now();
 /** The signed-in person: a thread row is under Mine only for the person who started it. */
@@ -142,7 +149,8 @@ function threadRow(
     parentId: threadOf,
     threadOf,
     chatKind: null,
-    appearance: undefined,
+    appearance:
+      SETTINGS_MENTIONS === null ? undefined : { mark: null, color: null },
     createdAt: NOW - 60_000,
     updatedAt: NOW - 60_000,
     archivedAt: null,
@@ -222,8 +230,6 @@ const DEFAULT_BOTS: ReadonlyArray<TaskBotSummary> = [
     archivedThreads: [],
   },
 ];
-
-const PARAMS = new URLSearchParams(window.location.search);
 
 /**
  * `?states` swaps the five bots for eight that read, in order: Working,
@@ -402,6 +408,8 @@ function labelledBot(id: string): ChatProjection {
     hostId: HOST_ID,
     userId: OWNER_ID,
     chatKind: "bot",
+    appearance:
+      SETTINGS_MENTIONS === null ? undefined : { mark: null, color: null },
   });
 }
 
@@ -585,8 +593,88 @@ const WITH_SETTINGS_DIALOG = new URLSearchParams(window.location.search).has(
   "settings-dialog",
 );
 const SETTINGS_CHANNELS = PARAMS.get("settings-channels");
+const SETTINGS_NAME_TAKEN = PARAMS.has("settings-name-taken");
+const SETTINGS_NAME_UPDATE_TAKEN = PARAMS.has("settings-name-update-taken");
 const SLACK_INSTALL_KEY = "11111111-1111-4111-8111-111111111111";
+const LINEAR_INSTALL_KEY = "22222222-2222-4222-8222-222222222222";
+const GITLAB_INSTALL_KEY = "33333333-3333-4333-8333-333333333333";
 const CONNECTOR_STAMP = "2026-12-12T08:30:00.000Z";
+const MENTION_NAME: ConnectorMentionNameResponse = {
+  mentionName: "Release helper 2",
+  version: "00000000-0000-4000-8000-000000000001",
+  workspaceLabel: "Traycer",
+  workspaceKey: "a".repeat(64),
+  followsDisplayName: false,
+};
+const LINEAR_DESCRIPTOR: ConnectorTriggerDescriptor = {
+  provider: "linear",
+  bindingSchema: {
+    triggers: [
+      {
+        kind: "mention",
+        label: "Mentioned",
+        sender: "human",
+        requiresExistingConversation: false,
+        addressesBot: true,
+        parameters: [],
+      },
+    ],
+    scopeKinds: ["team"],
+    mentionScope: { key: "all", label: "All teams", narrowKind: "team" },
+  },
+  installs: [{ installKey: LINEAR_INSTALL_KEY, accountDisplayName: "Traycer" }],
+};
+const LINEAR_MENTION: ConnectorMentionChoice = {
+  provider: "linear",
+  state: "everywhere",
+  scopes: [],
+  names: [
+    {
+      installKey: LINEAR_INSTALL_KEY,
+      scopeKey: null,
+      mentionName: MENTION_NAME.mentionName,
+      workspaceKey: MENTION_NAME.workspaceKey,
+      workspaceLabel: MENTION_NAME.workspaceLabel,
+      followsDisplayName: MENTION_NAME.followsDisplayName,
+    },
+  ],
+};
+const GITLAB_DESCRIPTOR: ConnectorTriggerDescriptor = {
+  provider: "gitlab",
+  bindingSchema: {
+    triggers: [],
+    scopeKinds: ["project"],
+    mentionScope: {
+      key: "all",
+      label: "All connected projects",
+      narrowKind: "project",
+    },
+  },
+  installs: [{ installKey: GITLAB_INSTALL_KEY, accountDisplayName: "Acme" }],
+};
+const GITLAB_MENTION: ConnectorMentionChoice = {
+  provider: "gitlab",
+  state: "everywhere",
+  scopes: [],
+  names: [
+    {
+      installKey: GITLAB_INSTALL_KEY,
+      scopeKey: "project:1",
+      mentionName: "Release helper 2",
+      workspaceKey: "b".repeat(64),
+      workspaceLabel: "Workspace One",
+      followsDisplayName: false,
+    },
+    {
+      installKey: GITLAB_INSTALL_KEY,
+      scopeKey: "project:2",
+      mentionName: "Release helper 2",
+      workspaceKey: "c".repeat(64),
+      workspaceLabel: "Workspace Two",
+      followsDisplayName: false,
+    },
+  ],
+};
 const SLACK_BINDING_COUNT = SETTINGS_CHANNELS === "eight" ? 8 : 1;
 const SLACK_OPTION_COUNT = SETTINGS_CHANNELS === "eight" ? 8 : 4;
 function slackChannelLabel(index: number): string {
@@ -635,6 +723,89 @@ const SLACK_BINDINGS: ConnectorBindingDetails[] = SLACK_CHANNEL_OPTIONS.map(
   }),
 ).slice(0, SLACK_BINDING_COUNT);
 const connectorOperations: string[] = [];
+
+type MentionFixtureRequest = Extract<
+  BotConnectorSettingsRequest,
+  {
+    op:
+      | "mentions.list"
+      | "mentions.update"
+      | "mention-name.get"
+      | "mention-name.check"
+      | "mention-name.update";
+  }
+>;
+
+function connectorMentionAnswer(
+  request: MentionFixtureRequest,
+): BotConnectorSettingsResult {
+  switch (request.op) {
+    case "mentions.list": {
+      let mentions: ConnectorMentionChoice[] = [];
+      if (SETTINGS_MENTIONS === "gitlab") mentions = [GITLAB_MENTION];
+      else if (SETTINGS_MENTIONS === "linear") mentions = [LINEAR_MENTION];
+      return { kind: "ok", answer: { op: request.op, mentions } };
+    }
+    case "mentions.update":
+      return {
+        kind: "ok",
+        answer: { op: request.op, mention: LINEAR_MENTION },
+      };
+    case "mention-name.get": {
+      let name = MENTION_NAME;
+      if (request.query.provider === "gitlab") {
+        name = {
+          ...MENTION_NAME,
+          workspaceLabel: "Workspace One",
+          workspaceKey: "b".repeat(64),
+          mentionName: "Release helper 2",
+          followsDisplayName: false,
+        };
+        if (request.query.scopeKey === "project:2") {
+          name = {
+            ...MENTION_NAME,
+            workspaceLabel: "Workspace Two",
+            workspaceKey: "c".repeat(64),
+            mentionName: "Release helper 2",
+            followsDisplayName: false,
+          };
+        }
+      }
+      return { kind: "ok", answer: { op: request.op, name } };
+    }
+    case "mention-name.check":
+      if (SETTINGS_NAME_TAKEN) return { kind: "mention_taken" };
+      return { kind: "ok", answer: { op: request.op, available: true } };
+    case "mention-name.update":
+      if (SETTINGS_NAME_UPDATE_TAKEN) return { kind: "mention_taken" };
+      return {
+        kind: "ok",
+        answer: {
+          op: request.op,
+          name: { ...MENTION_NAME, mentionName: request.write.mentionName },
+        },
+      };
+  }
+}
+
+function connectorDescriptorAnswer(
+  request: Extract<BotConnectorSettingsRequest, { op: "descriptors.list" }>,
+): BotConnectorSettingsResult {
+  if (SETTINGS_MENTIONS === null) return { kind: "not_found" };
+  if (SETTINGS_MENTIONS === "gitlab") {
+    return {
+      kind: "ok",
+      answer: {
+        op: request.op,
+        descriptors: { providers: [GITLAB_DESCRIPTOR] },
+      },
+    };
+  }
+  return {
+    kind: "ok",
+    answer: { op: request.op, descriptors: { providers: [LINEAR_DESCRIPTOR] } },
+  };
+}
 
 /**
  * The bot's connector settings as the server answers them for a bot whose
@@ -697,7 +868,13 @@ function connectorAnswer(
     case "webhook.get":
       return { kind: "ok", answer: { op: request.op, webhook: null } };
     case "descriptors.list":
-      return { kind: "not_found" };
+      return connectorDescriptorAnswer(request);
+    case "mentions.list":
+    case "mentions.update":
+    case "mention-name.get":
+    case "mention-name.check":
+    case "mention-name.update":
+      return connectorMentionAnswer(request);
     default:
       return { kind: "unavailable" };
   }

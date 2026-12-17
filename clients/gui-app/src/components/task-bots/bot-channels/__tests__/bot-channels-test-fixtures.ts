@@ -11,6 +11,10 @@ import type {
 } from "@traycer-clients/shared/host-client/bot-connector-settings";
 import type { ConnectorBotAudienceResponse } from "@traycer/protocol/environment/connector-bot-audience";
 import type { ConnectorTriggerDescriptor } from "@traycer/protocol/environment/connector-trigger-descriptors";
+import type {
+  ConnectorMentionChoice,
+  ConnectorMentionNameResponse,
+} from "@traycer/protocol/environment/connector-mentions";
 import type { ConnectorBotPictureResponse } from "@traycer/protocol/environment/connector-bot-picture";
 import type {
   BotChannelProvider,
@@ -115,6 +119,11 @@ interface ServerState {
     string,
     Record<string, Array<{ key: string; label: string }>>
   > | null;
+  /** Provider scopes keyed by install when GitHub accounts offer distinct repositories. */
+  optionsByInstall: Record<
+    string,
+    Array<{ key: string; label: string }>
+  > | null;
   audience: ConnectorBotAudienceResponse;
   channelsFailure: BotConnectorSettingsFailure | null;
   channelUpdateFailure: BotConnectorSettingsFailure | null;
@@ -165,6 +174,15 @@ interface ServerState {
   descriptors: ConnectorTriggerDescriptor[];
   descriptorsFailure: BotConnectorSettingsFailure | null;
   descriptorsGate: Promise<void> | null;
+  mentions: ConnectorMentionChoice[];
+  mentionsFailure: BotConnectorSettingsFailure | null;
+  mentionName: ConnectorMentionNameResponse;
+  mentionNameFailure: BotConnectorSettingsFailure | null;
+  mentionNameUpdateFailure: BotConnectorSettingsFailure | null;
+  mentionNameByInstall: Partial<Record<string, ConnectorMentionNameResponse>>;
+  mentionNameFailureByInstall: Partial<
+    Record<string, BotConnectorSettingsFailure>
+  >;
   webhook: BotWebhook | null;
   webhookFailure: BotConnectorSettingsFailure | null;
   /** Only the next create may return this synthetic issue. */
@@ -335,8 +353,11 @@ function answerOptions(
 ): BotConnectorSettingsResult {
   const secondPage = request.query.cursor !== undefined;
   let options = state.options;
+  const installOptions = state.optionsByInstall?.[request.query.installKey];
   const providerPages = state.optionsByProvider?.[request.query.provider];
-  if (providerPages !== undefined) {
+  if (installOptions !== undefined) {
+    options = installOptions;
+  } else if (providerPages !== undefined) {
     options = providerPages[request.query.cursor ?? "root"] ?? [];
   } else if (state.optionsByCursor !== null) {
     options = state.optionsByCursor[request.query.cursor ?? "root"] ?? [];
@@ -579,10 +600,35 @@ function answerDescriptors(state: ServerState): BotConnectorSettingsResult {
   );
 }
 
+function answerCommon(
+  state: ServerState,
+  request: BotConnectorSettingsRequest,
+): BotConnectorSettingsResult | undefined {
+  switch (request.op) {
+    case "channels.list":
+    case "bindings.list":
+    case "options.list":
+    case "audience.get":
+      return answerRead(state, request);
+    case "audience.update":
+      return answerAudienceUpdate(state, request.write.audience);
+    case "channels.update":
+      return answerChannelUpdate(state, request.write);
+    case "channels.claim":
+      return {
+        kind: "ok",
+        answer: { op: request.op, url: state.claimUrl },
+      };
+    default:
+      return undefined;
+  }
+}
+
 type PictureRequest = Extract<
   BotConnectorSettingsRequest,
   { op: "picture.get" | "picture.stage" | "picture.update" }
 >;
+type PictureAnswer = (request: PictureRequest) => BotConnectorSettingsResult;
 
 /** The picture ops: a stage mints an id, an update names it under the version it was staged against. */
 function pictureAnswers(
@@ -653,6 +699,162 @@ function pictureAnswers(
   };
 }
 
+type MentionSettingsRequest = Extract<
+  BotConnectorSettingsRequest,
+  {
+    op:
+      | "mentions.list"
+      | "mentions.update"
+      | "mention-name.get"
+      | "mention-name.check"
+      | "mention-name.update";
+  }
+>;
+
+function answerMentions(
+  state: ServerState,
+  request: MentionSettingsRequest,
+): BotConnectorSettingsResult {
+  switch (request.op) {
+    case "mentions.list":
+      return (
+        state.mentionsFailure ?? {
+          kind: "ok",
+          answer: { op: request.op, mentions: state.mentions },
+        }
+      );
+    case "mentions.update": {
+      const write = request.write;
+      const groups = [write, ...(write.otherInstalls ?? [])];
+      const scopes = groups.flatMap((group) =>
+        group.scopeKeys.map((scopeKey) => ({
+          installKey: group.installKey,
+          scopeKey,
+        })),
+      );
+      const all = scopes.some((scope) => scope.scopeKey === "all");
+      let stateValue: ConnectorMentionChoice["state"] = "narrowed";
+      if (scopes.length === 0) stateValue = "removed";
+      else if (all) stateValue = "everywhere";
+      const choice: ConnectorMentionChoice = {
+        provider: write.provider,
+        state: stateValue,
+        scopes: all ? [] : scopes,
+      };
+      state.mentions = [
+        ...state.mentions.filter((item) => item.provider !== write.provider),
+        choice,
+      ];
+      return { kind: "ok", answer: { op: request.op, mention: choice } };
+    }
+    case "mention-name.get": {
+      const installFailure =
+        state.mentionNameFailureByInstall[request.query.installKey];
+      if (installFailure !== undefined) return installFailure;
+      if (state.mentionNameFailure !== null) return state.mentionNameFailure;
+      return {
+        kind: "ok",
+        answer: {
+          op: request.op,
+          name:
+            state.mentionNameByInstall[request.query.installKey] ??
+            state.mentionName,
+        },
+      };
+    }
+    case "mention-name.check":
+      return (
+        state.mentionNameFailure ?? {
+          kind: "ok",
+          answer: { op: request.op, available: true },
+        }
+      );
+    case "mention-name.update": {
+      if (state.mentionNameUpdateFailure !== null) {
+        return state.mentionNameUpdateFailure;
+      }
+      state.mentionName = {
+        ...state.mentionName,
+        mentionName: request.write.mentionName,
+        followsDisplayName: false,
+      };
+      return {
+        kind: "ok",
+        answer: { op: request.op, name: state.mentionName },
+      };
+    }
+  }
+}
+
+function answerBindings(
+  state: ServerState,
+  request: BotConnectorSettingsRequest,
+): BotConnectorSettingsResult | undefined {
+  switch (request.op) {
+    case "bindings.create":
+      return answerBindingCreate(state, request.binding);
+    case "bindings.update":
+      return answerBindingUpdate(state, request.binding);
+    case "bindings.state":
+      return answerBindingState(state, request.write);
+    case "bindings.remove":
+      return answerBindingRemove(state, request.query.bindingId);
+    default:
+      return undefined;
+  }
+}
+
+function isPictureRequest(
+  request: BotConnectorSettingsRequest,
+): request is PictureRequest {
+  return (
+    request.op === "picture.get" ||
+    request.op === "picture.stage" ||
+    request.op === "picture.update"
+  );
+}
+
+function isMentionSettingsRequest(
+  request: BotConnectorSettingsRequest,
+): request is MentionSettingsRequest {
+  return (
+    request.op === "mentions.list" ||
+    request.op === "mentions.update" ||
+    request.op === "mention-name.get" ||
+    request.op === "mention-name.check" ||
+    request.op === "mention-name.update"
+  );
+}
+
+function isWebhookRequest(
+  request: BotConnectorSettingsRequest,
+): request is Extract<
+  BotConnectorSettingsRequest,
+  { op: "webhook.get" | "webhook.create" | "webhook.remove" }
+> {
+  return (
+    request.op === "webhook.get" ||
+    request.op === "webhook.create" ||
+    request.op === "webhook.remove"
+  );
+}
+
+function answerSettings(
+  state: ServerState,
+  answerPicture: PictureAnswer,
+  request: BotConnectorSettingsRequest,
+): BotConnectorSettingsResult {
+  const common = answerCommon(state, request);
+  if (common !== undefined) return common;
+  const binding = answerBindings(state, request);
+  if (binding !== undefined) return binding;
+  if (isPictureRequest(request)) return answerPicture(request);
+  if (request.op === "descriptors.list") return answerDescriptors(state);
+  if (isMentionSettingsRequest(request)) return answerMentions(state, request);
+  if (isWebhookRequest(request)) return answerWebhook(state, request.op);
+  return { kind: "unavailable" };
+}
+
 export function createServer(init: Partial<ServerState>): Server {
   const state: ServerState = {
     channels: [DISABLED_SLACK],
@@ -663,6 +865,7 @@ export function createServer(init: Partial<ServerState>): Server {
       { key: "channel:C2", label: "random" },
     ],
     optionsByProvider: null,
+    optionsByInstall: null,
     audience: { audience: "bot_access", updatedAt: STAMP },
     channelsFailure: null,
     channelUpdateFailure: null,
@@ -692,6 +895,19 @@ export function createServer(init: Partial<ServerState>): Server {
     descriptors: [],
     descriptorsFailure: null,
     descriptorsGate: null,
+    mentions: [],
+    mentionsFailure: null,
+    mentionName: {
+      mentionName: "Reviewer",
+      version: "00000000-0000-4000-8000-000000000001",
+      workspaceLabel: "Traycer",
+      workspaceKey: "a".repeat(64),
+      followsDisplayName: false,
+    },
+    mentionNameFailure: null,
+    mentionNameUpdateFailure: null,
+    mentionNameByInstall: {},
+    mentionNameFailureByInstall: {},
     webhook: null,
     webhookFailure: null,
     nextWebhook: null,
@@ -715,40 +931,8 @@ export function createServer(init: Partial<ServerState>): Server {
   const answerPicture = pictureAnswers(state);
   const answer = (
     request: BotConnectorSettingsRequest,
-  ): BotConnectorSettingsResult => {
-    switch (request.op) {
-      case "channels.list":
-      case "bindings.list":
-      case "options.list":
-      case "audience.get":
-        return answerRead(state, request);
-      case "audience.update":
-        return answerAudienceUpdate(state, request.write.audience);
-      case "channels.update":
-        return answerChannelUpdate(state, request.write);
-      case "channels.claim":
-        return {
-          kind: "ok",
-          answer: { op: "channels.claim", url: state.claimUrl },
-        };
-      case "bindings.create":
-        return answerBindingCreate(state, request.binding);
-      case "bindings.update":
-        return answerBindingUpdate(state, request.binding);
-      case "bindings.state":
-        return answerBindingState(state, request.write);
-      case "bindings.remove":
-        return answerBindingRemove(state, request.query.bindingId);
-      case "picture.get":
-      case "picture.stage":
-      case "picture.update":
-        return answerPicture(request);
-      case "descriptors.list":
-        return answerDescriptors(state);
-      default:
-        return answerWebhook(state, request.op);
-    }
-  };
+  ): BotConnectorSettingsResult =>
+    answerSettings(state, answerPicture, request);
   const respond = async (
     request: BotConnectorSettingsRequest,
   ): Promise<BotConnectorSettingsResult> => {
@@ -842,7 +1026,10 @@ export function opsOf<T extends BotConnectorSettingsRequest["op"]>(
 }
 
 /** The providers the section asked to connect, in press order. */
-export const connectRequests: BotChannelProvider[] = [];
+export const connectRequests: (
+  | BotChannelProvider
+  | ConnectorMentionChoice["provider"]
+)[] = [];
 
 export interface HarnessOptions {
   /** Whether the server serves the bot picture routes. */

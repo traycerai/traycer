@@ -45,6 +45,7 @@ export function ChannelSubmenu(props: {
   readonly children: ReactNode;
   readonly footer: ReactNode;
   readonly onClose: () => void;
+  readonly checkingName?: boolean;
 }): ReactNode {
   const { anchor, name, onClose } = props;
   const editor = anchor.closest<HTMLElement>('[data-slot="dialog-content"]');
@@ -73,9 +74,27 @@ export function ChannelSubmenu(props: {
         collisionPadding={GUTTER}
         className="w-[clamp(20rem,calc(50dvw-18rem-20px),25rem)] max-h-[min(26rem,var(--radix-popover-content-available-height))] max-w-[calc(100dvw-1.5rem)]"
         onInteractOutside={(event) => {
+          // These controls coordinate their own transition with the name
+          // check. Dismissing on pointerdown could disable Save before click.
+          if (
+            props.checkingName &&
+            event.target instanceof Element &&
+            event.target.closest("[data-check-mention]")
+          ) {
+            event.preventDefault();
+            // A press on another row or Save moves on from this menu: its
+            // close must not take focus back from that control.
+            if (!anchor.contains(event.target)) outside.current = true;
+            return;
+          }
           if (event.target instanceof Node && anchor.contains(event.target))
             event.preventDefault();
           else outside.current = true;
+        }}
+        // Focus back inside means the person stayed, as when a refused
+        // check refocuses the name: this menu's own close returns to the row.
+        onFocusCapture={() => {
+          outside.current = false;
         }}
         onCloseAutoFocus={(event) => {
           event.preventDefault();

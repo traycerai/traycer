@@ -61,6 +61,10 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
+import { connectorMentionText } from "@traycer/protocol/environment/connector-mention-text";
+import { MentionPanel, MentionTokens } from "./mention-panel";
+import type { BotMentionsForm } from "./use-bot-mentions";
+import type { MentionProvider } from "./mention-model";
 import { ChannelSubmenu } from "./channel-submenu";
 import { TelegramChannel } from "./telegram-channel";
 import { cn } from "@/lib/utils";
@@ -102,7 +106,7 @@ function LoadFailed(props: {
 }
 
 function ChannelTitle(props: {
-  readonly provider: BotChannelProvider;
+  readonly provider: BotChannelProvider | MentionProvider;
 }): ReactNode {
   return (
     <span className="flex items-center gap-2 text-ui-sm font-medium text-foreground">
@@ -671,16 +675,22 @@ function DestinationTokens(props: {
 }
 
 interface ChannelSectionProps {
+  readonly mentions?: BotMentionsForm;
+  readonly profile?: string;
+  readonly renamed?: boolean;
   readonly form: BotChannelsForm;
   readonly disabled: boolean;
   readonly onConnect: (
-    provider: BotChannelProvider,
+    provider: BotChannelProvider | MentionProvider,
     success: () => void,
   ) => void;
 }
 
-export function BotChannelsSection(props: ChannelSectionProps): ReactNode {
-  const { channels } = props.form;
+/** The channels read while it has no usable answer. */
+function ChannelsReadStatus(props: {
+  readonly channels: BotChannelsForm["channels"];
+}): ReactNode {
+  const { channels } = props;
   if (channels.isError)
     return isOutage(channels.error) ? (
       <LoadFailed
@@ -688,29 +698,170 @@ export function BotChannelsSection(props: ChannelSectionProps): ReactNode {
         onRetry={() => void channels.refetch()}
       />
     ) : null;
-  if (channels.data === undefined)
-    return channels.isFetching ? (
-      <AgentSpinningDots
-        className={undefined}
-        testId={undefined}
-        variant={undefined}
-      />
-    ) : null;
-  if (channels.data.length === 0)
-    return <UnavailableChannels form={props.form} disabled={props.disabled} />;
-  return <ChannelList {...props} channels={channels.data} />;
+  return channels.isFetching ? (
+    <AgentSpinningDots
+      className={undefined}
+      testId={undefined}
+      variant={undefined}
+    />
+  ) : null;
 }
 
+export function BotChannelsSection(props: ChannelSectionProps): ReactNode {
+  const { channels } = props.form;
+  const { mentions } = props;
+  // The channels read draws the chat platforms only. Mentions draw from
+  // their own reads, so a failed or pending channels read hides none of them.
+  const chats = channels.isError ? null : (channels.data ?? null);
+  const mentionPart =
+    mentions !== undefined &&
+    (mentions.services.length > 0 ||
+      mentions.unavailable ||
+      mentions.failed ||
+      mentions.pending);
+  if (!mentionPart && chats === null)
+    return <ChannelsReadStatus channels={channels} />;
+  if (!mentionPart && chats?.length === 0)
+    return <UnavailableChannels form={props.form} disabled={props.disabled} />;
+  return (
+    <ChannelList {...props} channels={chats ?? []} chatsRead={chats !== null} />
+  );
+}
+
+function ChannelHeading({
+  installed,
+  handle,
+  mentions,
+  profile,
+}: {
+  installed: readonly ConnectedBotChannel[];
+  handle: string;
+  mentions: BotMentionsForm | undefined;
+  profile: string;
+}) {
+  return (
+    <>
+      {" "}
+      {installed.some((item) => item.provider !== "telegram") &&
+      handle !== "" ? (
+        <p className="text-ui-xs text-muted-foreground wrap-anywhere">
+          Chat apps:{" "}
+          <span className="font-medium text-foreground">@{handle}</span>
+        </p>
+      ) : null}
+      {mentions?.installed.length ? (
+        <p className="text-ui-xs text-muted-foreground wrap-anywhere">
+          Code and issues:{" "}
+          <span className="font-medium text-foreground">
+            {connectorMentionText(profile)}
+          </span>
+        </p>
+      ) : null}
+    </>
+  );
+}
+function MentionStatus({
+  mentions,
+  locked,
+}: {
+  mentions: BotMentionsForm | undefined;
+  locked: boolean;
+}) {
+  return (
+    <>
+      {" "}
+      {mentions?.failed ? (
+        <LoadFailed fetching={mentions.pending} onRetry={mentions.retry} />
+      ) : null}
+      {mentions?.pending ? (
+        <span role="status" className="text-ui-xs text-muted-foreground">
+          Loading mentions…
+        </span>
+      ) : null}
+      {mentions?.unavailable && !mentions.pending && !mentions.failed ? (
+        <div className="flex items-center gap-2 text-ui-xs">
+          Mention changes unavailable
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost"
+            disabled={locked}
+            onClick={mentions.discard}
+          >
+            Discard changes
+          </Button>
+        </div>
+      ) : null}
+    </>
+  );
+}
+function mentionRowProps(props: ChannelSectionProps, locked: boolean) {
+  const { form, mentions } = props;
+  return {
+    bot: form.bot,
+    profile: props.profile ?? "",
+    renamed: props.renamed === true,
+    locked: locked || !!mentions?.pending || !!mentions?.names.pending,
+  };
+}
+function AddChannelButton(props: {
+  readonly form: BotChannelsForm;
+  readonly installed: readonly ConnectedBotChannel[];
+  readonly locked: boolean;
+  readonly setAnchor: (element: HTMLButtonElement | null) => void;
+  readonly onPress: () => void;
+}): ReactNode {
+  const { panel } = props.form;
+  return (
+    <Button
+      type="button"
+      variant="outline"
+      size="sm"
+      className="self-start"
+      disabled={props.locked}
+      ref={
+        panel !== null &&
+        !props.installed.some((item) => item.provider === panel)
+          ? props.setAnchor
+          : undefined
+      }
+      data-check-mention=""
+      aria-expanded={panel === "add"}
+      onClick={props.onPress}
+    >
+      <Plus aria-hidden />
+      Add channel
+    </Button>
+  );
+}
+function offersShown(
+  chatsRead: boolean,
+  mentions: BotMentionsForm | undefined,
+): boolean {
+  return chatsRead || (mentions?.services.length ?? 0) > 0;
+}
 function ChannelList(
-  props: ChannelSectionProps & { readonly channels: readonly BotChannel[] },
+  props: ChannelSectionProps & {
+    readonly channels: readonly BotChannel[];
+    /** The channels read has a usable answer; without one only mentions draw. */
+    readonly chatsRead: boolean;
+  },
 ): ReactNode {
-  const { form, channels } = props;
-  const { panel, setPanel } = form;
+  const { form, channels, mentions, chatsRead } = props;
+  const { panel } = form;
+  function setPanel(next: Parameters<BotChannelsForm["setPanel"]>[0]) {
+    if (mentions) mentions.leave(() => form.setPanel(next));
+    else form.setPanel(next);
+  }
   const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null);
+  const [mentionAnchor, setMentionAnchor] = useState<HTMLButtonElement | null>(
+    null,
+  );
   const locked = !form.canEdit || props.disabled;
   const installed = channels.filter((entry) =>
     hasInstalledRow(entry, form.installs),
   );
+  const mentionProps = mentionRowProps(props, locked);
   const active = channels.find((entry) => entry.provider === panel);
   const handle = handleOfInput(form.handleText);
   const picker = (
@@ -721,31 +872,36 @@ function ChannelList(
       locked={locked}
     />
   );
+  const offers = offersShown(chatsRead, mentions) ? (
+    <>
+      <h2 className="text-ui-sm font-medium">Reach this bot on</h2>
+      {picker}
+    </>
+  ) : null;
   return (
     <section
       aria-label={BOT_CHANNELS_COPY.section}
       className="flex min-w-0 flex-col gap-3"
     >
       <UnavailableChannels form={form} disabled={props.disabled} />
-      {installed.length === 0 ? (
-        <>
-          <h2 className="text-ui-sm font-medium">Reach this bot on</h2>
-          {picker}
-        </>
+      {chatsRead ? null : <ChannelsReadStatus channels={form.channels} />}
+      <MentionStatus mentions={mentions} locked={locked} />
+      {installed.length === 0 && !mentions?.installed.length ? (
+        offers
       ) : (
         <>
-          {installed.some((item) => item.provider !== "telegram") &&
-          handle !== "" ? (
-            <p className="text-ui-xs text-muted-foreground wrap-anywhere">
-              Chat apps:{" "}
-              <span className="font-medium text-foreground">@{handle}</span>
-            </p>
-          ) : null}
+          <ChannelHeading
+            installed={installed}
+            handle={handle}
+            mentions={mentions}
+            profile={mentionProps.profile}
+          />
           <div className="flex min-w-0 flex-col divide-y divide-border/60 rounded-lg border border-border/60">
             {installed.map((entry) => (
               <button
                 key={entry.provider}
                 type="button"
+                data-check-mention=""
                 className="flex min-w-0 items-center gap-3 rounded-lg p-3 text-left hover:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring aria-expanded:bg-foreground/6"
                 aria-label={connectorProviderLabel(entry.provider)}
                 aria-current={panel === entry.provider}
@@ -766,29 +922,65 @@ function ChannelList(
                 />
               </button>
             ))}
+            {mentions?.installed.map((service) => {
+              const expanded = mentions.active === service;
+              return (
+                <button
+                  key={service.provider}
+                  type="button"
+                  data-check-mention=""
+                  className="flex min-w-0 items-center gap-3 rounded-lg p-3 text-left hover:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring aria-expanded:bg-foreground/6"
+                  aria-label={connectorProviderLabel(service.provider)}
+                  aria-expanded={expanded}
+                  aria-current={expanded}
+                  ref={expanded ? setMentionAnchor : undefined}
+                  disabled={props.disabled}
+                  onClick={() =>
+                    mentions.leave(() => {
+                      form.setPanel(null);
+                      if (!expanded) mentions.show(service);
+                    })
+                  }
+                >
+                  <ChannelTitle provider={service.provider} />
+                  <span className="flex min-w-0 flex-1 flex-wrap justify-end gap-1">
+                    <MentionTokens
+                      {...mentionProps}
+                      form={mentions}
+                      service={service}
+                    />
+                  </span>
+                  <ChevronRight
+                    aria-hidden
+                    className="size-4 shrink-0 text-muted-foreground"
+                  />
+                </button>
+              );
+            })}
           </div>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            className="self-start"
-            disabled={locked}
-            ref={
-              panel !== null &&
-              !installed.some((item) => item.provider === panel)
-                ? setAnchor
-                : undefined
-            }
-            aria-expanded={panel === "add"}
-            onClick={() => setPanel(panel === "add" ? null : "add")}
-          >
-            <Plus aria-hidden />
-            Add channel
-          </Button>
+          {chatsRead ? (
+            <AddChannelButton
+              form={form}
+              installed={installed}
+              locked={locked}
+              setAnchor={setAnchor}
+              onPress={() => setPanel(panel === "add" ? null : "add")}
+            />
+          ) : null}
         </>
       )}
-      <AudienceField form={form} locked={locked} />
-      {panel === "add" ? (
+      {mentions?.active ? (
+        <MentionPanel
+          {...mentionProps}
+          key={mentions.active.identity}
+          form={mentions}
+          service={mentions.active}
+          anchor={mentionAnchor}
+          title={<ChannelTitle provider={mentions.active.provider} />}
+        />
+      ) : null}
+      {chatsRead ? <AudienceField form={form} locked={locked} /> : null}
+      {chatsRead && panel === "add" ? (
         <AddChannelPicker anchor={anchor} onClose={() => setPanel(null)}>
           {picker}
         </AddChannelPicker>
@@ -1222,6 +1414,37 @@ function ChannelPicker(
                 )}
               </Button>
             )}
+          </div>
+        );
+      })}
+      {props.mentions?.services.map((service) => {
+        const { provider, choice } = service;
+        const name = connectorProviderLabel(provider);
+        const addedLabel = choice?.state === "removed" ? "Add" : "Added";
+        const label = choice === null ? "Connect" : addedLabel;
+        return (
+          <div
+            key={provider}
+            className="flex min-w-0 items-center justify-between gap-2 rounded-lg border border-border/60 p-2"
+          >
+            <ChannelTitle provider={provider} />
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              aria-label={label + " " + name}
+              disabled={locked || label === "Added" || props.mentions?.pending}
+              onClick={() => {
+                setPanel(null);
+                if (choice === null)
+                  props.onConnect(provider, () =>
+                    props.mentions?.connected(provider),
+                  );
+                else props.mentions?.choose(service, "everywhere", []);
+              }}
+            >
+              {label}
+            </Button>
           </div>
         );
       })}
