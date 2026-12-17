@@ -150,8 +150,8 @@ describe("the agents list across an in-place session swap", () => {
 
     await waitFor(() => {
       const chats = session.store.getState().chats.byId;
-      expect(chats["thread-inherited"]?.runSettingsSummary).toBe("grok");
-      expect(chats["thread-own"]?.runSettingsSummary).toBe("codex");
+      expect(chats["thread-inherited"].runSettingsSummary).toBe("grok");
+      expect(chats["thread-own"].runSettingsSummary).toBe("codex");
     });
   });
 

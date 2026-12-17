@@ -620,7 +620,7 @@ describe("useEpicCreateChatForHostClient", () => {
       expect.objectContaining({ chatId: "settings-chat", harnessId: "codex" }),
     );
     expect(
-      handle.store.getState().chats.byId["settings-chat"]?.runSettingsSummary,
+      handle.store.getState().chats.byId["settings-chat"].runSettingsSummary,
     ).toBe("codex");
     coolAllEpics();
   });
@@ -666,7 +666,7 @@ describe("useEpicCreateChatForHostClient", () => {
       expect.objectContaining({ chatId: "opening-chat", harnessId: "claude" }),
     );
     expect(
-      handle.store.getState().chats.byId["opening-chat"]?.runSettingsSummary,
+      handle.store.getState().chats.byId["opening-chat"].runSettingsSummary,
     ).toBe("claude");
     coolAllEpics();
   });
