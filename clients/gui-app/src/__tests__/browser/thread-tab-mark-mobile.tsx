@@ -248,6 +248,7 @@ useTabsStore.setState({
 function seedCanvas(frontInstanceId: string): void {
   useEpicCanvasStore.setState({
     tabsById: { [TAB_ID]: { tabId: TAB_ID, epicId: EPIC_ID, name: "Task" } },
+    openTabOrder: [TAB_ID],
     activeTabId: TAB_ID,
     canvasByTabId: {
       [TAB_ID]: {

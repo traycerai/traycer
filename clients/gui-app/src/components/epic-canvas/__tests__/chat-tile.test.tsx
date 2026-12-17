@@ -13319,7 +13319,16 @@ describe("<ChatTile />", () => {
 
     await waitForChatTileLoaded();
 
+    const handle = __getOpenEpicRegistryForTests().get(EPIC_ID);
+    if (handle === null) {
+      throw new Error("expected live epic handle");
+    }
+
     act(() => {
+      listChatRecords(
+        handle,
+        SEED.chats.map((row) => ({ ...row, chatKind: "agent" })),
+      );
       emitChatSnapshotWithMessages({
         callbacks: chatHarness.callbacks(),
         access: "owner",
@@ -13337,7 +13346,7 @@ describe("<ChatTile />", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Cross Question" }));
 
-    const titleInput = await screen.findByLabelText("Fork bot title");
+    const titleInput = await screen.findByLabelText("Fork worker title");
     if (!(titleInput instanceof HTMLInputElement)) {
       throw new Error("expected fork title input");
     }

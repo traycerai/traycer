@@ -190,8 +190,21 @@ describe("/btw in a bot's or a thread's chat, one case each", () => {
     expect(composer.editor.clears).toEqual([]);
   });
 
-  it("a bot on a computer that cannot make threads is forked, with its history", async () => {
+  it("a bot on a computer that cannot make threads says why, keeps the question and creates nothing", async () => {
     await mountSideChatTile("bot", 5, true);
+    const composer = mountComposer(TYPED);
+
+    composer.submit();
+
+    expect(toastTitles()).toEqual([
+      "This bot's computer runs an older Traycer, so it can't start a thread. Update Traycer there to start one.",
+    ]);
+    expect(createChatCapture.calls).toEqual([]);
+    expect(composer.editor.clears).toEqual([]);
+  });
+
+  it("a worker is forked, with its history", async () => {
+    await mountSideChatTile("agent", 5, true);
     const composer = mountComposer(TYPED);
 
     composer.submit();
@@ -206,13 +219,13 @@ describe("/btw in a bot's or a thread's chat, one case each", () => {
   });
 });
 
-it("keeps send callbacks across timestamp updates and forks /btw with the latest title and owner", async () => {
+it("keeps send callbacks across timestamp updates and starts /btw with the latest owner", async () => {
   const createChat = vi.fn(
     (_request: CreateChatMutationInput) =>
       new Promise<CreateChatResponseV12>(() => undefined),
   );
   createChatMutationTestState.mutateAsync = createChat;
-  await mountSideChatTile("bot", 5, true);
+  await mountSideChatTile("bot", 6, true);
   const session = __getChatSessionRegistryForTests().peek(
     EPIC_ID,
     CHAT_ARTIFACT.id,
@@ -242,7 +255,8 @@ it("keeps send callbacks across timestamp updates and forks /btw with the latest
 
   expect(createChat).toHaveBeenCalledOnce();
   expect(createChat.mock.calls[0][0]).toMatchObject({
-    title: "BTW - Renamed",
+    title: "",
+    thread: { botChatId: CHAT_ARTIFACT.id },
     forkSource: { sourceOwnerUserId: "owner-2" },
   });
 });
