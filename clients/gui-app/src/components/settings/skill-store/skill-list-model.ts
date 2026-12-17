@@ -179,7 +179,8 @@ export function listRows(
   const rows: ListRow[] = [];
   const copied = new Set<string>();
   for (const skill of skills) {
-    if (skill.builtIn !== null) copied.add(builtInIdOf(skill.builtIn));
+    if (skill.builtIn !== null && standsInForAppFolder(skill))
+      copied.add(builtInIdOf(skill.builtIn));
     if (skill.inUse !== null) {
       rows.push(rowInUse(skill, skill.inUse, skills));
       continue;
@@ -208,6 +209,22 @@ export function listRows(
         notInUse: shippedNotInUse(app.name, skills),
       });
   return rows;
+}
+
+/**
+ * Whether the owner's copy of a built-in stands in for the app's own folder
+ * for every agent here, so Traycer's own row would only repeat it: a copy that
+ * follows the app is listed as the built-in, and a changed copy that reaches
+ * beyond tasks and bots is the one they all get. A changed copy on some tasks
+ * or bots overrides the built-in for those alone; the rest keep Traycer's own.
+ */
+function standsInForAppFolder(skill: ListedSkill): boolean {
+  return (
+    skill.inUse === null ||
+    skill.inUse.places.some(
+      (place) => place.kind !== "factory" && place.kind !== "bot",
+    )
+  );
 }
 
 /** An owner's following copy with these places is given as the app's own folder (`followsAsShipped`). */
