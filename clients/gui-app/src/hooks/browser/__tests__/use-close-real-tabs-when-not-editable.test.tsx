@@ -72,9 +72,13 @@ function openControlledEpicStore(epicId: string): ControlledEpicStore {
       if (frame.kind !== "permissionChanged") {
         throw new Error(`expected a permission change, got ${frame.kind}`);
       }
+      const previousRecords = lanes.stateCallbacks();
       lanes.statusCallbacks().onTransition(frame, true);
       if (role === null) return;
       const records = lanes.stateCallbacks();
+      expect(records, "the regrant must reopen the records lane").not.toBe(
+        previousRecords,
+      );
       records.onConnectionStatus("open", null, null, null);
       records.onSnapshot(
         laneStateSnapshot({
