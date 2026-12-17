@@ -40,6 +40,7 @@ import {
   assertPoolTaskLanes,
   assertTestFixture,
   poolStatusLaneSnapshot,
+  type CapturedPoolTaskSession,
 } from "@/lib/registries/test-support/epic-session-pool-test-support";
 import {
   expectTypedWordsOnce,
@@ -61,6 +62,16 @@ const advance = (ms: number) =>
     await vi.advanceTimersByTimeAsync(ms);
   });
 const POOL_SESSION = 1;
+
+function reportTaskContinuity(
+  session: CapturedPoolTaskSession,
+  status: "open" | "reconnecting",
+  continuity: "held" | "continued" | null,
+): void {
+  assertPoolTaskLanes(session, "expected the computer's task lanes");
+  session.status.onConnectionStatus(status, null, null, continuity);
+  session.state.onConnectionStatus(status, null, null, continuity);
+}
 
 function waitForBodyProgressToClear(
   rig: WaitRig,
@@ -744,7 +755,7 @@ describe("automatic return safety and progress", () => {
     { cycle: "held", continuity: "held" },
     { cycle: "fresh", continuity: null },
   ] as const)(
-    "requires joined task proof for a manual return during pool-away ($cycle cycle)",
+    "waits for both confirmed bodies during manual return from an away pool ($cycle cycle)",
     async ({ continuity }) => {
       vi.useFakeTimers();
       const rig = await openWaitRigWithLocalHostClient({
@@ -768,8 +779,17 @@ describe("automatic return safety and progress", () => {
         sessionIndex: 2,
         explicit: true,
       });
-      for (const artifactId of [progressed, stalled])
+      const candidateHandle = constructedHandles.at(-1);
+      assertTestFixture(candidateHandle, "expected the manual candidate");
+      const bodyLanes = await Promise.all(
+        [progressed, stalled].map((id) => rig.computerLane(candidate, id)),
+      );
+      for (const lane of bodyLanes) {
+        act(() => lane.callbacks.onConnectionStatus("open", null, null, null));
+      }
+      for (const artifactId of [progressed, stalled]) {
         await rig.computerSeedsAndWait(candidate, artifactId);
+      }
       for (const artifactId of [progressed, stalled])
         await rig.poolAnswersAndWait(artifactId);
       await rig.computerTakesPoolSaveAndWait(candidate, progressed);
@@ -783,35 +803,59 @@ describe("automatic return safety and progress", () => {
         "expected the manual candidate transport",
       );
       candidateTransport.setReady(false);
-      assertPoolTaskLanes(candidate.session, "expected the manual task lanes");
-      act(() => {
-        candidate.session.status?.onConnectionStatus(
-          "reconnecting",
-          null,
-          null,
-          continuity,
-        );
-        candidate.session.state?.onConnectionStatus(
-          "reconnecting",
-          null,
-          null,
-          continuity,
-        );
-      });
       const poolLane = rig.poolLaneOf(stalled);
       act(() => {
+        reportTaskContinuity(candidate.session, "reconnecting", continuity);
+        for (const lane of bodyLanes) {
+          lane.callbacks.onConnectionStatus(
+            "reconnecting",
+            null,
+            null,
+            continuity,
+          );
+        }
         poolLane.callbacks.onConnectionStatus("reconnecting", null, null, null);
       });
       setTaskLanes(rig, POOL_SESSION, "reconnecting");
-      await advance(0);
-      await rig.computerTakesPoolSaveAndWait(candidate, stalled);
-      await rig.computerSeedsAndWait(candidate, stalled);
-      await advance(0);
+      await waitForWorkerOutcome(Promise.resolve(), candidate.worker);
+      const stateWhileAway = candidateHandle.store.getState();
+      expect(stateWhileAway).toMatchObject({
+        hostTransportStatus: "reconnecting",
+        permissionRole: continuity === "held" ? "owner" : null,
+      });
+      for (const lane of bodyLanes)
+        expect(stateWhileAway.isArtifactBodyReconnecting(lane.artifactId)).toBe(
+          true,
+        );
+      expect(rig.registry.peek(rig.epicId)).toBe(rig.poolHandle);
 
-      if (continuity === null) {
+      if (continuity === "held") {
+        // Mux can replay frames before it announces the resumed edge.
+        await rig.computerTakesPoolSaveAndWait(candidate, stalled);
+        expect(
+          candidateHandle.store.getState().isArtifactBodyReconnecting(stalled),
+        ).toBe(true);
         expect(rig.registry.peek(rig.epicId)).toBe(rig.poolHandle);
         candidateTransport.setReady(true);
-        setTaskLanes(rig, candidate.index, "open");
+        act(() => reportTaskContinuity(candidate.session, "open", "continued"));
+        await waitForWorkerOutcome(Promise.resolve(), candidate.worker);
+        expect(rig.registry.peek(rig.epicId)).toBe(rig.poolHandle);
+        for (const lane of bodyLanes) {
+          act(() =>
+            lane.callbacks.onConnectionStatus("open", null, null, "continued"),
+          );
+          await waitForWorkerOutcome(Promise.resolve(), candidate.worker);
+          if (lane.artifactId === progressed)
+            expect(rig.registry.peek(rig.epicId)).toBe(rig.poolHandle);
+        }
+        expect(candidate.session.bodyLanes).toEqual(bodyLanes);
+      } else {
+        candidateTransport.setReady(true);
+        act(() => {
+          reportTaskContinuity(candidate.session, "open", null);
+          for (const lane of bodyLanes)
+            lane.callbacks.onConnectionStatus("open", null, null, null);
+        });
         await waitForWorkerOutcome(Promise.resolve(), candidate.worker);
         expect(rig.registry.peek(rig.epicId)).toBe(rig.poolHandle);
         openTaskLanes(
@@ -821,13 +865,14 @@ describe("automatic return safety and progress", () => {
           [],
         );
         await waitForWorkerOutcome(Promise.resolve(), candidate.worker);
+        for (const lane of bodyLanes)
+          await rig.computerSeedsAndWait(candidate, lane.artifactId);
+        expect(rig.registry.peek(rig.epicId)).toBe(rig.poolHandle);
+        await rig.computerTakesPoolSaveAndWait(candidate, stalled);
       }
-      expect(rig.servingHostId()).toBe("host-a");
-      const installed = rig.registry.peek(rig.epicId);
-      assertTestFixture(installed, "expected the installed manual candidate");
-      expect(installed.store.getState().hostTransportStatus).toBe(
-        continuity === "held" ? "reconnecting" : "open",
-      );
+      expect(rig.registry.peek(rig.epicId)).toBe(candidateHandle);
+      expect(candidateHandle.store.getState().hostTransportStatus).toBe("open");
+      expect(rig.spy.sessions).toHaveLength(3);
       for (const artifactId of [progressed, stalled]) {
         expect(rig.shown(artifactId)).toEqual([`${WAIT_RIG_BASE_TEXT} w01`]);
         expectTypedWordsOnce(rig, artifactId);
@@ -878,25 +923,30 @@ describe("automatic return safety and progress", () => {
       "expected the local automatic candidate transport",
     );
     const candidateBodyLane = await rig.computerLane(candidate, artifactId);
+    act(() =>
+      candidateBodyLane.callbacks.onConnectionStatus("open", null, null, null),
+    );
+    expect(candidateHandle.store.getState().permissionRole).toBe("owner");
     info.mockClear();
     await rig.computerSeedsAndWaitWithInterruption(
       candidate,
       artifactId,
       () => {
         candidateTransport.setReady(false);
+        reportTaskContinuity(candidate.session, "reconnecting", "held");
         candidateBodyLane.callbacks.onConnectionStatus(
           "reconnecting",
           null,
           null,
-          null,
+          "held",
         );
-        setTaskLanes(rig, candidate.index, "reconnecting");
       },
     );
     expect(candidateTransport.wsStreamClient.isReady()).toBe(false);
-    expect(candidateHandle.store.getState().hostTransportStatus).not.toBe(
-      "open",
-    );
+    expect(candidateHandle.store.getState()).toMatchObject({
+      hostTransportStatus: "reconnecting",
+      permissionRole: "owner",
+    });
     expect(info).toHaveBeenCalledWith(
       "[epic-return] waiting",
       expect.objectContaining({
@@ -914,9 +964,10 @@ describe("automatic return safety and progress", () => {
     expect(undeliveredBodyIds()).toEqual([]);
     await advance(0);
 
-    expect(candidateHandle.store.getState().hostTransportStatus).not.toBe(
-      "open",
-    );
+    expect(candidateHandle.store.getState()).toMatchObject({
+      hostTransportStatus: "reconnecting",
+      permissionRole: "owner",
+    });
     expect(rig.spy.sessions).toHaveLength(3);
     expect(rig.servingHostId()).toBe(POOL_HOST_ID);
     expect(rig.registry.peek(rig.epicId)).toBe(rig.poolHandle);
@@ -931,14 +982,18 @@ describe("automatic return safety and progress", () => {
     });
     candidateTransport.setReady(true);
     act(() => {
-      candidateBodyLane.callbacks.onConnectionStatus("open", null, null, null);
+      reportTaskContinuity(candidate.session, "open", "continued");
+      if (!candidateBodyLane.closed)
+        candidateBodyLane.callbacks.onConnectionStatus(
+          "open",
+          null,
+          null,
+          "continued",
+        );
     });
-    setTaskLanes(rig, candidate.index, "open");
-    await waitForWorkerOutcome(Promise.resolve(), candidate.worker);
-    expect(rig.registry.peek(rig.epicId)).toBe(rig.poolHandle);
-    openTaskLanes(candidate.session, candidate.epoch, [artifactId], []);
     await waitForWorkerOutcome(candidateInstalled, candidate.worker);
     expect(rig.registry.peek(rig.epicId)).toBe(candidateHandle);
+    expect(rig.spy.sessions).toHaveLength(3);
   });
 
   it("counts only time with joined task proof toward the local pool-away budget", async () => {

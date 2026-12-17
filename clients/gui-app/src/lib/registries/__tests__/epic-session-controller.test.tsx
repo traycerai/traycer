@@ -22217,15 +22217,17 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
       epicId,
       `tab-${epicId}`,
     );
-    act(() => {
+    const addPendingChat = (chatId: string) =>
       beginPendingChatCreation(epicId, {
-        chatId: "return-chat",
+        chatId,
         hostId: POOL_HOST_ID,
         parentChatId: null,
         title: "",
         ownerUserId: "synthetic-user",
       });
-    });
+    const firstChatId = "chat-before-proof-loss";
+    const secondChatId = "chat-after-proof-loss";
+    act(() => addPendingChat(firstChatId));
     await waitFor(() =>
       expect(poolHandle.store.getState().holdsPendingChatCreations).toBe(true),
     );
@@ -22264,10 +22266,14 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
     deliverTaskSnapshot(candidate, epoch, "Return task");
     await seenFirst.promise;
     expect(registry.peek(epicId)).toBe(poolHandle);
+    const candidateWorker = spy.workers.at(2);
+    assertTestFixture(candidateWorker, "expected the candidate worker");
 
     act(() => {
       candidate.status.onConnectionStatus("reconnecting", null, null, null);
       candidate.state.onConnectionStatus("reconnecting", null, null, null);
+      poolHandle.store.getState().clearPendingChatCreation(firstChatId);
+      addPendingChat(secondChatId);
       candidate.status.onConnectionStatus("open", null, null, null);
       candidate.state.onConnectionStatus("open", null, null, null);
       candidate.status.onSnapshot(statusLaneSnapshot(epoch), true);
@@ -22290,7 +22296,16 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
       second.resolve();
       await installed;
     });
-    expect(registry.peek(epicId)?.hostId).toBe("host-a");
+    const successor = registry.peek(epicId);
+    assertTestFixture(successor, "expected the installed computer");
+    expect(successor.hostId).toBe("host-a");
+    const adopted = await waitForWorkerOutcome(
+      successor.store.getState().readPendingChatCreations(),
+      candidateWorker,
+    );
+    expect(adopted?.creations).toMatchObject([
+      { pending: { chatId: secondChatId, hostId: POOL_HOST_ID } },
+    ]);
   });
 
   it("presents failed for the pool when the pool task fails after the deadline held the return", async () => {

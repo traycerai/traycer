@@ -549,10 +549,9 @@ export interface OpenEpicState {
    */
   readonly evictedChatIds: ReadonlySet<string>;
   /**
-   * Whether `epic.listChatRecords` has produced an answer this session.
-   * Missing rows are not deletion evidence until this is true. Transient
-   * failures leave it false; `E_HOST_UNSUPPORTED` marks it true because an
-   * older host's doc projection is its authoritative record table.
+   * Whether `epic.listChatRecords` has produced an authoritative list this
+   * session. Missing rows count as deletion evidence only after a successful
+   * list. Transient failures and unsupported methods confer no authority.
    */
   readonly chatRecordListAuthoritative: boolean;
   /** Tabs reading this session's list, including answers awaiting projection. */
