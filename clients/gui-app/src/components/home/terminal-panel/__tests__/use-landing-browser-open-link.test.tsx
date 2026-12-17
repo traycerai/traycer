@@ -263,6 +263,54 @@ describe("useLandingBrowserOpenLink", () => {
     },
   );
 
+  it("opens the popup on the accepted remote desktop window in the raising tab's session and adds the tab it placed", async () => {
+    const select = vi.fn();
+    const openTab = vi.fn(() => Promise.reject(new Error("must not be used")));
+    const openTabOnWindow = vi.fn(() =>
+      Promise.resolve({
+        ok: true as const,
+        placement: "placed" as const,
+        sessionId: RAISING_TAB.sessionId,
+        tabId: "window-popup-tab",
+        handoffToken: null,
+      }),
+    );
+    const { result } = renderOpener(
+      sessionsState({
+        remoteDesktopAcceptance: {
+          desktopWindowId: "win-1",
+          accepted: true,
+          refusalReason: null,
+        },
+        openTab,
+        openTabOnWindow,
+      }),
+    );
+    useLandingPanelStore.getState().addTab(RAISING_TAB);
+
+    await act(async () => {
+      result.current.open(
+        RAISING_TAB,
+        "https://example.com/next",
+        "foreground",
+        select,
+      );
+      await Promise.resolve();
+    });
+    await waitFor(() => {
+      expect(select).toHaveBeenCalledTimes(1);
+    });
+
+    expect(openTabOnWindow).toHaveBeenCalledWith(
+      RAISING_TAB.sessionId,
+      null,
+      "https://example.com/next",
+      "win-1",
+    );
+    expect(openTab).not.toHaveBeenCalled();
+    expect(browserTabs()[1]?.tabId).toBe("window-popup-tab");
+  });
+
   it("sends nothing for a popup queued behind another one whose sign-in ended", async () => {
     const signIn = await createRealSignInBinding();
     try {

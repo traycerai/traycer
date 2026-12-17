@@ -86,6 +86,7 @@ const spies = vi.hoisted(() => ({
         url: string,
       ) => Promise<{ readonly sessionId: string; readonly tabId: string }>
     >(),
+  openBrowserTabOnWindow: vi.fn<BrowserSessionsState["openTabOnWindow"]>(),
   retryBrowserSessions: vi.fn(),
   retryTerminalBindings: vi.fn(),
   setBrowserPinSelection: vi.fn(),
@@ -171,6 +172,9 @@ const browserLifecycleMock = vi.hoisted<{
 const browserInventoryReadyMock = vi.hoisted<{ current: boolean }>(() => ({
   current: true,
 }));
+const browserAcceptanceMock = vi.hoisted<{
+  current: BrowserSessionsState["remoteDesktopAcceptance"];
+}>(() => ({ current: null }));
 
 function browserSessionsStateFor(hostId: string | null): BrowserSessionsState {
   const openTab: BrowserSessionsState["openTab"] = (sessionId, url) =>
@@ -186,10 +190,11 @@ function browserSessionsStateFor(hostId: string | null): BrowserSessionsState {
     lifecycle: browserLifecycleMock.current,
     inventoryReady: browserInventoryReadyMock.current,
     canMaterializeElectron: false,
-    remoteDesktopAcceptance: null,
+    remoteDesktopAcceptance: browserAcceptanceMock.current,
     remoteDesktopPlacementPending: false,
     reopenTabHere: null,
-    openTabOnWindow: () => Promise.reject(new Error("not used")),
+    openTabOnWindow: (sessionId, tabId, url, desktopWindowId) =>
+      spies.openBrowserTabOnWindow(sessionId, tabId, url, desktopWindowId),
     prepareOpenTabOnWindow: () => {
       throw new Error("not used");
     },
@@ -1132,6 +1137,7 @@ afterEach(() => {
   });
   vi.clearAllMocks();
   spies.openBrowserTab.mockReset();
+  spies.openBrowserTabOnWindow.mockReset();
   cloudChatsMock.current = [];
   cloudListMock.current = {
     isEnabled: true,
@@ -1157,6 +1163,7 @@ afterEach(() => {
   hostEntryOverride.current = null;
   browserLifecycleMock.current = "live";
   browserInventoryReadyMock.current = true;
+  browserAcceptanceMock.current = null;
   remoteHostAvailableMock.current = true;
   extraHostsMock.directory = [];
   extraHostsMock.options = [];
@@ -3783,6 +3790,7 @@ describe("Browser opener sub-page", () => {
       null,
       DEFAULT_BROWSER_TILE_URL,
     );
+    expect(spies.openBrowserTabOnWindow).not.toHaveBeenCalled();
     await waitFor(() => {
       expect(spies.openTileIntoTargetGroup).toHaveBeenCalledOnce();
     });
@@ -3795,6 +3803,41 @@ describe("Browser opener sub-page", () => {
       sessionId: "session-new",
       tabId: "tab-new",
       viewportPreset: DEFAULT_BROWSER_VIEWPORT_PRESET,
+    });
+  });
+
+  it("opens New browser on the accepted remote desktop window and places the tab it returns", async () => {
+    browserAcceptanceMock.current = {
+      desktopWindowId: "win-1",
+      accepted: true,
+      refusalReason: null,
+    };
+    spies.openBrowserTabOnWindow.mockResolvedValueOnce({
+      ok: true,
+      placement: "placed",
+      sessionId: "session-window",
+      tabId: "tab-window",
+      handoffToken: null,
+    });
+    const items = renderBrowserItems([]);
+
+    act(() => runById(items, "open:browser:new"));
+
+    expect(spies.openBrowserTabOnWindow).toHaveBeenCalledWith(
+      null,
+      null,
+      DEFAULT_BROWSER_TILE_URL,
+      "win-1",
+    );
+    expect(spies.openBrowserTab).not.toHaveBeenCalled();
+    await waitFor(() => {
+      expect(spies.openTileIntoTargetGroup).toHaveBeenCalledOnce();
+    });
+    expect(lastTileOpen().ref).toMatchObject({
+      type: "browser-session",
+      hostId: "default-host",
+      sessionId: "session-window",
+      tabId: "tab-window",
     });
   });
 
