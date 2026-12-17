@@ -516,14 +516,15 @@ export function ChangedBy(props: {
 
 /**
  * Words led by an author's name, with the bot mark before them when an agent,
- * a bot or its worker, made it. A long one is cut at its end.
+ * a bot or its worker, made it. A long one is cut at its end, never to
+ * nothing: the mark or an ellipsis stays between the separators around it.
  */
 function AuthorName(props: {
   readonly author: Author;
   readonly words: string;
 }): ReactNode {
   return (
-    <span className="flex min-w-0 items-center gap-0.5">
+    <span className="flex min-w-4 items-center gap-0.5 overflow-hidden">
       {authorIsAgent(props.author) ? (
         <Bot className="size-3 shrink-0" aria-hidden />
       ) : null}
@@ -547,7 +548,7 @@ function NeedsApproval(props: {
   return (
     <section
       aria-label="Needs approval"
-      className="flex min-w-0 flex-col rounded-lg border border-border/60 bg-foreground/3 pb-1"
+      className="@container/approval flex min-w-0 flex-col rounded-lg border border-border/60 bg-foreground/3 pb-1"
     >
       <div className="flex items-center gap-2 px-3 pt-2 pb-1 text-ui-sm font-medium">
         Needs approval
@@ -592,7 +593,9 @@ function WaitingLineRow(props: {
   const words = requestWords(props.skill, props.change);
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 px-3 py-1.5">
-      <span className="flex min-w-0 max-w-full flex-1 flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
+      {/* Below the list rows' breakpoint, Review or View goes under this, so
+          the line has the row's whole width. */}
+      <span className="flex min-w-0 max-w-full grow basis-full flex-wrap items-baseline gap-x-1.5 gap-y-0.5 @min-[28rem]/approval:basis-0">
         <Button
           type="button"
           variant="plain-link"
@@ -606,10 +609,10 @@ function WaitingLineRow(props: {
         </Button>
         {/* A long name takes the line and this drops under it. Cut at the
             end of who asked, so what the change does and when always show. */}
-        <span className="flex max-w-full min-w-0 items-center text-muted-foreground">
+        <span className="flex max-w-full min-w-0 items-center overflow-hidden whitespace-nowrap text-muted-foreground">
           <span className="shrink-0">{words.action}&nbsp;·&nbsp;</span>
           <AuthorName author={props.change.by} words={words.from} />
-          <span className="shrink-0">&nbsp;· {age}</span>
+          <span className="shrink-0 tabular-nums">&nbsp;·&nbsp;{age}</span>
         </span>
       </span>
       {props.skill.reviewer ? (
