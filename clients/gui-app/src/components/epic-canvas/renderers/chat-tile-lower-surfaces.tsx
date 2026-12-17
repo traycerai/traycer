@@ -280,6 +280,7 @@ export interface ChatLowerRuntimeState {
 export interface ChatLowerAccessState {
   /** A published copy's owning computer, when its tile binds to a read peer. */
   readonly ownerHostId?: string;
+  readonly ownerUserId?: string | null;
   /**
    * The sandbox this chat's next message wakes; only the composer can enqueue
    * one for it.
@@ -1958,6 +1959,7 @@ function noticeChatOf(model: ComposerSurfaceModel): NoticeChat {
     epicId: model.composer.currentEpicId,
     tabId: model.viewTabId,
     chatId: model.composer.nodeId,
+    ownerUserId: model.access.ownerUserId,
   };
 }
 

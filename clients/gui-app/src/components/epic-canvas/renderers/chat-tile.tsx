@@ -1819,6 +1819,7 @@ function useDeadTileCloneOffer(props: DeadTileOfferSource) {
     chatId: props.chatId,
     sourceHostId: props.sourceHostId,
     documentSettings: chatRecord?.settings ?? null,
+    sourceListing: chatRecord,
     // Raw stored title, `""` when this dead tile has no record left to read
     // one from - the host's fork-seed gap-fill names the clone in that case.
     sourceTitle,
@@ -6351,9 +6352,11 @@ function useChatTileSessionViewModel(
     [state.snapshotLoaded, drawsOpening],
   );
 
+  const sourceOwnerUserId = chatTileOwnerUserId(props);
   const lowerAccess = useMemo(
     () => ({
       ownerHostId: props.ownerHostId,
+      ownerUserId: sourceOwnerUserId,
       isCopy: isCopy || readOnlyPool,
       isViewer: accessFlags.isViewer && !canParkCreatorMessage,
       sandboxesReadOnly: accessFlags.isViewer,
@@ -6370,6 +6373,7 @@ function useChatTileSessionViewModel(
       canParkCreatorMessage,
       canAct,
       props.ownerHostId,
+      sourceOwnerUserId,
       props.readOnlyNotice,
       inputClosed,
       props.restingSandbox,

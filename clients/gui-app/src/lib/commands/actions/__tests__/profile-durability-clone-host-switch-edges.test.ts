@@ -1,7 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { QueryClient } from "@tanstack/react-query";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import {
+  recordNegotiatedHostManifest,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { agentGuiListHarnessesV91 } from "@traycer/protocol/host/agent/gui/contracts";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { AUTHENTICATED_USER_FIXTURE_ID } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import type { IHostDirectoryService } from "@traycer-clients/shared/host-client/host-runtime";
@@ -29,6 +35,7 @@ import {
   createCloneSettingsReader,
 } from "@/lib/commands/actions/clone-settings-read";
 import { createAppQueryClient } from "@/lib/query-client";
+import { hostQueryKeys } from "@/lib/query-keys";
 import type { CloneRetryTuple } from "@/lib/commands/actions/resolve-cloned-chat-settings";
 import { resolveCloneSourceOwnerUserId } from "@/hooks/chats/use-clone-source-owner";
 import { MINIMUM_HOST_VERSION } from "@traycer-clients/shared/host-client/minimum-host-version";
@@ -385,7 +392,251 @@ function scriptedCreateChat(
 
 afterEach(() => {
   vi.useRealTimers();
+  resetNegotiatedManifests();
   useComposerHarnessMemoryStore.getState().resetForTests();
+});
+
+describe("cloneChatOnHostSwitch: listed harness fallback", () => {
+  function cacheModels(
+    queryClient: QueryClient,
+    location: {
+      readonly hostId: string;
+      readonly workingDirectory: string | null;
+    },
+    profileId: string,
+    models: string[],
+  ): void {
+    queryClient.setQueryData(
+      hostQueryKeys.method<HostRpcRegistry, "agent.gui.listModels">(
+        location.hostId,
+        "agent.gui.listModels",
+        {
+          harnessId: "claude",
+          workingDirectory: location.workingDirectory,
+          profileId,
+        },
+      ),
+      {
+        harnessId: "claude",
+        models: models.map((slug) => ({
+          harnessId: "claude",
+          slug,
+          label: slug,
+          description: null,
+          contextWindow: null,
+          maxOutputTokens: null,
+          defaultReasoningEffort: null,
+          supportedReasoningEfforts: [],
+          defaultServiceTier: null,
+          supportedServiceTiers: [],
+          deprecationNotice: null,
+          metadata: {},
+        })),
+      },
+    );
+  }
+
+  it("uses the destination's remembered model and managed account, with the least permission and no source effort", async () => {
+    const queryClient = createAppQueryClient();
+    cacheModels(
+      queryClient,
+      { hostId: TARGET_ENTRY.hostId, workingDirectory: null },
+      "target-other",
+      ["cached-first", "remembered-model"],
+    );
+    useComposerHarnessMemoryStore.getState().record(TARGET_ENTRY.hostId, {
+      ...BASE_SETTINGS,
+      profileId: "target-other",
+      model: "remembered-model",
+      reasoningEffort: "high",
+    });
+    const onDefaults = vi.fn();
+    const { createChat, requests, settled } = scriptedCreateChat(
+      checkpointUnavailableError(),
+      null,
+    );
+    cloneChatOnHostSwitch(
+      baseCloneArgs({
+        createChat,
+        listedFallback: { harnessSummary: "claude", queryClient, onDefaults },
+      }),
+    );
+    await settled;
+    expect(requests).toHaveLength(2);
+    expect(requests[0].settings).toBeNull();
+    expect(requests[1].settings).toMatchObject({
+      harnessId: "claude",
+      model: "remembered-model",
+      profileId: "target-other",
+      permissionMode: "supervised",
+      reasoningEffort: null,
+      serviceTier: null,
+    });
+    expect(onDefaults).not.toHaveBeenCalled();
+  });
+
+  it("ignores another computer's and account's model cache when no destination model is known", async () => {
+    const queryClient = createAppQueryClient();
+    cacheModels(
+      queryClient,
+      { hostId: SOURCE_ENTRY.hostId, workingDirectory: null },
+      "target-other",
+      ["foreign-host"],
+    );
+    cacheModels(
+      queryClient,
+      { hostId: TARGET_ENTRY.hostId, workingDirectory: null },
+      "other-account",
+      ["foreign-account"],
+    );
+    cacheModels(
+      queryClient,
+      { hostId: TARGET_ENTRY.hostId, workingDirectory: "/another" },
+      "target-other",
+      ["foreign-directory"],
+    );
+    useComposerHarnessMemoryStore
+      .getState()
+      .recordModelSelection(SOURCE_ENTRY.hostId, {
+        ...BASE_SETTINGS,
+        model: "foreign-memory",
+      });
+    const onDefaults = vi.fn();
+    const { createChat, requests, settled } = scriptedCreateChat(
+      checkpointUnavailableError(),
+      null,
+    );
+    cloneChatOnHostSwitch(
+      baseCloneArgs({
+        createChat,
+        listedFallback: { harnessSummary: "claude", queryClient, onDefaults },
+      }),
+    );
+    await settled;
+    expect(requests.map((request) => request.settings)).toEqual([null, null]);
+    expect(onDefaults).toHaveBeenCalledTimes(1);
+  });
+
+  it("uses the first cached model for the chosen account and the lowest modern mode", async () => {
+    const queryClient = createAppQueryClient();
+    cacheModels(
+      queryClient,
+      { hostId: TARGET_ENTRY.hostId, workingDirectory: null },
+      "target-other",
+      ["cached-first", "cached-second"],
+    );
+    recordNegotiatedHostManifest(TARGET_ENTRY.hostId, {
+      "agent.gui.listHarnesses": agentGuiListHarnessesV91.schemaVersion,
+    });
+    const onDefaults = vi.fn();
+    const { createChat, requests, settled } = scriptedCreateChat(
+      checkpointUnavailableError(),
+      null,
+    );
+    cloneChatOnHostSwitch(
+      baseCloneArgs({
+        createChat,
+        listedFallback: { harnessSummary: "claude", queryClient, onDefaults },
+      }),
+    );
+    await settled;
+    expect(requests).toHaveLength(2);
+    expect(requests[1].settings).toMatchObject({
+      harnessId: "claude",
+      model: "cached-first",
+      profileId: "target-other",
+      permissionMode: "auto",
+      reasoningEffort: null,
+      serviceTier: null,
+    });
+    expect(onDefaults).not.toHaveBeenCalled();
+  });
+
+  it("chooses enabled Terminal before a managed account when the target remembers no account", async () => {
+    const queryClient = createAppQueryClient();
+    useComposerHarnessMemoryStore
+      .getState()
+      .recordModelSelection(TARGET_ENTRY.hostId, {
+        ...BASE_SETTINGS,
+        model: "target-model",
+      });
+    const { createChat, requests, settled } = scriptedCreateChat(
+      checkpointUnavailableError(),
+      null,
+    );
+    cloneChatOnHostSwitch(
+      baseCloneArgs({
+        createChat,
+        globalClient: buildClient("global", {
+          ...TARGET_ANSWERS,
+          profiles: [
+            profile("ambient", "ambient", "Terminal", "acct-9"),
+            profile("target-other", "managed", "Other", "acct-2"),
+          ],
+        }),
+        listedFallback: {
+          harnessSummary: "claude",
+          queryClient,
+          onDefaults: vi.fn(),
+        },
+      }),
+    );
+    await settled;
+    expect(requests).toHaveLength(2);
+    expect(requests[1].settings).toMatchObject({
+      harnessId: "claude",
+      model: "target-model",
+      profileId: null,
+      permissionMode: "supervised",
+    });
+  });
+
+  it("uses defaults when the harness does not offer the lowest permission mode", async () => {
+    const onDefaults = vi.fn();
+    const { createChat, requests, settled } = scriptedCreateChat(
+      checkpointUnavailableError(),
+      null,
+    );
+    cloneChatOnHostSwitch(
+      baseCloneArgs({
+        createChat,
+        globalClient: buildClient("global", {
+          ...TARGET_ANSWERS,
+          harnesses: [
+            harnessOption({ supportedPermissionModes: ["full_access"] }),
+          ],
+        }),
+        listedFallback: {
+          harnessSummary: "claude",
+          queryClient: createAppQueryClient(),
+          onDefaults,
+        },
+      }),
+    );
+    await settled;
+    expect(requests.map((request) => request.settings)).toEqual([null, null]);
+    expect(onDefaults).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not report defaults when the retry fails", async () => {
+    const onDefaults = vi.fn();
+    const { createChat, settled } = scriptedCreateChat(
+      checkpointUnavailableError(),
+      unrelatedError("retry-failed"),
+    );
+    cloneChatOnHostSwitch(
+      baseCloneArgs({
+        createChat,
+        listedFallback: {
+          harnessSummary: "unknown-harness",
+          queryClient: createAppQueryClient(),
+          onDefaults,
+        },
+      }),
+    );
+    await settled;
+    expect(onDefaults).not.toHaveBeenCalled();
+  });
 });
 
 describe("cloneChatOnHostSwitch: run settings", () => {
@@ -940,7 +1191,8 @@ describe("cloneChatOnHostSwitch: run settings", () => {
     vi.useFakeTimers();
     const onHistoryUnavailable = vi.fn();
     const onProfileFallbackToAmbient = vi.fn();
-    let answerRead: (tuple: CloneRetryTuple) => void = () => undefined;
+    const onDefaults = vi.fn();
+    let answerRead: (tuple: CloneRetryTuple | null) => void = () => undefined;
     let readStarted: () => void = () => undefined;
     const started = new Promise<void>((resolve) => {
       readStarted = resolve;
@@ -951,22 +1203,28 @@ describe("cloneChatOnHostSwitch: run settings", () => {
         createChat,
         readRetryTuple: () => {
           readStarted();
-          return new Promise<CloneRetryTuple>((resolve) => {
+          return new Promise<CloneRetryTuple | null>((resolve) => {
             answerRead = resolve;
           });
         },
         onHistoryUnavailable,
         onProfileFallbackToAmbient,
+        listedFallback: {
+          harnessSummary: "unknown-harness",
+          queryClient: createAppQueryClient(),
+          onDefaults,
+        },
       }),
     );
     await started;
     cancel();
-    answerRead({ settings: NAMED_ACCOUNT_SETTINGS, live: true });
+    answerRead(null);
     await vi.advanceTimersByTimeAsync(CLONE_SETTINGS_READ_BUDGET_MS);
 
     expect(requests).toHaveLength(1);
     expect(onHistoryUnavailable).not.toHaveBeenCalled();
     expect(onProfileFallbackToAmbient).not.toHaveBeenCalled();
+    expect(onDefaults).not.toHaveBeenCalled();
   });
 });
 

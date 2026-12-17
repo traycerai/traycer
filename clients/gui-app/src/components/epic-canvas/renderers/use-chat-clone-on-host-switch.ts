@@ -41,6 +41,7 @@ import {
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
 import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
 import { chatNoun } from "@/lib/display-title";
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
 
 /**
  * Lifted out of `chat-tile.tsx` so the host it targets is
@@ -66,6 +67,10 @@ export interface UseChatCloneOnHostSwitchArgs {
   readonly sourceTitle: string;
   /** The owner this banner was showing, or `null` when it does not know. */
   readonly sourceOwnerUserId: string | null;
+  readonly sourceListing?: Pick<
+    ChatProjection,
+    "hostId" | "userId" | "runSettingsSummary"
+  > | null;
 }
 
 /**
@@ -105,6 +110,13 @@ export function useChatCloneOnHostSwitch(
   const navigateNestedFocus = useEpicNestedFocusNavigation();
   const queryClient = useQueryClient();
   const viewerUserId = useCloudChatViewerId();
+  const listing = args.sourceListing;
+  const listedHarness =
+    listing?.hostId === args.sourceHostId &&
+    args.sourceOwnerUserId !== null &&
+    listing.userId === args.sourceOwnerUserId
+      ? (listing.runSettingsSummary ?? "")
+      : "";
   const cancelRef = useRef<(() => void) | null>(null);
   const [cloning, setCloning] = useState(false);
 
@@ -216,6 +228,18 @@ export function useChatCloneOnHostSwitch(
           documentSettings;
         return stale === null ? null : { settings: stale, live: false };
       },
+      listedFallback:
+        listedHarness.length === 0
+          ? undefined
+          : {
+              harnessSummary: listedHarness,
+              queryClient,
+              onDefaults: () => {
+                toast(
+                  "The clone uses the destination computer’s default settings.",
+                );
+              },
+            },
       sourceReadDeadline,
       readCloneHostSettings,
       signInUnchanged: () => readCloudChatViewerId() === viewerUserId,
@@ -272,6 +296,7 @@ export function useChatCloneOnHostSwitch(
     navigateNestedFocus,
     queryClient,
     viewerUserId,
+    listedHarness,
     args.epicId,
     args.tabId,
     args.chatId,

@@ -133,7 +133,7 @@ function record(
     updatedAt: 0,
     archived: false,
     archivedAt: null,
-    runSettingsSummary: null,
+    runSettingsSummary: "claude",
     revision: 2,
     visibility: "private",
     origin: "own",
@@ -232,6 +232,11 @@ describe("a chat that states no kind, on a computer this app reached that runs a
       sourceHostId: CHAT_ARTIFACT.hostId,
       sourceTitle: CHAT_ARTIFACT.name,
       sourceOwnerUserId: OWNER,
+      sourceListing: {
+        hostId: CHAT_ARTIFACT.hostId,
+        userId: OWNER,
+        runSettingsSummary: "claude",
+      },
     });
     expect(typeof args.tabId).toBe("string");
     // The clone's retry reads the chat's settings when it needs them, from the

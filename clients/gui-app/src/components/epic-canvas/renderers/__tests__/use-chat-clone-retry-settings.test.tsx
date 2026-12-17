@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { toast } from "sonner";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type { IHostDirectoryService } from "@traycer-clients/shared/host-client/host-runtime";
@@ -46,6 +47,7 @@ import {
   getChatSessionRegistry,
 } from "@/lib/registries/chat-session-registry";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import {
   createChatSessionStore,
   type ChatSessionStoreHandle,
@@ -205,10 +207,11 @@ const sourceComputer = {
 /** What the target computer answers for its own catalog, per test. */
 const targetComputer: {
   modes: GuiHarnessOption["supportedPermissionModes"];
+  modelRequests: number;
   /** Whether the catalog lists the tuple's harness, another, never answers, or
    *  cannot be read. */
   catalog: "answers" | "other-harness" | "hangs" | "unreachable";
-} = { modes: [], catalog: "answers" };
+} = { modes: [], catalog: "answers", modelRequests: 0 };
 
 let sourceMessenger: MockHostMessenger<HostRpcRegistry>;
 
@@ -239,6 +242,10 @@ function buildSpine(): HostClient<HostRpcRegistry> {
       registry: hostRpcRegistry,
       requestId: () => "req-target",
       handlers: {
+        "agent.gui.listModels": () => {
+          targetComputer.modelRequests += 1;
+          return { harnessId: "claude", models: [] };
+        },
         "agent.gui.listHarnesses": () => {
           if (targetComputer.catalog === "hangs")
             return new Promise<never>(() => {
@@ -523,6 +530,7 @@ function targetKnowsAutoMode(): void {
 
 beforeEach(() => {
   queryClient = createAppQueryClient();
+  vi.mocked(toast).mockClear();
   spine = buildSpine();
   mocks.binding.current = { directory: DIRECTORY, hostClient: spine };
   sourceComputer.asked = 0;
@@ -532,6 +540,7 @@ beforeEach(() => {
   sourceComputer.answer = () => Promise.resolve({ settings: null });
   targetComputer.modes = [];
   targetComputer.catalog = "answers";
+  targetComputer.modelRequests = 0;
   useAuthStore.setState({
     contextMetadata: { userId: VIEWER, username: VIEWER },
   });
@@ -669,6 +678,114 @@ describe("the Clone click's fork attempt", () => {
       null,
       ANSWERED_SETTINGS,
     ]);
+  });
+});
+
+describe("a source listing on the clone click", () => {
+  const listing: Pick<
+    ChatProjection,
+    "hostId" | "userId" | "runSettingsSummary"
+  > = {
+    hostId: SOURCE_HOST,
+    userId: "user-1",
+    runSettingsSummary: "unknown-harness",
+  };
+  const defaultsNotice =
+    "The clone uses the destination computer’s default settings.";
+
+  function pressListedClone(input: {
+    readonly listing: typeof listing;
+    readonly owner: string | null;
+    readonly documentSettings: ChatRunSettings | null;
+  }) {
+    const rendered = renderHook(
+      () =>
+        useChatCloneOnHostSwitch({
+          ...hookArgs(input.documentSettings),
+          sourceListing: input.listing,
+          sourceOwnerUserId: input.owner,
+        }),
+      { wrapper: Wrapper },
+    );
+    act(() => {
+      rendered.result.current.clone();
+    });
+    return rendered;
+  }
+
+  it("reports destination defaults once after a successful retry for an unknown listed harness", async () => {
+    const { requests, settled } = scriptCreateChat(checkpointUnavailable());
+    pressListedClone({ listing, owner: "user-1", documentSettings: null });
+    await settled;
+    expect(requests.map((request) => request.settings)).toEqual([null, null]);
+    expect(
+      vi
+        .mocked(toast)
+        .mock.calls.filter(([message]) => message === defaultsNotice),
+    ).toHaveLength(1);
+  });
+
+  it.each([
+    ["another host", { ...listing, hostId: "other-host" }, "user-1"],
+    ["another owner", { ...listing, userId: "other-user" }, "user-1"],
+    ["unknown owner", listing, null],
+    ["empty summary", { ...listing, runSettingsSummary: "" }, "user-1"],
+    ["absent summary", { ...listing, runSettingsSummary: undefined }, "user-1"],
+  ])("ignores a listing with %s", async (_case, row, owner) => {
+    const { requests, settled } = scriptCreateChat(checkpointUnavailable());
+    pressListedClone({ listing: row, owner, documentSettings: null });
+    await settled;
+    expect(requests.map((request) => request.settings)).toEqual([null, null]);
+    expect(toast).not.toHaveBeenCalledWith(defaultsNotice);
+  });
+
+  it("keeps a live tuple ahead of the listing without a defaults notice", async () => {
+    sourceComputer.answer = () =>
+      Promise.resolve({ settings: ANSWERED_SETTINGS });
+    const { requests, settled } = scriptCreateChat(checkpointUnavailable());
+    pressListedClone({ listing, owner: "user-1", documentSettings: null });
+    await settled;
+    expect(requests.map((request) => request.settings)).toEqual([
+      null,
+      ANSWERED_SETTINGS,
+    ]);
+    expect(toast).not.toHaveBeenCalledWith(defaultsNotice);
+  });
+
+  it("keeps a stale document tuple ahead of the listing without a defaults notice", async () => {
+    const { requests, settled } = scriptCreateChat(checkpointUnavailable());
+    pressListedClone({
+      listing,
+      owner: "user-1",
+      documentSettings: FULL_ACCESS_SETTINGS,
+    });
+    await settled;
+    expect(requests.map((request) => request.settings)).toEqual([
+      null,
+      { ...FULL_ACCESS_SETTINGS, permissionMode: "supervised" },
+    ]);
+    expect(toast).not.toHaveBeenCalledWith(defaultsNotice);
+  });
+
+  it("uses defaults without fetching models when the listed harness has no local model", async () => {
+    const { requests, settled } = scriptCreateChat(checkpointUnavailable());
+    pressListedClone({
+      listing: { ...listing, runSettingsSummary: "claude" },
+      owner: "user-1",
+      documentSettings: null,
+    });
+    await settled;
+    expect(requests.map((request) => request.settings)).toEqual([null, null]);
+    expect(targetComputer.modelRequests).toBe(0);
+    expect(toast).toHaveBeenCalledWith(defaultsNotice);
+  });
+
+  it("does not report defaults when the history fork succeeds", async () => {
+    const { requests, settled } = scriptCreateChat(null);
+    pressListedClone({ listing, owner: "user-1", documentSettings: null });
+    await settled;
+    expect(requests.map((request) => request.settings)).toEqual([null]);
+    expect(toast).not.toHaveBeenCalledWith(defaultsNotice);
   });
 });
 

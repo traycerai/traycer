@@ -1494,6 +1494,7 @@ describe("ChatDeadTileBannerContainer - the clone's run settings", () => {
             ...chatListRow(CHAT_ID, "Owned chat", 1),
             ownerUserId: VIEWER_USER_ID,
             originHostId: SOURCE_HOST_ID,
+            runSettingsSummary: "claude",
           },
         ],
         null,
@@ -1508,6 +1509,11 @@ describe("ChatDeadTileBannerContainer - the clone's run settings", () => {
     const requests = await pressCloneAndReplay();
 
     expect(store.getState().chats.byId[CHAT_ID].settings).toBeNull();
+    expect(
+      cloneTargetState.cloneAttempt.mock.calls[0][0].listedFallback,
+    ).toMatchObject({
+      harnessSummary: "claude",
+    });
     expect(requests).toEqual([
       {
         forkSource: {

@@ -1,4 +1,5 @@
 import type { IHostDirectoryService } from "@traycer-clients/shared/host-client/host-runtime";
+import type { QueryClient } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { classifyRecoverableForkFailure } from "@/lib/chats/recoverable-fork-refusal";
@@ -15,6 +16,7 @@ import {
 } from "@/lib/commands/actions/new-chat";
 import {
   resolveClonedChatSettings,
+  resolveListedCloneSettings,
   startCloneTargetReads,
   type ClonedChatPermissionModeUnsupported,
   type ClonedChatSettingsResolution,
@@ -84,8 +86,8 @@ import type {
  * the target by {@link resolveClonedChatSettings}. Once a tuple is known, a
  * read that cannot answer only narrows what is known; the one thing that
  * drops it is a target catalog that answers without its harness, since a
- * tuple the target cannot run is not sent. With no tuple the retry names no
- * settings and lands on the target's defaults.
+ * tuple the target cannot run is not sent. With no tuple the retry can use
+ * the listed harness and a model already known on the target.
  */
 export interface CloneChatOnHostSwitchArgs {
   readonly epicId: string;
@@ -120,6 +122,14 @@ export interface CloneChatOnHostSwitchArgs {
    * must already be bounded by {@link sourceReadDeadline}.
    */
   readonly readRetryTuple: () => Promise<CloneRetryTuple | null>;
+  /** A listing for the source owner and host, used only when no tuple answers. */
+  readonly listedFallback?:
+    | {
+        readonly harnessSummary: string;
+        readonly queryClient: QueryClient;
+        readonly onDefaults: () => void;
+      }
+    | undefined;
   /** The clone's one deadline for reads from the source computer, started at
    *  the click. */
   readonly sourceReadDeadline: CloneReadDeadline;
@@ -213,7 +223,7 @@ export function cloneChatOnHostSwitch(
   const openWithForkSource = (
     settings: ChatRunSettings | null,
     forkSource: CreateChatMutationInput["forkSource"] | null,
-    fallenBackToAmbient: boolean,
+    onCreated: (() => void) | undefined,
   ): void => {
     if (cancelled) return;
     // No app-wide-selection guard any more (redesign P1.2): the clone
@@ -239,7 +249,7 @@ export function cloneChatOnHostSwitch(
             callbacks.onSuccess(response);
             if (cancelled) return;
             args.onCloneCreated();
-            if (fallenBackToAmbient) args.onProfileFallbackToAmbient();
+            onCreated?.();
           },
           onError: callbacks.onError,
         });
@@ -300,12 +310,21 @@ export function cloneChatOnHostSwitch(
     void args
       .readRetryTuple()
       .catch((): CloneRetryTuple | null => null)
-      .then((tuple) =>
-        tuple === null
-          ? null
-          : resolveRetryTuple(args, tuple, targetReads, abort.signal),
-      )
-      .then((resolution) => {
+      .then(async (tuple) => {
+        const listedFallback = tuple === null ? args.listedFallback : undefined;
+        const resolution =
+          tuple === null
+            ? null
+            : await resolveRetryTuple(args, tuple, targetReads, abort.signal);
+        const listedSettings =
+          listedFallback === undefined
+            ? null
+            : await resolveListedCloneSettings({
+                harnessSummary: listedFallback.harnessSummary,
+                queryClient: listedFallback.queryClient,
+                targetHostId: args.targetHostId,
+                targetReads,
+              });
         if (cancelled) return;
         if (!args.signInUnchanged()) {
           args.onCloneFailed();
@@ -316,10 +335,14 @@ export function cloneChatOnHostSwitch(
           return;
         }
         args.onHistoryUnavailable(reason);
+        const onCreated =
+          listedSettings === null ? listedFallback?.onDefaults : undefined;
         openWithForkSource(
-          resolution?.settings ?? null,
+          resolution?.settings ?? listedSettings,
           null,
-          resolution?.fallenBackToAmbient === true,
+          resolution?.fallenBackToAmbient === true
+            ? args.onProfileFallbackToAmbient
+            : onCreated,
         );
       });
   };
@@ -338,7 +361,7 @@ export function cloneChatOnHostSwitch(
       // is worse than none, because the host would trust it.
       sourceOwnerUserId: args.sourceOwnerUserId,
     },
-    false,
+    undefined,
   );
 
   return () => {

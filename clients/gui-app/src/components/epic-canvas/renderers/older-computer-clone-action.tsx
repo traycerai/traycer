@@ -8,6 +8,7 @@ export interface NoticeChat {
   readonly epicId: string;
   readonly tabId: string;
   readonly chatId: string;
+  readonly ownerUserId?: string | null;
 }
 
 /**
@@ -28,8 +29,9 @@ export function OlderComputerCloneAction(props: {
     chatId: props.chat.chatId,
     sourceHostId: props.sourceHostId,
     documentSettings: record?.settings ?? null,
+    sourceListing: record,
     sourceTitle: record?.title ?? "",
-    sourceOwnerUserId: record?.userId ?? null,
+    sourceOwnerUserId: props.chat.ownerUserId ?? record?.userId ?? null,
   });
   if ((record?.chatKind ?? null) !== null) return null;
   return (
