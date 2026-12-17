@@ -65,10 +65,7 @@ import type {
   PendingChatMutationInput,
 } from "@/hooks/epic/use-epic-chat-mutations";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
-import type {
-  EpicStreamClientFactory,
-  OpenEpicStoreHandle,
-} from "@/stores/epics/open-epic/store";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import { RunnerHostContext } from "@/providers/runner-host-context";
 import { createFakeRunnerHost } from "../../../../__tests__/create-fake-runner-host";
@@ -136,6 +133,7 @@ import { PaneOpener } from "@/components/epic-canvas/canvas/pane-opener";
 import type { KeybindingRouter } from "@/lib/keybindings/dispatch";
 
 import type { HostOptions } from "@/components/settings/host-scope/use-host-options";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 // The canvas's modules extend dnd-kit's sensors when they load, so the
 // module keeps its real exports and only the hooks are replaced.
@@ -1937,15 +1935,6 @@ export async function reloadPendingSandboxStores(): Promise<void> {
   await usePendingSandboxSendStore.persist.rehydrate();
 }
 
-const noopStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
-
 /** The task's real open-epic store, its snapshot loaded or not, holding `chatIds`. */
 export function openTask(
   snapshotLoaded: boolean,
@@ -1955,10 +1944,7 @@ export function openTask(
     openStoreForTest({
       epicId: "epic-1",
       userId: null,
-      factories: {
-        streamClientFactory: noopStreamClientFactory,
-        laneSelection: null,
-      },
+      factories: silentLaneFactories(),
       writeCommand: null,
     }),
   );

@@ -54,6 +54,7 @@ const SCREEN_KIND_OF_TILE: Readonly<Record<TileKindId, VisibleScreenKind>> = {
   "comm-graph": "graph",
   blank: "task",
   "deleted-artifacts": "other",
+  "agent-conversation": "other",
 };
 
 /** The screens drawn without the app shell: sign-in and the tour. */

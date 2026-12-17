@@ -22,7 +22,7 @@ import {
 } from "./chat-tile-queue-edit-harness";
 import {
   liveHandle,
-  NAMED,
+  NAMED_UNCHECKED,
   setResult,
   UNCHECKED_NOTICE,
   UPDATING_NOTICE,
@@ -42,7 +42,7 @@ vi.mock("@/providers/use-resolved-theme", () => ({
 
 export const REASONS = [
   ["being updated", { kindlessAreUpdating: true }, UPDATING_NOTICE],
-  ["not checked", { uncheckedChatIds: NAMED }, UNCHECKED_NOTICE],
+  ["not checked", { uncheckedChatIds: NAMED_UNCHECKED }, UNCHECKED_NOTICE],
 ] as const;
 
 /** Before each case: the harness put back, with no turn under way, on a desktop layout, in the classic view. */

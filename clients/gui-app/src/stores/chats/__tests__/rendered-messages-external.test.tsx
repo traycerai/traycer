@@ -788,6 +788,7 @@ function marksFor(
       unseen,
       greetedAt: null,
       group: false,
+      authors: null,
       viewerUserId: null,
       ownerUserId: null,
     }),

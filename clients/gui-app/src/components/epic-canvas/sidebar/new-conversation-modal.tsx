@@ -2012,7 +2012,6 @@ function ComputerNewConversationModalBody(
       poolDefault,
       isSubmitting,
       canMutate,
-      sendHeld: false,
     }),
     hasDraft: hasSubmittableContent,
     preparation: stagedSend.preparation,

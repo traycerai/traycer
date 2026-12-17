@@ -25,6 +25,7 @@ import {
 import {
   isBlankTileRef,
   isCommGraphTileRef,
+  isAgentConversationTileRef,
   type EpicCanvasTileRef,
 } from "@/stores/epics/canvas/types";
 import type {
@@ -182,13 +183,14 @@ export function SupportContextRegistryBridge(
   // The tile's own binding, the value `<TabHostProvider>` hands to
   // `useTabHostId()` inside it. This bridge is mounted above every tab, where
   // that hook has no provider (it throws), so the ref the provider is fed from
-  // is read instead. Every tile kind carries one, except the two that hold
+  // is read instead. Every tile kind carries one, except the ones that hold
   // only an inert placeholder because they have no host binding (the blank
-  // tab and the communication graph).
+  // tab, the communication graph and a conversation between two chats).
   const tabHostId =
     activeTileRef === null ||
     isBlankTileRef(activeTileRef) ||
-    isCommGraphTileRef(activeTileRef)
+    isCommGraphTileRef(activeTileRef) ||
+    isAgentConversationTileRef(activeTileRef)
       ? null
       : activeTileRef.hostId;
 

@@ -29,6 +29,12 @@ export const AGENT_NOTICE =
 export const SET_ASIDE_NOTICE =
   "This bot couldn't be updated to the new version. Nothing in it was deleted. Report it so we can fix it.";
 export const NAMED = [{ ownerUserId: "owner-1", chatId: CHAT_ARTIFACT.id }];
+export function namedUnchecked(
+  reason: "team" | "no-evidence" | "unreachable",
+): ChatMigrationResult["uncheckedChatIds"] {
+  return [{ ownerUserId: "owner-1", chatId: CHAT_ARTIFACT.id, reason }];
+}
+export const NAMED_UNCHECKED = namedUnchecked("no-evidence");
 
 const DONE: ChatMigrationResult = {
   runId: 1,

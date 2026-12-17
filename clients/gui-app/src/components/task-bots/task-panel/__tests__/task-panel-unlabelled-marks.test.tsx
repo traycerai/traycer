@@ -411,13 +411,4 @@ describe("New thread under a bot with no stated kind that a person may write to"
     expect(marks().kindless).toBe("full");
     expect(await offersNewThread("kindless")).toBe(true);
   });
-
-  it("is offered under a team computer's chat, which its host says it never sorts", async () => {
-    renderBotsTab();
-
-    setResult({ sortsChats: false });
-
-    expect(marks().kindless).toBe("full");
-    expect(await offersNewThread("kindless")).toBe(true);
-  });
 });

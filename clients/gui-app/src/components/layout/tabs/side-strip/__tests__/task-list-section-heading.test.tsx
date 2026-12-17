@@ -57,9 +57,7 @@ describe("TaskListSectionHeading", () => {
     expect(leaseStatusOf(fixture, HOST_ID)).toBe("dead");
     render(
       <TaskListSectionHeading
-        heading="My Mac"
-        bucket="local"
-        hostId={HOST_ID}
+        heading={{ title: "My Mac", kind: "local", hostId: HOST_ID }}
         count={2}
       />,
     );
@@ -75,9 +73,7 @@ describe("TaskListSectionHeading", () => {
     });
     render(
       <TaskListSectionHeading
-        heading="My Mac"
-        bucket="local"
-        hostId={HOST_ID}
+        heading={{ title: "My Mac", kind: "local", hostId: HOST_ID }}
         count={2}
       />,
     );
@@ -99,9 +95,7 @@ describe("TaskListSectionHeading", () => {
     expect(leaseStatusOf(fixture, HOST_ID)).toBe("connecting");
     render(
       <TaskListSectionHeading
-        heading="My Mac"
-        bucket="local"
-        hostId={HOST_ID}
+        heading={{ title: "My Mac", kind: "local", hostId: HOST_ID }}
         count={2}
       />,
     );
@@ -118,9 +112,7 @@ describe("TaskListSectionHeading", () => {
     expect(leaseStatusOf(fixture, HOST_ID)).toBe("restarting-expected");
     render(
       <TaskListSectionHeading
-        heading="My Mac"
-        bucket="local"
-        hostId={HOST_ID}
+        heading={{ title: "My Mac", kind: "local", hostId: HOST_ID }}
         count={2}
       />,
     );
@@ -136,9 +128,7 @@ describe("TaskListSectionHeading", () => {
     expect(leaseStatusOf(fixture, HOST_ID)).toBe("ready");
     render(
       <TaskListSectionHeading
-        heading="My Mac"
-        bucket="local"
-        hostId={HOST_ID}
+        heading={{ title: "My Mac", kind: "local", hostId: HOST_ID }}
         count={2}
       />,
     );
@@ -154,9 +144,7 @@ describe("TaskListSectionHeading", () => {
     });
     render(
       <TaskListSectionHeading
-        heading="My Mac"
-        bucket="local"
-        hostId={HOST_ID}
+        heading={{ title: "My Mac", kind: "local", hostId: HOST_ID }}
         count={2}
       />,
     );
@@ -171,9 +159,7 @@ describe("TaskListSectionHeading", () => {
   it("names how many tabs the group holds, for a screen reader as words", () => {
     render(
       <TaskListSectionHeading
-        heading="Personal"
-        bucket="personal"
-        hostId={null}
+        heading={{ title: "Personal", kind: "personal", hostId: null }}
         count={3}
       />,
     );
@@ -189,9 +175,7 @@ describe("TaskListSectionHeading", () => {
     });
     render(
       <TaskListSectionHeading
-        heading="My Mac"
-        bucket="local"
-        hostId={HOST_ID}
+        heading={{ title: "My Mac", kind: "local", hostId: HOST_ID }}
         count={2}
       />,
     );
@@ -206,9 +190,7 @@ describe("TaskListSectionHeading", () => {
     });
     render(
       <TaskListSectionHeading
-        heading="My Mac"
-        bucket="local"
-        hostId={HOST_ID}
+        heading={{ title: "My Mac", kind: "local", hostId: HOST_ID }}
         count={2}
       />,
     );
@@ -223,9 +205,7 @@ describe("TaskListSectionHeading", () => {
     });
     render(
       <TaskListSectionHeading
-        heading="Personal"
-        bucket="personal"
-        hostId={null}
+        heading={{ title: "Personal", kind: "personal", hostId: null }}
         count={2}
       />,
     );
@@ -242,9 +222,7 @@ describe("TaskListSectionHeading", () => {
     });
     render(
       <TaskListSectionHeading
-        heading="My Mac"
-        bucket="local"
-        hostId={HOST_ID}
+        heading={{ title: "My Mac", kind: "local", hostId: HOST_ID }}
         count={2}
       />,
     );

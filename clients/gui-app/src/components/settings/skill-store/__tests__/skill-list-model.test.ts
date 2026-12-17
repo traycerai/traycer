@@ -214,6 +214,27 @@ describe("what a pick's list holds", () => {
     expect(fromOutside?.notInUse).toEqual({ usedInstead: botsOwn?.skill });
   });
 
+  it("names the unmarked one of two same-level skills as used instead, not the one the service already marked", () => {
+    const list = listFor(RELEASE_BOT_PICK, [
+      {
+        ...styleGuide("style-guide-env-a", [WHOLE_ENVIRONMENT]),
+        usedInstead: "style-guide-env-b",
+      },
+      styleGuide("style-guide-env-b", [WHOLE_ENVIRONMENT]),
+      styleGuide("style-guide-everywhere", [EVERYWHERE]),
+    ]);
+    const styleGuides = list.outside
+      .flatMap((group) => group.rows)
+      .filter((row) => row.name === "style-guide");
+    const usedInsteadBy = (skillId: string) =>
+      styleGuides.find((row) => row.skill?.skillId === skillId)?.notInUse
+        ?.usedInstead?.skillId;
+
+    expect(usedInsteadBy("style-guide-env-a")).toBe("style-guide-env-b");
+    expect(usedInsteadBy("style-guide-env-b")).toBeUndefined();
+    expect(usedInsteadBy("style-guide-everywhere")).toBe("style-guide-env-b");
+  });
+
   it("leaves the environment-wide skill in use on another bot, which does not list the first bot's copy", () => {
     const list = listFor(OPS_BOT_PICK, nearerOnABot);
     const listed = [

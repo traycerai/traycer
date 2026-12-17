@@ -555,8 +555,6 @@ interface NewDraftShortcutApi {
   readonly activeDraftIntro: () => string | null;
   /** What the stored draft behind `surface` is marked as: `task`, `factory`, or `null` unmarked. */
   readonly introOf: (surface: string) => string | null;
-  /** The environment id the active draft's intro is marked under, or `null`. */
-  readonly activeDraftEnvironmentId: () => string | null;
   readonly editorText: (surface: string) => string | null;
   /** What the stored draft behind `surface` holds, drawn or not. */
   readonly storedText: (surface: string) => string | null;
@@ -596,13 +594,6 @@ window.__newDraftShortcut = {
       .getState()
       .drafts.find((candidate) => `draft:${candidate.id}` === surface)?.intro
       ?.kind ?? null,
-  activeDraftEnvironmentId: () => {
-    const { activeDraftId, drafts } = useLandingDraftStore.getState();
-    return (
-      drafts.find((draft) => draft.id === activeDraftId)?.intro?.environment
-        .id ?? null
-    );
-  },
   editorText: (surface) => {
     const editor = document.querySelector(
       `[data-surface-ref="${surface}"] [data-testid="composer-editor"]`,
@@ -671,12 +662,6 @@ const firstDraftId = seedStartPage();
 if (pendingMode || ackHeld) {
   useLandingDraftStore.getState().setDraftIntro(firstDraftId, {
     kind: "task",
-    environment: {
-      id: "personal",
-      bucket: "personal",
-      ownerId: null,
-      hostId: null,
-    },
     badgeColor: null,
     openedAt: Date.now(),
     accountId: "new-draft-shortcut-user",

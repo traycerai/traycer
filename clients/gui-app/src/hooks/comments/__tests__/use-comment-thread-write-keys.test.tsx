@@ -18,11 +18,9 @@ import {
   type KeyedLostAnswerHost,
 } from "@/lib/host/test-support/keyed-lost-answer-host";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import {
-  type EpicStreamClientFactory,
-  type OpenEpicStoreHandle,
-} from "@/stores/epics/open-epic/store";
+import { type OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 const toastMocks = vi.hoisted(() => ({
   toast: vi.fn<(message: unknown, options: unknown) => string>(),
@@ -39,15 +37,6 @@ vi.mock("sonner", () => ({
  * repeated key with the first answer.
  */
 const EPIC_ID = "epic-comment-keys";
-
-const noopEpicStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
 
 // A new object per press, as the composer builds one: a key follows the
 // request, not an object left over from an earlier test.
@@ -104,10 +93,7 @@ beforeEach(() => {
   epicHandle = openStoreForTest({
     epicId: EPIC_ID,
     userId: "user-1",
-    factories: {
-      streamClientFactory: noopEpicStreamClientFactory,
-      laneSelection: null,
-    },
+    factories: silentLaneFactories(),
     writeCommand: null,
   });
   epicHandle.store.setState({ durabilityStatus: "local" });

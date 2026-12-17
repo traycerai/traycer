@@ -85,7 +85,6 @@ import {
 } from "@/lib/host/test-support/selection-authority-fixture";
 import { handleHostIds } from "@/lib/registries/epic-session-registry";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
-import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import {
   cloudEpicTasksQueryKey,
   LIST_CLOUD_TASKS_REQUEST,
@@ -99,6 +98,7 @@ import {
   taskContextsAt14,
   type TaskContextScenarioAt14,
 } from "@/lib/history-composition/test-support/history-wire-fixtures";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 const pinBinding = vi.hoisted(
   (): {
@@ -274,15 +274,6 @@ function openEpicTab(id: string): void {
   });
 }
 
-const inertTaskStreamFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
-
 class PoolMenuRunnerHost extends MockRunnerHost {
   override readonly poolBaseUrl = poolEntry.websocketUrl ?? "";
 }
@@ -295,10 +286,7 @@ function registerTaskSession(epicId: string, hostId: string): void {
   const handle = openStoreForTest({
     epicId,
     userId: "synthetic-tab-viewer",
-    factories: {
-      streamClientFactory: inertTaskStreamFactory,
-      laneSelection: null,
-    },
+    factories: silentLaneFactories(),
     writeCommand: null,
   });
   handleHostIds.set(handle, hostId);

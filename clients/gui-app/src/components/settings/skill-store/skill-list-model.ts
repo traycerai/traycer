@@ -453,7 +453,14 @@ function markedForAgent(
   for (const row of listed) {
     const level = levelForAgent(pick, row);
     const held = nearest.get(row.name);
-    if (held === undefined || level < held.level)
+    // At one level the service's mark settles the tie, so the row it leaves
+    // in use is the one named as used instead.
+    const settlesTie =
+      held !== undefined &&
+      level === held.level &&
+      held.row.notInUse !== null &&
+      row.notInUse === null;
+    if (held === undefined || level < held.level || settlesTie)
       nearest.set(row.name, { level, row });
   }
   return (row) => {
@@ -479,11 +486,11 @@ function levelForAgent(
   return Math.min(
     ...row.places.map((place) => {
       switch (place.kind) {
-        // A chat id is unique only within its task; an older service sends no task.
+        // A chat id is unique only within its task, as `slotsOf` places it.
         case "bot":
           return pick.kind === "bot" &&
             place.chatId === pick.chatId &&
-            (place.taskId === null || place.taskId === pick.taskId)
+            place.taskId === pick.taskId
             ? AGENT_LEVELS.bot
             : Number.POSITIVE_INFINITY;
         case "factory":

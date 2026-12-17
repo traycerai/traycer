@@ -9,8 +9,7 @@ import type {
 } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 
 // Which run, if any, the row and the progress window may say is under way:
-// one key per run, across host processes, and none for a run that is quiet or
-// a host that never sorts its chats.
+// one key per run, across host processes, and none for a run that is quiet.
 
 const RUNNING: ChatMigrationResult = {
   runId: 4,
@@ -40,14 +39,8 @@ function slice(
 }
 
 describe("chatMigrationRunKey", () => {
-  it("is a key for a run under way on a host that sorts its chats", () => {
+  it("is a key for a run under way", () => {
     expect(chatMigrationRunKey("host-a", slice({}))).not.toBeNull();
-    expect(
-      chatMigrationRunKey(
-        "host-a",
-        slice({ running: { ...RUNNING, sortsChats: true } }),
-      ),
-    ).not.toBeNull();
   });
 
   it("is null when no run is under way", () => {
@@ -67,15 +60,6 @@ describe("chatMigrationRunKey", () => {
       chatMigrationRunKey(
         "host-a",
         slice({ running: { ...RUNNING, quiet: true } }),
-      ),
-    ).toBeNull();
-  });
-
-  it("is null for a host that never sorts its chats", () => {
-    expect(
-      chatMigrationRunKey(
-        "host-a",
-        slice({ running: { ...RUNNING, sortsChats: false } }),
       ),
     ).toBeNull();
   });

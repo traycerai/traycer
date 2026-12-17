@@ -99,7 +99,9 @@ const UNCHECKED_RESULT: ChatMigrationResult = {
   reason: null,
   kindlessAreUpdating: false,
   exemptChatIds: [],
-  uncheckedChatIds: [{ chatId: CHAT_ID, ownerUserId: "owner-b" }],
+  uncheckedChatIds: [
+    { chatId: CHAT_ID, ownerUserId: "owner-b", reason: "no-evidence" },
+  ],
   setAsideChatIds: [],
   counts: { labelled: 0, unchecked: 1, setAside: 0, waiting: 0 },
 };
