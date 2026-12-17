@@ -46,6 +46,7 @@ export function BrowserViewportFrame({
   focusRect,
   caretRect,
   keyboardInputRef,
+  pinnedKeyboardInput,
   onPinchStart,
   registrationId,
 }: {
@@ -55,6 +56,7 @@ export function BrowserViewportFrame({
   readonly notice?: ReactNode;
   readonly children: ReactNode;
   readonly keyboardInputRef?: RefObject<HTMLElement | null>;
+  readonly pinnedKeyboardInput?: ReactNode;
   readonly onPinchStart?: (pointerId: number) => boolean;
   readonly focusRect?: PageRect | null;
   /** The focused field's caret line, in the same page coordinates. */
@@ -237,6 +239,7 @@ export function BrowserViewportFrame({
         </div>
         <div aria-hidden="true" style={{ height: keyboardPanInset }} />
       </div>
+      {pinnedKeyboardInput}
     </div>
   );
   return (

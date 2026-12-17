@@ -820,6 +820,15 @@ export function useScreencastSession(
       retirePicture();
     };
 
+    const hasPageFocus = (): boolean => {
+      const active = document.activeElement;
+      return (
+        active !== null &&
+        (active === imeInputRef.current ||
+          viewportRef.current?.contains(active) === true) &&
+        !isWindowFocusRestore(active)
+      );
+    };
     const onConnectionStatus = (
       status: StreamConnectionStatus,
       reason: StreamCloseReason | null,
@@ -857,10 +866,7 @@ export function useScreencastSession(
         }
         // A focus the window only handed back (an unlock or app switch, with
         // the stream lost meanwhile) is not someone reaching for the tab.
-        const claim = controller.noteStreamOpened(
-          viewportRef.current?.contains(document.activeElement) === true &&
-            !isWindowFocusRestore(document.activeElement),
-        );
+        const claim = controller.noteStreamOpened(hasPageFocus());
         if (claim !== null) send(claim);
       }
       if (continuity === "continued") {

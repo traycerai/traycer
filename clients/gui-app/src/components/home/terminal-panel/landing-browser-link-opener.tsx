@@ -86,14 +86,15 @@ export function LandingBrowserLinkOpener(props: {
           // Not read here: this runs when the ask reaches the head of its
           // device's queue, which is after any popup ahead of it has landed
           // and after anything the reader did in the meantime.
-          store.addPageOpenedTab(tab, {
+          const selected = store.addPageOpenedTab(tab, {
             foreground: pending.disposition === "foreground",
             selectionRevision: pending.selectionRevision,
           });
           if (
-            useLandingPanelStore.getState().activeInstanceId === tab.instanceId
+            selected !== null &&
+            useLandingPanelStore.getState().activeInstanceId === selected
           )
-            pending.select?.(tab.instanceId);
+            pending.select?.(selected);
           return tab;
         },
       ),
