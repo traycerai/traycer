@@ -537,6 +537,12 @@ export function cleanUpQueueEditTileTest(): void {
 }
 
 export function renderChatTile(): { rerender: () => void } {
+  return renderChatTileForOwner(undefined);
+}
+
+export function renderChatTileForOwner(ownerUserId: string | undefined): {
+  rerender: () => void;
+} {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: 0 } },
   });
@@ -557,7 +563,11 @@ export function renderChatTile(): { rerender: () => void } {
             <TestEpicSessionWrapper epicId={EPIC_ID}>
               <TabHostProvider hostId={CHAT_ARTIFACT.hostId}>
                 <ChatTile
-                  node={CHAT_ARTIFACT}
+                  node={
+                    ownerUserId === undefined
+                      ? CHAT_ARTIFACT
+                      : { ...CHAT_ARTIFACT, ownerUserId }
+                  }
                   viewTabId="tab-queue-edit-steer"
                   tileId="pane-queue-edit-steer"
                   isActive

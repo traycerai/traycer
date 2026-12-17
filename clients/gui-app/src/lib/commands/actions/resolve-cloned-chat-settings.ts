@@ -24,6 +24,18 @@ import { providerCliIdForHarness } from "@/lib/provider-ordering";
 import { knownHarnessId } from "@/lib/chat/sender-display";
 import { hostQueryKeys } from "@/lib/query-keys";
 import {
+  readVerifiedModelCatalog,
+  type ModelCatalogViewer,
+} from "@/lib/query/model-catalog-evidence";
+import { installedAccountPreferences } from "@/lib/persist/preference-storage";
+import {
+  globalLastRunSettingsAreHostOwned,
+  selectGlobalLastRunSettings,
+  useComposerRunSettingsStore,
+} from "@/stores/composer/composer-run-settings-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { currentViewerGeneration } from "@/stores/auth/viewer-generation";
+import {
   readHostOwnLastModel,
   readHostOwnLastProfile,
 } from "@/stores/composer/composer-harness-memory-store";
@@ -222,12 +234,13 @@ export async function resolveClonedChatSettings(
 export async function resolveListedCloneSettings(input: {
   readonly harnessSummary: string;
   readonly queryClient: QueryClient;
+  readonly viewer: ModelCatalogViewer;
   readonly targetHostId: string;
   readonly targetReads: CloneTargetReads;
 }): Promise<ChatRunSettings | null> {
   const harnessId = knownHarnessId(input.harnessSummary);
   if (harnessId === null) return null;
-  const { queryClient, targetHostId, targetReads } = input;
+  const { queryClient, targetHostId, targetReads, viewer } = input;
   const harness = (await targetReads.catalog)?.find(
     (row) => row.id === harnessId && row.available,
   );
@@ -246,24 +259,19 @@ export async function resolveListedCloneSettings(input: {
   )
     return null;
 
-  const provider = managedProviderForHarness(harnessId);
-  const targetProviders =
-    provider === null ? null : await targetReads.providers;
-  const remembered =
-    provider === null ? null : readHostOwnLastProfile(targetHostId, harnessId);
-  const account =
-    provider === null || targetProviders === null
-      ? { profileId: remembered?.profileId ?? null, profileBinding: undefined }
-      : accountOnTarget({
-          targetList: providerListOf(targetProviders, provider),
-          sourceKey: null,
-          remembered,
-        });
+  const account = await eligibleListedAccount({
+    targetHostId,
+    harnessId,
+    targetReads,
+    viewer,
+  });
+  if (account === null) return null;
   const model = readListedCloneModel({
     queryClient,
     targetHostId,
     harnessId,
-    profileId: account.profileId,
+    account,
+    viewer,
   });
   if (model === null) return null;
   return {
@@ -279,19 +287,61 @@ export async function resolveListedCloneSettings(input: {
   };
 }
 
+function viewerOwnsClonePreferences(viewer: ModelCatalogViewer): boolean {
+  return (
+    installedAccountPreferences() === viewer.userId &&
+    useAuthStore.getState().contextMetadata?.userId === viewer.userId &&
+    currentViewerGeneration() === viewer.generation
+  );
+}
+
+async function eligibleListedAccount(input: {
+  readonly targetHostId: string;
+  readonly harnessId: GuiHarnessId;
+  readonly targetReads: CloneTargetReads;
+  readonly viewer: ModelCatalogViewer;
+}): Promise<CloneTargetAccount | null> {
+  const { targetHostId, harnessId, targetReads, viewer } = input;
+  const provider = managedProviderForHarness(harnessId);
+  if (provider === null)
+    return {
+      profileId: null,
+      profileBinding: undefined,
+      fallenBackToAmbient: false,
+    };
+  const profiles = await targetReads.providers;
+  if (
+    !profiles?.providers.some(
+      (row) => row.providerId === provider && row.enabled,
+    )
+  )
+    return null;
+  return accountOnTarget({
+    targetList: providerListOf(profiles, provider),
+    sourceKey: null,
+    remembered: viewerOwnsClonePreferences(viewer)
+      ? readHostOwnLastProfile(targetHostId, harnessId)
+      : null,
+    requireSignedInTerminal: true,
+  });
+}
+
 function readListedCloneModel(input: {
   readonly queryClient: QueryClient;
   readonly targetHostId: string;
   readonly harnessId: GuiHarnessId;
-  readonly profileId: string | null;
+  readonly account: CloneTargetAccount;
+  readonly viewer: ModelCatalogViewer;
 }): string | null {
-  const { queryClient, targetHostId, harnessId, profileId } = input;
+  const { queryClient, targetHostId, harnessId, account, viewer } = input;
+  const { profileId, profileBinding } = account;
   // A new chat uses the target's default OpenCode line and has no working
   // directory. Only this account's catalog can supply its default model.
-  const cachedModels = queryClient.getQueryData<
-    ResponseOfMethod<HostRpcRegistry, "agent.gui.listModels">
-  >(
-    hostQueryKeys.method<HostRpcRegistry, "agent.gui.listModels">(
+  const cachedModels = readVerifiedModelCatalog({
+    queryClient,
+    hostId: targetHostId,
+    viewer,
+    queryKey: hostQueryKeys.method<HostRpcRegistry, "agent.gui.listModels">(
       targetHostId,
       "agent.gui.listModels",
       {
@@ -300,15 +350,26 @@ function readListedCloneModel(input: {
         ...(profileId === null ? {} : { profileId }),
       },
     ),
-  )?.models;
-  const rememberedModel = readHostOwnLastModel(targetHostId, harnessId);
-  if (
-    rememberedModel &&
-    (cachedModels === undefined ||
-      cachedModels.some((row) => row.slug === rememberedModel))
-  )
-    return rememberedModel;
-  return findDefaultModel(cachedModels ?? [])?.slug || null;
+  })?.models;
+  if (cachedModels !== undefined) {
+    const remembered = viewerOwnsClonePreferences(viewer)
+      ? readHostOwnLastModel(targetHostId, harnessId)
+      : null;
+    return (
+      cachedModels.find((model) => model.slug === remembered)?.slug ??
+      findDefaultModel(cachedModels)?.slug ??
+      null
+    );
+  }
+  if (!viewerOwnsClonePreferences(viewer)) return null;
+  const memory = useComposerRunSettingsStore.getState();
+  if (!globalLastRunSettingsAreHostOwned(memory, targetHostId)) return null;
+  const lastRun = selectGlobalLastRunSettings(memory, targetHostId);
+  return lastRun?.harnessId === harnessId &&
+    lastRun.profileId === profileId &&
+    profileBindingsEqual(lastRun.profileBinding, profileBinding)
+    ? lastRun.model || null
+    : null;
 }
 
 /** The provider whose managed accounts the tuple's named account belongs to,
@@ -382,19 +443,21 @@ function accountForRetry(input: {
       ),
       fallenBackToAmbient: false,
     };
+  const sourceKey = sourceKeyOf(settings, input.sourceList);
   const account = accountOnTarget({
     targetList: input.targetList,
-    sourceKey: sourceKeyOf(settings, input.sourceList),
+    sourceKey,
     remembered: input.remembered,
+    requireSignedInTerminal: false,
   });
   return {
     status: "ready",
     settings: settingsForProfile(
       settings,
-      account.profileId,
-      account.profileBinding,
+      account?.profileId ?? null,
+      account?.profileBinding,
     ),
-    fallenBackToAmbient: account.fallenBackToAmbient,
+    fallenBackToAmbient: account?.fallenBackToAmbient ?? sourceKey !== null,
   };
 }
 
@@ -560,8 +623,7 @@ interface CloneTargetAccount {
  * a clone it copies settings for: the source's own account when an enabled
  * row of the target holds the same one (same spend-scope key); else the account the
  * target last ran this harness on, while it can still run it; else its
- * Terminal sign-in when enabled; else its first enabled managed account; else
- * the Terminal sign-in, for the target to refuse.
+ * Terminal sign-in when usable; else its first enabled managed account.
  *
  * A landing on the Terminal sign-in is reported only when the source's
  * account is known by its key and the target's list does not run it: that is
@@ -571,9 +633,17 @@ function accountOnTarget(input: {
   readonly targetList: ProviderList;
   readonly sourceKey: SpendScopeKey | null;
   readonly remembered: RememberedProfile | null;
-}): CloneTargetAccount {
+  readonly requireSignedInTerminal: boolean;
+}): CloneTargetAccount | null {
   const { sourceKey, targetList } = input;
-  const profiles = targetList.profiles;
+  const profiles = input.requireSignedInTerminal
+    ? targetList.profiles.map((profile) =>
+        profile.auth.status === "authenticated" ||
+        profile.auth.status === "configured"
+          ? profile
+          : { ...profile, enabled: false },
+      )
+    : targetList.profiles;
   // Among the rows that can run it: a list can hold several homes for one
   // account, and a disabled one listed first must not hide an enabled copy.
   const resolution = resolveInheritedProfile(
@@ -599,7 +669,11 @@ function accountOnTarget(input: {
     profileBinding: undefined,
     fallenBackToAmbient: sourceKey !== null,
   };
-  const terminalEnabled = terminalSignInEnabled(targetList);
+  const terminalEnabled =
+    terminalSignInEnabled({ ...targetList, profiles }) &&
+    (!input.requireSignedInTerminal ||
+      targetList.localSignIn === undefined ||
+      targetList.localSignIn.status === "signed-in");
   const remembered = input.remembered;
   if (remembered !== null) {
     if (remembered.profileId === null) {
@@ -620,7 +694,7 @@ function accountOnTarget(input: {
   const firstManaged = profiles.find(
     (profile) => profile.kind !== "ambient" && profile.enabled,
   );
-  return firstManaged === undefined ? terminal : onAccount(firstManaged);
+  return firstManaged === undefined ? null : onAccount(firstManaged);
 }
 
 /** The source account's key: the one the tuple carries, else the one the

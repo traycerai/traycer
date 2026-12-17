@@ -26,6 +26,10 @@ import {
 import type { HostRequester } from "@traycer-clients/shared/host-client/host-client";
 import { anyAbortSignal } from "@traycer-clients/shared/auth/request-abort";
 import {
+  beginModelCatalogRead,
+  shareModelCatalogResult,
+} from "@/lib/query/model-catalog-evidence";
+import {
   guardHostDispatch,
   hostDispatchIsCurrent,
 } from "@traycer/protocol/host-transport/dispatch-lifetime";
@@ -600,6 +604,13 @@ export function useHostQueryWithResponseMap<
           throw new HostRequestControlFlowError("authority-superseded");
         }
         const responseTimeoutMs = args.responseTimeoutMs;
+        const acceptModelCatalog = beginModelCatalogRead({
+          method,
+          client,
+          hostId: servingHostId,
+          queryKey,
+          signal,
+        });
         let response: ResponseOfMethod<Registry, Method>;
         if (
           responseTimeoutMs !== undefined ||
@@ -623,7 +634,7 @@ export function useHostQueryWithResponseMap<
           response = await client.requestWithSignal(method, payload, signal);
         }
         return await mapResponse({
-          response,
+          response: acceptModelCatalog(response),
           queryClient,
           queryKey,
           requestContext,
@@ -642,6 +653,10 @@ export function useHostQueryWithResponseMap<
   const finalOptions = queryOptions<TData, HostRpcError, TSelected>({
     ...queryOptionsWithoutReservedFields,
     ...tablePollingOptions,
+    ...(method === "agent.gui.listModels" &&
+    baseOptions.structuralSharing === undefined
+      ? { structuralSharing: shareModelCatalogResult }
+      : {}),
     // The refusal is lasting until a computer serves, which moves the key.
     ...(computerNeeded ? { retry: false } : {}),
     // With a `select`, TanStack shares the selected value through this

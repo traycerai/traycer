@@ -29,7 +29,7 @@ export function OlderComputerCloneAction(props: {
     chatId: props.chat.chatId,
     sourceHostId: props.sourceHostId,
     documentSettings: record?.settings ?? null,
-    sourceListing: record,
+    listedSourceOwnerUserId: props.chat.ownerUserId ?? null,
     sourceTitle: record?.title ?? "",
     sourceOwnerUserId: props.chat.ownerUserId ?? record?.userId ?? null,
   });

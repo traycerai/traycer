@@ -1426,6 +1426,7 @@ function LiveChatTile(props: ChatTileProps) {
           tabId={viewTabId}
           chatId={node.id}
           sourceHostId={tabHostId}
+          sourceOwnerUserId={titleOwner.ownerUserId ?? undefined}
           hostLabel={hostLabel}
           reason="host-offline"
           // This mount's body is a load state or a cached live session -
@@ -1761,6 +1762,7 @@ interface ChatDeadTileBannerContainerProps {
    * that should degrade to settings-only into an outright failure.
    */
   readonly sourceOwnerUserId?: string;
+  readonly publishedSourceListing?: CloudChatSummary | null;
 }
 
 function useDeadTileSourceOwner(props: DeadTileOfferSource): string | null {
@@ -1794,7 +1796,12 @@ function useDeadTileSourceOwner(props: DeadTileOfferSource): string | null {
 /** The chat a dead tile's offer clones or continues, and where it was. */
 type DeadTileOfferSource = Pick<
   ChatDeadTileBannerContainerProps,
-  "epicId" | "tabId" | "chatId" | "sourceHostId" | "sourceOwnerUserId"
+  | "epicId"
+  | "tabId"
+  | "chatId"
+  | "sourceHostId"
+  | "sourceOwnerUserId"
+  | "publishedSourceListing"
 >;
 
 /** The clone offer a dead tile's banner and a destroyed sandbox's line share. */
@@ -1819,7 +1826,8 @@ function useDeadTileCloneOffer(props: DeadTileOfferSource) {
     chatId: props.chatId,
     sourceHostId: props.sourceHostId,
     documentSettings: chatRecord?.settings ?? null,
-    sourceListing: chatRecord,
+    listedSourceOwnerUserId: props.sourceOwnerUserId ?? null,
+    publishedSourceListing: props.publishedSourceListing ?? null,
     // Raw stored title, `""` when this dead tile has no record left to read
     // one from - the host's fork-seed gap-fill names the clone in that case.
     sourceTitle,
@@ -6352,7 +6360,8 @@ function useChatTileSessionViewModel(
     [state.snapshotLoaded, drawsOpening],
   );
 
-  const sourceOwnerUserId = chatTileOwnerUserId(props);
+  const sourceOwnerUserId =
+    chatTileOwnerUserId(props) ?? state.access?.ownerUserId ?? null;
   const lowerAccess = useMemo(
     () => ({
       ownerHostId: props.ownerHostId,

@@ -1,5 +1,13 @@
 import "./chat-tile-queue-edit-stubs";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import type {
   ChatKind,
@@ -19,6 +27,14 @@ import { BASE_COMPUTER_METHODS } from "@/lib/bots-in-tasks/test-support/negotiat
 import type { ChatMigrationResult } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 import { sessionRunSettings } from "./../renderers/clone-retry-settings";
 import type { UseChatCloneOnHostSwitchArgs } from "./../renderers/use-chat-clone-on-host-switch";
+import { listedCloneComputer } from "../renderers/__tests__/listed-clone-wire-test-support";
+import { liveCloneFixture } from "./chat-tile-queue-edit-captures";
+import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
+import { __getChatSessionRegistryForTests } from "@/lib/registries/chat-session-registry";
+import {
+  bindAccountPreferences,
+  boundAccountPreferences,
+} from "@/lib/persist/preference-storage";
 import {
   CHAT_ARTIFACT,
   chatHarness,
@@ -27,6 +43,7 @@ import {
   EPIC_ID,
   hostState,
   renderChatTile,
+  renderChatTileForOwner,
   resetQueueEditTileTest,
 } from "./chat-tile-queue-edit-harness";
 
@@ -65,23 +82,32 @@ const cloneOffer = vi.hoisted(() => ({
   cloning: false,
   unavailableOnPool: false,
   readUnavailableOnPool: false,
+  real: false,
 }));
 
 vi.mock(
   "@/components/epic-canvas/renderers/use-chat-clone-on-host-switch",
-  () => ({
-    useChatCloneOnHostSwitch: (args: unknown) => {
-      cloneOffer.seen.push(args);
-      return {
-        clone: () => {
-          cloneOffer.calls.push(args);
-        },
-        cloning: cloneOffer.cloning,
-        unavailableOnPool: cloneOffer.unavailableOnPool,
-        readUnavailableOnPool: () => cloneOffer.readUnavailableOnPool,
-      };
-    },
-  }),
+  async (importActual) => {
+    const actual =
+      await importActual<
+        typeof import("@/components/epic-canvas/renderers/use-chat-clone-on-host-switch")
+      >();
+    return {
+      ...actual,
+      useChatCloneOnHostSwitch: (args: UseChatCloneOnHostSwitchArgs) => {
+        cloneOffer.seen.push(args);
+        if (cloneOffer.real) return actual.useChatCloneOnHostSwitch(args);
+        return {
+          clone: () => {
+            cloneOffer.calls.push(args);
+          },
+          cloning: cloneOffer.cloning,
+          unavailableOnPool: cloneOffer.unavailableOnPool,
+          readUnavailableOnPool: () => cloneOffer.readUnavailableOnPool,
+        };
+      },
+    };
+  },
 );
 
 const DONE: ChatMigrationResult = {
@@ -105,8 +131,12 @@ beforeEach(() => {
   cloneOffer.cloning = false;
   cloneOffer.unavailableOnPool = false;
   cloneOffer.readUnavailableOnPool = false;
+  cloneOffer.real = false;
+  liveCloneFixture.current = null;
 });
 afterEach(() => {
+  liveCloneFixture.current?.spine.dispose();
+  liveCloneFixture.current = null;
   resetNegotiatedManifests();
   cleanUpQueueEditTileTest();
   directory.older.clear();
@@ -150,6 +180,7 @@ function cloneButton(): HTMLElement | null {
 }
 
 interface Setup {
+  readonly tileOwner?: string | undefined;
   readonly kind: ChatKind | null;
   /** Whether the task's own computer is the chat's, or another. */
   readonly onTaskComputer: boolean;
@@ -163,7 +194,8 @@ interface Setup {
 
 /** A chat this window did not make, set up as `input` says. */
 async function openChat(input: Setup): Promise<void> {
-  renderChatTile();
+  if (input.tileOwner === undefined) renderChatTile();
+  else renderChatTileForOwner(input.tileOwner);
   await waitFor(() => {
     expect(
       document.querySelector('[data-testid^="chat-tile-pre-content-"]'),
@@ -211,6 +243,71 @@ const OLDER_BY_DIRECTORY: Setup = {
 };
 
 describe("a chat that states no kind, on a computer this app reached that runs an older Traycer", () => {
+  it("clones the tile owner's listed harness when another owner has the same chat id", async () => {
+    const target = listedCloneComputer("destination-host", OWNER);
+    liveCloneFixture.current = {
+      hostId: "destination-host",
+      spine: target.spine,
+      directory: target.directory,
+    };
+    cloneOffer.real = true;
+    await openChat({ ...OLDER_BY_HANDSHAKE, tileOwner: "team-owner" });
+    __getChatSessionRegistryForTests().disposeAll();
+    const previous = boundAccountPreferences();
+    bindAccountPreferences({ accountId: OWNER, legacyEmail: null });
+    onTestFinished(() => bindAccountPreferences(previous));
+    act(() => {
+      liveHandle()
+        .store.getState()
+        .applyChatRecordRefs(
+          [
+            {
+              chatId: CHAT_ARTIFACT.id,
+              ownerUserId: OWNER,
+              originHostId: CHAT_ARTIFACT.hostId,
+              title: "Personal",
+              pendingMove: false,
+              runSettingsSummary: "codex",
+            },
+            {
+              chatId: CHAT_ARTIFACT.id,
+              ownerUserId: "team-owner",
+              originHostId: CHAT_ARTIFACT.hostId,
+              title: "Team",
+              pendingMove: false,
+              runSettingsSummary: "traycer",
+            },
+          ],
+          null,
+          false,
+          OWNER,
+        );
+      useComposerRunSettingsStore.getState().setGlobalRunSettings(
+        "destination-host",
+        {
+          ...QUEUED_SETTINGS,
+          harnessId: "traycer",
+          model: "target-model",
+          profileId: null,
+          profileBinding: undefined,
+        },
+        Date.now(),
+      );
+    });
+    expect(cloneOffer.seen.at(-1)).toMatchObject({
+      listedSourceOwnerUserId: "team-owner",
+    });
+    fireEvent.click(screen.getByTestId("chat-older-computer-clone"));
+    await target.retried;
+    expect(target.requests).toHaveLength(2);
+    expect(target.requests[0].settings).toBeNull();
+    expect(target.requests[1].settings).toMatchObject({
+      harnessId: "traycer",
+      model: "target-model",
+      profileId: null,
+    });
+  });
+
   it("offers Clone beside the notice and Update now, and a click clones this chat from its computer with its own record", async () => {
     await openChat(OLDER_BY_HANDSHAKE);
 
@@ -232,11 +329,6 @@ describe("a chat that states no kind, on a computer this app reached that runs a
       sourceHostId: CHAT_ARTIFACT.hostId,
       sourceTitle: CHAT_ARTIFACT.name,
       sourceOwnerUserId: OWNER,
-      sourceListing: {
-        hostId: CHAT_ARTIFACT.hostId,
-        userId: OWNER,
-        runSettingsSummary: "claude",
-      },
     });
     expect(typeof args.tabId).toBe("string");
     // The clone's retry reads the chat's settings when it needs them, from the

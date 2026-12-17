@@ -33,6 +33,8 @@ export interface ChatRecordRef {
    * another owner's chat can hold the same id.
    */
   readonly listedHarnessId: GuiHarnessId | null;
+  /** Raw listing, including harnesses this build cannot run. */
+  readonly runSettingsSummary: string | null;
   /** The counter at the delta that wrote this entry; `null` for a snapshot's. */
   readonly deltaSeq: number | null;
 }
@@ -83,6 +85,7 @@ function refOf(
       row.runSettingsSummary === null
         ? null
         : knownHarnessId(row.runSettingsSummary),
+    runSettingsSummary: row.runSettingsSummary,
     deltaSeq,
   };
 }
@@ -96,6 +99,7 @@ function sameRef(a: ChatRecordRef, b: ChatRecordRef): boolean {
     a.publicId === b.publicId &&
     a.pendingMove === b.pendingMove &&
     a.listedHarnessId === b.listedHarnessId &&
+    a.runSettingsSummary === b.runSettingsSummary &&
     a.deltaSeq === b.deltaSeq
   );
 }

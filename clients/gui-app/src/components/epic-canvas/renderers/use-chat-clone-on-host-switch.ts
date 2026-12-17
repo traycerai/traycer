@@ -1,4 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
@@ -41,7 +47,12 @@ import {
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
 import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
 import { chatNoun } from "@/lib/display-title";
-import type { ChatProjection } from "@/stores/epics/open-epic/types";
+import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
+import { useCloneSourceListing } from "@/hooks/chats/use-clone-source-listing";
+import {
+  currentViewerGeneration,
+  subscribeViewerGeneration,
+} from "@/stores/auth/viewer-generation";
 
 /**
  * Lifted out of `chat-tile.tsx` so the host it targets is
@@ -67,10 +78,9 @@ export interface UseChatCloneOnHostSwitchArgs {
   readonly sourceTitle: string;
   /** The owner this banner was showing, or `null` when it does not know. */
   readonly sourceOwnerUserId: string | null;
-  readonly sourceListing?: Pick<
-    ChatProjection,
-    "hostId" | "userId" | "runSettingsSummary"
-  > | null;
+  /** The saved or opened owner, independent of the row being considered. */
+  readonly listedSourceOwnerUserId?: string | null;
+  readonly publishedSourceListing?: CloudChatSummary | null;
 }
 
 /**
@@ -110,13 +120,17 @@ export function useChatCloneOnHostSwitch(
   const navigateNestedFocus = useEpicNestedFocusNavigation();
   const queryClient = useQueryClient();
   const viewerUserId = useCloudChatViewerId();
-  const listing = args.sourceListing;
-  const listedHarness =
-    listing?.hostId === args.sourceHostId &&
-    args.sourceOwnerUserId !== null &&
-    listing.userId === args.sourceOwnerUserId
-      ? (listing.runSettingsSummary ?? "")
-      : "";
+  const viewerGeneration = useSyncExternalStore(
+    subscribeViewerGeneration,
+    currentViewerGeneration,
+  );
+  const listedHarness = useCloneSourceListing({
+    epicId: args.epicId,
+    chatId: args.chatId,
+    sourceHostId: args.sourceHostId,
+    sourceOwnerUserId: args.listedSourceOwnerUserId ?? null,
+    published: args.publishedSourceListing ?? null,
+  });
   const cancelRef = useRef<(() => void) | null>(null);
   const [cloning, setCloning] = useState(false);
 
@@ -228,21 +242,23 @@ export function useChatCloneOnHostSwitch(
           documentSettings;
         return stale === null ? null : { settings: stale, live: false };
       },
-      listedFallback:
-        listedHarness.length === 0
-          ? undefined
-          : {
-              harnessSummary: listedHarness,
-              queryClient,
-              onDefaults: () => {
-                toast(
-                  "The clone uses the destination computer’s default settings.",
-                );
-              },
+      listedFallback: !listedHarness
+        ? undefined
+        : {
+            harnessSummary: listedHarness,
+            queryClient,
+            viewer: { userId: viewerUserId, generation: viewerGeneration },
+            onDefaults: () => {
+              toast(
+                "The clone uses the destination computer’s default settings.",
+              );
             },
+          },
       sourceReadDeadline,
       readCloneHostSettings,
-      signInUnchanged: () => readCloudChatViewerId() === viewerUserId,
+      signInUnchanged: () =>
+        readCloudChatViewerId() === viewerUserId &&
+        currentViewerGeneration() === viewerGeneration,
       globalClient: binding.hostClient,
       onProfileFallbackToAmbient: () => {
         toast(
@@ -296,6 +312,7 @@ export function useChatCloneOnHostSwitch(
     navigateNestedFocus,
     queryClient,
     viewerUserId,
+    viewerGeneration,
     listedHarness,
     args.epicId,
     args.tabId,

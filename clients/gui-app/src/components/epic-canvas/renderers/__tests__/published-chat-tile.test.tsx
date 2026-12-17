@@ -529,8 +529,24 @@ describe("PublishedChatTile - dead-tile host banner", () => {
     ).not.toBe(0);
   });
 
-  it("threads the ref's owner into the container instead of leaving it to the cloud-list lookup", () => {
-    mockUseCloudChatTranscript.mockReturnValue(refusedUnpublished());
+  it("passes the ref's independent owner and matching published listing to the banner", async () => {
+    const state = await readyStateWithCreator(null);
+    if (state.kind !== "ready" || state.read.chat === null)
+      throw new Error("expected a published listing");
+    const listing = {
+      ...state.read.chat,
+      identity: {
+        taskId: NODE.taskId,
+        chatId: NODE.chatId,
+        ownerUserId: NODE.ownerUserId,
+      },
+      ownerHostId: NODE.ownerHostId,
+      runSettingsSummary: "codex",
+    };
+    mockUseCloudChatTranscript.mockReturnValue({
+      kind: "refused",
+      read: { chat: listing, outcome: { kind: "unpublished" } },
+    });
     mockUseChatReplicaRead.mockReturnValue(replicaOk());
 
     render(
@@ -558,6 +574,7 @@ describe("PublishedChatTile - dead-tile host banner", () => {
       // Off the ref - a post-restart host with swept registry facts cannot
       // answer the lookup, and the ref knew the owner the whole time.
       sourceOwnerUserId: "user-1",
+      publishedSourceListing: listing,
     });
   });
 

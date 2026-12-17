@@ -1,5 +1,6 @@
 import type { IHostDirectoryService } from "@traycer-clients/shared/host-client/host-runtime";
 import type { QueryClient } from "@tanstack/react-query";
+import type { ModelCatalogViewer } from "@/lib/query/model-catalog-evidence";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { classifyRecoverableForkFailure } from "@/lib/chats/recoverable-fork-refusal";
@@ -127,6 +128,7 @@ export interface CloneChatOnHostSwitchArgs {
     | {
         readonly harnessSummary: string;
         readonly queryClient: QueryClient;
+        readonly viewer: ModelCatalogViewer;
         readonly onDefaults: () => void;
       }
     | undefined;
@@ -322,6 +324,7 @@ export function cloneChatOnHostSwitch(
             : await resolveListedCloneSettings({
                 harnessSummary: listedFallback.harnessSummary,
                 queryClient: listedFallback.queryClient,
+                viewer: listedFallback.viewer,
                 targetHostId: args.targetHostId,
                 targetReads,
               });

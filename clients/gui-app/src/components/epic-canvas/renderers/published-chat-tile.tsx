@@ -700,6 +700,7 @@ function PublishedChatCopyTile(props: CopyReaderProps): ReactNode {
       epicId={props.epicId}
       tabId={props.viewTabId}
       owner={owner}
+      sourceListing={matchingCloudChat}
       showsPublishedCopy={showsPublishedCopy}
     />
   );
@@ -1076,6 +1077,7 @@ function PublishedChatDeadTileBanner(props: {
   readonly epicId: string;
   readonly tabId: string;
   readonly owner: PublishedChatOwner;
+  readonly sourceListing: CloudChatSummary | null;
   readonly showsPublishedCopy: boolean;
 }): ReactNode {
   const { sandbox, reachability, hostName } = props.owner;
@@ -1093,6 +1095,7 @@ function PublishedChatDeadTileBanner(props: {
       showsPublishedCopy={props.showsPublishedCopy}
       testId={`published-chat-dead-tile-${props.node.chatId}`}
       sourceOwnerUserId={props.node.ownerUserId}
+      publishedSourceListing={props.sourceListing}
     />
   );
 }

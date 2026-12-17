@@ -1,7 +1,15 @@
 import type { ReactNode } from "react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, renderHook } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import { toast } from "sonner";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
@@ -33,6 +41,7 @@ import {
   type HostRpcRegistry,
 } from "@traycer/protocol/host/index";
 import type { Chat } from "@traycer/protocol/persistence/epic/schemas";
+import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import {
   useChatRunSettings,
   useChatRunSettingsBatch,
@@ -48,6 +57,8 @@ import {
 } from "@/lib/registries/chat-session-registry";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
+import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import {
   createChatSessionStore,
   type ChatSessionStoreHandle,
@@ -692,20 +703,77 @@ describe("a source listing on the clone click", () => {
   };
   const defaultsNotice =
     "The clone uses the destination computer’s default settings.";
+  const published: CloudChatSummary = {
+    identity: { taskId: EPIC_ID, chatId: CHAT_ID, ownerUserId: "user-1" },
+    ownerHostId: SOURCE_HOST,
+    createdAt: 1,
+    visibility: "task",
+    title: null,
+    isTitleEditedByUser: false,
+    parentChatId: null,
+    isArchived: false,
+    runSettingsSummary: "unknown-harness",
+    metadataUpdatedAt: 1,
+    headSha256: null,
+    publishedAt: null,
+    throughRecordSeq: null,
+    isOwnedByViewer: false,
+  };
 
   function pressListedClone(input: {
     readonly listing: typeof listing;
     readonly owner: string | null;
     readonly documentSettings: ChatRunSettings | null;
+    readonly published?: CloudChatSummary | null;
   }) {
+    const opened = openStoreForTest({
+      epicId: EPIC_ID,
+      userId: VIEWER,
+      factories: {
+        laneSelection: null,
+        streamClientFactory: () => ({
+          applyUpdate: () => undefined,
+          awareness: () => undefined,
+          applyArtifactRoomUpdate: () => undefined,
+          artifactRoomAwareness: () => undefined,
+          retryMigration: () => undefined,
+          close: () => undefined,
+        }),
+      },
+      writeCommand: null,
+    });
+    opened.store.getState().applyChatRecordRefs(
+      [
+        {
+          chatId: CHAT_ID,
+          ownerUserId: input.listing.userId ?? "",
+          originHostId: input.listing.hostId ?? "",
+          title: "Listed chat",
+          pendingMove: false,
+          runSettingsSummary: input.listing.runSettingsSummary ?? null,
+        },
+      ],
+      null,
+      false,
+      VIEWER,
+    );
+    onTestFinished(() => opened.dispose());
     const rendered = renderHook(
       () =>
         useChatCloneOnHostSwitch({
           ...hookArgs(input.documentSettings),
-          sourceListing: input.listing,
-          sourceOwnerUserId: input.owner,
+          listedSourceOwnerUserId: input.owner,
+          publishedSourceListing: input.published ?? null,
         }),
-      { wrapper: Wrapper },
+      {
+        wrapper: (props: { readonly children: ReactNode }) => (
+          <Wrapper>
+            <EpicSessionContext value={opened}>
+              {props.children}
+            </EpicSessionContext>
+          </Wrapper>
+        ),
+      },
     );
     act(() => {
       rendered.result.current.clone();
@@ -724,6 +792,46 @@ describe("a source listing on the clone click", () => {
         .mock.calls.filter(([message]) => message === defaultsNotice),
     ).toHaveLength(1);
   });
+
+  it.each([
+    ["matching identity", published, true],
+    [
+      "another task",
+      { ...published, identity: { ...published.identity, taskId: "another" } },
+      false,
+    ],
+    [
+      "another chat",
+      { ...published, identity: { ...published.identity, chatId: "another" } },
+      false,
+    ],
+    [
+      "another owner",
+      {
+        ...published,
+        identity: { ...published.identity, ownerUserId: "another" },
+      },
+      false,
+    ],
+    ["another host", { ...published, ownerHostId: "another" }, false],
+  ])(
+    "uses a published listing only for the source identity: %s",
+    async (_case, row, matches) => {
+      const { requests, settled } = scriptCreateChat(checkpointUnavailable());
+      pressListedClone({
+        listing: { ...listing, runSettingsSummary: undefined },
+        owner: "user-1",
+        documentSettings: null,
+        published: row,
+      });
+      await settled;
+      expect(requests.map((request) => request.settings)).toEqual([null, null]);
+      const notices = vi
+        .mocked(toast)
+        .mock.calls.filter(([message]) => message === defaultsNotice);
+      expect(notices).toHaveLength(matches ? 1 : 0);
+    },
+  );
 
   it.each([
     ["another host", { ...listing, hostId: "other-host" }, "user-1"],

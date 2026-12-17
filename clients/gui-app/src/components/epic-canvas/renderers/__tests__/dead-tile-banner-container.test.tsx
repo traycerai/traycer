@@ -54,6 +54,7 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import type { IHostDirectoryService } from "@traycer-clients/shared/host-client/host-runtime";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import {
@@ -68,6 +69,12 @@ import {
 import type { CollaboratorEntry } from "@traycer/protocol/host/epic/unary-schemas";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
+import { listedCloneComputer } from "./listed-clone-wire-test-support";
+import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
+import {
+  bindAccountPreferences,
+  boundAccountPreferences,
+} from "@/lib/persist/preference-storage";
 import {
   __getOpenEpicRegistryForTests,
   EpicSessionContext,
@@ -190,6 +197,7 @@ const cloneTargetState = vi.hoisted(() => ({
     getActiveHostId: () => string;
   } | null,
   hasBinding: false,
+  realClone: false,
   cloneAttempt: vi.fn<(args: CloneChatOnHostSwitchArgs) => void>(),
   continueRequest: vi.fn<(method: string, params: unknown) => void>(),
   continueResponse: {
@@ -247,10 +255,13 @@ vi.mock("@/hooks/environment/use-environment-list-query", () => ({
 }));
 
 vi.mock("@/lib/host", () => ({
-  useHostBinding: () =>
-    cloneTargetState.hasBinding
+  useHostBinding: () => {
+    if (cloneTargetState.realClone && listedWire !== null)
+      return { directory: listedWire.directory, hostClient: listedWire.spine };
+    return cloneTargetState.hasBinding
       ? { directory: MOCK_HOST_DIRECTORY, hostClient: MOCK_HOST_CLIENT }
-      : null,
+      : null;
+  },
   useOptionalHostClient: () => null,
   useHostDirectory: () => MOCK_HOST_DIRECTORY,
   useAuthService: () => ({
@@ -260,17 +271,28 @@ vi.mock("@/lib/host", () => ({
   useHostRuntimeClient: () => MOCK_HOST_CLIENT,
 }));
 
-vi.mock("@/hooks/epic/use-epic-chat-mutations", async (importActual) => ({
-  ...(await importActual<
-    typeof import("@/hooks/epic/use-epic-chat-mutations")
-  >()),
-  useEpicCreateChatForHost: () => ({ mutate: vi.fn(), isPending: false }),
-  useEpicCreateChatForHostClient: () => ({ mutate: vi.fn(), isPending: false }),
-}));
+vi.mock("@/hooks/epic/use-epic-chat-mutations", async (importActual) => {
+  const actual =
+    await importActual<typeof import("@/hooks/epic/use-epic-chat-mutations")>();
+  return {
+    ...actual,
+    useEpicCreateChatForHost: () => ({ mutate: vi.fn(), isPending: false }),
+    useEpicCreateChatForHostClient: (
+      client: HostClient<HostRpcRegistry> | null,
+    ) =>
+      cloneTargetState.realClone
+        ? actual.useEpicCreateChatForHostClient(client)
+        : { mutate: vi.fn(), isPending: false },
+  };
+});
 
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
-  useHostClientForHostId: (hostId: string | null) =>
-    hostId === null ? null : cloneTargetState.client,
+  useHostClientForHostId: (hostId: string | null) => {
+    if (hostId === null) return null;
+    return cloneTargetState.realClone && listedWire !== null
+      ? listedWire.spine.createRequesterForHostId(hostId)
+      : cloneTargetState.client;
+  },
 }));
 
 vi.mock("@/hooks/host/use-host-stream-client-for", async (importActual) => ({
@@ -320,15 +342,21 @@ vi.mock("@/hooks/host/use-host-directory-list-query", () => {
 
 vi.mock(
   "@/lib/commands/actions/clone-chat-on-host-switch",
-  async (importActual) => ({
-    ...(await importActual<
-      typeof import("@/lib/commands/actions/clone-chat-on-host-switch")
-    >()),
-    cloneChatOnHostSwitch: (args: CloneChatOnHostSwitchArgs) => {
-      cloneTargetState.cloneAttempt(args);
-      return () => undefined;
-    },
-  }),
+  async (importActual) => {
+    const actual =
+      await importActual<
+        typeof import("@/lib/commands/actions/clone-chat-on-host-switch")
+      >();
+    return {
+      ...actual,
+      cloneChatOnHostSwitch: (args: CloneChatOnHostSwitchArgs) => {
+        if (cloneTargetState.realClone)
+          return actual.cloneChatOnHostSwitch(args);
+        cloneTargetState.cloneAttempt(args);
+        return () => undefined;
+      },
+    };
+  },
 );
 
 // The container runs the real sandbox-state hook. Its external reads are
@@ -463,6 +491,10 @@ let taskOnPool: {
 // The Epic session's client, answering `epic.listCollaborators` with
 // `collaboratorEntries`; absent unless a case installs it.
 let collaboratorClient: HostClient<HostRpcRegistry> | null = null;
+let listedWire: {
+  readonly spine: HostClient<HostRpcRegistry>;
+  readonly directory: IHostDirectoryService;
+} | null = null;
 let collaboratorEntries: CollaboratorEntry[] = [];
 let accountSwitchSession: OpenedStoreForTest | null = null;
 
@@ -709,6 +741,7 @@ beforeEach(() => {
   });
   cloneTargetState.client = null;
   cloneTargetState.hasBinding = false;
+  cloneTargetState.realClone = false;
   cloneTargetState.cloneAttempt.mockReset();
   cloneTargetState.continueRequest.mockReset();
   cloneTargetState.continueResponse = {
@@ -723,6 +756,8 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  listedWire?.spine.dispose();
+  listedWire = null;
   useSelectionAuthorityStore.getState().reset();
   activeHarness?.teardown();
   activeHarness = null;
@@ -1503,6 +1538,74 @@ describe("ChatDeadTileBannerContainer - the clone's run settings", () => {
     return store;
   }
 
+  it("clones an offline collaborator's independently owned listing through the real create mutation", async () => {
+    mountCloneTarget();
+    const target = listedCloneComputer(WINDOW_COMPUTER.hostId, VIEWER_USER_ID);
+    listedWire = target;
+    cloneTargetState.realClone = true;
+    const epicId = `epic-banner-container-${++epicSeq}`;
+    const projected = Promise.withResolvers<OpenEpicStoreHandle["store"]>();
+    renderContainer({
+      epicId,
+      ownerUserId: VIEWER_USER_ID,
+      providedOwnerUserId: COLLABORATOR_USER_ID,
+      showsPublishedCopy: false,
+      reason: "chat-not-visible",
+      probe: <ProjectedChatProbe onProjected={projected.resolve} />,
+    });
+    const store = await projected.promise;
+    const previous = boundAccountPreferences();
+    bindAccountPreferences({ accountId: VIEWER_USER_ID, legacyEmail: null });
+    onTestFinished(() => bindAccountPreferences(previous));
+    act(() => {
+      store.getState().applyChatRecordRefs(
+        [
+          {
+            chatId: CHAT_ID,
+            ownerUserId: VIEWER_USER_ID,
+            originHostId: SOURCE_HOST_ID,
+            title: "Personal",
+            pendingMove: false,
+            runSettingsSummary: "codex",
+          },
+          {
+            chatId: CHAT_ID,
+            ownerUserId: COLLABORATOR_USER_ID,
+            originHostId: SOURCE_HOST_ID,
+            title: "Collaborator",
+            pendingMove: false,
+            runSettingsSummary: "traycer",
+          },
+        ],
+        null,
+        false,
+        VIEWER_USER_ID,
+      );
+      useComposerRunSettingsStore.getState().setGlobalRunSettings(
+        WINDOW_COMPUTER.hostId,
+        {
+          ...DOC_SETTINGS,
+          harnessId: "traycer",
+          model: "target-model",
+          profileId: null,
+          profileBinding: undefined,
+        },
+        Date.now(),
+      );
+    });
+    await userEvent
+      .setup()
+      .click(await screen.findByRole("button", { name: "Clone" }));
+    await target.retried;
+    expect(target.requests).toHaveLength(2);
+    expect(target.requests[0].settings).toBeNull();
+    expect(target.requests[1].settings).toMatchObject({
+      harnessId: "traycer",
+      model: "target-model",
+      profileId: null,
+    });
+  });
+
   it("sends the latest-checkpoint fork with no settings, and the retry names none either, though the listed chat names a harness", async () => {
     const store = await renderListedChat();
 
@@ -1511,9 +1614,7 @@ describe("ChatDeadTileBannerContainer - the clone's run settings", () => {
     expect(store.getState().chats.byId[CHAT_ID].settings).toBeNull();
     expect(
       cloneTargetState.cloneAttempt.mock.calls[0][0].listedFallback,
-    ).toMatchObject({
-      harnessSummary: "claude",
-    });
+    ).toBeUndefined();
     expect(requests).toEqual([
       {
         forkSource: {
