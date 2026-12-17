@@ -313,9 +313,12 @@ export class BrowserViewViewport {
         remoteHolder: input.remoteHolder,
       });
       signal.throwIfAborted();
-      const applied = input.remoteHolder
-        ? await this.readRemoteGeometry(entry, target, zoom, signal)
-        : await this.readGeometry(entry);
+      const applied = await this.readLaidOutGeometry(
+        entry,
+        target,
+        zoom,
+        signal,
+      );
       signal.throwIfAborted();
       if (input.intent.mode === "fit") return applied;
       if (
@@ -331,7 +334,7 @@ export class BrowserViewViewport {
     );
   }
 
-  private async readRemoteGeometry(
+  private async readLaidOutGeometry(
     entry: BrowserViewEntry,
     target: Pick<BrowserViewportGeometry, "width" | "height">,
     zoom: number,
