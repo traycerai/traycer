@@ -405,11 +405,6 @@ export const PERSIST_STORES = [
     leaf: "delivery-restore-ack",
     kind: "static",
   },
-  {
-    camelName: "artifactReadState",
-    leaf: "artifact-read-state",
-    kind: "static",
-  },
   { camelName: "gitPanel", leaf: "git-panel", kind: "static" },
   { camelName: "prPanel", leaf: "pr-panel", kind: "static" },
   { camelName: "prPresence", leaf: "pr-presence", kind: "static" },

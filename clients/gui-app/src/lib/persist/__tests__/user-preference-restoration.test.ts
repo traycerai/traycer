@@ -196,44 +196,6 @@ describe("desktop preference restoration", () => {
     ).toEqual([]);
   });
 
-  it("keeps the newer artifact read version when another window acknowledges an older one", async () => {
-    const main = await createMain();
-    await openWindow(main, "window-1");
-    const first = await import("@/stores/epics/artifact-read-state-store");
-    first.useArtifactReadStateStore
-      .getState()
-      .seedEpicArtifacts("epic-a", [{ id: "artifact-a", updatedAt: 1_000 }]);
-    await main.flush();
-    await openWindow(main, "window-2");
-    const second = await import("@/stores/epics/artifact-read-state-store");
-    first.useArtifactReadStateStore
-      .getState()
-      .markRead("epic-a", "artifact-a", 3_000);
-    expect(
-      second.useArtifactReadStateStore.getState().lastSeenByArtifact["epic-a"][
-        "artifact-a"
-      ],
-    ).toBe(1_000);
-    second.useArtifactReadStateStore
-      .getState()
-      .markRead("epic-a", "artifact-a", 2_000);
-    await main.flush();
-
-    await openWindow(main, "fresh");
-    const fresh = await import("@/stores/epics/artifact-read-state-store");
-    const state = fresh.useArtifactReadStateStore.getState();
-    expect(state.lastSeenByArtifact["epic-a"]["artifact-a"]).toBe(3_000);
-    expect(
-      fresh.isArtifactUnread({
-        epicId: "epic-a",
-        artifactId: "artifact-a",
-        updatedAt: 3_000,
-        seedAtByEpic: state.seedAtByEpic,
-        lastSeenByArtifact: state.lastSeenByArtifact,
-      }),
-    ).toBe(false);
-  });
-
   it("merges artifact kind and status filters first set in separate windows", async () => {
     const main = await createMain();
     await openWindow(main, "window-1");
@@ -254,7 +216,7 @@ describe("desktop preference restoration", () => {
     ).toMatchObject({ kinds: ["ticket"], statuses: [1] });
   });
 
-  it("merges artifact statuses and read filter, then resets the filter and sort", async () => {
+  it("merges artifact statuses, then resets the filter and sort", async () => {
     const main = await createMain();
     await openWindow(main, "window-1");
     const first = await import("@/stores/epics/left-panel-store");
@@ -266,7 +228,6 @@ describe("desktop preference restoration", () => {
       second.useLeftPanelStore.getState().artifactFilterByEpicId["epic-a"],
     ).toBeUndefined();
     second.useLeftPanelStore.getState().toggleArtifactStatus("epic-a", 2);
-    second.useLeftPanelStore.getState().setArtifactRead("epic-a", "unread");
     await main.flush();
     await openWindow(main, "fresh");
     const fresh = await import("@/stores/epics/left-panel-store");
@@ -276,9 +237,6 @@ describe("desktop preference restoration", () => {
           .statuses,
       ),
     ).toEqual(new Set([1, 2]));
-    expect(
-      fresh.useLeftPanelStore.getState().artifactFilterByEpicId["epic-a"].read,
-    ).toBe("unread");
     expect(
       fresh.useLeftPanelStore.getState().artifactSortByEpicId["epic-a"],
     ).toBeDefined();

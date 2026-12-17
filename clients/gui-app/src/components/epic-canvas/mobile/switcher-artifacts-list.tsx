@@ -355,7 +355,6 @@ function SwitcherArtifactSearchResults(props: {
     computerNeeded: search.computerNeeded,
     isUnsupported: search.isUnsupported,
     isError: search.isError,
-    readFilterUnavailable: search.readFilterUnavailable,
     response: search.response,
     resultCount: hitRecords.length,
     staleActive: false,

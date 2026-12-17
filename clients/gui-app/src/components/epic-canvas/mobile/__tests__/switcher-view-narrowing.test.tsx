@@ -73,7 +73,6 @@ const INACTIVE_SEARCH: ArtifactSearchResults = {
   computerNeeded: false,
   isUnsupported: false,
   isError: false,
-  readFilterUnavailable: false,
   isFetching: false,
   refetch: () => {},
 };
@@ -89,7 +88,6 @@ const holder = vi.hoisted((): TestHolder => ({
     computerNeeded: false,
     isUnsupported: false,
     isError: false,
-    readFilterUnavailable: false,
     isFetching: false,
     refetch: () => {},
   },
@@ -244,7 +242,7 @@ describe("switcher Artifacts narrowing", () => {
       screen.getByText("No matches for the current filters."),
     ).toBeDefined();
     expect(
-      screen.getByText("Status, Type, or Read state may be hiding artifacts."),
+      screen.getByText("Status or Type may be hiding artifacts."),
     ).toBeDefined();
   });
 

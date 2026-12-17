@@ -341,27 +341,6 @@ vi.mock("@/hooks/use-epic-store", () => ({
     selector(fakeEpicStoreState()),
 }));
 
-vi.mock("@/stores/epics/artifact-read-state-store", () => ({
-  isArtifactUnread: () => false,
-  useArtifactReadStateStore: Object.assign(
-    (selector: (state: unknown) => unknown) =>
-      selector({
-        lastSeenByArtifact: {},
-        markRead: vi.fn(),
-        seedAtByEpic: {},
-        seedEpicArtifacts: vi.fn(),
-      }),
-    {
-      getState: () => ({
-        lastSeenByArtifact: {},
-        markRead: vi.fn(),
-        seedAtByEpic: {},
-        seedEpicArtifacts: vi.fn(),
-      }),
-    },
-  ),
-}));
-
 vi.mock("@/stores/settings/settings-store", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("@/stores/settings/settings-store")>();

@@ -34,7 +34,6 @@ import { ArtifactDetailContent } from "./epic-sidebar-view-menu-details";
 import { CornerCountBadge } from "@/components/corner-count-badge";
 import {
   ARTIFACT_DETAIL_LABELS,
-  ARTIFACT_READ_OPTIONS,
   selectedSummary,
   sortSummary,
   viewTriggerLabel,
@@ -47,7 +46,6 @@ import {
   useArtifactFilter,
   useArtifactSort,
   useLeftPanelStore,
-  type ArtifactReadFilter,
   type ArtifactStatusFilter,
 } from "@/stores/epics/left-panel-store";
 import { type LeftPanelId } from "@/lib/left-panel-ids";
@@ -217,8 +215,6 @@ function DrillInHeader(props: {
 export function ArtifactFilterMenu(props: {
   readonly epicId: string;
   readonly tabId: string;
-  readonly onMarkAllRead: () => void;
-  readonly markAllReadDisabled: boolean;
 }) {
   const { epicId } = props;
   const filter = useArtifactFilter(epicId);
@@ -229,7 +225,6 @@ export function ArtifactFilterMenu(props: {
   const toggleArtifactKind = useLeftPanelStore(
     (state) => state.toggleArtifactKind,
   );
-  const setArtifactRead = useLeftPanelStore((state) => state.setArtifactRead);
   const setArtifactSortField = useLeftPanelStore(
     (state) => state.setArtifactSortField,
   );
@@ -248,12 +243,10 @@ export function ArtifactFilterMenu(props: {
   const detailProps = {
     filterStatuses: filter.statuses,
     filterKinds: filter.kinds,
-    filterRead: filter.read,
     sort,
     toggleStatus: (status: ArtifactStatusFilter) =>
       toggleArtifactStatus(epicId, status),
     toggleKind: (kind: EpicArtifactKind) => toggleArtifactKind(epicId, kind),
-    setRead: (read: ArtifactReadFilter) => setArtifactRead(epicId, read),
     setSortField: (field: SortField) => setArtifactSortField(epicId, field),
     toggleSortDirection: () => toggleArtifactSortDirection(epicId),
   };
@@ -263,9 +256,6 @@ export function ArtifactFilterMenu(props: {
   const kindSummary = selectedSummary(
     filter.kinds.map((kind) => EPIC_NODE_LABELS[kind]),
   );
-  const readSummary =
-    ARTIFACT_READ_OPTIONS.find((option) => option.value === filter.read)
-      ?.label ?? "All";
   const triggerLabel = viewTriggerLabel({
     base: "Filter artifacts",
     filterCount,
@@ -328,32 +318,19 @@ export function ArtifactFilterMenu(props: {
             >
               <ArtifactDetailContent detail="type" {...detailProps} />
             </ViewDetailEntry>
-            <ViewDetailEntry
-              detail="read"
-              drillIn={menu.drillIn}
-              label="Read state"
-              summary={readSummary}
-              onOpenDetail={menu.openDetail}
-            >
-              <ArtifactDetailContent detail="read" {...detailProps} />
-            </ViewDetailEntry>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem
-              disabled={props.markAllReadDisabled}
-              onSelect={props.onMarkAllRead}
-            >
-              Mark all as read
-            </DropdownMenuItem>
             {active ? (
-              <DropdownMenuItem
-                onSelect={(event) => {
-                  event.preventDefault();
-                  resetArtifactView(epicId);
-                }}
-              >
-                <RotateCcw className="size-4" />
-                Reset view
-              </DropdownMenuItem>
+              <>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem
+                  onSelect={(event) => {
+                    event.preventDefault();
+                    resetArtifactView(epicId);
+                  }}
+                >
+                  <RotateCcw className="size-4" />
+                  Reset view
+                </DropdownMenuItem>
+              </>
             ) : null}
           </>
         )}

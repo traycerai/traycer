@@ -4,54 +4,32 @@
  *
  * Kept apart from any one search UI because the subtleties here are not about
  * presentation and must not be re-derived per surface: which host is asked,
- * which filters compose into the request versus which are applied to the
- * response, when a previous result may still be shown, and how an unsupported
- * host is told apart from a failure. A second surface reimplementing this would
- * agree with the first only until one of them was edited.
+ * how the filters compose into the request, when a previous result may still
+ * be shown, and how an unsupported host is told apart from a failure. A second
+ * surface reimplementing this would agree with the first only until one of
+ * them was edited.
  */
 import { useMemo, useState } from "react";
-import { useShallow } from "zustand/react/shallow";
 import type {
   SearchArtifactHit,
   SearchArtifactsResponse,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
-import { useEpicStore } from "@/hooks/use-epic-store";
 import {
-  isArtifactUnread,
-  useArtifactReadStateStore,
-} from "@/stores/epics/artifact-read-state-store";
-import {
-  ARTIFACT_READ,
   artifactStatusesMatching,
   useArtifactFilter,
-  type ArtifactReadFilter,
 } from "@/stores/epics/left-panel-store";
 import { useEpicSearchArtifacts } from "@/hooks/epic/use-epic-search-artifacts-query";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
-import type { ArtifactProjection } from "@/stores/epics/open-epic/types";
-import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
-import { READ_STATE_UNAVAILABLE_TITLE } from "./read-state-unavailable-copy";
 
 const EMPTY_HITS: ReadonlyArray<SearchArtifactHit> = Object.freeze([]);
-
-const NO_ARTIFACTS: Readonly<Record<string, ArtifactProjection>> =
-  Object.freeze({});
-
-/** With an index session the read filter classifies nothing, so it reads no marks. */
-const NO_READ_STATE: {
-  readonly seedAtByEpic: Readonly<Record<string, number>>;
-  readonly lastSeenByArtifact: Readonly<
-    Record<string, Readonly<Record<string, number>>>
-  >;
-} = Object.freeze({ seedAtByEpic: {}, lastSeenByArtifact: {} });
 
 export interface ArtifactSearchResults {
   /** Whether a non-blank query is in flight or answered. */
   readonly searchActive: boolean;
-  /** Hits after the renderer-only read filter. */
+  /** The response's hits; none before the first response. */
   readonly results: ReadonlyArray<SearchArtifactHit>;
   /** The response the results came from, for `truncated` / `outcome`. */
   readonly response: SearchArtifactsResponse | null;
@@ -64,11 +42,6 @@ export interface ArtifactSearchResults {
   readonly isUnsupported: boolean;
   /** A failure that is neither of the above. */
   readonly isError: boolean;
-  /**
-   * The Read filter is set but the serving computer has no read state in
-   * force, so no hit can be told read or unread.
-   */
-  readonly readFilterUnavailable: boolean;
   readonly isFetching: boolean;
   readonly refetch: () => void;
 }
@@ -91,8 +64,8 @@ export function useArtifactSearchResults(args: {
 
   const searchActive = debouncedQuery.trim().length > 0;
 
-  // Compose the kind/status filters into the host request; `read` is
-  // renderer-only state applied to the response below. Empty axes stay `null`.
+  // Compose the kind/status filters into the host request. Empty axes stay
+  // `null`.
   const kinds = filter.kinds.length > 0 ? filter.kinds : null;
   const statuses = useMemo(
     () =>
@@ -124,7 +97,7 @@ export function useArtifactSearchResults(args: {
   const scopeSignature = JSON.stringify([
     epicId,
     activeHostId ?? "",
-    kinds === null ? [] : kinds,
+    filter.kinds,
     statuses === null ? [] : statuses,
   ]);
 
@@ -160,81 +133,19 @@ export function useArtifactSearchResults(args: {
     isUnservedMethodCode(query.error.code);
   const isError = query.isError && !computerNeeded && !isUnsupported;
 
-  const readFiltered = useReadFilteredHits({
-    epicId,
-    readFilter: filter.read,
-    response,
-  });
-
   return {
     searchActive,
-    results: readFiltered.results,
-    response: readFiltered.response,
+    results: response === null ? EMPTY_HITS : response.results,
+    response,
     computerNeeded,
     isUnsupported,
     isError,
-    readFilterUnavailable: readFiltered.readFilterUnavailable,
     isFetching: query.isFetching,
     refetch: () => {
       if (activeHostId !== null) redialHostForRetry(activeHostId);
       void query.refetch();
     },
   };
-}
-
-/**
- * Hits after the renderer-only read filter, and the response they answer.
- * Where the task is read through the index lane, which carries no read state,
- * the filter is unavailable and classifies nothing. Elsewhere a hit's
- * authoritative `updatedAt` comes from the open-Epic projection, and a hit not
- * in the projection drops out whenever a read filter is active.
- */
-function useReadFilteredHits(args: {
-  readonly epicId: string;
-  readonly readFilter: ArtifactReadFilter;
-  readonly response: SearchArtifactsResponse | null;
-}): {
-  readonly results: ReadonlyArray<SearchArtifactHit>;
-  readonly response: SearchArtifactsResponse | null;
-  readonly readFilterUnavailable: boolean;
-} {
-  const { epicId, readFilter, response } = args;
-  const indexSession = useArtifactIndexSession();
-  const artifactsById = useEpicStore((s) =>
-    indexSession === null ? s.artifacts.byId : NO_ARTIFACTS,
-  );
-  const readState = useArtifactReadStateStore(
-    useShallow((s) =>
-      indexSession === null
-        ? {
-            seedAtByEpic: s.seedAtByEpic,
-            lastSeenByArtifact: s.lastSeenByArtifact,
-          }
-        : NO_READ_STATE,
-    ),
-  );
-  return useMemo(() => {
-    const unfiltered = { readFilterUnavailable: false, response };
-    if (response === null) return { ...unfiltered, results: EMPTY_HITS };
-    if (readFilter === ARTIFACT_READ.All) {
-      return { ...unfiltered, results: response.results };
-    }
-    if (indexSession !== null) {
-      return { readFilterUnavailable: true, response, results: EMPTY_HITS };
-    }
-    const results = response.results.filter((hit) => {
-      if (!Object.hasOwn(artifactsById, hit.artifactId)) return false;
-      const unread = isArtifactUnread({
-        epicId,
-        artifactId: hit.artifactId,
-        updatedAt: artifactsById[hit.artifactId].updatedAt,
-        seedAtByEpic: readState.seedAtByEpic,
-        lastSeenByArtifact: readState.lastSeenByArtifact,
-      });
-      return readFilter === ARTIFACT_READ.Unread ? unread : !unread;
-    });
-    return { ...unfiltered, results };
-  }, [response, readFilter, indexSession, artifactsById, readState, epicId]);
 }
 
 /**
@@ -247,7 +158,6 @@ export function deriveArtifactSearchStatusMessage(args: {
   readonly computerNeeded: boolean;
   readonly isUnsupported: boolean;
   readonly isError: boolean;
-  readonly readFilterUnavailable: boolean;
   readonly response: SearchArtifactsResponse | null;
   readonly resultCount: number;
   readonly staleActive: boolean;
@@ -257,7 +167,6 @@ export function deriveArtifactSearchStatusMessage(args: {
   if (args.isUnsupported)
     return "Artifact search isn't available on this host.";
   if (args.isError) return "Artifact search failed.";
-  if (args.readFilterUnavailable) return READ_STATE_UNAVAILABLE_TITLE;
   if (args.staleActive) return "That artifact no longer exists.";
   if (args.response === null) return "Searching artifacts…";
   if (args.response.outcome === "mirror-unavailable") {

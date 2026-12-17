@@ -25,7 +25,6 @@ declare global {
       readonly folderPath: string;
       readonly dragging: () => boolean;
       readonly reveal: (id: string) => void;
-      readonly unreadIds: ReadonlyArray<string>;
       readonly expandAllFolders: () => void;
       readonly collapseAllFolders: () => void;
       readonly parentOf: (id: string) => string | null | undefined;

@@ -34,7 +34,6 @@ interface EpicNodeRefStub {
 interface ArtifactFilterStub {
   statuses: ReadonlyArray<number>;
   kinds: ReadonlyArray<string>;
-  read: "all" | "read" | "unread";
 }
 
 interface Harness {
@@ -44,8 +43,6 @@ interface Harness {
   artifactFilter: ArtifactFilterStub;
   epicNodeRef: EpicNodeRefStub | null;
   openMock: Mock;
-  isUnreadMock: Mock<(args: { artifactId: string }) => boolean>;
-  artifactsById: Record<string, { updatedAt: number }>;
   /**
    * The Epic's artifact ids. Drives the availability gate: EMPTY withholds
    * search entirely (and closes an open one); any non-empty value offers it.
@@ -57,11 +54,9 @@ const harness = vi.hoisted<Harness>(() => ({
   result: null,
   lastArgs: null,
   hostId: "host-1",
-  artifactFilter: { statuses: [], kinds: [], read: "all" },
+  artifactFilter: { statuses: [], kinds: [] },
   epicNodeRef: null,
   openMock: vi.fn(),
-  isUnreadMock: vi.fn((_args: { artifactId: string }) => false),
-  artifactsById: {},
   artifactIds: [],
 }));
 
@@ -112,7 +107,7 @@ vi.mock("@/hooks/use-epic-store", () => ({
   useEpicStore: (selector: (s: unknown) => unknown) =>
     selector({
       artifacts: {
-        byId: harness.artifactsById,
+        byId: {},
         allIds: harness.artifactIds,
       },
     }),
@@ -121,19 +116,6 @@ vi.mock("@/stores/epics/left-panel-store", async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   useArtifactFilter: () => harness.artifactFilter,
 }));
-vi.mock("@/stores/epics/artifact-read-state-store", () => {
-  // Stable state object so the component's `useShallow` selector returns a
-  // stable reference across renders (a fresh object each call would churn the
-  // results memo and loop the render-time reset).
-  const READ_STATE = { seedAtByEpic: {}, lastSeenByArtifact: {} };
-  return {
-    isArtifactUnread: (args: { artifactId: string }) =>
-      harness.isUnreadMock(args),
-    useArtifactReadStateStore: (selector: (s: unknown) => unknown) =>
-      selector(READ_STATE),
-  };
-});
-
 import {
   ArtifactPanelSearchShell,
   ArtifactSearchBox,
@@ -344,11 +326,9 @@ beforeEach(() => {
   harness.result = loadingResult();
   harness.lastArgs = null;
   harness.hostId = "host-1";
-  harness.artifactFilter = { statuses: [], kinds: [], read: "all" };
+  harness.artifactFilter = { statuses: [], kinds: [] };
   harness.epicNodeRef = null;
   harness.openMock = vi.fn();
-  harness.isUnreadMock = vi.fn(() => false);
-  harness.artifactsById = {};
   harness.artifactIds = [];
   resetHeaderSearchStore();
 });
@@ -436,7 +416,7 @@ describe("ArtifactSearchBox", () => {
   });
 
   it("composes the sidebar kind/status filters into the host request", () => {
-    harness.artifactFilter = { statuses: [1], kinds: ["ticket"], read: "all" };
+    harness.artifactFilter = { statuses: [1], kinds: ["ticket"] };
     harness.result = loadingResult();
     renderBox({
       tabId: DEFAULT_TAB_ID,
@@ -450,7 +430,7 @@ describe("ArtifactSearchBox", () => {
   });
 
   it("asks for cancelled artifacts with Done, keeping that array while the filter is unchanged", () => {
-    harness.artifactFilter = { statuses: [2], kinds: [], read: "all" };
+    harness.artifactFilter = { statuses: [2], kinds: [] };
     harness.result = loadingResult();
     const view = renderBox({
       tabId: DEFAULT_TAB_ID,
@@ -744,8 +724,8 @@ describe("ArtifactSearchBox", () => {
       epicId: "epic-1",
     });
     const note = screen.getByText(/More matches exist/);
-    // The post-filter count must not leak into the note (would understate the
-    // host's truncated page after a renderer-only read filter).
+    // The shown count must not leak into the note (it would understate the
+    // host's truncated page).
     expect(note.textContent).not.toMatch(/\d/);
     expect(screen.getByRole("status").textContent).toContain(
       "More are available",
@@ -872,32 +852,6 @@ describe("ArtifactSearchBox", () => {
       />,
     );
     expect(screen.getByText("Kept hit")).toBeTruthy();
-  });
-
-  it("applies the renderer-only read filter to results", () => {
-    harness.artifactFilter = { statuses: [], kinds: [], read: "unread" };
-    harness.artifactsById = { a1: { updatedAt: 10 }, a2: { updatedAt: 20 } };
-    // Only a1 is unread.
-    harness.isUnreadMock = vi.fn(
-      (args: { artifactId: string }): boolean => args.artifactId === "a1",
-    );
-    harness.result = successResult(
-      ready(
-        [
-          hit({ artifactId: "a1", title: "Unread hit" }),
-          hit({ artifactId: "a2", title: "Read hit" }),
-        ],
-        false,
-      ),
-    );
-    renderBox({
-      tabId: DEFAULT_TAB_ID,
-      searchQuery: "auth",
-      debouncedQuery: "auth",
-      epicId: "epic-1",
-    });
-    expect(screen.getByText("Unread hit")).toBeTruthy();
-    expect(screen.queryByText("Read hit")).toBeNull();
   });
 });
 

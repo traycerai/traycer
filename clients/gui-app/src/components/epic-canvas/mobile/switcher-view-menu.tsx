@@ -17,8 +17,6 @@ import {
   viewTriggerLabel,
 } from "@/components/epic-canvas/sidebar/epic-sidebar-view-menu-shared";
 
-import { useArtifactReadStateStore } from "@/stores/epics/artifact-read-state-store";
-import { useUnreadArtifactReadTargets } from "@/components/epic-canvas/sidebar/epic-sidebar-panel-filters";
 import { type SortField } from "@/lib/epic-sort";
 import {
   artifactFilterCount,
@@ -27,7 +25,6 @@ import {
   useArtifactFilter,
   useArtifactSort,
   useLeftPanelStore,
-  type ArtifactReadFilter,
   type ArtifactStatusFilter,
 } from "@/stores/epics/left-panel-store";
 
@@ -95,7 +92,7 @@ function SwitcherFacetLabel(props: { readonly children: ReactNode }) {
 
 /**
  * View menu for the Artifacts category. Every sidebar facet is present here -
- * Ordering, Status, Type and Read state are all plain predicates over artifacts
+ * Ordering, Status and Type are all plain predicates over artifacts
  * this surface already holds - so this menu also carries the sidebar's "Reset
  * view".
  */
@@ -109,7 +106,6 @@ export function SwitcherArtifactsViewMenu(props: { readonly epicId: string }) {
   const toggleArtifactKind = useLeftPanelStore(
     (state) => state.toggleArtifactKind,
   );
-  const setArtifactRead = useLeftPanelStore((state) => state.setArtifactRead);
   const setArtifactSortField = useLeftPanelStore(
     (state) => state.setArtifactSortField,
   );
@@ -119,19 +115,15 @@ export function SwitcherArtifactsViewMenu(props: { readonly epicId: string }) {
   const resetArtifactView = useLeftPanelStore(
     (state) => state.resetArtifactView,
   );
-  const unreadArtifacts = useUnreadArtifactReadTargets(epicId);
-  const markRead = useArtifactReadStateStore((state) => state.markRead);
   const filterCount = artifactFilterCount(filter);
   const active = isArtifactFilterActive(filter) || isSortModeActive(sort);
   const detailProps = {
     filterStatuses: filter.statuses,
     filterKinds: filter.kinds,
-    filterRead: filter.read,
     sort,
     toggleStatus: (status: ArtifactStatusFilter) =>
       toggleArtifactStatus(epicId, status),
     toggleKind: (kind: EpicArtifactKind) => toggleArtifactKind(epicId, kind),
-    setRead: (read: ArtifactReadFilter) => setArtifactRead(epicId, read),
     setSortField: (field: SortField) => setArtifactSortField(epicId, field),
     toggleSortDirection: () => toggleArtifactSortDirection(epicId),
   };
@@ -155,21 +147,6 @@ export function SwitcherArtifactsViewMenu(props: { readonly epicId: string }) {
       <DropdownMenuSeparator />
       <SwitcherFacetLabel>{ARTIFACT_DETAIL_LABELS.type}</SwitcherFacetLabel>
       <ArtifactDetailContent detail="type" {...detailProps} />
-      <DropdownMenuSeparator />
-      <SwitcherFacetLabel>{ARTIFACT_DETAIL_LABELS.read}</SwitcherFacetLabel>
-      <ArtifactDetailContent detail="read" {...detailProps} />
-      <DropdownMenuSeparator />
-      <DropdownMenuItem
-        disabled={unreadArtifacts.length === 0}
-        data-testid="switcher-artifacts-mark-all-read"
-        onSelect={() => {
-          unreadArtifacts.forEach((artifact) => {
-            markRead(epicId, artifact.id, artifact.updatedAt);
-          });
-        }}
-      >
-        Mark all as read
-      </DropdownMenuItem>
       {active ? (
         <>
           <DropdownMenuSeparator />

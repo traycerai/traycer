@@ -32,7 +32,6 @@ import {
   stampSeededArtifact,
   type SeededArtifact,
 } from "@/components/epic-canvas/sidebar/test-support/artifact-tree-store-fixture";
-import { useArtifactReadStateStore } from "@/stores/epics/artifact-read-state-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useEpicSidebarExpansionStore } from "@/stores/epics/epic-sidebar-expansion-store";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
@@ -119,6 +118,15 @@ function folderRow(path: string): HTMLElement {
   return screen.getByTestId(`epic-sidebar-folder-${path}`);
 }
 
+/** A spec drawn in a folder at `relativePath`: a type a File filter leaves out. */
+function specAt(
+  id: string,
+  relativePath: string,
+  updatedAt: number,
+): SeededArtifact {
+  return { ...seededSpec(id, updatedAt, null), relativePath };
+}
+
 beforeEach(() => {
   taskPanelLayout.reset();
   selection.current = null;
@@ -127,10 +135,6 @@ beforeEach(() => {
     userExpandedByScope: {},
     userCollapsedByScope: {},
     collapseResetOccasionByScope: {},
-  });
-  useArtifactReadStateStore.setState({
-    seedAtByEpic: {},
-    lastSeenByArtifact: {},
   });
   useLeftPanelStore.setState({ artifactFilterByEpicId: {} });
   useEpicCanvasStore.setState({ canvasByTabId: {} });
@@ -242,16 +246,11 @@ describe("folder rows in the artifact tree", () => {
   });
 
   it("shows only the folder and the file a filter matches", () => {
-    useArtifactReadStateStore.getState().seedEpicArtifacts(EPIC_ID, [
-      { id: "old-docs", updatedAt: 9 },
-      { id: "old-other", updatedAt: 9 },
-      { id: "plan", updatedAt: 9 },
-    ]);
     mountTree(
       [
-        seededFile("old-docs", "docs/old.txt", 9, null),
+        specAt("old-docs", "docs/old.md", 9),
         seededFile("new-docs", "docs/new.txt", 8, null),
-        seededFile("old-other", "other/old.txt", 7, null),
+        specAt("old-other", "other/old.md", 7),
         seededSpec("plan", 1, null),
       ],
       TAB_ID,
@@ -259,44 +258,10 @@ describe("folder rows in the artifact tree", () => {
     expect(outline()).toEqual(["1 folder:docs", "1 folder:other", "1 plan"]);
 
     act(() => {
-      useLeftPanelStore.getState().setArtifactRead(EPIC_ID, "unread");
+      useLeftPanelStore.getState().toggleArtifactKind(EPIC_ID, "file");
     });
 
     expect(outline()).toEqual(["1 folder:docs", "2 new-docs"]);
-  });
-
-  it("marks a collapsed folder that holds an unread artifact, and not once it is open", () => {
-    useArtifactReadStateStore.getState().seedEpicArtifacts(EPIC_ID, [
-      { id: "seen", updatedAt: 9 },
-      { id: "other", updatedAt: 9 },
-    ]);
-    mountTree(
-      [
-        seededFile("seen", "docs/seen.txt", 9, null),
-        seededFile("fresh", "docs/fresh.txt", 8, null),
-        seededFile("other", "other/seen.txt", 7, null),
-      ],
-      TAB_ID,
-    );
-
-    const marker = screen.getByTestId(
-      "epic-sidebar-unread-artifact-folder:docs",
-    );
-    expect(marker.getAttribute("data-unread-marker")).toBe("descendant");
-    expect(
-      screen.queryByTestId("epic-sidebar-unread-artifact-folder:other"),
-    ).toBeNull();
-
-    fireEvent.click(folderRow("docs"));
-
-    expect(
-      screen.queryByTestId("epic-sidebar-unread-artifact-folder:docs"),
-    ).toBeNull();
-    expect(
-      screen
-        .getByTestId("epic-sidebar-unread-fresh")
-        .getAttribute("data-unread-marker"),
-    ).toBe("self");
   });
 
   it("opens the folders above the active artifact", () => {
@@ -329,28 +294,20 @@ describe("folder rows in the artifact tree", () => {
   });
 
   describe("a folder the person closed", () => {
-    function seedReadFiles(): void {
-      useArtifactReadStateStore.getState().seedEpicArtifacts(EPIC_ID, [
-        { id: "old-docs", updatedAt: 9 },
-        { id: "old-other", updatedAt: 9 },
-      ]);
-    }
-
     const DOCS_FILES = [
-      seededFile("old-docs", "docs/old.txt", 9, null),
+      specAt("old-docs", "docs/old.md", 9),
       seededFile("new-docs", "docs/new.txt", 8, null),
-      seededFile("old-other", "other/old.txt", 7, null),
+      specAt("old-other", "other/old.md", 7),
     ];
 
     it("opens again for a filter whose only match is inside it", () => {
-      seedReadFiles();
       mountTree(DOCS_FILES, TAB_ID);
       fireEvent.click(folderRow("docs"));
       fireEvent.click(folderRow("docs"));
       expect(outline()).toEqual(["1 folder:docs", "1 folder:other"]);
 
       act(() => {
-        useLeftPanelStore.getState().setArtifactRead(EPIC_ID, "unread");
+        useLeftPanelStore.getState().toggleArtifactKind(EPIC_ID, "file");
       });
 
       expect(outline()).toEqual(["1 folder:docs", "2 new-docs"]);
@@ -429,13 +386,10 @@ describe("folder rows in the artifact tree", () => {
 
     it("stays closed through a remount of the panel, for the active artifact and for a filter", () => {
       const tabId = useEpicCanvasStore.getState().openEpicTab(EPIC_ID, "Task");
-      useArtifactReadStateStore
-        .getState()
-        .seedEpicArtifacts(EPIC_ID, [{ id: "old-docs", updatedAt: 9 }]);
       const handle = mountTree(
         [
           seededFile("deep", "scratch/deep.txt", 2, null),
-          seededFile("old-docs", "docs/old.txt", 9, null),
+          specAt("old-docs", "docs/old.md", 9),
           seededFile("new-docs", "docs/new.txt", 8, null),
         ],
         tabId,
@@ -448,7 +402,7 @@ describe("folder rows in the artifact tree", () => {
           name: "deep.txt",
           hostId: "test-host",
         });
-        useLeftPanelStore.getState().setArtifactRead(EPIC_ID, "unread");
+        useLeftPanelStore.getState().toggleArtifactKind(EPIC_ID, "file");
       });
       expect(outline()).toEqual([
         "1 folder:docs",

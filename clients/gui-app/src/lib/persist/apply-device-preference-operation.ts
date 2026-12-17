@@ -192,35 +192,6 @@ function recordOrEmpty(
   return isFieldRecord(value) ? value : {};
 }
 
-function applyArtifactRead(
-  state: PreferenceFieldRecord,
-  {
-    epicId,
-    seedAt,
-    artifacts,
-  }: Extract<StateOperation, { kind: "artifact-read" }>,
-): StateResult {
-  const seeds = recordOrEmpty(state.seedAtByEpic);
-  // Only the first window opening this task establishes its baseline.
-  if (seedAt !== null && Object.hasOwn(seeds, epicId))
-    return { kind: "state", state };
-  const seen = recordOrEmpty(state.lastSeenByArtifact);
-  const entries = { ...recordOrEmpty(seen[epicId]) };
-  for (const { id, updatedAt } of artifacts) {
-    const previous = entries[id];
-    if (typeof previous !== "number" || previous < updatedAt)
-      entries[id] = updatedAt;
-  }
-  return {
-    kind: "state",
-    state: {
-      ...state,
-      ...(seedAt !== null && { seedAtByEpic: { ...seeds, [epicId]: seedAt } }),
-      lastSeenByArtifact: { ...seen, [epicId]: entries },
-    },
-  };
-}
-
 function applyArtifactFilter(
   state: PreferenceFieldRecord,
   { epicId, change }: Extract<StateOperation, { kind: "artifact-filter" }>,
@@ -243,24 +214,18 @@ function applyArtifactFilter(
   const next: {
     statuses: readonly PreferenceFieldValue[];
     kinds: readonly PreferenceFieldValue[];
-    read: PreferenceFieldValue;
   } = {
     statuses: Array.isArray(current.statuses) ? current.statuses : [],
     kinds: Array.isArray(current.kinds) ? current.kinds : [],
-    read: current.read ?? "all",
   };
-  if (change.field === "read") next.read = change.read;
-  else {
-    const items = next[change.field];
-    if (change.included && !items.includes(change.item))
-      next[change.field] = [...items, change.item];
-    if (!change.included)
-      next[change.field] = items.filter(
-        (item: PreferenceFieldValue) => item !== change.item,
-      );
-  }
-  if (next.kinds.length || next.statuses.length || next.read !== "all")
-    filters[epicId] = next;
+  const items = next[change.field];
+  if (change.included && !items.includes(change.item))
+    next[change.field] = [...items, change.item];
+  if (!change.included)
+    next[change.field] = items.filter(
+      (item: PreferenceFieldValue) => item !== change.item,
+    );
+  if (next.kinds.length || next.statuses.length) filters[epicId] = next;
   else delete filters[epicId];
   return {
     kind: "state",
@@ -274,7 +239,7 @@ function applyRecordOperation(
     StateOperation,
     | ListOperation
     | {
-        kind: "artifact-read" | "artifact-filter";
+        kind: "artifact-filter";
       }
   >,
 ): StateResult {
@@ -399,8 +364,6 @@ function applyToState(
   state: PreferenceFieldRecord,
   operation: StateOperation,
 ): StateResult {
-  if (operation.kind === "artifact-read")
-    return applyArtifactRead(state, operation);
   if (operation.kind === "artifact-filter")
     return applyArtifactFilter(state, operation);
   return isListOperation(operation)

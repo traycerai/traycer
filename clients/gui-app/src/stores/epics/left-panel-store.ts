@@ -73,14 +73,6 @@ import { migrateOnRead } from "@/lib/persist/migrate-on-read";
 export const ROOT_CREATE_PANEL_IDS = ["chats", "artifacts"] as const;
 export type RootCreatePanelId = (typeof ROOT_CREATE_PANEL_IDS)[number];
 
-export const ARTIFACT_READ = {
-  All: "all",
-  Read: "read",
-  Unread: "unread",
-} as const;
-export type ArtifactReadFilter =
-  (typeof ARTIFACT_READ)[keyof typeof ARTIFACT_READ];
-
 export const ARTIFACT_STATUS = {
   Todo: 0,
   InProgress: 1,
@@ -103,12 +95,10 @@ export interface ArtifactFilter {
   readonly statuses: readonly ArtifactStatusFilter[];
   /** Allowed artifact kinds. Empty = all. */
   readonly kinds: readonly EpicArtifactKind[];
-  readonly read: ArtifactReadFilter;
 }
 export const EMPTY_ARTIFACT_FILTER: ArtifactFilter = Object.freeze({
   statuses: Object.freeze([]),
   kinds: Object.freeze([]),
-  read: ARTIFACT_READ.All,
 });
 
 export function chatFilterCount(filter: ChatFilter): number {
@@ -124,19 +114,11 @@ export function matchesChatOwnershipFilter(
 }
 
 export function isArtifactFilterActive(filter: ArtifactFilter): boolean {
-  return (
-    filter.statuses.length > 0 ||
-    filter.kinds.length > 0 ||
-    filter.read !== ARTIFACT_READ.All
-  );
+  return filter.statuses.length > 0 || filter.kinds.length > 0;
 }
 
 export function artifactFilterCount(filter: ArtifactFilter): number {
-  return (
-    filter.statuses.length +
-    filter.kinds.length +
-    (filter.read === ARTIFACT_READ.All ? 0 : 1)
-  );
+  return filter.statuses.length + filter.kinds.length;
 }
 
 // Sort is per-epic per-panel, like the filters above. Only non-default modes
@@ -329,7 +311,6 @@ interface LeftPanelStore {
     status: ArtifactStatusFilter,
   ) => void;
   readonly toggleArtifactKind: (epicId: string, kind: EpicArtifactKind) => void;
-  readonly setArtifactRead: (epicId: string, read: ArtifactReadFilter) => void;
   readonly clearArtifactFilter: (epicId: string) => void;
   readonly setChatSortField: (epicId: string, field: SortField) => void;
   readonly toggleChatSortDirection: (epicId: string) => void;
@@ -970,26 +951,6 @@ export const useLeftPanelStore = create<LeftPanelStore>()(
               artifactFilterByEpicId: {
                 ...filters,
                 [epicId]: { ...current, kinds },
-              },
-            }),
-        );
-      },
-
-      setArtifactRead: (epicId, read) => {
-        const filters = get().artifactFilterByEpicId;
-        const current = getFilterOrEmpty(
-          filters,
-          epicId,
-          EMPTY_ARTIFACT_FILTER,
-        );
-        if (current.read === read) return;
-        withPreferenceOperation(
-          { kind: "artifact-filter", epicId, change: { field: "read", read } },
-          () =>
-            set({
-              artifactFilterByEpicId: {
-                ...filters,
-                [epicId]: { ...current, read },
               },
             }),
         );

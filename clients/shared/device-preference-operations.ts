@@ -72,14 +72,6 @@ export const devicePreferenceOperationSchema = z.discriminatedUnion("kind", [
     visibleIds: z.array(z.string()).readonly(),
   }),
   z.strictObject({
-    kind: z.literal("artifact-read"),
-    epicId: z.string(),
-    seedAt: finite.nullable(),
-    artifacts: z
-      .array(z.strictObject({ id: z.string(), updatedAt: finite }))
-      .readonly(),
-  }),
-  z.strictObject({
     kind: z.literal("artifact-filter"),
     epicId: z.string(),
     change: z.discriminatedUnion("field", [
@@ -92,10 +84,6 @@ export const devicePreferenceOperationSchema = z.discriminatedUnion("kind", [
         field: z.literal("kinds"),
         item: epicArtifactKindSchema,
         included: z.boolean(),
-      }),
-      z.strictObject({
-        field: z.literal("read"),
-        read: z.enum(["all", "read", "unread"]),
       }),
       z.strictObject({ field: z.literal("clear"), resetSort: z.boolean() }),
     ]),
@@ -197,8 +185,6 @@ export function devicePreferenceOperationKey(
     case "list-remove":
     case "list-clear":
       return LIST_ROUTES[operation.list];
-    case "artifact-read":
-      return "traycer-gui-app:artifact-read-state";
     case "artifact-filter":
       return "traycer-gui-app:left-panel";
     case "environment-tick":
@@ -277,10 +263,6 @@ export const PREFERENCE_FIELD_POLICIES: Readonly<
     operations("foldedSectionKeys"),
   ],
   "traycer-gui-app:worktrees-settings-view": [operations("tierFilters")],
-  "traycer-gui-app:artifact-read-state": [
-    operations("seedAtByEpic"),
-    operations("lastSeenByArtifact"),
-  ],
   "traycer-gui-app:left-panel": [operations("artifactFilterByEpicId")],
   "traycer-gui-app:notifications-filter": [operations("categories")],
   // One pick each, whose fields describe each other: a field-by-field merge of

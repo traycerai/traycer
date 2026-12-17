@@ -123,7 +123,6 @@ export const DESKTOP_STATE_ROUTES: readonly DesktopStateRoute[] = [
     null,
   ),
   device("traycer-gui-app:share-on-x-nudge", "share-on-x-nudge", null),
-  device("traycer-gui-app:artifact-read-state", "artifact-read-state", null),
   device(
     "traycer-gui-app:team-host-disclosure-seen",
     "team-host-disclosure-seen",

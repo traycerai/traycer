@@ -20,8 +20,8 @@ import { taskPanelLayout } from "@/components/task-bots/task-panel/__tests__/tas
 import {
   openSeededArtifactStore,
   seededFile,
+  seededSpec,
 } from "@/components/epic-canvas/sidebar/test-support/artifact-tree-store-fixture";
-import { useArtifactReadStateStore } from "@/stores/epics/artifact-read-state-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useEpicSidebarExpansionStore } from "@/stores/epics/epic-sidebar-expansion-store";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
@@ -68,10 +68,6 @@ beforeEach(() => {
     userCollapsedByScope: {},
     collapseResetOccasionByScope: {},
   });
-  useArtifactReadStateStore.setState({
-    seedAtByEpic: {},
-    lastSeenByArtifact: {},
-  });
   useLeftPanelStore.setState({ artifactFilterByEpicId: {} });
   useEpicCanvasStore.setState({ canvasByTabId: {} });
   tabId = useEpicCanvasStore.getState().openEpicTab(EPIC_ID, "Task");
@@ -80,16 +76,11 @@ beforeEach(() => {
     EPIC_ID,
     [
       seededFile("fresh", "scratch/checkout/fresh.txt", 3, null),
-      seededFile("old-a", "scratch/old-a.txt", 2, null),
-      seededFile("old-b", "docs/old-b.txt", 1, null),
+      seededSpec("old-a", 2, null),
+      seededSpec("old-b", 1, null),
     ],
     null,
   );
-  // Everything but `fresh` is read.
-  useArtifactReadStateStore.getState().seedEpicArtifacts(EPIC_ID, [
-    { id: "old-a", updatedAt: 2 },
-    { id: "old-b", updatedAt: 1 },
-  ]);
   render(
     <QueryClientProvider client={new QueryClient()}>
       <EpicSessionContext.Provider value={handle}>
@@ -116,7 +107,7 @@ afterEach(() => {
 describe("the artifacts header's Collapse all", () => {
   it("closes the folders a filter holds open", async () => {
     act(() => {
-      useLeftPanelStore.getState().setArtifactRead(EPIC_ID, "unread");
+      useLeftPanelStore.getState().toggleArtifactKind(EPIC_ID, "file");
     });
     // The filter opens every folder above its match.
     expect(screen.queryByTestId("epic-sidebar-item-fresh")).not.toBeNull();

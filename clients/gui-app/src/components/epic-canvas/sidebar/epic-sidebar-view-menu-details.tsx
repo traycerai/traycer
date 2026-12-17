@@ -45,7 +45,6 @@ import { cn } from "@/lib/utils";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import {
   isSortModeActive,
-  type ArtifactReadFilter,
   type ArtifactStatusFilter,
   type ChatArchiveVisibility,
   type ChatOwnershipFilter,
@@ -53,7 +52,6 @@ import {
 import { STATUS_DOT_CLASSES, STATUS_LABELS } from "./epic-sidebar-tree-shared";
 import {
   ARTIFACT_KIND_OPTIONS,
-  ARTIFACT_READ_OPTIONS,
   ARTIFACT_STATUS_OPTIONS,
   CHAT_ARCHIVE_VISIBILITY_OPTIONS,
   CHAT_OWNERSHIP_OPTIONS,
@@ -211,11 +209,9 @@ export function ArtifactDetailContent(props: {
   readonly detail: ArtifactViewDetail;
   readonly filterStatuses: readonly ArtifactStatusFilter[];
   readonly filterKinds: readonly EpicArtifactKind[];
-  readonly filterRead: ArtifactReadFilter;
   readonly sort: SortMode;
   readonly toggleStatus: (status: ArtifactStatusFilter) => void;
   readonly toggleKind: (kind: EpicArtifactKind) => void;
-  readonly setRead: (read: ArtifactReadFilter) => void;
   readonly setSortField: (field: SortField) => void;
   readonly toggleSortDirection: () => void;
 }) {
@@ -256,28 +252,6 @@ export function ArtifactDetailContent(props: {
           filterKinds={props.filterKinds}
           toggleKind={props.toggleKind}
         />
-      );
-    case "read":
-      return (
-        <DropdownMenuRadioGroup
-          value={props.filterRead}
-          onValueChange={(next) => {
-            const match = ARTIFACT_READ_OPTIONS.find(
-              (option) => option.value === next,
-            );
-            if (match !== undefined) props.setRead(match.value);
-          }}
-        >
-          {ARTIFACT_READ_OPTIONS.map((option) => (
-            <DropdownMenuRadioItem
-              key={option.value}
-              value={option.value}
-              onSelect={(event) => event.preventDefault()}
-            >
-              {option.label}
-            </DropdownMenuRadioItem>
-          ))}
-        </DropdownMenuRadioGroup>
       );
   }
 }

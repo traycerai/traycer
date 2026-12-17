@@ -3,13 +3,11 @@
  *
  * A filter is applied as a precomputed *visible-id set*. The panel body
  * computes the set once (matches plus their ancestors, so a deep match stays
- * reachable), draws its roots and every row's children through it
- * (`applyVisibleFilter`, `filterPanelChildIds`), and publishes it through
- * {@link SidebarFilterVisibilityContext} for the rows that read it.
+ * reachable) and draws its roots and every row's children through it
+ * (`applyVisibleFilter`, `filterPanelChildIds`).
  *
  * A `null` value means "no active filter" - render everything.
  */
-import { createContext, use } from "react";
 import type { TreeNode } from "@/stores/epics/open-epic/types";
 import {
   sortNodeIdsWithClock,
@@ -18,13 +16,6 @@ import {
 } from "@/lib/epic-sort";
 
 type PanelTreeFilter = (type: string | null | undefined) => boolean;
-
-export const SidebarFilterVisibilityContext =
-  createContext<ReadonlySet<string> | null>(null);
-
-export function useSidebarVisibleIds(): ReadonlySet<string> | null {
-  return use(SidebarFilterVisibilityContext);
-}
 
 /**
  * Restrict a list of ids to the active visible set, or pass it through

@@ -1,10 +1,9 @@
 /**
- * Artifact search where the task is read through the index lane, which carries
- * no read state: the read filter is unavailable, and opening a hit opens its
- * pin.
+ * Artifact search where the task is read through the index lane: its hits
+ * render under a Status filter without holding a pin, and opening a hit opens
+ * its pin.
  */
 import {
-  act,
   cleanup,
   fireEvent,
   render,
@@ -12,7 +11,7 @@ import {
   waitFor,
   type RenderResult,
 } from "@testing-library/react";
-import { Profiler, useCallback, useRef, type ReactElement } from "react";
+import { useCallback, useRef, type ReactElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   SearchArtifactHit,
@@ -31,28 +30,32 @@ import {
   resetIndexLaneTask,
 } from "@/hooks/epic/__tests__/index-lane-task";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
-import { useArtifactReadStateStore } from "@/stores/epics/artifact-read-state-store";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import { usePanelHeaderSearchStore } from "@/stores/epics/panel-header-search-store";
 import type { TileOpenIntent } from "@/lib/canvas/tile-open/intent";
 import { ArtifactSearchBox } from "../epic-sidebar-artifact-search";
-import { useArtifactSearchResults } from "../use-artifact-search-results";
 
 const state = vi.hoisted(() => ({
   response: null as SearchArtifactsResponse | null,
+  statuses: null as readonly number[] | null,
   intents: [] as TileOpenIntent[],
 }));
 
 vi.mock("@/hooks/epic/use-epic-search-artifacts-query", () => ({
-  useEpicSearchArtifacts: () => ({
-    computerNeeded: false,
-    isSuccess: true,
-    isError: false,
-    isFetching: false,
-    data: state.response,
-    error: null,
-    refetch: () => Promise.resolve(),
-  }),
+  useEpicSearchArtifacts: (args: {
+    readonly statuses: readonly number[] | null;
+  }) => {
+    state.statuses = args.statuses;
+    return {
+      computerNeeded: false,
+      isSuccess: true,
+      isError: false,
+      isFetching: false,
+      data: state.response,
+      error: null,
+      refetch: () => Promise.resolve(),
+    };
+  },
 }));
 vi.mock("@/hooks/epic/use-epic-session-host-client", () => ({
   useEpicSessionHostClient: () => null,
@@ -169,98 +172,36 @@ beforeEach(() => {
   resetIndexLaneTask();
   state.intents.length = 0;
   state.response = null;
+  state.statuses = null;
   usePanelHeaderSearchStore.setState({
     openBySurfaceKey: {},
     queryBySurfaceKey: {},
     slotBySurfaceKey: {},
   });
-  useLeftPanelStore.getState().setArtifactRead(TASK_EPIC_ID, "all");
-  useArtifactReadStateStore.setState({
-    seedAtByEpic: {},
-    lastSeenByArtifact: {},
-  });
+  useLeftPanelStore.setState({ artifactFilterByEpicId: {} });
 });
 afterEach(() => {
   cleanup();
   disposeIndexLaneTask();
 });
 
-describe("artifact search read filter through the index lane", () => {
-  it.each(["unread", "read"] as const)(
-    "says the %s filter is unavailable, shows no hit and takes no hit pins, as the lane carries no read state",
-    async (filter) => {
-      const lane = await attachedLane();
-      lane.upsert([entryOf("fresh", {}), entryOf("seen", {})]);
-      respondWith(["fresh", "seen"]);
-      useLeftPanelStore.getState().setArtifactRead(TASK_EPIC_ID, filter);
-
-      renderSearch();
-
-      expect(
-        await screen.findByTestId(
-          "epic-artifact-search-read-filter-unavailable",
-        ),
-      ).toBeTruthy();
-      expect(screen.getByRole("status").textContent).toBe(
-        "Read state isn't available right now.",
-      );
-      expect(hits()).toEqual([]);
-      expect(lane.session.sentOfKind("pin")).toEqual([]);
-    },
-  );
-
-  it("holds no pin for the hits when the filter is All", async () => {
+describe("artifact search under a Status filter through the index lane", () => {
+  it("renders the hits, passes the Status filter to the search query, and holds no pin for the hits", async () => {
     const lane = await attachedLane();
-    lane.upsert([entryOf("fresh", {})]);
-    respondWith(["fresh"]);
+    lane.upsert([entryOf("fresh", {}), entryOf("seen", {})]);
+    respondWith(["fresh", "seen"]);
+    useLeftPanelStore.getState().toggleArtifactStatus(TASK_EPIC_ID, 1);
 
     renderSearch();
     await waitFor(() =>
-      expect(hits()).toEqual(["epic-artifact-search-result-fresh"]),
+      expect(hits()).toEqual([
+        "epic-artifact-search-result-fresh",
+        "epic-artifact-search-result-seen",
+      ]),
     );
 
+    expect(state.statuses).toEqual([1]);
     expect(lane.session.sentOfKind("pin")).toEqual([]);
-  });
-});
-
-describe("artifact search results through the index lane", () => {
-  it("does not render again when an artifact is marked read", async () => {
-    const lane = await attachedLane();
-    lane.upsert([entryOf("fresh", {})]);
-    respondWith(["fresh"]);
-    const renders = { count: 0 };
-    function ResultsProbe(): ReactElement {
-      const { results } = useArtifactSearchResults({
-        epicId: TASK_EPIC_ID,
-        debouncedQuery: "hit",
-      });
-      return <p>{`${String(results.length)} hits`}</p>;
-    }
-    render(
-      <InIndexLaneTask>
-        <Profiler
-          id="results-probe"
-          onRender={() => {
-            renders.count += 1;
-          }}
-        >
-          <ResultsProbe />
-        </Profiler>
-      </InIndexLaneTask>,
-    );
-    await screen.findByText("1 hits");
-    const before = renders.count;
-
-    act(() => {
-      useArtifactReadStateStore.getState().markRead(TASK_EPIC_ID, "fresh", 5);
-    });
-
-    // The mark took effect, so the store did change under the probe.
-    expect(
-      useArtifactReadStateStore.getState().lastSeenByArtifact[TASK_EPIC_ID]
-        .fresh,
-    ).toBe(5);
-    expect(renders.count).toBe(before);
   });
 });
 

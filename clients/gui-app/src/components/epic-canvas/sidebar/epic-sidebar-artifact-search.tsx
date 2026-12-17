@@ -76,10 +76,6 @@ import {
   deriveArtifactSearchStatusMessage,
   useArtifactSearchResults,
 } from "@/components/epic-canvas/sidebar/use-artifact-search-results";
-import {
-  READ_STATE_UNAVAILABLE_DESCRIPTION,
-  READ_STATE_UNAVAILABLE_TITLE,
-} from "@/components/epic-canvas/sidebar/read-state-unavailable-copy";
 import { useArtifactSearchAvailable } from "@/components/epic-canvas/sidebar/artifact-search-availability";
 import {
   usePanelHeaderSearchOpen,
@@ -230,7 +226,7 @@ interface ArtifactSearchBoxProps {
  * replaces the header) while the results render here in the panel body - one
  * component, two DOM homes.
  */
-// Composes the query, scope-retention, read-filter, keyboard, and open flows in
+// Composes the query, scope-retention, keyboard, and open flows in
 // a fixed hook order; the branches are independent, not reducible nesting.
 // eslint-disable-next-line complexity
 export function ArtifactSearchBox(props: ArtifactSearchBoxProps) {
@@ -259,7 +255,6 @@ export function ArtifactSearchBox(props: ArtifactSearchBoxProps) {
     computerNeeded,
     isUnsupported,
     isError,
-    readFilterUnavailable,
     isFetching,
     refetch,
   } = useArtifactSearchResults({ epicId, debouncedQuery });
@@ -425,7 +420,6 @@ export function ArtifactSearchBox(props: ArtifactSearchBoxProps) {
     computerNeeded,
     isUnsupported,
     isError,
-    readFilterUnavailable,
     response,
     resultCount,
     staleActive: staleArtifactId !== null,
@@ -472,7 +466,6 @@ export function ArtifactSearchBox(props: ArtifactSearchBoxProps) {
           computerNeeded={computerNeeded}
           isUnsupported={isUnsupported}
           isError={isError}
-          readFilterUnavailable={readFilterUnavailable}
           isPending={response === null}
           isFetching={isFetching}
           onRetry={refetch}
@@ -494,7 +487,6 @@ interface ArtifactSearchResultsRegionProps {
   readonly computerNeeded: boolean;
   readonly isUnsupported: boolean;
   readonly isError: boolean;
-  readonly readFilterUnavailable: boolean;
   readonly isPending: boolean;
   readonly isFetching: boolean;
   readonly onRetry: () => void;
@@ -548,17 +540,6 @@ function ArtifactSearchResultsRegion(props: ArtifactSearchResultsRegionProps) {
       </div>
     );
   }
-  if (props.readFilterUnavailable) {
-    return (
-      <SidebarPanelEmptyState
-        icon={SearchX}
-        title={READ_STATE_UNAVAILABLE_TITLE}
-        description={READ_STATE_UNAVAILABLE_DESCRIPTION}
-        action={null}
-        testId="epic-artifact-search-read-filter-unavailable"
-      />
-    );
-  }
   if (props.isPending) {
     // Decorative only: the box's persistent `role="status"` region already
     // announces "Searching artifacts…", so this spinner must not double-announce.
@@ -592,8 +573,6 @@ function ArtifactSearchResultsRegion(props: ArtifactSearchResultsRegionProps) {
     );
   }
   if (props.results.length === 0) {
-    // A renderer-only read filter can empty a truncated host page while matches
-    // exist beyond the 50-result cap; say so rather than a flat "no matches".
     const truncated = props.response?.truncated === true;
     return (
       <SidebarPanelEmptyState
@@ -634,8 +613,6 @@ function ArtifactSearchResultsRegion(props: ArtifactSearchResultsRegionProps) {
         ))}
       </ul>
       {props.response?.truncated === true ? (
-        // Count-free so it stays truthful after the renderer-only read filter,
-        // which can drop hits from the host's already-truncated page.
         <p className="shrink-0 px-3 pb-1 pt-1 text-ui-xs text-muted-foreground">
           More matches exist - refine your search to narrow results.
         </p>

@@ -18,7 +18,6 @@ import {
   getOpenEpicRegistry,
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
-import { useArtifactReadStateStore } from "@/stores/epics/artifact-read-state-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useEpicSidebarExpansionStore } from "@/stores/epics/epic-sidebar-expansion-store";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
@@ -45,7 +44,7 @@ import "@/index.css";
  * a supporting `images/` file of its own), and a source checkout an agent left
  * under `scratch/` - a few thousand files in nested directories, which the
  * panel draws under collapsed folder rows, and an `inbox/` folder of fresh
- * captures at the top. Two files are unread. `?files=N` sets how many files
+ * captures at the top. `?files=N` sets how many files
  * the checkout holds (default 2400), `?specs=N` how many specs (default 60),
  * and `?fontSize=N` the UI font size, as the Appearance setting does (10-20;
  * the app's default when absent).
@@ -71,8 +70,6 @@ interface ArtifactTreeProbe {
   readonly dragging: () => boolean;
   /** The task's "Reveal in Sidebar" for an artifact. */
   readonly reveal: (id: string) => void;
-  readonly unreadIds: ReadonlyArray<string>;
-  /** Sets the panel's Unread filter. */
   /** Opens every folder row, as a person pressing each one would. */
   readonly expandAllFolders: () => void;
   readonly collapseAllFolders: () => void;
@@ -99,7 +96,6 @@ const SOURCE_ID = "spec-3";
 const TARGET_ID = "spec-25";
 const NESTED_SOURCE_ID = "spec-2-note-1";
 const INBOX_PATH = "inbox";
-const UNREAD_IDS = ["spec-7-note-1", "file-1500"];
 const NOW = Date.now();
 
 useSettingsStore.getState().setTheme("dark");
@@ -217,15 +213,6 @@ const VIEW_TAB_ID = useEpicCanvasStore.getState().openEpicTab(EPIC_ID, "Task");
 useTabsStore.getState().ensurePresent({ kind: "epic", id: VIEW_TAB_ID });
 useLeftPanelStore.getState().setActivePanelId(VIEW_TAB_ID, "artifacts");
 
-// Everything but the unread files is read, as a person who has been through
-// the task leaves it.
-useArtifactReadStateStore.getState().seedEpicArtifacts(
-  EPIC_ID,
-  ARTIFACTS.filter((artifact) => !UNREAD_IDS.includes(artifact.id)).map(
-    (artifact) => ({ id: artifact.id, updatedAt: artifact.updatedAt }),
-  ),
-);
-
 function expandFolders(open: boolean): void {
   const store = useEpicSidebarExpansionStore.getState();
   for (const key of folderKeys()) {
@@ -246,7 +233,6 @@ export function Toolbar(): ReactNode {
       reveal: (id) => {
         requestSidebarNodeReveal(VIEW_TAB_ID, id);
       },
-      unreadIds: UNREAD_IDS,
       expandAllFolders: () => {
         expandFolders(true);
       },
