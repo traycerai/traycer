@@ -36,6 +36,7 @@ import {
   leadingTokenInDocument,
 } from "./slash-command-extension";
 import type { ComposerPickerStore } from "../../picker/composer-picker-store";
+import { chatMentionableInBox } from "../../picker/task-bot-mention-entries";
 
 const BOLD_MARK = { type: "bold" };
 
@@ -148,6 +149,10 @@ export function createChatPasteHandler(deps: ChatPasteHandlerDeps) {
           if (plain === null) return false;
           workingContent = plain;
         }
+        workingContent = ownChatMentionsAsText(
+          workingContent,
+          deps.pickerStore.getState().ownChatId,
+        );
         const capped = capPastedFileAttachments(view.state, workingContent);
         showTooManyFilesToast(capped.refusedNames);
         return validateAndPasteComposerContent(view, capped.content);
@@ -189,6 +194,15 @@ export function createChatPasteHandler(deps: ChatPasteHandlerDeps) {
             workingSlice.openEnd,
           );
         }
+        workingSlice = new Slice(
+          ownChatMentionFragmentAsText(
+            workingSlice.content,
+            view.state.schema,
+            deps.pickerStore.getState().ownChatId,
+          ),
+          workingSlice.openStart,
+          workingSlice.openEnd,
+        );
         const cappedFragment = capPastedFileAttachmentFragment(
           view.state,
           workingSlice.content,
@@ -473,6 +487,65 @@ function plainSlashContent(node: JsonContent): JsonContent | null {
       return plain === null ? [] : [plain];
     }),
   };
+}
+
+/**
+ * A pasted chat mention the box may not hold (its own chat, by
+ * `chatMentionableInBox`), as the `@name` its chip showed. `null` text for
+ * any other node.
+ */
+function ownChatMentionText(
+  type: string,
+  attrs: Record<string, unknown> | undefined,
+  ownChatId: string | null,
+): string | null {
+  if (type !== "mention" || attrs === undefined) return null;
+  if (attrs.contextType !== "chat") return null;
+  const chatId = stringValue(attrs.chatId);
+  if (chatId === null || chatMentionableInBox(chatId, ownChatId)) return null;
+  return `@${stringValue(attrs.label) ?? chatId}`;
+}
+
+function ownChatMentionsAsText(
+  node: JsonContent,
+  ownChatId: string | null,
+): JsonContent {
+  const text = ownChatMentionText(node.type, node.attrs, ownChatId);
+  if (text !== null) {
+    return {
+      type: "text",
+      text,
+      ...(node.marks === undefined ? {} : { marks: node.marks }),
+    };
+  }
+  if (node.content === undefined) return node;
+  return {
+    ...node,
+    content: node.content.map((child) =>
+      ownChatMentionsAsText(child, ownChatId),
+    ),
+  };
+}
+
+function ownChatMentionFragmentAsText(
+  fragment: Fragment,
+  schema: Schema,
+  ownChatId: string | null,
+): Fragment {
+  const nodes: ProseMirrorNode[] = [];
+  fragment.forEach((node) => {
+    const text = ownChatMentionText(node.type.name, node.attrs, ownChatId);
+    if (text !== null) nodes.push(schema.text(text, node.marks));
+    else
+      nodes.push(
+        node.content.size === 0
+          ? node
+          : node.copy(
+              ownChatMentionFragmentAsText(node.content, schema, ownChatId),
+            ),
+      );
+  });
+  return Fragment.fromArray(nodes);
 }
 
 function plainSlashFragment(fragment: Fragment, schema: Schema): Fragment {

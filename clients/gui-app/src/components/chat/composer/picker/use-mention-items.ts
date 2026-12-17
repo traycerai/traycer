@@ -290,6 +290,10 @@ export function useMentionItems(params: UseMentionItemsParams): void {
     () => (active ? recentMentionPicks(pickBucket) : EMPTY_RECENT_PICKS),
     [active, pickBucket],
   );
+  useEffect(() => {
+    pickerStore.getState().setOwnChatId(currentChatId);
+  }, [currentChatId, pickerStore]);
+
   // Every commit that inserts a mention lands here (keyboard and click both
   // go through `commitActiveItem`), attributed to the composer's target host.
   const pickHostId = readiness.hostId;
