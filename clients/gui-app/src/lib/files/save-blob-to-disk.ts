@@ -10,6 +10,7 @@ interface FsaFileHandle {
 interface FsaWritable {
   write: (data: Blob) => Promise<void>;
   close: () => Promise<void>;
+  abort: () => Promise<void>;
 }
 interface SaveFilePickerType {
   readonly description: string;
@@ -162,16 +163,58 @@ function buildSaveFilePickerTypes(
  * Shared across the app — not Mermaid-specific — so any feature that needs a
  * "save this blob" affordance gets the shell-appropriate path for free.
  */
-export async function saveBlobToDisk(
+export function saveBlobToDisk(
   blob: Blob,
   suggestedName: string,
   fileSave: IFileSaveHost | null,
 ): Promise<SavedFile | null> {
+  return saveBlobToDiskWithAdmission(blob, suggestedName, fileSave, null);
+}
+
+interface SaveAdmission {
+  readonly signal: AbortSignal;
+  readonly check: () => void;
+}
+
+async function writePickedFile(
+  handle: FsaFileHandle,
+  blob: Blob,
+  admission: SaveAdmission | null,
+): Promise<void> {
+  const writable = await handle.createWritable();
+  const abort = (): void => {
+    void writable.abort().catch(() => undefined);
+  };
+  admission?.signal.addEventListener("abort", abort, { once: true });
+  if (admission?.signal.aborted === true) abort();
+  try {
+    admission?.check();
+    await writable.write(blob);
+    admission?.check();
+    await writable.close();
+  } catch (error) {
+    if (admission !== null && !admission.signal.aborted) abort();
+    throw error;
+  } finally {
+    admission?.signal.removeEventListener("abort", abort);
+  }
+}
+
+/** Check the caller's lifetime after preparing bytes or waiting for a picker. */
+export async function saveBlobToDiskWithAdmission(
+  blob: Blob,
+  suggestedName: string,
+  fileSave: IFileSaveHost | null,
+  admission: SaveAdmission | null,
+): Promise<SavedFile | null> {
+  admission?.check();
   if (fileSave !== null) {
+    const bytes = await blob.arrayBuffer();
+    admission?.check();
     return fileSave.saveFile({
       name: suggestedName,
       type: blob.type,
-      bytes: await blob.arrayBuffer(),
+      bytes,
     });
   }
 
@@ -181,11 +224,11 @@ export async function saveBlobToDisk(
         suggestedName,
         types: buildSaveFilePickerTypes(blob, suggestedName),
       });
-      const writable = await handle.createWritable();
-      await writable.write(blob);
-      await writable.close();
+      admission?.check();
+      await writePickedFile(handle, blob, admission);
       return { name: handle.name, path: null };
     } catch (err) {
+      admission?.check();
       // User dismissed the picker — a no-op; never fall through to a download.
       if (err instanceof DOMException && err.name === "AbortError") {
         return null;
@@ -196,6 +239,7 @@ export async function saveBlobToDisk(
     }
   }
 
+  admission?.check();
   const url = URL.createObjectURL(blob);
   try {
     const anchor = document.createElement("a");

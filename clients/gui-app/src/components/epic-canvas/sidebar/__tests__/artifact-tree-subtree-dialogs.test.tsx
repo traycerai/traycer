@@ -29,6 +29,11 @@ import {
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { EpicIndexSummarizeSubtreesResponse } from "@traycer/protocol/host/epic/index-questions";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
+import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import {
+  stampIndexExportStream,
+  type FakeIndexExportStreamClient,
+} from "@/lib/host/test-support/fake-index-export-stream-client";
 import { useArtifactRenameDelete } from "@/components/epic-canvas/sidebar/use-artifact-rename-delete";
 import {
   DropdownMenu,
@@ -219,6 +224,7 @@ function requestFor(artifactId: string) {
 
 let rig: IndexLaneRig | null = null;
 let handle: OpenedStoreForTest | null = null;
+let exportStream: FakeIndexExportStreamClient | null = null;
 
 function Panel(): ReactNode {
   if (handle === null) throw new Error("no store");
@@ -327,6 +333,7 @@ beforeEach(() => {
   mutations.exports.length = 0;
   mutations.finishExport = null;
   handle = openSeededArtifactStore(EPIC_ID, TREE, null);
+  exportStream = stampIndexExportStream(handle, mockLocalHostEntry.hostId);
 });
 
 afterEach(() => {
@@ -1037,7 +1044,15 @@ describe("the nested export entries of an artifact row on the index lane", () =>
     const nested = await screen.findByTestId(NESTED_MARKDOWN);
     await waitFor(() => expect(isDisabled(nested)).toBe(false));
     fireEvent.click(nested);
-    expect(mutations.exports).toHaveLength(1);
+    await waitFor(() => expect(exportStream?.plans).toHaveLength(1));
+    expect(exportStream?.plans[0].request).toEqual({
+      epicId: EPIC_ID,
+      selection: {
+        kind: "selection",
+        selection: { positions: [], include: [TARGET], exclude: [] },
+        includeNested: true,
+      },
+    });
 
     closeMenu();
     await waitFor(() =>

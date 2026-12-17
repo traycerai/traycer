@@ -171,7 +171,7 @@ import {
   ArtifactRowMenuItems,
   type ArtifactRowMenuInput,
 } from "@/components/epic-canvas/sidebar/artifact-row-menu-items";
-import { useEpicExportArtifacts } from "@/hooks/epic/use-epic-export-artifacts-mutation";
+import { useArtifactRowExport } from "@/hooks/epic/use-artifact-row-export";
 
 interface ArtifactTreePanelBodyProps {
   readonly epicId: string;
@@ -1486,7 +1486,7 @@ function ArtifactNodeShell(props: ArtifactNodeShellProps) {
     onToggleSelection,
   } = props;
   // Held by the row, not by the menu, so a running export outlasts the menu.
-  const exportArtifacts = useEpicExportArtifacts();
+  const exportArtifacts = useArtifactRowExport(epicId, nodeId);
   const menuInput: ArtifactRowMenuInput = {
     epicId,
     nodeId,

@@ -397,6 +397,15 @@ function statusSnapshotWithoutDurability(): EpicStatusSnapshotFrame {
   });
 }
 
+function statusSnapshotPaused(authorityEpoch: string): EpicStatusSnapshotFrame {
+  return parseStatusSnapshot({
+    ...POOL_SNAPSHOT,
+    authorityEpoch,
+    durability: "paused",
+    pauseReason: "access-revoked",
+  });
+}
+
 async function drain(handle: OpenedStoreForTest): Promise<void> {
   await handle.flush();
   await handle.flush();
@@ -687,6 +696,13 @@ function signInForCommentWrite(): void {
     { userId: "user-a", username: "user-a" },
     [],
   );
+}
+
+const PAUSED_ACCESS_REVOKED = "Sync blocked — access revoked";
+
+/** Everything the pill says: its text and its spoken sentences. */
+function pillSurface(): string {
+  return `${pillText()} ${pill().getAttribute("aria-label") ?? ""}`;
 }
 
 function pill(): HTMLElement {
@@ -1975,6 +1991,131 @@ describe("open-session durability status in the connection pill", () => {
       computerA.handle.dispose();
       poolCandidate.handle.dispose();
       computerB.handle.dispose();
+    }
+  });
+
+  it("does not give a room-free status that omits durability the paused state of the task it replaces", async () => {
+    const paused = await openStatusRigForEpic({
+      epicId: "status-paused-task",
+      hostId: POOL_HOST_ID,
+      snapshot: statusSnapshotPaused("pool-paused-epoch-1"),
+      writeCommand: null,
+      artifactId: null,
+      stateAuthorityEpoch: "pool-paused-epoch-1",
+    });
+    const unknown = await openStatusRigForEpic({
+      epicId: "status-unknown-task",
+      hostId: POOL_HOST_ID,
+      snapshot: statusSnapshotWithoutDurability(),
+      writeCommand: null,
+      artifactId: null,
+      stateAuthorityEpoch: "pool-unknown-epoch-1",
+    });
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    });
+    const runnerHost = buildRunnerHost();
+    setHealthyPresenceFeed();
+
+    try {
+      const rendered = render(
+        statusTree(
+          { epicId: "status-paused-task", handle: paused.handle },
+          undefined,
+          queryClient,
+          runnerHost,
+        ),
+      );
+      await waitForPill();
+      const pausedText = pillText();
+      expect(pillSurface()).toContain(PAUSED_ACCESS_REVOKED);
+      expect(pillSurface()).not.toContain("Storage status unknown");
+
+      rendered.rerender(
+        statusTree(
+          { epicId: "status-unknown-task", handle: unknown.handle },
+          undefined,
+          queryClient,
+          runnerHost,
+        ),
+      );
+
+      await waitFor(() => {
+        expect(pill().getAttribute("aria-label")).toContain(
+          "Storage status unknown",
+        );
+      });
+      expect(pillText()).not.toBe(pausedText);
+      expect(pillSurface()).not.toContain(PAUSED_ACCESS_REVOKED);
+      expect(pill().getAttribute("aria-label")).not.toContain(
+        "All changes synced",
+      );
+    } finally {
+      paused.handle.dispose();
+      unknown.handle.dispose();
+    }
+  });
+
+  it("does not keep a paused state on the replacement handle of the same task when its status omits durability", async () => {
+    const epicId = "status-paused-replaced";
+    const paused = await openStatusRigForEpic({
+      epicId,
+      hostId: POOL_HOST_ID,
+      snapshot: statusSnapshotPaused("pool-paused-epoch-2"),
+      writeCommand: null,
+      artifactId: null,
+      stateAuthorityEpoch: "pool-paused-epoch-2",
+    });
+    const replacement = await openStatusRigForEpic({
+      epicId,
+      hostId: POOL_HOST_ID,
+      snapshot: statusSnapshotWithoutDurability(),
+      writeCommand: null,
+      artifactId: null,
+      stateAuthorityEpoch: "pool-unknown-epoch-1",
+    });
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    });
+    const runnerHost = buildRunnerHost();
+    setHealthyPresenceFeed();
+
+    try {
+      const rendered = render(
+        statusTree(
+          { epicId, handle: paused.handle },
+          undefined,
+          queryClient,
+          runnerHost,
+        ),
+      );
+      await waitForPill();
+      const pausedText = pillText();
+      expect(pillSurface()).toContain(PAUSED_ACCESS_REVOKED);
+      expect(pillSurface()).not.toContain("Storage status unknown");
+
+      rendered.rerender(
+        statusTree(
+          { epicId, handle: replacement.handle },
+          undefined,
+          queryClient,
+          runnerHost,
+        ),
+      );
+
+      await waitFor(() => {
+        expect(pill().getAttribute("aria-label")).toContain(
+          "Storage status unknown",
+        );
+      });
+      expect(pillText()).not.toBe(pausedText);
+      expect(pillSurface()).not.toContain(PAUSED_ACCESS_REVOKED);
+      expect(pill().getAttribute("aria-label")).not.toContain(
+        "All changes synced",
+      );
+    } finally {
+      paused.handle.dispose();
+      replacement.handle.dispose();
     }
   });
 });

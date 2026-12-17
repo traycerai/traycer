@@ -34,6 +34,14 @@ import {
 } from "@/lib/host/test-support/index-lane-session-rig";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
+import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import {
+  endFrame,
+  entryFrame,
+  PLAN_EPOCH,
+  stampIndexExportStream,
+  type FakeIndexExportStreamClient,
+} from "@/lib/host/test-support/fake-index-export-stream-client";
 import type { OpenedStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 
 const mutations = vi.hoisted(() => ({
@@ -126,6 +134,7 @@ function answerOf(
 }
 
 let rig: IndexLaneRig | null = null;
+let exportStream: FakeIndexExportStreamClient | null = null;
 let handle: OpenedStoreForTest | null = null;
 
 function Row(): ReactNode {
@@ -238,6 +247,7 @@ beforeEach(() => {
   mutations.deletes.length = 0;
   mutations.exports.length = 0;
   handle = openSeededArtifactStore(EPIC_ID, TREE, null);
+  exportStream = stampIndexExportStream(handle, mockLocalHostEntry.hostId);
 });
 
 afterEach(() => {
@@ -300,6 +310,58 @@ describe("a switcher artifact row on the index lane", () => {
         expect(isDisabled(screen.getByTestId(id))).toBe(false);
       }
     });
+  });
+
+  it("exports the row with its nested Markdown through the plan once the nested answer arrives, and not through the legacy export", async () => {
+    rig?.questions.answer("summarizeSubtrees", answerOf({ ...NONE, spec: 1 }));
+    exportStream?.servePlan([
+      entryFrame({
+        id: ROW,
+        parentId: null,
+        title: "Spec row",
+        identityGuard: "guard-row",
+        authorityEpoch: PLAN_EPOCH,
+      }),
+      entryFrame({
+        id: "s-child",
+        parentId: ROW,
+        title: "Child",
+        identityGuard: "guard-child",
+        authorityEpoch: PLAN_EPOCH,
+      }),
+      endFrame({ entries: 2, skipped: 0, authorityEpoch: PLAN_EPOCH }),
+    ]);
+    renderOnLane();
+    await screen.findByTestId(`switcher-more-${ROW}`);
+    openMenu();
+    const nested = await screen.findByTestId(
+      `switcher-export-nested-markdown-${ROW}`,
+    );
+    await waitFor(() => expect(isDisabled(nested)).toBe(false));
+
+    fireEvent.click(nested);
+
+    await waitFor(() => expect(exportStream?.bodies).toHaveLength(2));
+    expect(exportStream?.plans).toHaveLength(1);
+    expect(exportStream?.plans[0].request).toEqual({
+      epicId: EPIC_ID,
+      selection: {
+        kind: "selection",
+        selection: { positions: [], include: [ROW], exclude: [] },
+        includeNested: true,
+      },
+    });
+    expect(
+      exportStream?.bodies.map((body) => [
+        body.artifactId,
+        body.identityGuard,
+        body.version.minor,
+      ]),
+    ).toEqual([
+      [ROW, "guard-row", 7],
+      ["s-child", "guard-child", 7],
+    ]);
+    expect(mutations.exports).toEqual([]);
   });
 
   it("removes the export entries for a pin that is a page", async () => {

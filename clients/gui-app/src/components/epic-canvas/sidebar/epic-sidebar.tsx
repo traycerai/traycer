@@ -7,6 +7,7 @@ import { ArtifactIndexSelectionProvider } from "./artifact-index-selection-provi
 import { ArtifactIndexTreePanelBody } from "./artifact-index-tree-panel";
 import { IndexedBulkDeleteRequestContext } from "./indexed-bulk-delete-request";
 import { IndexedBulkDeleteScope } from "./indexed-bulk-delete-scope";
+import { IndexedBulkExportActions } from "./indexed-bulk-export-actions";
 import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id";
 import { ComputerNeededState } from "@/components/host/computer-needed-state";
 import { applyAccountWrite } from "@/lib/persist/preference-storage";
@@ -2644,15 +2645,7 @@ function IndexedBulkSelectionActions() {
         cancelDisabled={false}
         cancelSelection={selection.cancelSelection}
       />
-      <Button
-        type="button"
-        variant="ghost"
-        size="icon-sm"
-        aria-label="Export selected artifacts"
-        disabled
-      >
-        <Download className="size-4" />
-      </Button>
+      <IndexedBulkExportActions index={index} />
       <Button
         type="button"
         variant="destructive-ghost"
