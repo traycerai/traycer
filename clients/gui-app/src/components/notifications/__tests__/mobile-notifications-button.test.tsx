@@ -150,6 +150,7 @@ describe("MobileNotificationsButton", () => {
         mix: "decisions only",
         decisions: 1,
         notices: 0,
+        attention: 0,
         label: "Notifications, 1 needs you",
         badge: "1",
       },
@@ -157,6 +158,7 @@ describe("MobileNotificationsButton", () => {
         mix: "notices only",
         decisions: 0,
         notices: 2,
+        attention: 0,
         label: "Notifications, 2 changed without approval",
         badge: "2",
       },
@@ -164,20 +166,35 @@ describe("MobileNotificationsButton", () => {
         mix: "both",
         decisions: 4,
         notices: 2,
+        attention: 0,
         label: "Notifications, 4 need you, 2 changed without approval",
         badge: "6",
+      },
+      {
+        mix: "decisions, notices and failures",
+        decisions: 2,
+        notices: 1,
+        attention: 5,
+        label:
+          "Notifications, 2 need you, 1 changed without approval, 5 need attention",
+        badge: "3",
       },
       {
         mix: "none",
         decisions: 0,
         notices: 0,
+        attention: 0,
         label: "Notifications",
         badge: null,
       },
     ])(
       "$mix: says $label and badges the sum",
-      async ({ decisions, notices, label, badge }) => {
+      async ({ decisions, notices, attention, label, badge }) => {
         seedSkillBell(SKILL_BELL_USER_ID, { decisions, notices });
+        testState.bellState =
+          attention === 0
+            ? { kind: "clear" }
+            : { kind: "attention", count: attention };
         render(<MobileNotificationsButton />);
 
         const button = await screen.findByRole("button", { name: label });

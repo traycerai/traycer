@@ -518,7 +518,7 @@ describe("NotificationsBell", () => {
     expect(screen.queryByTestId("notifications-unknown-indicator")).toBeNull();
     expect(
       screen.getByTestId("notifications-bell").getAttribute("aria-label"),
-    ).toBe("Notifications, 2 need you");
+    ).toBe("Notifications, 2 need you, 150 need attention");
   });
 
   it("hides the amber Needs you mark when Needs action is switched off", () => {
@@ -575,12 +575,6 @@ describe("NotificationsBell", () => {
   describe("over skill decisions and changed-without-approval notices", () => {
     beforeEach(() => {
       signInAsSkillBellUser();
-      // A known summary: an unknown one adds "status unavailable" to the label.
-      useHostNotificationsStore.getState().applySnapshot({
-        attention: { entries: [], nextCursor: null },
-        recent: { entries: [], nextCursor: null },
-        summary: { unreadCount: 0, attentionCount: 0 },
-      });
     });
 
     afterEach(() => {
@@ -593,6 +587,7 @@ describe("NotificationsBell", () => {
         mix: "decisions only",
         decisions: 1,
         notices: 0,
+        attention: 0,
         label: "Notifications, 1 needs you",
         badge: "1",
       },
@@ -600,6 +595,7 @@ describe("NotificationsBell", () => {
         mix: "notices only",
         decisions: 0,
         notices: 2,
+        attention: 0,
         label: "Notifications, 2 changed without approval",
         badge: "2",
       },
@@ -607,20 +603,37 @@ describe("NotificationsBell", () => {
         mix: "both",
         decisions: 4,
         notices: 2,
+        attention: 0,
         label: "Notifications, 4 need you, 2 changed without approval",
         badge: "6",
+      },
+      {
+        mix: "decisions, notices and a failure",
+        decisions: 1,
+        notices: 2,
+        attention: 1,
+        label:
+          "Notifications, 1 needs you, 2 changed without approval, 1 needs attention",
+        badge: "3",
       },
       {
         mix: "none",
         decisions: 0,
         notices: 0,
+        attention: 0,
         label: "Notifications",
         badge: null,
       },
     ])(
       "$mix: says $label and badges the sum",
-      ({ decisions, notices, label, badge }) => {
+      ({ decisions, notices, attention, label, badge }) => {
         seedSkillBell(SKILL_BELL_USER_ID, { decisions, notices });
+        // A known summary: an unknown one adds "status unavailable" to the label.
+        useHostNotificationsStore.getState().applySnapshot({
+          attention: { entries: [], nextCursor: null },
+          recent: { entries: [], nextCursor: null },
+          summary: { unreadCount: 0, attentionCount: attention },
+        });
         mountBell(createRunnerHost(), undefined);
 
         const bell = screen.getByRole("button", { name: label });

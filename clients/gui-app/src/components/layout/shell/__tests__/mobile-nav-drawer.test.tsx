@@ -572,6 +572,7 @@ describe("MobileNavDrawer", () => {
           mix: "decisions only",
           decisions: 1,
           notices: 0,
+          attention: 0,
           label: "Notifications, 1 needs you",
           count: "1",
         },
@@ -579,6 +580,7 @@ describe("MobileNavDrawer", () => {
           mix: "notices only",
           decisions: 0,
           notices: 2,
+          attention: 0,
           label: "Notifications, 2 changed without approval",
           count: "2",
         },
@@ -586,20 +588,35 @@ describe("MobileNavDrawer", () => {
           mix: "both",
           decisions: 4,
           notices: 2,
+          attention: 0,
           label: "Notifications, 4 need you, 2 changed without approval",
           count: "6",
+        },
+        {
+          mix: "decisions, notices and failures",
+          decisions: 2,
+          notices: 1,
+          attention: 5,
+          label:
+            "Notifications, 2 need you, 1 changed without approval, 5 need attention",
+          count: "3",
         },
         {
           mix: "none",
           decisions: 0,
           notices: 0,
+          attention: 0,
           label: "Notifications",
           count: null,
         },
       ])(
         "$mix: says $label and counts the sum",
-        async ({ decisions, notices, label, count }) => {
+        async ({ decisions, notices, attention, label, count }) => {
           seedSkillBell("u1", { decisions, notices });
+          testState.bellState =
+            attention === 0
+              ? { kind: "clear" }
+              : { kind: "attention", count: attention };
           renderDrawer();
 
           const row = await screen.findByRole("button", { name: label });

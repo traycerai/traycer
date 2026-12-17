@@ -544,6 +544,7 @@ describe("SideStripNavRows", () => {
           mix: "decisions only",
           decisions: 1,
           notices: 0,
+          attention: 0,
           label: "Notifications, 1 needs you",
           count: "1",
         },
@@ -551,6 +552,7 @@ describe("SideStripNavRows", () => {
           mix: "notices only",
           decisions: 0,
           notices: 2,
+          attention: 0,
           label: "Notifications, 2 changed without approval",
           count: "2",
         },
@@ -558,21 +560,38 @@ describe("SideStripNavRows", () => {
           mix: "both",
           decisions: 4,
           notices: 2,
+          attention: 0,
           label: "Notifications, 4 need you, 2 changed without approval",
           count: "6",
+        },
+        {
+          mix: "decisions, notices and a failure",
+          decisions: 1,
+          notices: 2,
+          attention: 1,
+          label:
+            "Notifications, 1 needs you, 2 changed without approval, 1 needs attention",
+          count: "3",
         },
         {
           mix: "none",
           decisions: 0,
           notices: 0,
+          attention: 0,
           label: "Notifications",
           count: null,
         },
       ])(
         "$mix: says $label and counts the sum",
-        async ({ decisions, notices, label, count }) => {
+        async ({ decisions, notices, attention, label, count }) => {
           // A known summary: an unknown one adds "status unavailable" to the label.
-          seedFeed(0, 0);
+          act(() => {
+            useHostNotificationsStore.getState().applySnapshot({
+              attention: { entries: [], nextCursor: null },
+              recent: { entries: [], nextCursor: null },
+              summary: { unreadCount: 0, attentionCount: attention },
+            });
+          });
           seedSkillBell("test-user", { decisions, notices });
           renderStrip("left");
           await screen.findByTestId("side-tab-strip");
