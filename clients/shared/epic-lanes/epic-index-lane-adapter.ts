@@ -136,6 +136,17 @@ export type EpicIndexLaneEvent =
    * confirmed any more; the next one declares the coverage again.
    */
   | { readonly kind: "subscription-ended" }
+  /**
+   * A watch of these levels is going to the server now. The next answer
+   * accepted for each of them answers this frame or a later one: the
+   * generation fence drops an older frame's answers. `redeclared` when it
+   * re-sends the coverage held to a new subscription, not a consumer's change.
+   */
+  | {
+      readonly kind: "watch-sent";
+      readonly levelIds: readonly string[];
+      readonly redeclared: boolean;
+    }
   | { readonly kind: "deletions-changed"; readonly revision: string }
   | {
       readonly kind: "range";
@@ -420,7 +431,7 @@ export function createEpicIndexLaneAdapter(
     return lastGeneration;
   }
 
-  function sendWatch(levelIds: readonly string[]): void {
+  function sendWatch(levelIds: readonly string[], redeclared: boolean): void {
     if (levelIds.length === 0 || client === null) return;
     const generation = nextGeneration();
     const wireLevels = levelIds.map((levelId) => {
@@ -440,6 +451,8 @@ export function createEpicIndexLaneAdapter(
       };
     });
     sentCoverage.set(generation, { names: "levels", levelIds });
+    // Told before the frame goes: an answer can arrive while it is sent.
+    emit({ kind: "watch-sent", levelIds, redeclared });
     client.send({ kind: "watch", generation, levels: wireLevels });
     pruneSentCoverage();
   }
@@ -466,7 +479,7 @@ export function createEpicIndexLaneAdapter(
    */
   function redeclare(ownCycle: number): boolean {
     sentCoverage.clear();
-    sendWatch([...levels.keys()]);
+    sendWatch([...levels.keys()], true);
     if (!stillCurrent(ownCycle)) return false;
     sendPin([...pins.keys()]);
     if (!stillCurrent(ownCycle)) return false;
@@ -757,7 +770,12 @@ export function createEpicIndexLaneAdapter(
           generation: lastGeneration,
         });
       }
-      if (canSend()) sendWatch(requested.map((level) => level.levelId));
+      if (canSend()) {
+        sendWatch(
+          requested.map((level) => level.levelId),
+          false,
+        );
+      }
       return { kind: "accepted" };
     },
 

@@ -122,6 +122,39 @@ describe("epic index lane adapter", () => {
       expect(ranges(h.events)).toHaveLength(1);
     });
 
+    it("tells the consumer a watch is going out before it goes, and whether it re-sends held coverage", () => {
+      const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
+      lane.upsert(rootEntries(3));
+      const adapter = createEpicIndexLaneAdapter({
+        epicId: "epic-1",
+        streamClientFactory: indexStreamClientFactory(lane),
+        heldRevision: () => null,
+      });
+      const log: string[] = [];
+      adapter.attach({
+        emit: (event) => {
+          if (event.kind === "watch-sent") {
+            log.push(
+              `watch-sent ${event.levelIds.join(",")} ${String(event.redeclared)} after ${String(lane.session.sentOfKind("watch").length)} frames`,
+            );
+          }
+          if (event.kind === "range") log.push(`range ${event.levelId}`);
+        },
+      });
+
+      adapter.watch([{ levelId: "L1", key: ROOT_LEVEL, ranges: FIRST_TEN }]);
+      lane.session.drop();
+      lane.session.connect();
+
+      // The answer to a watch comes inside its send, after the notice.
+      expect(log).toEqual([
+        "watch-sent L1 false after 0 frames",
+        "range L1",
+        "watch-sent L1 true after 1 frames",
+        "range L1",
+      ]);
+    });
+
     it("sends every level of one request in a single watch frame, and declares them in one frame on a reconnect", () => {
       const h = harness({ autoConnect: true, mode: "sync" });
       h.adapter.watch([

@@ -3,6 +3,7 @@
  * and covers as a reader scrolls, expands and leaves.
  */
 import { act, cleanup, renderHook } from "@testing-library/react";
+import { Profiler, type ReactNode } from "react";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   EPIC_INDEX_MAX_RANGES_PER_LEVEL,
@@ -317,5 +318,185 @@ describe("useArtifactIndexTree: a 24,000-row root", () => {
       key: "a20010",
     });
     expect(hook.result.current.rowAt(100)).toMatchObject({ kind: "loading" });
+  });
+});
+
+describe("useArtifactIndexTree: the row an expanded level hangs from", () => {
+  /** 300 root rows, the one at offset 150 holding 13,200 children. */
+  function bigSubtree(): FakeIndexEntry[] {
+    return [
+      ...rootEntries(300),
+      ...Array.from({ length: 13_200 }, (_, index) =>
+        entryOf(`k${String(index).padStart(5, "0")}`, { parentId: "a00150" }),
+      ),
+    ];
+  }
+
+  it("is kept through a scroll past the cache bound inside the subtree, and while the reader goes on to the rows below it", () => {
+    const opened = openOn(bigSubtree());
+    const hook = mount(opened, new Set(["a00150"]));
+    setWindow(opened, hook.result.current, 140, 160);
+    setWindow(opened, hook.result.current, 140, 160);
+    expect(hook.result.current.count).toBe(13_500);
+    expect(hook.result.current.rowAt(150)).toMatchObject({ key: "a00150" });
+
+    // Row 151 is the first child; read every page of them down to the last.
+    for (let child = 0; child < 13_200; child += 100) {
+      setWindow(opened, hook.result.current, 151 + child, 151 + child + 30);
+    }
+
+    expect(hook.result.current.count).toBe(13_500);
+    expect(hook.result.current.rowAt(150)).toMatchObject({
+      kind: "artifact",
+      key: "a00150",
+      expanded: true,
+    });
+    expect(unwatched(opened)).toEqual([]);
+
+    // On to the root rows after the subtree: the child level has nothing
+    // drawn, and its row stays.
+    setWindow(opened, hook.result.current, 13_470, 13_499);
+
+    expect(hook.result.current.count).toBe(13_500);
+    expect(hook.result.current.rowAt(150)).toMatchObject({
+      kind: "artifact",
+      expanded: true,
+    });
+    expect(hook.result.current.rowAt(13_499)).toMatchObject({ key: "a00299" });
+    expect(unwatched(opened)).toEqual([]);
+  });
+});
+
+describe("useArtifactIndexTree: a level whose total went stale", () => {
+  /** `p` holds `c` alone; `q` is beside it. */
+  function oneChild(): FakeIndexEntry[] {
+    return [
+      entryOf("p", {}),
+      entryOf("q", {}),
+      entryOf("c", { parentId: "p" }),
+    ];
+  }
+
+  it("is held and read again when its row counts children again after the level read none", () => {
+    const opened = openOn(oneChild());
+    const hook = mount(opened, new Set(["p"]));
+    setWindow(opened, hook.result.current, 0, 10);
+    expect(hook.result.current.count).toBe(3);
+
+    // `c` leaves `p` for the root: `p`'s level reads total 0 and is let go.
+    act(() => {
+      opened.lane.upsert([entryOf("c", {})]);
+    });
+    opened.settle();
+    expect(hook.result.current.count).toBe(3);
+    expect(hook.result.current.rowAt(1)).toMatchObject({ key: "p", depth: 0 });
+
+    // `c` goes back: `p` counts one child while its level still says none.
+    act(() => {
+      opened.lane.upsert([entryOf("c", { parentId: "p" })]);
+    });
+    opened.settle();
+    opened.settle();
+
+    expect(hook.result.current.count).toBe(3);
+    expect(hook.result.current.rowAt(0)).toMatchObject({
+      kind: "artifact",
+      key: "p",
+      expanded: true,
+    });
+    expect(hook.result.current.rowAt(1)).toMatchObject({
+      kind: "artifact",
+      key: "c",
+      depth: 1,
+    });
+  });
+
+  it("stays held, with no release and hold again, while a row that counts a child sits over its level's total 0", () => {
+    const opened = openOn(oneChild());
+    const hook = mount(opened, new Set(["p"]));
+    setWindow(opened, hook.result.current, 0, 10);
+    const levelId = levelIdOf(opened, under("p"));
+    expect(levelId).not.toBeNull();
+
+    // The lane moves `c` away and the re-reads wait: `p`'s level says none
+    // while the row held for `p` still says one.
+    opened.lane.mode = "queued";
+    act(() => {
+      opened.lane.upsert([entryOf("c", {})]);
+    });
+    opened.settle();
+    const rows = hook.result.current.count;
+    for (const id of ["z1", "z2"]) {
+      act(() => {
+        opened.lane.upsert([entryOf(id, {})]);
+      });
+      opened.settle();
+    }
+
+    expect(hook.result.current.rowAt(0)).toMatchObject({ key: "p" });
+    expect(rows).toBeGreaterThan(0);
+    expect(unwatched(opened)).toEqual([]);
+    const ids = new Set(
+      opened.lane.session
+        .sentOfKind("watch")
+        .flatMap((frame) => frame.levels)
+        .filter(
+          (level) => JSON.stringify(level.key) === JSON.stringify(under("p")),
+        )
+        .map((level) => level.levelId),
+    );
+    expect([...ids]).toEqual([levelId]);
+  });
+});
+
+describe("useArtifactIndexTree: updates that do not touch the levels", () => {
+  function profiled(opened: Opened) {
+    const commits = { count: 0 };
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <Profiler
+        id="tree"
+        onRender={() => {
+          commits.count += 1;
+        }}
+      >
+        {children}
+      </Profiler>
+    );
+    const hook = renderHook(
+      (props: Props) =>
+        useArtifactIndexTree(props.opened?.session ?? null, {
+          sort: SORT_BY_NAME,
+          filter: NO_FILTER,
+          expanded: props.expanded,
+        }),
+      { initialProps: { opened, expanded: NONE }, wrapper },
+    );
+    opened.settle();
+    return { hook, commits };
+  }
+
+  it("leave the tree as it was, and render nothing, for a pin answer or a change of what the lane confirms", () => {
+    const opened = openOn(rootEntries(5));
+    const { hook, commits } = profiled(opened);
+    setWindow(opened, hook.result.current, 0, 5);
+    const tree = hook.result.current;
+    const before = commits.count;
+    const state = opened.session.store.getState();
+
+    act(() => {
+      opened.session.acquirePin("a00001", "row");
+    });
+    opened.settle();
+    act(() => {
+      opened.lane.setIndexConfirmed(false);
+    });
+    opened.settle();
+
+    const after = opened.session.store.getState();
+    expect(Object.keys(after.pins)).toEqual(["a00001"]);
+    expect(after.indexConfirmed).toBe(false);
+    expect(after.levels).toBe(state.levels);
+    expect(hook.result.current).toBe(tree);
+    expect(commits.count).toBe(before);
   });
 });

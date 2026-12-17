@@ -17,6 +17,7 @@ import {
   type ArtifactIndexState,
 } from "./artifact-index-store";
 import {
+  artifactIndexTreeAnchors,
   artifactIndexTreeIndexOf,
   artifactIndexTreeLevelWindows,
   artifactIndexTreeRowAt,
@@ -49,7 +50,8 @@ export interface ArtifactIndexTree {
 }
 
 const NO_SUBSCRIPTION = (): (() => void) => () => undefined;
-const NO_STATE = (): ArtifactIndexState => INITIAL_ARTIFACT_INDEX_STATE;
+const NO_LEVELS = (): ArtifactIndexState["levels"] =>
+  INITIAL_ARTIFACT_INDEX_STATE.levels;
 
 /**
  * Point each held level at its part of `window`, or at nothing when the
@@ -83,13 +85,15 @@ export function useArtifactIndexTree(
   view: ArtifactIndexTreeView,
 ): ArtifactIndexTree {
   const { sort, filter, expanded } = view;
-  const state = useSyncExternalStore(
+  // The levels alone: a pin or a connection status that moves leaves them,
+  // and the layout, as they were.
+  const levels = useSyncExternalStore(
     session === null ? NO_SUBSCRIPTION : session.store.subscribe,
-    session === null ? NO_STATE : session.store.getState,
+    session === null ? NO_LEVELS : () => session.store.getState().levels,
   );
   const layout = useMemo(
-    () => layoutArtifactIndexTree(state, { sort, filter, expanded }),
-    [state, sort, filter, expanded],
+    () => layoutArtifactIndexTree(levels, { sort, filter, expanded }),
+    [levels, sort, filter, expanded],
   );
   const holds = useRef(new Map<string, IndexLevelHold>());
   const drawnWindow = useRef<IndexLevelWindow | null>(null);
@@ -117,6 +121,9 @@ export function useArtifactIndexTree(
       if (layout.levels.has(canonicalKey)) continue;
       hold.release();
       held.delete(canonicalKey);
+    }
+    for (const [canonicalKey, offsets] of artifactIndexTreeAnchors(layout)) {
+      held.get(canonicalKey)?.setAnchors(offsets);
     }
     applyLevelWindows(held, layout, drawnWindow.current);
   }, [session, layout]);

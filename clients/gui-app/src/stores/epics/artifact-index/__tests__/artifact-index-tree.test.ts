@@ -6,6 +6,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import type {
   EpicIndexFolderParent,
+  EpicIndexLevelRow,
   EpicIndexLevelKey,
 } from "@traycer/protocol/host/epic/index-subscribe";
 import {
@@ -25,9 +26,17 @@ import {
   createArtifactIndexSession,
   type ArtifactIndexSession,
 } from "../artifact-index-session";
-import { canonicalIndexLevelKey } from "../artifact-index-store";
+import {
+  INITIAL_ARTIFACT_INDEX_STATE,
+  applyIndexLevelChanged,
+  applyIndexRange,
+  canonicalIndexLevelKey,
+  ensureIndexLevel,
+  type ArtifactIndexState,
+} from "../artifact-index-store";
 import {
   artifactIndexFolderKey,
+  artifactIndexTreeAnchors,
   artifactIndexTreeIndexOf,
   artifactIndexTreeLevelWindows,
   artifactIndexTreeRowAt,
@@ -70,7 +79,7 @@ function openRig(entries: readonly FakeIndexEntry[]): Rig {
       }
     },
     layout: (...expanded) =>
-      layoutArtifactIndexTree(session.store.getState(), {
+      layoutArtifactIndexTree(session.store.getState().levels, {
         sort: SORT_BY_NAME,
         filter: NO_FILTER,
         expanded: new Set(expanded),
@@ -357,5 +366,146 @@ describe("the key of a folder row in a reader's expansion", () => {
     expect(artifactIndexFolderKey({ kind: "root" }, 'p","docs')).not.toBe(
       pDocs,
     );
+  });
+});
+
+/** A row of a level, as the lane read it. */
+function artifactRow(id: string, childCount: number): EpicIndexLevelRow {
+  return { row: "artifact", artifact: entryOf(id, {}).artifact, childCount };
+}
+
+/** `rows` read as `key`'s whole level at `revision`, total as many. */
+function readLevel(
+  state: ArtifactIndexState,
+  key: EpicIndexLevelKey,
+  revision: string,
+  rows: readonly EpicIndexLevelRow[],
+): ArtifactIndexState {
+  const canonicalKey = canonicalIndexLevelKey(key);
+  return applyIndexRange(ensureIndexLevel(state, key, 0), canonicalKey, {
+    start: 0,
+    count: 100,
+    revision,
+    total: rows.length,
+    rows,
+    readAt: 1,
+  });
+}
+
+describe("the layout of a level whose total went stale", () => {
+  it("lays out and anchors the level of an expanded row that still counts children, though its cached total is 0", () => {
+    let state = readLevel(INITIAL_ARTIFACT_INDEX_STATE, ROOT_LEVEL, "r1", [
+      artifactRow("p", 1),
+    ]);
+    state = readLevel(state, under("p"), "r1", []);
+
+    const layout = layoutArtifactIndexTree(state.levels, {
+      sort: SORT_BY_NAME,
+      filter: NO_FILTER,
+      expanded: new Set(["p"]),
+    });
+
+    expect(layout.levels.has(canonicalIndexLevelKey(under("p")))).toBe(true);
+    expect(layout.root.flatSize).toBe(1);
+    expect(
+      artifactIndexTreeAnchors(layout).get(canonicalIndexLevelKey(ROOT_LEVEL)),
+    ).toEqual([0]);
+  });
+
+  it("lets a level go when its row counts no children and the level has none", () => {
+    let state = readLevel(INITIAL_ARTIFACT_INDEX_STATE, ROOT_LEVEL, "r1", [
+      artifactRow("p", 0),
+    ]);
+    state = readLevel(state, under("p"), "r1", []);
+
+    const layout = layoutArtifactIndexTree(state.levels, {
+      sort: SORT_BY_NAME,
+      filter: NO_FILTER,
+      expanded: new Set(["p"]),
+    });
+
+    expect(layout.levels.has(canonicalIndexLevelKey(under("p")))).toBe(false);
+  });
+});
+
+describe("the layout of an artifact two levels both list", () => {
+  /**
+   * `C` moved from `A` to `B`: `A`'s level still lists it, read before the
+   * move (stale), and `B`'s lists it at the level's latest revision.
+   */
+  function movedState(): ArtifactIndexState {
+    let state = readLevel(INITIAL_ARTIFACT_INDEX_STATE, ROOT_LEVEL, "r1", [
+      artifactRow("A", 1),
+      artifactRow("B", 1),
+    ]);
+    state = readLevel(state, under("A"), "r1", [artifactRow("C", 1)]);
+    state = applyIndexLevelChanged(
+      state,
+      canonicalIndexLevelKey(under("A")),
+      "r2",
+      1,
+    );
+    state = readLevel(state, under("B"), "r1", [artifactRow("C", 1)]);
+    return readLevel(state, under("C"), "r1", [artifactRow("c1", 0)]);
+  }
+
+  const VIEW = {
+    sort: SORT_BY_NAME,
+    filter: NO_FILTER,
+    expanded: new Set(["A", "B", "C"]),
+  };
+
+  it("lays the level of the artifact out once, under the level that lists it at its latest revision", () => {
+    const layout = layoutArtifactIndexTree(movedState().levels, VIEW);
+
+    expect(outline(layout)).toEqual(["A", "  C", "B", "  C", "    c1"]);
+    const rows = rowsOf(layout);
+    expect(rows.map((row) => row.kind === "artifact" && row.expanded)).toEqual([
+      true,
+      false,
+      true,
+      true,
+      false,
+    ]);
+    expect(
+      [...layout.levels.keys()].filter(
+        (key) => key === canonicalIndexLevelKey(under("C")),
+      ),
+    ).toHaveLength(1);
+  });
+
+  it("gives every row one index and every level window a start before its end", () => {
+    const layout = layoutArtifactIndexTree(movedState().levels, VIEW);
+
+    for (let index = 0; index < layout.root.flatSize; index += 1) {
+      const row = artifactIndexTreeRowAt(layout, index);
+      expect(row).not.toBeNull();
+      if (row === null) continue;
+      expect(artifactIndexTreeIndexOf(layout, row.level, row.offset)).toBe(
+        index,
+      );
+    }
+    const windows = artifactIndexTreeLevelWindows(
+      layout,
+      0,
+      layout.root.flatSize,
+    );
+    expect(windows.size).toBeGreaterThan(0);
+    for (const window of windows.values()) {
+      expect(window.start).toBeLessThan(window.end);
+    }
+  });
+
+  it("takes the first row in tree order when none is current", () => {
+    const state = applyIndexLevelChanged(
+      movedState(),
+      canonicalIndexLevelKey(under("B")),
+      "r2",
+      1,
+    );
+
+    const layout = layoutArtifactIndexTree(state.levels, VIEW);
+
+    expect(outline(layout)).toEqual(["A", "  C", "    c1", "B", "  C"]);
   });
 });
