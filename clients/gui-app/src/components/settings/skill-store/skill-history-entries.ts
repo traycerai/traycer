@@ -57,21 +57,37 @@ export function historyEntries(
       : inUse;
   const entries: HistoryEntry[] = [];
   let currentEntry: HistoryEntry | null = null;
-  let createdVersion: string | null = null;
   let beforeVersion: string | null = null;
   for (const version of versions) {
     const shared = isSharedContent(version);
-    const drawn =
-      version === current || shared || version.version === markerVersion;
-    if (drawn) createdVersion ??= version.version;
     if (version === current)
       currentEntry = historyEntry(version, beforeVersion);
-    else if (drawn) entries.push(historyEntry(version, beforeVersion));
+    else if (shared || version.version === markerVersion)
+      entries.push(historyEntry(version, beforeVersion));
     if (shared) beforeVersion = version.version;
   }
   entries.reverse();
   if (currentEntry !== null) entries.unshift(currentEntry);
-  return { entries, currentVersion: current?.version ?? null, createdVersion };
+  return {
+    entries,
+    currentVersion: current?.version ?? null,
+    createdVersion: oldestDrawn(versions, current, markerVersion),
+  };
+}
+
+/** The oldest version History draws: the copy in use, a shared one or Traycer's settled marker. */
+function oldestDrawn(
+  versions: readonly SkillHistoryVersion[],
+  current: SkillHistoryVersion | undefined,
+  markerVersion: string | null,
+): string | null {
+  const oldest = versions.find(
+    (version) =>
+      version === current ||
+      isSharedContent(version) ||
+      version.version === markerVersion,
+  );
+  return oldest?.version ?? null;
 }
 
 function isSharedContent(version: SkillHistoryVersion): boolean {

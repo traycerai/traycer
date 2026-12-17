@@ -84,7 +84,9 @@ export function SkillHistoryTab(props: {
               entry={entry}
               current={entry.version === currentVersion}
               created={entry.version === createdVersion}
-              derivedFrom={entry.version === createdVersion ? derivedFrom : null}
+              derivedFrom={
+                entry.version === createdVersion ? derivedFrom : null
+              }
               chosen={entry === chosen}
               onChoose={() => setChosenVersion(entry.version)}
             />
