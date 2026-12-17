@@ -17,6 +17,7 @@ import type { ChatMessage } from "@/stores/composer/chat-store";
 import {
   CUT_AT,
   HOST,
+  UNFOLDED,
   bubbleRow,
   cleanUpOldHistoryEnvironment,
   foldToggle,
@@ -228,6 +229,29 @@ describe("reopening an old chat whose saved place is in the closed fold", () => 
 
     expect(scroller().dataset.scrollMode).toBe("free-scrolling");
     expect(scroller().scrollTop).toBeGreaterThan(400);
+  });
+});
+
+it("saves a hidden chat's live scroll position before unmount", async () => {
+  savePositionOn("message-12", 12, HOST);
+
+  const reopened = mount(scene(UNFOLDED, ROWS));
+  await letTheRestoreRun();
+  const node = scroller();
+  expect(node.dataset.scrollMode).toBe("free-scrolling");
+
+  reopened.update({ visible: false });
+  await settle();
+  const previous = peekSavedChatTabState(sceneIdentity(HOST));
+  if (previous === null) throw new Error("missing hidden position");
+
+  node.scrollTop += 5;
+  cleanup();
+
+  expect(peekSavedChatTabState(sceneIdentity(HOST))).toMatchObject({
+    mode: "free-scrolling",
+    anchorMessageId: previous.anchorMessageId,
+    offset: previous.offset - 5,
   });
 });
 
