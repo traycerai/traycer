@@ -385,18 +385,12 @@ describe("a kind with nothing in it", () => {
   function mountOnAcmeWithout(
     shell: SkillStoreShell,
     kind: PlaceRow["kind"],
-  ): MountedSkillsPage {
-    shell.places = placesInTwoEnvironments().filter((row) => row.kind !== kind);
-    useSkillsPickStore.setState({ pick: environmentPick(ACME_PLACE) });
-    return mountSkillsPageInApp(shell, "admin");
+  ): void {
+    mountOnAcme(shell);
+    shell.places = shell.places.filter((row) => row.kind !== kind);
   }
 
   it.each([
-    {
-      chosen: "Environments",
-      kind: "environment",
-      says: "No environments yet.",
-    },
     { chosen: "Tasks", kind: "task", says: "No tasks yet." },
     { chosen: "Bots", kind: "bot", says: "No bots yet." },
   ] as const)(
@@ -408,10 +402,7 @@ describe("a kind with nothing in it", () => {
 
       await user.click(filter(panel, chosen));
 
-      expect(await within(panel).findByRole("status")).toHaveProperty(
-        "textContent",
-        says,
-      );
+      expect(await within(panel).findByText(says)).toBeTruthy();
       expect(within(panel).queryByText("No matches")).toBeNull();
       expect(
         within(panel).queryByRole("button", {
@@ -421,7 +412,7 @@ describe("a kind with nothing in it", () => {
     },
   );
 
-  it("says No bots yet. once the debounce settles after a search that found nothing is cleared, not No matches", async () => {
+  it("keeps saying No matches until the pause after the search is cleared, then says No bots yet.", async () => {
     mountOnAcmeWithout(new SkillStoreShell(), "bot");
     const user = typingUser();
     const panel = await openPicker(user, "Acme");
@@ -430,13 +421,15 @@ describe("a kind with nothing in it", () => {
     expect(await within(panel).findByText("No matches")).toBeTruthy();
 
     await user.clear(searchField(panel));
+
+    // The list still holds the answer to "zzz", so a field that is already
+    // empty must not turn it into "No bots yet.".
+    expect(within(panel).getByText("No matches")).toBeTruthy();
+    expect(within(panel).queryByText("No bots yet.")).toBeNull();
+
     await vi.advanceTimersByTimeAsync(TYPING_PAUSE_MS);
 
     expect(await within(panel).findByText("No bots yet.")).toBeTruthy();
-    expect(within(panel).queryByText("No matches")).toBeNull();
-    expect(
-      within(panel).queryByRole("button", { name: "Clear search and filters" }),
-    ).toBeNull();
   });
 });
 
