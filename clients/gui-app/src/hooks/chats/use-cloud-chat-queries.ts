@@ -44,6 +44,7 @@ import { cloudChatQueryKeys } from "@/lib/query-keys/cloud-chat-query-keys";
 import { cloudVerdictPreflight } from "@/lib/host/cloud-verdict-preflight";
 import {
   authorizesCloudCapability,
+  type AuthState,
   useAuthStore,
 } from "@/stores/auth/auth-store";
 import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
@@ -83,7 +84,16 @@ import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-r
  * is viewing" would eventually disagree with this one.
  */
 export function useCloudChatViewerId(): string {
-  return useAuthStore((state) => state.contextMetadata?.userId ?? "");
+  return useAuthStore(cloudChatViewerIdOf);
+}
+
+/** {@link useCloudChatViewerId} read once, outside a render. */
+export function readCloudChatViewerId(): string {
+  return cloudChatViewerIdOf(useAuthStore.getState());
+}
+
+function cloudChatViewerIdOf(state: AuthState): string {
+  return state.contextMetadata?.userId ?? "";
 }
 
 /**

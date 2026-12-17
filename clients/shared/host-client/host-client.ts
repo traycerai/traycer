@@ -150,7 +150,8 @@ export interface HostRequestDispatchOptions {
   readonly signal: AbortSignal | undefined;
   /** Cancels dispatch and transport retries, including work queued in FIFO. */
   readonly dispatchSignal?: AbortSignal;
-  /** Local queue isolation for a manual retry of a stalled chat copy. */
+  /** Local queue isolation for a stalled copy retry or one clone's settings
+   * reads. Applies only to allowlisted `latest` reads and stays off the wire. */
   readonly copyReadRetryId?: string | undefined;
 }
 
