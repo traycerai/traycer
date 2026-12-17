@@ -188,9 +188,9 @@ describe("useTombstonedProfileLabel", () => {
     expect(result.current).toBeNull();
   });
 
-  // --- cross-host provenance -------------------------------------------- //
+  // --- cross-host anchors ----------------------------------------------- //
 
-  it("keeps the provenance but claims NO removal for an anchor from another host", () => {
+  it("returns null for an anchor from another host", () => {
     const { result } = renderHook(
       () =>
         useTombstonedProfileLabel(
@@ -198,47 +198,23 @@ describe("useTombstonedProfileLabel", () => {
         ),
       { wrapper: wrapper(["ambient"], []) },
     );
-    expect(result.current).toEqual({ label: "Work", removedOnThisHost: false });
+    expect(result.current).toBeNull();
   });
 
-  it("uses the generic label for a foreign anchor with no label snapshot", () => {
+  it("returns null for a foreign anchor even when its profile id collides with a locally removed profile", () => {
+    // Host-check-before-match stops this host's removal list from speaking for
+    // another machine's profile id even if the ids collide.
     const { result } = renderHook(
       () =>
         useTombstonedProfileLabel(
-          claudeAnchor("removed-uuid", null, OTHER_HOST),
+          claudeAnchor("removed-uuid", "Work", OTHER_HOST),
         ),
-      { wrapper: wrapper(["ambient"], []) },
+      { wrapper: wrapper(["ambient"], ["removed-uuid"]) },
     );
-    expect(result.current).toEqual({
-      label: "profile",
-      removedOnThisHost: false,
-    });
-  });
-
-  it("still treats a foreign anchor as foreign when its profile id COLLIDES with a local one", () => {
-    // The only case the host-check-before-match ordering changes, and it is
-    // unreachable in production: managed ids are `randomUUID()`, and the one
-    // value identical across hosts - the reserved `"ambient"` sentinel - never
-    // reaches an anchor (ambient is spelled `null` there). Pinned anyway,
-    // because it is what stops "minted elsewhere" from silently depending on
-    // uuid uniqueness. A collision must not let this host's list speak for
-    // another machine's profile - in EITHER direction: not "(removed)", and
-    // not "still active" either.
-    const { result } = renderHook(
-      () =>
-        useTombstonedProfileLabel(
-          claudeAnchor("work-uuid", "Work", OTHER_HOST),
-        ),
-      { wrapper: wrapper(["ambient", "work-uuid"], []) },
-    );
-    expect(result.current).toEqual({ label: "Work", removedOnThisHost: false });
+    expect(result.current).toBeNull();
   });
 
   it("stays silent for a foreign anchor whose provider this host has not enumerated", () => {
-    // The provider gate still runs FIRST: an uninstalled provider, or a
-    // `providers.list` that has not resolved yet, is not evidence of anything,
-    // and a foreign anchor must not start rendering a footer on the strength
-    // of an empty list.
     const { result } = renderHook(
       () =>
         useTombstonedProfileLabel(
