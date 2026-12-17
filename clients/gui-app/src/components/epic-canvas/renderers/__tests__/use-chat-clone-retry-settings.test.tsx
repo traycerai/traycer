@@ -8,13 +8,20 @@ import type { IHostDirectoryService } from "@traycer-clients/shared/host-client/
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { MINIMUM_HOST_VERSION } from "@traycer-clients/shared/host-client/minimum-host-version";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
-import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  HostRpcError,
+  type ResponseOfMethod,
+} from "@traycer-clients/shared/host-transport/host-messenger";
 import {
   recordNegotiatedHostManifest,
   recordNegotiatedHostMethods,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
+import {
+  AUTHENTICATED_USER_FIXTURE_ID,
+  createAuthenticatedUserFixture,
+} from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { agentGuiListHarnessesV91 } from "@traycer/protocol/host/agent/gui/contracts";
 import { guiHarnessOptionSchema } from "@traycer/protocol/host/agent/gui/unary-schemas";
@@ -105,7 +112,9 @@ vi.mock("@/hooks/epic/use-epic-nested-focus-navigation", () => ({
 
 const EPIC_ID = "epic-1";
 const CHAT_ID = "chat-1";
-const VIEWER = "viewer-1";
+/** The person the RPC client speaks for, so the clone's key viewer and the
+ *  client's request context agree unless a case says otherwise. */
+const VIEWER = AUTHENTICATED_USER_FIXTURE_ID;
 const SOURCE_HOST = "source-host";
 const TARGET_HOST = "target-host";
 
@@ -261,10 +270,20 @@ function buildSpine(): HostClient<HostRpcRegistry> {
     findHostById: (hostId) => DIRECTORY.findById(hostId),
     messenger,
   });
-  spine.setRequestContext(
-    createRequestContextFixture({ origin: "renderer", bearerToken: "tok-1" }),
-  );
+  spine.setRequestContext(contextFor(VIEWER));
   return spine;
+}
+
+/** A signed-in request context for `userId`. */
+function contextFor(userId: string) {
+  const base = createAuthenticatedUserFixture(undefined);
+  return createRequestContextFixture({
+    origin: "renderer",
+    bearerToken: "tok-1",
+    user: createAuthenticatedUserFixture({
+      user: { ...base.user, id: userId },
+    }),
+  });
 }
 
 function checkpointUnavailable(): HostRpcError {
@@ -339,7 +358,7 @@ function scriptDeferredFork(): {
  *  by the pool from a published copy. */
 function openSession(
   settings: ChatRunSettings,
-  connection: "connected" | "retained" | "pool",
+  connection: "connected" | "retained" | "pool" | "reopened",
 ): ChatSessionStoreHandle {
   const stream: { current: ChatStreamCallbacks | null } = { current: null };
   const handle = createChatSessionStore({
@@ -420,6 +439,12 @@ function openSession(
   if (connection === "retained") {
     stream.current.onConnectionStatus("reconnecting", null, null, null);
   }
+  if (connection === "reopened") {
+    // The transport drops and comes back before the new snapshot arrives, so
+    // the store is connected again and still shows the tuple it had.
+    stream.current.onConnectionStatus("reconnecting", null, null, null);
+    stream.current.onConnectionStatus("open", null, null, null);
+  }
   return handle;
 }
 
@@ -456,6 +481,23 @@ function pressClone(documentSettings: ChatRunSettings | null) {
     rendered.result.current.clone();
   });
   return rendered.result;
+}
+
+/** The slots a tile's `useChatRunSettings` read of the source's chats fills. */
+function runSettingsSlots() {
+  return queryClient
+    .getQueryCache()
+    .findAll({ queryKey: ["host", SOURCE_HOST, "epic.getChatRunSettings"] })
+    .map((slot) => {
+      const state = queryClient.getQueryState<
+        ResponseOfMethod<HostRpcRegistry, "epic.getChatRunSettings">
+      >(slot.queryKey);
+      return {
+        key: slot.queryKey,
+        settings: state?.data?.settings ?? null,
+        updatedAt: state?.dataUpdatedAt ?? 0,
+      };
+    });
 }
 
 /** Resolves when the next answer settles into the query cache. */
@@ -559,8 +601,11 @@ describe("the settings-only retry's tuple", () => {
   });
 
   it("is the live answer, not an open session's tuple, when a reopened source stream has not yet delivered its first new snapshot", async () => {
-    // Connected, and still showing the tuple from before the computer went away.
-    openSession(FULL_ACCESS_SETTINGS, "connected");
+    const handle = openSession(FULL_ACCESS_SETTINGS, "reopened");
+    expect(handle.store.getState().connectionStatus).toBe("open");
+    expect(handle.store.getState().chat?.settings).toEqual(
+      FULL_ACCESS_SETTINGS,
+    );
     sourceComputer.answer = () =>
       Promise.resolve({ settings: ANSWERED_SETTINGS });
     const { requests, settled } = scriptCreateChat(checkpointUnavailable());
@@ -586,35 +631,71 @@ describe("the settings-only retry's tuple", () => {
     expect(sourceComputer.asked).toBe(1);
   });
 
-  it("is the target's defaults when the source computer answers after the budget, and the late answer then serves the next clone from the cache", async () => {
+  it("is the target's defaults when the source computer answers after the budget, and the late answer reaches no cache", async () => {
     vi.useFakeTimers();
     let answerLate: () => void = () => undefined;
     sourceComputer.answer = () =>
       new Promise((resolve) => {
         answerLate = () => resolve({ settings: ANSWERED_SETTINGS });
       });
-    const first = scriptCreateChat(checkpointUnavailable());
+    const { requests, settled } = scriptCreateChat(checkpointUnavailable());
 
     pressClone(null);
     await vi.advanceTimersByTimeAsync(CLONE_SETTINGS_READ_BUDGET_MS - 1);
-    expect(first.requests).toHaveLength(1);
+    expect(requests).toHaveLength(1);
     await vi.advanceTimersByTimeAsync(1);
-    await first.settled;
-    const cached = nextAnswerCached();
+    await settled;
     answerLate();
-    await cached;
-    sourceComputer.answer = () => Promise.reject(new Error("source is gone"));
-    const second = scriptCreateChat(checkpointUnavailable());
-    pressClone(null);
-    await second.settled;
+    await vi.advanceTimersByTimeAsync(CLONE_SETTINGS_READ_BUDGET_MS);
 
-    expect(first.requests.map((request) => request.settings)).toEqual([
-      null,
-      null,
-    ]);
-    expect(second.requests.map((request) => request.settings)).toEqual([
+    expect(requests.map((request) => request.settings)).toEqual([null, null]);
+    expect(runSettingsSlots()).toEqual([]);
+  });
+
+  it("leaves the shared run-settings slot of that chat and viewer exactly as it was after a live read", async () => {
+    sourceComputer.answer = () =>
+      Promise.resolve({ settings: PRE_CLICK_SETTINGS });
+    const cached = nextAnswerCached();
+    renderHook(
+      () =>
+        useChatRunSettings({
+          client: spine.createRequester(SOURCE_ENTRY),
+          epicId: EPIC_ID,
+          chatId: CHAT_ID,
+          enabled: true,
+        }),
+      { wrapper: Wrapper },
+    );
+    await cached;
+    const before = runSettingsSlots();
+    sourceComputer.answer = () =>
+      Promise.resolve({ settings: ANSWERED_SETTINGS });
+    const { requests, settled } = scriptCreateChat(checkpointUnavailable());
+
+    pressClone(null);
+    await settled;
+
+    expect(requests.map((request) => request.settings)).toEqual([
       null,
       ANSWERED_SETTINGS,
+    ]);
+    expect(runSettingsSlots()).toEqual(before);
+    expect(before.map((slot) => slot.settings)).toEqual([PRE_CLICK_SETTINGS]);
+  });
+
+  it("sends no read, and falls to the stale tiers, when the client speaks for another person than the one who pressed Clone", async () => {
+    spine.setRequestContext(contextFor("someone-else"));
+    sourceComputer.answer = () =>
+      Promise.resolve({ settings: ANSWERED_SETTINGS });
+    const { requests, settled } = scriptCreateChat(checkpointUnavailable());
+
+    pressClone(FULL_ACCESS_SETTINGS);
+    await settled;
+
+    expect(sourceComputer.asked).toBe(0);
+    expect(requests.map((request) => request.settings)).toEqual([
+      null,
+      { ...FULL_ACCESS_SETTINGS, permissionMode: "supervised" },
     ]);
   });
 
@@ -724,6 +805,7 @@ describe("the settings-only retry's tuple", () => {
     const { requests, refuseFork } = scriptDeferredFork();
 
     const cloning = pressClone(null);
+    spine.setRequestContext(contextFor("viewer-2"));
     act(() => {
       useAuthStore.setState({
         contextMetadata: { userId: "viewer-2", username: "viewer-2" },

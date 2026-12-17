@@ -124,6 +124,10 @@ const addressableSource = vi.hoisted(
   (): { current: HostDirectoryEntry | null } => ({ current: null }),
 );
 
+/** The person the mock client speaks for; a clone's read is sent only for the
+ *  viewer who pressed Clone. */
+const requestContextUser = vi.hoisted(() => ({ current: "user-test" }));
+
 /** What the chat's computer answers `epic.getChatRunSettings` with. */
 const runSettingsAnswer = vi.hoisted(
   (): { current: ChatRunSettings | null } => ({ current: null }),
@@ -148,8 +152,8 @@ const MOCK_HOST_CLIENT = {
   },
   getActiveHost: () => null,
   getActiveHostId: () => "host-test",
-  getRequestContextUserId: () => "user-test",
-  getRequestContext: () => ({ userId: "user-test" }),
+  getRequestContextUserId: () => requestContextUser.current,
+  getRequestContext: () => ({ userId: requestContextUser.current }),
   onChange: () => () => undefined,
 };
 const MOCK_HOST_DIRECTORY = {
@@ -1341,6 +1345,7 @@ describe("ChatDeadTileBannerContainer - the clone's run settings", () => {
   };
 
   beforeEach(() => {
+    requestContextUser.current = VIEWER_USER_ID;
     useAuthStore.setState({
       status: "signed-in",
       profile: {
@@ -1353,6 +1358,7 @@ describe("ChatDeadTileBannerContainer - the clone's run settings", () => {
   });
 
   afterEach(() => {
+    requestContextUser.current = "user-test";
     addressableSource.current = null;
     runSettingsAnswer.current = null;
     resetNegotiatedManifests();

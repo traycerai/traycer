@@ -848,6 +848,63 @@ describe("resolveClonedChatSettings account", () => {
     expect(sourceMessenger.calls).toHaveLength(0);
   });
 
+  describe("a target that lists the source's account twice, a disabled copy first", () => {
+    const namedSource: ChatRunSettings = {
+      ...BASE_SETTINGS,
+      profileId: "source-work-uuid",
+      profileBinding: WORK_ACCOUNT_KEY,
+    };
+    const disabledWork = profile("work-off", "managed", "Work", {
+      accountUuid: "acct-1",
+      enabled: false,
+      displayEmail: null,
+    });
+    const enabledWork = profile("work-on", "managed", "Work", "acct-1");
+    const landedOnEnabledWork = {
+      status: "ready",
+      settings: {
+        ...namedSource,
+        profileId: "work-on",
+        profileBinding: WORK_ACCOUNT_KEY,
+      },
+      fallenBackToAmbient: false,
+    };
+
+    it("takes the enabled copy, not the account the target remembers", async () => {
+      const result = await resolve({
+        sourceSettings: namedSource,
+        sourceClient: null,
+        targetClient: buildClient(
+          [
+            disabledWork,
+            enabledWork,
+            profile("personal", "managed", "Personal", "acct-2"),
+          ],
+          [],
+        ),
+        targetRememberedProfile: { profileId: "personal" },
+      });
+      expect(result).toEqual(landedOnEnabledWork);
+    });
+
+    it("takes the enabled copy, with no notice, though Terminal is the fallback", async () => {
+      const result = await resolve({
+        sourceSettings: namedSource,
+        sourceClient: null,
+        targetClient: buildClient(
+          [
+            profile("ambient", "ambient", "Terminal account", "acct-9"),
+            disabledWork,
+            enabledWork,
+          ],
+          [],
+        ),
+        targetRememberedProfile: null,
+      });
+      expect(result).toEqual(landedOnEnabledWork);
+    });
+  });
+
   describe("a current providers.list with no Terminal row", () => {
     const namedAbsentSource: ChatRunSettings = {
       ...BASE_SETTINGS,

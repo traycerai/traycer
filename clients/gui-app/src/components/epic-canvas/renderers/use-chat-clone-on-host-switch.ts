@@ -178,7 +178,6 @@ export function useChatCloneOnHostSwitch(
       sourceClient === null
         ? Promise.resolve(null)
         : askSourceComputerForRunSettings({
-            queryClient,
             client: sourceClient,
             source,
             viewerUserId,

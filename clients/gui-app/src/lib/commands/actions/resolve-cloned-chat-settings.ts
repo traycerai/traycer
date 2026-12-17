@@ -427,8 +427,8 @@ function terminalSignInEnabled(list: ProviderList): boolean {
 
 /**
  * A managed account on the target, in the order the target itself applies to
- * a clone it copies settings for: the source's own account when the target
- * holds the same one (same spend-scope key) enabled; else the account the
+ * a clone it copies settings for: the source's own account when an enabled
+ * row of the target holds the same one (same spend-scope key); else the account the
  * target last ran this harness on, while it can still run it; else its
  * Terminal sign-in when enabled; else its first enabled managed account; else
  * the Terminal sign-in, for the target to refuse.
@@ -445,27 +445,26 @@ function accountOnTarget(input: {
 }): ResolvedClonedChatSettings {
   const { settings, sourceKey, targetList } = input;
   const profiles = targetList.profiles;
+  // Among the rows that can run it: a list can hold several homes for one
+  // account, and a disabled one listed first must not hide an enabled copy.
   const resolution = resolveInheritedProfile(
     sourceKey,
-    profiles.map((profile) => ({
-      profileId: normalizedProfileId(profile),
-      spendScopeKey: spendScopeKeyOf(profile),
-    })),
+    profiles
+      .filter((profile) => profile.enabled)
+      .map((profile) => ({
+        profileId: normalizedProfileId(profile),
+        spendScopeKey: spendScopeKeyOf(profile),
+      })),
   );
-  if (resolution.kind === "match" && sourceKey !== null) {
-    const matchingProfile = profiles.find(
-      (profile) => normalizedProfileId(profile) === resolution.profileId,
-    );
-    if (matchingProfile?.enabled === true)
-      return {
-        status: "ready",
-        settings: settingsForProfile(settings, resolution.profileId, {
-          kind: "key",
-          key: sourceKey,
-        }),
-        fallenBackToAmbient: false,
-      };
-  }
+  if (resolution.kind === "match" && sourceKey !== null)
+    return {
+      status: "ready",
+      settings: settingsForProfile(settings, resolution.profileId, {
+        kind: "key",
+        key: sourceKey,
+      }),
+      fallenBackToAmbient: false,
+    };
   const reported = sourceKey !== null;
   const terminalEnabled = terminalSignInEnabled(targetList);
   const remembered = input.remembered;
