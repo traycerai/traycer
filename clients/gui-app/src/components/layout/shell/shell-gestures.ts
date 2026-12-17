@@ -237,7 +237,9 @@ export function isWithinFocusedTextEntry(target: EventTarget | null): boolean {
 /**
  * Whether a touch landed inside a popup that belongs to a text entry - its
  * suggestion or picker menu - which the entry declares with a
- * `data-text-entry-popup` attribute on the popup's root.
+ * `data-text-entry-popup` attribute on the popup's root. A control beside an
+ * entry that a person presses while typing (the browser tile's Paste and size
+ * controls, `FocusKeepingButton`) declares itself the same way.
  *
  * Such a popup is operated WITHOUT taking focus from its entry: its rows and
  * buttons cancel their own `mousedown`, and choosing one writes into the entry

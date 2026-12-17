@@ -39,6 +39,7 @@ import {
   openNativelyElsewhereSentence,
 } from "./browser-native-elsewhere";
 import { BrowserStartPage } from "./browser-start-page";
+import { FocusKeepingButton } from "./focus-keeping-button";
 import { OpenOnThisPhoneButton } from "./open-on-this-phone-button";
 import { useBrowserAddressShortcut } from "@/lib/browser-view/tiles/browser-address-shortcut";
 import { useRemoteBrowserComputerName } from "@/hooks/browser/use-remote-browser-computer-name";
@@ -54,6 +55,7 @@ import { useScreencastTileChrome } from "@/components/epic-canvas/renderers/use-
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { getMobileAppPlatform } from "@/lib/mobile-app";
+import { readClipboardText } from "@/lib/native-clipboard";
 import { useCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
@@ -1048,24 +1050,19 @@ function BrowserFieldPasteButton({
 }) {
   if (!session.canPasteToField) return null;
   return (
-    <Button
-      type="button"
+    <FocusKeepingButton
+      ref={undefined}
       variant="ghost"
       size="sm"
-      // A press must leave focus in the typing input: losing it closes the
-      // keyboard and takes Paste away before the click. The focus move is the
-      // mouse-down's to cancel, and a cancelled pointer-down would keep that
-      // mouse-down from being dispatched at all.
-      onMouseDown={(event) => event.preventDefault()}
       onClick={() => {
         const paste = session.preparePaste();
         void Promise.resolve()
-          .then(() => navigator.clipboard.readText())
+          .then(() => readClipboardText())
           .then(paste, () => toast.error("Could not read the clipboard."));
       }}
     >
       Paste
-    </Button>
+    </FocusKeepingButton>
   );
 }
 
