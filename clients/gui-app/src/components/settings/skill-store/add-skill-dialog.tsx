@@ -150,6 +150,7 @@ function DropArea(props: {
   readonly onRead: (reading: Promise<SkillDrop>) => void;
 }): ReactNode {
   const chooser = useRef<HTMLInputElement>(null);
+  const folderChooser = useRef<HTMLInputElement>(null);
   const [dragging, setDragging] = useState(false);
   return (
     <div className="px-5 py-4">
@@ -202,14 +203,40 @@ function DropArea(props: {
               );
           }}
         />
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          onClick={() => chooser.current?.click()}
-        >
-          Choose file
-        </Button>
+        <input
+          ref={(input) => {
+            folderChooser.current = input;
+            // React has no prop for it; without it the picker chooses files.
+            input?.setAttribute("webkitdirectory", "");
+          }}
+          type="file"
+          tabIndex={-1}
+          aria-hidden="true"
+          className="hidden"
+          onChange={(event) => {
+            const given = chosenInFolderPicker(event.target.files);
+            event.target.value = "";
+            if (given.length > 0) props.onRead(readGiven(given));
+          }}
+        />
+        <div className="flex flex-wrap justify-center gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => chooser.current?.click()}
+          >
+            Choose file
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => folderChooser.current?.click()}
+          >
+            Choose folder
+          </Button>
+        </div>
       </div>
     </div>
   );
@@ -339,6 +366,44 @@ function droppedEntries(dataTransfer: DataTransfer): Given[] {
     const file = item.getAsFile();
     return file === null ? [] : [{ name: file.name, entry: fileEntry(file) }];
   });
+}
+
+/**
+ * What the folder picker gave, as a drop gives it: the chosen folder, its
+ * files by their path from it, leaving out what is never part of a skill. The
+ * picker names each file from the chosen folder, which comes first. A picker
+ * that cannot choose folders, as on some phones, gives files with no folder;
+ * they are read as dropped files.
+ */
+function chosenInFolderPicker(files: FileList | null): Given[] {
+  const chosen = Array.from(files ?? []).map((file) => ({
+    file,
+    segments: file.webkitRelativePath.split("/"),
+  }));
+  const name = chosen.at(0)?.segments[0] ?? "";
+  if (name === "")
+    return chosen.map(({ file }) => ({
+      name: file.name,
+      entry: fileEntry(file),
+    }));
+  const kept = chosen.filter(
+    ({ segments }) => !segments.slice(1).some(isLeftOut),
+  );
+  return [
+    {
+      name,
+      entry: Promise.all(
+        kept.map(async ({ file, segments }): Promise<SkillFolderFile> => ({
+          path: segments.slice(1).join("/"),
+          bytes: new Uint8Array(await file.arrayBuffer()),
+        })),
+      ).then((folderFiles): DroppedEntry => ({
+        kind: "folder",
+        name,
+        files: folderFiles,
+      })),
+    },
+  ];
 }
 
 /** What was given, read as a skill; a file that cannot be read makes it not one. */

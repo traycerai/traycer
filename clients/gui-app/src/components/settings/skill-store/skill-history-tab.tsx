@@ -220,15 +220,20 @@ function HistoryEntryButton(props: {
           <span className="truncate">{props.entry.who}</span>
           <span className="shrink-0"> · {age}</span>
         </span>
-        {props.current ? (
-          <Badge variant="success" size="xs">
-            Current
-          </Badge>
-        ) : null}
-        {props.created ? (
-          <Badge variant="muted" size="xs">
-            Created
-          </Badge>
+        {/* The marks wrap as one, so Created never sits alone under Current. */}
+        {props.current || props.created ? (
+          <span className="flex shrink-0 items-center gap-1.5">
+            {props.current ? (
+              <Badge variant="success" size="xs">
+                Current
+              </Badge>
+            ) : null}
+            {props.created ? (
+              <Badge variant="muted" size="xs">
+                Created
+              </Badge>
+            ) : null}
+          </span>
         ) : null}
       </span>
       {props.derivedFrom === null ? null : (

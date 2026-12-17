@@ -951,7 +951,9 @@ describe("the move line on a built-in's own copy", () => {
     const review = await reviewOfChangeFor("our current wording\n");
 
     expect(
-      await within(review).findByText("Moves it from Team to Scribe."),
+      await within(review).findByText(
+        "Moves it from All of Acme to Only Scribe.",
+      ),
     ).toBeTruthy();
   });
 });
