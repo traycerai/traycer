@@ -28,6 +28,7 @@ import {
   useSkillReviewAsked,
   type SkillReviewIntent,
 } from "@/stores/tabs/settings-open-intent-store";
+import { ActivityTab, ActivityTabDot } from "./activity-tab";
 import { ReviewHistoryEntry } from "./review-history-entry";
 import { DeletedSkillsTab } from "./deleted-skills-tab";
 import { TeamViewingHostPicker } from "@/components/settings/environment/team-viewing-host-picker";
@@ -52,6 +53,7 @@ import {
   type ShownOverList,
 } from "./skill-open-selection";
 import { RemovedSkillDialog, SkillDialog } from "./skill-dialog";
+import { useAskedActivity } from "./use-asked-activity";
 import { SkillChangeReviewDialog } from "./skill-change-review-dialog";
 import { useSkillWriteOnItsWay } from "@/hooks/skill-store/use-skill-store-writes";
 import { sayChangedWhileLooking } from "@/lib/skill-store/skill-store-words";
@@ -134,6 +136,12 @@ export function SkillsForPick(props: {
     currentDeleted,
     setTab,
   });
+  // The bell's line moves to Activity as a press on its tab does.
+  const activityOpen = useAskedActivity(environmentId, () => {
+    setTab("activity");
+    clearReview();
+    setOpen(null);
+  });
   useReviewWithoutComputer({
     noComputer: listing.noComputer,
     deletedRefused,
@@ -165,6 +173,13 @@ export function SkillsForPick(props: {
             Deleted
             <TabCount count={deletedView.rows?.length} />
           </TabsTrigger>
+          <TabsTrigger value="activity">
+            Activity
+            <ActivityTabDot
+              pick={props.pick}
+              activityOpen={tab === "activity"}
+            />
+          </TabsTrigger>
         </TabsList>
         <TabsContent value="skills">
           <SkillListTab
@@ -194,6 +209,14 @@ export function SkillsForPick(props: {
             }}
           />
         </TabsContent>
+        <TabsContent value="activity">
+          <ActivityTab
+            key={activityOpen}
+            pick={props.pick}
+            listing={listing}
+            onOpen={openManually}
+          />
+        </TabsContent>
       </Tabs>
       <TeamViewingHostPicker
         open={picking}
@@ -202,7 +225,7 @@ export function SkillsForPick(props: {
       />
       {list.data === undefined || list.data === null ? null : (
         <OpenedBuiltIn
-          environmentId={environmentId}
+          environment={props.pick.environment}
           list={list.data}
           listing={listing}
           open={open}
@@ -291,7 +314,7 @@ function ownerOf(environment: SkillsPickEnvironment): SkillOwner {
  * the copy that supplies it changes, and closes when its row goes.
  */
 function OpenedBuiltIn(props: {
-  readonly environmentId: string;
+  readonly environment: SkillsPickEnvironment;
   readonly list: SkillList;
   readonly listing: PickListing;
   readonly open: OpenOverList | null;
@@ -353,9 +376,10 @@ function OpenedBuiltIn(props: {
   return (
     <BuiltInFollowingDialog
       key={`${chosen.builtIn.id}:${props.askCount}`}
-      environmentId={props.environmentId}
+      environment={props.environment}
       builtInId={chosen.builtIn.id}
       name={chosen.name}
+      places={chosen.places}
       description={chosen.descriptionLine}
       skill={skill}
       reviewer={props.list.reviewer}

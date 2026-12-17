@@ -7829,6 +7829,7 @@ describe("<ChatTile />", () => {
         title: label,
         publicId: startsWithNoPublicId ? null : publicId,
         pendingMove: false,
+        runSettingsSummary: null,
       };
       epic.store.getState().applyChatRecordRefs([listed], null, true, viewer);
       const canvas = useEpicCanvasStore.getState();
@@ -11413,7 +11414,7 @@ describe("<ChatTile />", () => {
       expect(workspaceSelectorTestState.hasActiveTurn).toBe(false);
     });
 
-    it("locks from Enter, before any host frame answers the send", async () => {
+    it("reports a turn from Enter, before any host frame answers the send", async () => {
       renderChatTile();
       await waitForChatTileLoaded();
 
@@ -18811,6 +18812,7 @@ describe("<ChatTile />", () => {
                 title: input.liveTitle,
                 publicId: null,
                 pendingMove: false,
+                runSettingsSummary: null,
               },
             ],
             null,

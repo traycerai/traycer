@@ -1,0 +1,1133 @@
+import type { ReactNode } from "react";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { act, cleanup, renderHook } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import type { IHostDirectoryService } from "@traycer-clients/shared/host-client/host-runtime";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import { MINIMUM_HOST_VERSION } from "@traycer-clients/shared/host-client/minimum-host-version";
+import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import {
+  HostRpcError,
+  type ResponseOfMethod,
+} from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  recordNegotiatedHostManifest,
+  recordNegotiatedHostMethods,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
+import {
+  AUTHENTICATED_USER_FIXTURE_ID,
+  createAuthenticatedUserFixture,
+} from "@traycer-clients/shared/test-fixtures/authenticated-user";
+import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
+import { agentGuiListHarnessesV91 } from "@traycer/protocol/host/agent/gui/contracts";
+import { guiHarnessOptionSchema } from "@traycer/protocol/host/agent/gui/unary-schemas";
+import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
+import {
+  hostRpcRegistry,
+  type GuiHarnessOption,
+  type HostRpcRegistry,
+} from "@traycer/protocol/host/index";
+import type { Chat } from "@traycer/protocol/persistence/epic/schemas";
+import {
+  useChatRunSettings,
+  useChatRunSettingsBatch,
+} from "@/hooks/chats/use-chat-run-settings-query";
+import type { CreateChatMutationInput } from "@/hooks/epic/use-epic-chat-mutations";
+import { CLONE_SETTINGS_READ_BUDGET_MS } from "@/lib/commands/actions/clone-settings-read";
+import type { CreateChatCommandCallbacks } from "@/lib/commands/actions/new-chat";
+import { createAppQueryClient } from "@/lib/query-client";
+import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
+import {
+  disposeAllChatSessions,
+  getChatSessionRegistry,
+} from "@/lib/registries/chat-session-registry";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  createChatSessionStore,
+  type ChatSessionStoreHandle,
+} from "@/stores/chats/chat-session-store";
+import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
+import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
+import { useChatCloneOnHostSwitch } from "../use-chat-clone-on-host-switch";
+import { PeerMessenger } from "./peer-messenger-test-support";
+
+/**
+ * The real hook, wired to the real clone flow: what the Clone click sends on
+ * the fork attempt, and where the settings-only retry finds the source chat's
+ * run settings (an open session, the source computer, this window's cache, a
+ * frozen document tuple). Only the edges are faked: the create mutation, the
+ * toast and the app-wide host selection. The messenger answers per peer, so a
+ * tuple the target is asked for is never the source's.
+ */
+
+interface Mocks {
+  readonly binding: { current: unknown };
+  readonly createChat: {
+    current: (
+      request: CreateChatMutationInput,
+      callbacks: CreateChatCommandCallbacks,
+    ) => void;
+  };
+}
+
+const mocks = vi.hoisted((): Mocks => ({
+  binding: { current: null },
+  createChat: { current: () => undefined },
+}));
+
+vi.mock("sonner", () => ({
+  toast: Object.assign(vi.fn(), { error: vi.fn(), info: vi.fn() }),
+}));
+
+vi.mock("@/lib/host", () => ({
+  useHostBinding: () => mocks.binding.current,
+}));
+
+vi.mock("@/hooks/host/use-effective-host-id", () => ({
+  useEffectiveHostId: () => "target-host",
+  useDerivedEffectiveHostId: () => "target-host",
+}));
+
+vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
+  useHostClientForHostId: () => ({}),
+}));
+
+vi.mock("@/hooks/epic/use-epic-chat-mutations", () => ({
+  useEpicCreateChatForHostClient: () => ({
+    mutate: (
+      request: CreateChatMutationInput,
+      callbacks: CreateChatCommandCallbacks,
+    ) => {
+      mocks.createChat.current(request, callbacks);
+    },
+  }),
+}));
+
+vi.mock("@/hooks/epic/use-epic-nested-focus-navigation", () => ({
+  useEpicNestedFocusNavigation: () => vi.fn(),
+}));
+
+const EPIC_ID = "epic-1";
+const CHAT_ID = "chat-1";
+/** The person the RPC client speaks for, so the clone's key viewer and the
+ *  client's request context agree unless a case says otherwise. */
+const VIEWER = AUTHENTICATED_USER_FIXTURE_ID;
+const SOURCE_HOST = "source-host";
+const TARGET_HOST = "target-host";
+
+const SETTINGS: ChatRunSettings = {
+  ultracode: false,
+  harnessId: "claude",
+  model: "sonnet-4.5",
+  permissionMode: "supervised",
+  reasoningEffort: null,
+  serviceTier: null,
+  agentMode: "regular",
+  profileId: null,
+};
+const SESSION_SETTINGS: ChatRunSettings = {
+  ...SETTINGS,
+  model: "from-session",
+};
+const ANSWERED_SETTINGS: ChatRunSettings = {
+  ...SETTINGS,
+  model: "from-source",
+};
+const PRE_CLICK_SETTINGS: ChatRunSettings = {
+  ...SETTINGS,
+  model: "from-pre-click-read",
+};
+/** A tuple stored while the chat ran with Full access; the person may have
+ *  narrowed it since. */
+const FULL_ACCESS_SETTINGS: ChatRunSettings = {
+  ...SETTINGS,
+  model: "full-access-model",
+  permissionMode: "full_access",
+};
+
+function hostEntry(hostId: string): HostDirectoryEntry {
+  return {
+    hostId,
+    label: hostId,
+    kind: "local",
+    websocketUrl: `ws://127.0.0.1:0/${hostId}`,
+    version: MINIMUM_HOST_VERSION,
+    transportDialability: "dialable",
+  };
+}
+const SOURCE_ENTRY = hostEntry(SOURCE_HOST);
+const TARGET_ENTRY = hostEntry(TARGET_HOST);
+const KNOWN_HOSTS = [SOURCE_ENTRY, TARGET_ENTRY];
+
+const DIRECTORY = {
+  onChange: () => ({ dispose() {} }),
+  getLocalHostId: () => null,
+  list: () => Promise.resolve(KNOWN_HOSTS),
+  findById: (hostId) =>
+    KNOWN_HOSTS.find((entry) => entry.hostId === hostId) ?? null,
+  refresh: () => Promise.resolve(KNOWN_HOSTS),
+  refreshForEra: () => Promise.resolve(KNOWN_HOSTS),
+  invalidateInFlightRefresh: () => undefined,
+} satisfies IHostDirectoryService & {
+  readonly onChange: () => { dispose(): void };
+  readonly getLocalHostId: () => null;
+};
+
+function harnessOption(
+  id: string,
+  supportedPermissionModes: GuiHarnessOption["supportedPermissionModes"],
+): GuiHarnessOption {
+  return guiHarnessOptionSchema.parse({
+    id,
+    label: "Claude Code",
+    available: true,
+    error: null,
+    modes: ["gui"],
+    requiresApiKey: false,
+    supportedPermissionModes,
+  });
+}
+
+/** What the source computer answers `epic.getChatRunSettings` with, per test. */
+const sourceComputer = {
+  asked: 0,
+  /** Resolves once a request has reached the source computer's handler. */
+  reached: Promise.resolve(),
+  markReached: (): void => undefined,
+  answer: (): Promise<{ readonly settings: ChatRunSettings | null }> =>
+    Promise.resolve({ settings: null }),
+};
+
+/** What the target computer answers for its own catalog, per test. */
+const targetComputer: {
+  modes: GuiHarnessOption["supportedPermissionModes"];
+  /** Whether the catalog lists the tuple's harness, another, never answers, or
+   *  cannot be read. */
+  catalog: "answers" | "other-harness" | "hangs" | "unreachable";
+} = { modes: [], catalog: "answers" };
+
+let sourceMessenger: MockHostMessenger<HostRpcRegistry>;
+
+function buildSpine(): HostClient<HostRpcRegistry> {
+  const messenger = new PeerMessenger();
+  sourceMessenger = new MockHostMessenger<HostRpcRegistry>({
+    registry: hostRpcRegistry,
+    requestId: () => "req-source",
+    handlers: {
+      "epic.getChatRunSettings": () => {
+        sourceComputer.asked += 1;
+        sourceComputer.markReached();
+        return sourceComputer.answer();
+      },
+      "epic.getChatRunSettingsBatch": (params) =>
+        sourceComputer.answer().then((answer) => ({
+          entries: params.chatIds.map((chatId) => ({
+            chatId,
+            settings: answer.settings,
+          })),
+        })),
+    },
+  });
+  messenger.addPeer(SOURCE_HOST, sourceMessenger);
+  messenger.addPeer(
+    TARGET_HOST,
+    new MockHostMessenger<HostRpcRegistry>({
+      registry: hostRpcRegistry,
+      requestId: () => "req-target",
+      handlers: {
+        "agent.gui.listHarnesses": () => {
+          if (targetComputer.catalog === "hangs")
+            return new Promise<never>(() => {
+              // Never answers.
+            });
+          if (targetComputer.catalog === "unreachable")
+            throw new Error("the target cannot be read");
+          return {
+            harnesses: [
+              harnessOption(
+                targetComputer.catalog === "other-harness" ? "codex" : "claude",
+                targetComputer.modes,
+              ),
+            ],
+          };
+        },
+        "providers.list": () => {
+          if (targetComputer.catalog === "hangs")
+            return new Promise<never>(() => {
+              // Never answers.
+            });
+          throw new Error("the target lists no accounts here");
+        },
+      },
+    }),
+  );
+  const spine = new HostClient<HostRpcRegistry>({
+    registry: hostRpcRegistry,
+    schedulingPolicy: hostRpcSchedulingPolicy,
+    invalidator: { invalidateHostScope: () => {} },
+    findHostById: (hostId) => DIRECTORY.findById(hostId),
+    messenger,
+  });
+  spine.setRequestContext(contextFor(VIEWER));
+  return spine;
+}
+
+/** A signed-in request context for `userId`. */
+function contextFor(userId: string) {
+  const base = createAuthenticatedUserFixture(undefined);
+  return createRequestContextFixture({
+    origin: "renderer",
+    bearerToken: "tok-1",
+    user: createAuthenticatedUserFixture({
+      user: { ...base.user, id: userId },
+    }),
+  });
+}
+
+function checkpointUnavailable(): HostRpcError {
+  return new HostRpcError({
+    code: "E_FORK_CHECKPOINT_UNAVAILABLE",
+    message: "no assistant checkpoint yet",
+    requestId: "req-fork",
+    method: "epic.createChat",
+    fatalDetails: null,
+  });
+}
+
+interface SentRequest {
+  readonly forkSource: CreateChatMutationInput["forkSource"] | null;
+  readonly settings: ChatRunSettings | null;
+}
+
+/** Answers the fork attempt with `forkRefusal` (or a success), the retry with a
+ *  success, and records every request. `settled` resolves once the flow has
+ *  nothing left to send. */
+function scriptCreateChat(forkRefusal: HostRpcError | null): {
+  readonly requests: SentRequest[];
+  readonly settled: Promise<void>;
+} {
+  const requests: SentRequest[] = [];
+  let finish: () => void = () => undefined;
+  const settled = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  mocks.createChat.current = (request, callbacks) => {
+    const forkSource = request.forkSource ?? null;
+    requests.push({ forkSource, settings: request.settings ?? null });
+    if (forkSource !== null && forkRefusal !== null) {
+      callbacks.onError(forkRefusal);
+      return;
+    }
+    callbacks.onSuccess({ chatId: "cloned-chat" });
+    finish();
+  };
+  return { requests, settled };
+}
+
+/** Like {@link scriptCreateChat}, but the fork attempt stays out until the test
+ *  calls `refuseFork`, so something can change between the click and the
+ *  refusal. */
+function scriptDeferredFork(): {
+  readonly requests: SentRequest[];
+  readonly settled: Promise<void>;
+  readonly refuseFork: () => void;
+} {
+  const requests: SentRequest[] = [];
+  let refuse: () => void = () => undefined;
+  let finish: () => void = () => undefined;
+  const settled = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  mocks.createChat.current = (request, callbacks) => {
+    const forkSource = request.forkSource ?? null;
+    requests.push({ forkSource, settings: request.settings ?? null });
+    if (forkSource !== null) {
+      refuse = () => callbacks.onError(checkpointUnavailable());
+      return;
+    }
+    callbacks.onSuccess({ chatId: "cloned-chat" });
+    finish();
+  };
+  return { requests, settled, refuseFork: () => refuse() };
+}
+
+/** A session of the chat under the source computer's key, holding `settings`:
+ *  its stream connected, retained from before the computer went away, or served
+ *  by the pool from a published copy. */
+function openSession(
+  settings: ChatRunSettings,
+  connection: "connected" | "retained" | "pool" | "reopened",
+): ChatSessionStoreHandle {
+  const stream: { current: ChatStreamCallbacks | null } = { current: null };
+  const handle = createChatSessionStore({
+    environment: CHAT_STORE_TEST_ENVIRONMENT,
+    hostId: SOURCE_HOST,
+    ...(connection === "pool" ? { servingHostId: POOL_HOST_ID } : {}),
+    epicId: EPIC_ID,
+    chatId: CHAT_ID,
+    userId: VIEWER,
+    onAuthError: null,
+    onProviderAuthError: null,
+    wakeTransport: null,
+    streamFlushCoordinator: IMMEDIATE_STREAM_FLUSH_COORDINATOR,
+    streamClientFactory: (_epicId, _chatId, next) => {
+      stream.current = next;
+      return {
+        sendAction: () => undefined,
+        sameTurnSteeringProtocolSupported: () => true,
+        draftBlobBridgeSupported: () => true,
+        requestTranscriptRange: () => undefined,
+        requestResnapshot: () => undefined,
+        heldRecordsLine: () => null,
+        close: () => undefined,
+      };
+    },
+  });
+  getChatSessionRegistry().acquire(
+    {
+      epicId: EPIC_ID,
+      chatId: CHAT_ID,
+      hostId: SOURCE_HOST,
+      scopeKey: "clone-retry-test",
+    },
+    () => handle,
+  );
+  if (stream.current === null) throw new Error("expected the stream callbacks");
+  const chat: Chat = {
+    id: CHAT_ID,
+    parentId: null,
+    userId: VIEWER,
+    hostId: SOURCE_HOST,
+    title: "Chat",
+    createdAt: 1,
+    updatedAt: 1,
+    isTitleEditedByUser: false,
+    settings,
+    activeSessionChain: null,
+    claudePendingWakes: [],
+    messages: [],
+    events: [],
+    archivedAt: null,
+    pinnedUserProviderHandle: null,
+  };
+  stream.current.onConnectionStatus("open", null, null, null);
+  stream.current.onSnapshot({
+    kind: "snapshot",
+    hasBinaryPayload: false,
+    epicId: EPIC_ID,
+    chatId: CHAT_ID,
+    snapshot: {
+      chat,
+      access: { role: "owner", ownerUserId: VIEWER, canAct: true },
+      queue: { status: "idle", items: [] },
+      runStatus: "idle",
+      activeTurn: null,
+      pendingApprovals: [],
+      pendingInterviews: [],
+      pendingRequests: [],
+      worktreeBinding: null,
+      missingWorktreePaths: [],
+      pendingFileEditApprovals: [],
+      accumulatedFileChanges: [],
+      managedCommands: [],
+      heldUpdates: [],
+      portForwards: [],
+    },
+  });
+  if (connection === "retained") {
+    stream.current.onConnectionStatus("reconnecting", null, null, null);
+  }
+  if (connection === "reopened") {
+    // The transport drops and comes back before the new snapshot arrives, so
+    // the store is connected again and still shows the tuple it had.
+    stream.current.onConnectionStatus("reconnecting", null, null, null);
+    stream.current.onConnectionStatus("open", null, null, null);
+  }
+  return handle;
+}
+
+function hookArgs(documentSettings: ChatRunSettings | null) {
+  return {
+    epicId: EPIC_ID,
+    tabId: "tab-1",
+    chatId: CHAT_ID,
+    sourceHostId: SOURCE_HOST,
+    documentSettings,
+    sourceTitle: "",
+    sourceOwnerUserId: "user-1",
+  };
+}
+
+let queryClient = createAppQueryClient();
+let spine = buildSpine();
+
+function Wrapper(props: { readonly children: ReactNode }): ReactNode {
+  return (
+    <QueryClientProvider client={queryClient}>
+      {props.children}
+    </QueryClientProvider>
+  );
+}
+
+/** Press Clone on the hook either entry point mounts. */
+function pressClone(documentSettings: ChatRunSettings | null) {
+  const rendered = renderHook(
+    () => useChatCloneOnHostSwitch(hookArgs(documentSettings)),
+    { wrapper: Wrapper },
+  );
+  act(() => {
+    rendered.result.current.clone();
+  });
+  return rendered.result;
+}
+
+/** The slots a tile's `useChatRunSettings` read of the source's chats fills. */
+function runSettingsSlots() {
+  return queryClient
+    .getQueryCache()
+    .findAll({ queryKey: ["host", SOURCE_HOST, "epic.getChatRunSettings"] })
+    .map((slot) => {
+      const state = queryClient.getQueryState<
+        ResponseOfMethod<HostRpcRegistry, "epic.getChatRunSettings">
+      >(slot.queryKey);
+      return {
+        key: slot.queryKey,
+        settings: state?.data?.settings ?? null,
+        updatedAt: state?.dataUpdatedAt ?? 0,
+      };
+    });
+}
+
+/** Resolves when the next answer settles into the query cache. */
+function nextAnswerCached(): Promise<void> {
+  return new Promise<void>((resolve) => {
+    const stop = queryClient.getQueryCache().subscribe((event) => {
+      if (event.type === "updated" && event.action.type === "success") {
+        stop();
+        resolve();
+      }
+    });
+  });
+}
+
+/** The target computer runs `auto`, as a current one does. */
+function targetKnowsAutoMode(): void {
+  recordNegotiatedHostManifest(TARGET_HOST, {
+    "agent.gui.listHarnesses": agentGuiListHarnessesV91.schemaVersion,
+  });
+}
+
+beforeEach(() => {
+  queryClient = createAppQueryClient();
+  spine = buildSpine();
+  mocks.binding.current = { directory: DIRECTORY, hostClient: spine };
+  sourceComputer.asked = 0;
+  sourceComputer.reached = new Promise<void>((resolve) => {
+    sourceComputer.markReached = resolve;
+  });
+  sourceComputer.answer = () => Promise.resolve({ settings: null });
+  targetComputer.modes = [];
+  targetComputer.catalog = "answers";
+  useAuthStore.setState({
+    contextMetadata: { userId: VIEWER, username: VIEWER },
+  });
+  recordNegotiatedHostMethods(SOURCE_HOST, ["epic.getChatRunSettings"]);
+});
+
+afterEach(() => {
+  cleanup();
+  disposeAllChatSessions();
+  resetNegotiatedManifests();
+  vi.useRealTimers();
+  useAuthStore.setState(useAuthStore.getInitialState(), true);
+});
+
+describe("the Clone click's fork attempt", () => {
+  it("isolates and removes its cancelled read while ordinary active and queued reads settle", async () => {
+    const active = Promise.withResolvers<{
+      settings: ChatRunSettings | null;
+    }>();
+    const clone = Promise.withResolvers<{ settings: ChatRunSettings | null }>();
+    const tail = Promise.withResolvers<{ settings: ChatRunSettings | null }>();
+    const cloneReached = Promise.withResolvers<void>();
+    const tailReached = Promise.withResolvers<void>();
+    sourceComputer.answer = () => {
+      if (sourceComputer.asked === 1) return active.promise;
+      if (sourceComputer.asked === 2) {
+        cloneReached.resolve();
+        return clone.promise;
+      }
+      tailReached.resolve();
+      return tail.promise;
+    };
+    const cached = nextAnswerCached();
+    renderHook(
+      () =>
+        useChatRunSettings({
+          client: spine.createRequester(SOURCE_ENTRY),
+          epicId: EPIC_ID,
+          chatId: CHAT_ID,
+          enabled: true,
+        }),
+      { wrapper: Wrapper },
+    );
+    await sourceComputer.reached;
+    const ordinaryEntries = queryClient.getQueryCache().getAll();
+    const requester = spine.createRequester(SOURCE_ENTRY);
+    const queued = requester.request("epic.getChatRunSettings", {
+      epicId: EPIC_ID,
+      chatId: CHAT_ID,
+    });
+    scriptDeferredFork();
+    const cloneHook = renderHook(
+      () => useChatCloneOnHostSwitch(hookArgs(null)),
+      { wrapper: Wrapper },
+    );
+    act(() => {
+      cloneHook.result.current.clone();
+    });
+    await cloneReached.promise;
+    expect(sourceComputer.asked).toBe(2);
+    const cloneEntries = queryClient
+      .getQueryCache()
+      .getAll()
+      .filter((entry) => !ordinaryEntries.includes(entry));
+    expect(cloneEntries).toHaveLength(1);
+    expect(
+      queryClient.getQueryCache().findAll({
+        queryKey: ["host", SOURCE_HOST, "epic.getChatRunSettings"],
+      }),
+    ).toEqual(ordinaryEntries);
+    expect(sourceMessenger.calls).toHaveLength(2);
+    expect(sourceMessenger.calls[1].params).toEqual({
+      epicId: EPIC_ID,
+      chatId: CHAT_ID,
+    });
+    const removed = new Promise<void>((resolve) => {
+      const stop = queryClient.getQueryCache().subscribe((event) => {
+        if (event.type === "removed" && event.query === cloneEntries[0]) {
+          stop();
+          resolve();
+        }
+      });
+    });
+    cloneHook.unmount();
+    await removed;
+    expect(sourceMessenger.calls[0].authority.abortSignal.aborted).toBe(false);
+    expect(sourceMessenger.calls[1].authority.abortSignal.aborted).toBe(true);
+    expect(queryClient.getQueryCache().getAll()).toEqual(ordinaryEntries);
+    active.resolve({ settings: PRE_CLICK_SETTINGS });
+    await cached;
+    await tailReached.promise;
+    tail.resolve({ settings: ANSWERED_SETTINGS });
+    expect(await queued).toEqual({ settings: ANSWERED_SETTINGS });
+    expect(sourceComputer.asked).toBe(3);
+    expect(runSettingsSlots().map((slot) => slot.settings)).toEqual([
+      PRE_CLICK_SETTINGS,
+    ]);
+    clone.resolve({ settings: SESSION_SETTINGS });
+  });
+
+  it("names no settings and the latest-checkpoint fork source, though a tuple is known, and is sent before the source computer has answered", () => {
+    sourceComputer.answer = () =>
+      new Promise<never>(() => {
+        // The source computer never answers.
+      });
+    const { requests } = scriptCreateChat(null);
+
+    const cloning = pressClone(SESSION_SETTINGS);
+
+    expect(requests).toEqual([
+      {
+        forkSource: {
+          boundary: "latest",
+          sourceChatId: CHAT_ID,
+          sourceOwnerUserId: "user-1",
+        },
+        settings: null,
+      },
+    ]);
+    expect(cloning.current.cloning).toBe(false);
+  });
+
+  it("has already asked the source computer when the refusal arrives after the click returned, which only that computer's own answer can satisfy", async () => {
+    sourceComputer.answer = () =>
+      Promise.resolve({ settings: ANSWERED_SETTINGS });
+    const { requests, settled, refuseFork } = scriptDeferredFork();
+
+    pressClone(null);
+    await sourceComputer.reached;
+    expect(requests).toHaveLength(1);
+    refuseFork();
+    await settled;
+
+    expect(requests.map((request) => request.settings)).toEqual([
+      null,
+      ANSWERED_SETTINGS,
+    ]);
+  });
+});
+
+describe("the settings-only retry's tuple", () => {
+  it("drops a source answer after monotonic expiry even while its deadline timer is pending", async () => {
+    vi.useFakeTimers();
+    let now = 0;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+    try {
+      const answer = Promise.withResolvers<{
+        settings: ChatRunSettings | null;
+      }>();
+      sourceComputer.answer = () => answer.promise;
+      const { requests, settled } = scriptCreateChat(checkpointUnavailable());
+
+      pressClone(null);
+      await sourceComputer.reached;
+      now = CLONE_SETTINGS_READ_BUDGET_MS + 1;
+      answer.resolve({ settings: ANSWERED_SETTINGS });
+      await settled;
+
+      expect(requests.map((request) => request.settings)).toEqual([null, null]);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it("is the source computer's live answer when it answers before the deadline, with its mode kept", async () => {
+    sourceComputer.answer = () =>
+      Promise.resolve({ settings: ANSWERED_SETTINGS });
+    const { requests, settled } = scriptCreateChat(checkpointUnavailable());
+
+    pressClone(null);
+    await settled;
+
+    expect(requests.map((request) => request.settings)).toEqual([
+      null,
+      ANSWERED_SETTINGS,
+    ]);
+    expect(sourceComputer.asked).toBe(1);
+  });
+
+  it("is the live answer, not an open session's tuple, when a reopened source stream has not yet delivered its first new snapshot", async () => {
+    const handle = openSession(FULL_ACCESS_SETTINGS, "reopened");
+    expect(handle.store.getState().connectionStatus).toBe("open");
+    expect(handle.store.getState().chat?.settings).toEqual(
+      FULL_ACCESS_SETTINGS,
+    );
+    sourceComputer.answer = () =>
+      Promise.resolve({ settings: ANSWERED_SETTINGS });
+    const { requests, settled } = scriptCreateChat(checkpointUnavailable());
+
+    pressClone(null);
+    await settled;
+
+    expect(requests.map((request) => request.settings)).toEqual([
+      null,
+      ANSWERED_SETTINGS,
+    ]);
+    expect(sourceComputer.asked).toBe(1);
+  });
+
+  it("is the target's defaults when the source computer fails to answer and nothing else holds a tuple, asked once with no wait", async () => {
+    sourceComputer.answer = () => Promise.reject(new Error("source is gone"));
+    const { requests, settled } = scriptCreateChat(checkpointUnavailable());
+
+    pressClone(null);
+    await settled;
+
+    expect(requests.map((request) => request.settings)).toEqual([null, null]);
+    expect(sourceComputer.asked).toBe(1);
+  });
+
+  it("is the target's defaults when the source computer answers after the budget, and the late answer reaches no cache", async () => {
+    vi.useFakeTimers();
+    let answerLate: () => void = () => undefined;
+    sourceComputer.answer = () =>
+      new Promise((resolve) => {
+        answerLate = () => resolve({ settings: ANSWERED_SETTINGS });
+      });
+    const { requests, settled } = scriptCreateChat(checkpointUnavailable());
+
+    pressClone(null);
+    await vi.advanceTimersByTimeAsync(CLONE_SETTINGS_READ_BUDGET_MS - 1);
+    expect(requests).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await settled;
+    answerLate();
+    await vi.advanceTimersByTimeAsync(CLONE_SETTINGS_READ_BUDGET_MS);
+
+    expect(requests.map((request) => request.settings)).toEqual([null, null]);
+    expect(runSettingsSlots()).toEqual([]);
+  });
+
+  it("leaves the shared run-settings slot of that chat and viewer exactly as it was after a live read", async () => {
+    sourceComputer.answer = () =>
+      Promise.resolve({ settings: PRE_CLICK_SETTINGS });
+    const cached = nextAnswerCached();
+    renderHook(
+      () =>
+        useChatRunSettings({
+          client: spine.createRequester(SOURCE_ENTRY),
+          epicId: EPIC_ID,
+          chatId: CHAT_ID,
+          enabled: true,
+        }),
+      { wrapper: Wrapper },
+    );
+    await cached;
+    const before = runSettingsSlots();
+    sourceComputer.answer = () =>
+      Promise.resolve({ settings: ANSWERED_SETTINGS });
+    const { requests, settled } = scriptCreateChat(checkpointUnavailable());
+
+    pressClone(null);
+    await settled;
+
+    expect(requests.map((request) => request.settings)).toEqual([
+      null,
+      ANSWERED_SETTINGS,
+    ]);
+    expect(runSettingsSlots()).toEqual(before);
+    expect(before.map((slot) => slot.settings)).toEqual([PRE_CLICK_SETTINGS]);
+  });
+
+  it("does not ask a source computer that does not serve the method", async () => {
+    resetNegotiatedManifests();
+    recordNegotiatedHostMethods(SOURCE_HOST, ["epic.createChat"]);
+    sourceComputer.answer = () =>
+      Promise.resolve({ settings: ANSWERED_SETTINGS });
+    const { requests, settled } = scriptCreateChat(checkpointUnavailable());
+
+    pressClone(null);
+    await settled;
+
+    expect(requests.map((request) => request.settings)).toEqual([null, null]);
+    expect(sourceComputer.asked).toBe(0);
+  });
+
+  it("is the clone's own answer, sent as its own request, though a read of the same chat started before the click is still in flight", async () => {
+    let answerPreClick: () => void = () => undefined;
+    sourceComputer.answer = () =>
+      sourceComputer.asked === 1
+        ? new Promise((resolve) => {
+            answerPreClick = () => resolve({ settings: PRE_CLICK_SETTINGS });
+          })
+        : Promise.resolve({ settings: ANSWERED_SETTINGS });
+    renderHook(
+      () =>
+        useChatRunSettings({
+          client: spine.createRequester(SOURCE_ENTRY),
+          epicId: EPIC_ID,
+          chatId: CHAT_ID,
+          enabled: true,
+        }),
+      { wrapper: Wrapper },
+    );
+    await sourceComputer.reached;
+    expect(sourceComputer.asked).toBe(1);
+    const { requests, settled } = scriptCreateChat(checkpointUnavailable());
+
+    pressClone(null);
+    // The clone's own request must carry its answer, not the pre-click one.
+    answerPreClick();
+    await settled;
+
+    expect(sourceComputer.asked).toBe(2);
+    expect(requests.map((request) => request.settings)).toEqual([
+      null,
+      ANSWERED_SETTINGS,
+    ]);
+  });
+
+  it("goes out five seconds after the refusal, not later, when the source and the target both hang", async () => {
+    vi.useFakeTimers();
+    sourceComputer.answer = () =>
+      new Promise<never>(() => {
+        // The source computer never answers.
+      });
+    targetComputer.catalog = "hangs";
+    const { requests, settled } = scriptCreateChat(checkpointUnavailable());
+
+    // The document tuple is known at once; only the two hanging computers
+    // stand between the refusal and the retry.
+    pressClone(FULL_ACCESS_SETTINGS);
+    await vi.advanceTimersByTimeAsync(CLONE_SETTINGS_READ_BUDGET_MS - 1);
+    expect(requests).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await settled;
+
+    expect(requests.map((request) => request.settings)).toEqual([
+      null,
+      { ...FULL_ACCESS_SETTINGS, permissionMode: "supervised" },
+    ]);
+  });
+
+  it("is sent with no settings when the target's catalog answers without the tuple's harness", async () => {
+    targetComputer.catalog = "other-harness";
+    sourceComputer.answer = () =>
+      Promise.resolve({ settings: ANSWERED_SETTINGS });
+    const { requests, settled } = scriptCreateChat(checkpointUnavailable());
+
+    pressClone(null);
+    await settled;
+
+    expect(requests.map((request) => request.settings)).toEqual([null, null]);
+  });
+
+  it("is sent as the tuple, with its mode under the rule, when the target's catalog does not answer", async () => {
+    targetComputer.catalog = "unreachable";
+    sourceComputer.answer = () =>
+      Promise.resolve({ settings: FULL_ACCESS_SETTINGS });
+    const { requests, settled } = scriptCreateChat(checkpointUnavailable());
+
+    pressClone(null);
+    await settled;
+
+    expect(requests.map((request) => request.settings)).toEqual([
+      null,
+      FULL_ACCESS_SETTINGS,
+    ]);
+  });
+
+  it("is abandoned, with no retry request, when another person signed in between the click and the refusal", async () => {
+    vi.useFakeTimers();
+    openSession(SESSION_SETTINGS, "connected");
+    const { requests, refuseFork } = scriptDeferredFork();
+
+    const cloning = pressClone(null);
+    spine.setRequestContext(contextFor("viewer-2"));
+    act(() => {
+      useAuthStore.setState({
+        contextMetadata: { userId: "viewer-2", username: "viewer-2" },
+      });
+    });
+    await act(async () => {
+      refuseFork();
+      await vi.advanceTimersByTimeAsync(CLONE_SETTINGS_READ_BUDGET_MS);
+    });
+
+    expect(requests).toHaveLength(1);
+    expect(cloning.current.cloning).toBe(false);
+  });
+});
+
+describe("a stale tuple that holds Full access, with the source since tightened", () => {
+  const expectedOnAuto: ChatRunSettings = {
+    ...FULL_ACCESS_SETTINGS,
+    permissionMode: "auto",
+  };
+
+  beforeEach(() => {
+    targetKnowsAutoMode();
+    targetComputer.modes = ["auto", "full_access"];
+  });
+
+  it("is never retried as Full access when it comes from the cache", async () => {
+    sourceComputer.answer = () =>
+      Promise.resolve({ settings: FULL_ACCESS_SETTINGS });
+    const cached = nextAnswerCached();
+    renderHook(
+      () =>
+        useChatRunSettings({
+          client: spine.createRequester(SOURCE_ENTRY),
+          epicId: EPIC_ID,
+          chatId: CHAT_ID,
+          enabled: true,
+        }),
+      { wrapper: Wrapper },
+    );
+    await cached;
+    // The source has since stopped answering.
+    sourceComputer.answer = () => Promise.reject(new Error("source is gone"));
+    const { requests, settled } = scriptCreateChat(checkpointUnavailable());
+
+    pressClone(null);
+    await settled;
+
+    expect(requests.map((request) => request.settings)).toEqual([
+      null,
+      expectedOnAuto,
+    ]);
+  });
+
+  it("is never retried as Full access when it comes from a retained session", async () => {
+    openSession(FULL_ACCESS_SETTINGS, "retained");
+    const { requests, settled } = scriptCreateChat(checkpointUnavailable());
+
+    pressClone(null);
+    await settled;
+
+    expect(requests.map((request) => request.settings)).toEqual([
+      null,
+      expectedOnAuto,
+    ]);
+  });
+
+  it("is never retried as Full access when it comes from a pool-served session under the source key, holding published settings", async () => {
+    openSession(FULL_ACCESS_SETTINGS, "pool");
+    const { requests, settled } = scriptCreateChat(checkpointUnavailable());
+
+    pressClone(null);
+    await settled;
+
+    expect(requests.map((request) => request.settings)).toEqual([
+      null,
+      expectedOnAuto,
+    ]);
+  });
+
+  it("is never retried as Full access when it is the frozen document tuple", async () => {
+    const { requests, settled } = scriptCreateChat(checkpointUnavailable());
+
+    pressClone(FULL_ACCESS_SETTINGS);
+    await settled;
+
+    expect(requests.map((request) => request.settings)).toEqual([
+      null,
+      expectedOnAuto,
+    ]);
+  });
+});
+
+describe("the settings-only retry's tuple from this window's cache", () => {
+  /** Reads the chat's run settings the way a tile does, so the cache is filled
+   *  by the real consumer; resolves once the answer has settled into it. The
+   *  source computer then stops answering, so only the cache can supply it. */
+  async function readRunSettingsLikeATile() {
+    const cached = nextAnswerCached();
+    const rendered = renderHook(
+      () =>
+        useChatRunSettings({
+          client: spine.createRequester(SOURCE_ENTRY),
+          epicId: EPIC_ID,
+          chatId: CHAT_ID,
+          enabled: true,
+        }),
+      { wrapper: Wrapper },
+    );
+    await cached;
+    sourceComputer.answer = () => Promise.reject(new Error("source is gone"));
+    return rendered;
+  }
+
+  it("is a settled answer from the chat's computer, however old", async () => {
+    vi.useFakeTimers();
+    sourceComputer.answer = () =>
+      Promise.resolve({ settings: ANSWERED_SETTINGS });
+    await readRunSettingsLikeATile();
+    // Far past the read's stale time.
+    await vi.advanceTimersByTimeAsync(24 * 60 * 60 * 1000);
+    const { requests, settled } = scriptCreateChat(checkpointUnavailable());
+
+    pressClone(null);
+    await settled;
+
+    expect(requests.map((request) => request.settings)).toEqual([
+      null,
+      ANSWERED_SETTINGS,
+    ]);
+  });
+
+  it("is the tuple a failed refresh left in the slot, whose status is error", async () => {
+    sourceComputer.answer = () =>
+      Promise.resolve({ settings: FULL_ACCESS_SETTINGS });
+    const reader = await readRunSettingsLikeATile();
+    const refreshFailed = new Promise<void>((resolve) => {
+      const stop = queryClient.getQueryCache().subscribe((event) => {
+        if (event.type === "updated" && event.action.type === "error") {
+          stop();
+          resolve();
+        }
+      });
+    });
+    sourceComputer.answer = () =>
+      Promise.reject(
+        new HostRpcError({
+          code: "E_HOST_UNSUPPORTED",
+          message: "the computer no longer serves this",
+          requestId: "req-refresh",
+          method: "epic.getChatRunSettings",
+          fatalDetails: null,
+        }),
+      );
+    void reader.result.current.refetch();
+    await refreshFailed;
+    const { requests, settled } = scriptCreateChat(checkpointUnavailable());
+
+    pressClone(null);
+    await settled;
+
+    const slots = queryClient
+      .getQueryCache()
+      .findAll({ queryKey: ["host", SOURCE_HOST, "epic.getChatRunSettings"] });
+    expect(slots.map((slot) => slot.state.status)).toEqual(["error"]);
+    // Still a stale tuple: Full access does not carry.
+    expect(requests.map((request) => request.settings)).toEqual([
+      null,
+      { ...FULL_ACCESS_SETTINGS, permissionMode: "supervised" },
+    ]);
+  });
+
+  it("is the chat's entry in a cached batch answer", async () => {
+    resetNegotiatedManifests();
+    recordNegotiatedHostMethods(SOURCE_HOST, [
+      "epic.getChatRunSettings",
+      "epic.getChatRunSettingsBatch",
+    ]);
+    sourceComputer.answer = () =>
+      Promise.resolve({ settings: ANSWERED_SETTINGS });
+    const cached = nextAnswerCached();
+    renderHook(
+      () =>
+        useChatRunSettingsBatch({
+          client: spine.createRequester(SOURCE_ENTRY),
+          epicId: EPIC_ID,
+          chatIds: [CHAT_ID],
+          enabled: true,
+        }),
+      { wrapper: Wrapper },
+    );
+    await cached;
+    sourceComputer.answer = () => Promise.reject(new Error("source is gone"));
+    const { requests, settled } = scriptCreateChat(checkpointUnavailable());
+
+    pressClone(null);
+    await settled;
+
+    expect(requests.map((request) => request.settings)).toEqual([
+      null,
+      ANSWERED_SETTINGS,
+    ]);
+  });
+
+  it("is not a cached answer that holds no tuple for this viewer", async () => {
+    await readRunSettingsLikeATile();
+    const { requests, settled } = scriptCreateChat(checkpointUnavailable());
+
+    pressClone(null);
+    await settled;
+
+    expect(requests.map((request) => request.settings)).toEqual([null, null]);
+  });
+
+  it("is not another viewer's cached answer", async () => {
+    sourceComputer.answer = () =>
+      Promise.resolve({ settings: ANSWERED_SETTINGS });
+    const reader = await readRunSettingsLikeATile();
+    reader.unmount();
+    act(() => {
+      useAuthStore.setState({
+        contextMetadata: { userId: "viewer-2", username: "viewer-2" },
+      });
+    });
+    const { requests, settled } = scriptCreateChat(checkpointUnavailable());
+
+    pressClone(null);
+    await settled;
+
+    expect(requests.map((request) => request.settings)).toEqual([null, null]);
+  });
+});

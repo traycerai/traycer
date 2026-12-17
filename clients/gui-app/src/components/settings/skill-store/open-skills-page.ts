@@ -11,6 +11,7 @@ import {
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { useSkillsPickStore } from "@/stores/settings/skills-pick-store";
 import {
+  armSkillActivityOpenIntent,
   armSkillReviewOpenIntent,
   type SkillOpened,
 } from "@/stores/tabs/settings-open-intent-store";
@@ -59,4 +60,13 @@ export function openSkill(
     skillId,
     opens,
   });
+}
+
+/**
+ * Opens an environment's Skills page on its Activity tab, as the bell's
+ * changed-without-approval line does. The tab's opening marks it read.
+ */
+export function openSkillActivity(environment: SkillsPickEnvironment): void {
+  openSkillsPage(environmentPick(environment));
+  armSkillActivityOpenIntent({ environmentId: environment.environmentId });
 }

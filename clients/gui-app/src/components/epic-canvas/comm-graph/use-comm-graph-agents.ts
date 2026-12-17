@@ -39,10 +39,14 @@ export function useCommGraphAgents(): CommGraphAgents {
         name: chat.title,
         hostId: chat.hostId,
         parentId: chat.parentId,
-        // A chat's harness and model live in its persisted run settings, which
-        // are absent until the chat has been given some.
-        harnessId: chat.settings?.harnessId ?? null,
-        model: chat.settings?.model ?? null,
+        harnessId: chat.listedHarnessId ?? null,
+        // The list carries no model. An older host's document entry does, and
+        // it holds only while its harness is the one the row lists.
+        model:
+          chat.settings !== null &&
+          chat.settings.harnessId === chat.listedHarnessId
+            ? chat.settings.model
+            : null,
         archived: chat.archivedAt !== null,
         archivedAt: chat.archivedAt,
         createdAt: chat.createdAt,

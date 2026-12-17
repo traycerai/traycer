@@ -29,7 +29,9 @@ import {
   environmentPick,
   type SkillsPick,
 } from "@/lib/skill-store/skills-pick";
+import { useSkillChangeLinesStore } from "@/stores/notifications/skill-change-lines-store";
 import { useSkillReviewRequestsStore } from "@/stores/notifications/skill-review-requests-store";
+import { useJustAddedSkillStore } from "@/stores/settings/just-added-skill-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { useSkillsPickStore } from "@/stores/settings/skills-pick-store";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
@@ -182,16 +184,6 @@ export type VersionAnswer = {
   readonly gone: boolean;
   readonly places: readonly Place[];
   readonly files: readonly { readonly path: string; readonly sha256: string }[];
-  /** Absent when the server offers no widening. An empty list offers none either. */
-  readonly wider?: readonly (
-    | {
-        readonly kind: "factory";
-        readonly taskId: string;
-        readonly name: string;
-      }
-    | { readonly kind: "environment" }
-    | { readonly kind: "all_users" }
-  )[];
 };
 
 export const ENVIRONMENT_ID = "env-a";
@@ -279,6 +271,76 @@ export function byPerson(person: string): Author {
 
 export function byBot(name: string | null): Author {
   return { person: null, bot: { name }, traycer: false };
+}
+
+/** One change that took effect, as `activity` sends it. */
+type ActivityChangeEntry = {
+  readonly before: string | null;
+  readonly at: number;
+  readonly change:
+    | { readonly kind: "created" | "removed" | "restored" }
+    | {
+        readonly kind: "changed";
+        readonly text: boolean;
+        readonly places: boolean;
+      };
+  readonly by: Author;
+  readonly mine: boolean;
+  readonly told: boolean;
+};
+
+/**
+ * One change that took effect, as `activity` sends it. `told` is the server's
+ * fact about the bell; a case sets it rather than re-deciding who is told.
+ */
+export function activityChange(fields: {
+  readonly at: number;
+  readonly before?: string | null;
+  readonly kind?: "created" | "removed" | "restored" | "changed";
+  readonly text?: boolean;
+  readonly places?: boolean;
+  readonly by?: Author;
+  readonly mine?: boolean;
+  readonly told?: boolean;
+}): ActivityChangeEntry {
+  const kind = fields.kind ?? "changed";
+  return {
+    before: fields.before === undefined ? "before" : fields.before,
+    at: fields.at,
+    change:
+      kind === "changed"
+        ? { kind, text: fields.text ?? true, places: fields.places ?? false }
+        : { kind },
+    by: fields.by ?? byBot("Integration head"),
+    mine: fields.mine ?? false,
+    told: fields.told ?? true,
+  };
+}
+
+/** One skill in an `activity` answer. Changes are newest first, and at least one. */
+export function activitySkill(fields: {
+  readonly skillId: string;
+  readonly name?: string;
+  readonly owner?: Owner;
+  readonly now?: string | null;
+  readonly places?: readonly Place[];
+  readonly changes: readonly [ActivityChangeEntry, ...ActivityChangeEntry[]];
+}): {
+  readonly skillId: string;
+  readonly name: string;
+  readonly owner: Owner;
+  readonly now: string | null;
+  readonly places: readonly Place[];
+  readonly changes: typeof fields.changes;
+} {
+  return {
+    skillId: fields.skillId,
+    name: fields.name ?? fields.skillId,
+    owner: fields.owner ?? { kind: "team", name: "traycerai" },
+    now: fields.now === undefined ? `${fields.skillId}-now` : fields.now,
+    places: fields.places ?? [WHOLE_ENVIRONMENT],
+    changes: fields.changes,
+  };
 }
 
 /**
@@ -449,6 +511,23 @@ export class SkillStoreShell {
   environmentId: string | null = null;
   onWrite: (operation: Record<string, unknown>) => ShellAnswer = () =>
     answered({ outcome: "live", skillId: "any", version: "any" });
+  /**
+   * What `activity` answers for one environment. The default is that nothing
+   * changed. A case replaces it to answer the period, or the read after the
+   * seen moment, that its screen needs.
+   */
+  activityAnswer: (
+    _environmentId: string,
+    _since: { readonly kind: string; readonly hours?: number },
+  ) => {
+    readonly readAt: number;
+    readonly seenUpTo: number | null;
+    readonly skills: readonly unknown[];
+  } = () => ({
+    readAt: Date.now(),
+    seenUpTo: null,
+    skills: [],
+  });
 
   private readonly held = new Map<SkillsRoute, Promise<void>>();
 
@@ -527,6 +606,11 @@ export class SkillStoreShell {
       const kindFilter = PLACE_KIND_OF_FILTER.get(String(body.kind));
       if (kindFilter !== undefined && kindFilter !== row.kind) return false;
       if (
+        typeof body.environmentId === "string" &&
+        row.environment.environmentId !== body.environmentId
+      )
+        return false;
+      if (
         body.taskId !== null &&
         (row.kind === "environment" || row.taskId !== body.taskId)
       )
@@ -583,6 +667,18 @@ export class SkillStoreShell {
       }
       case "write":
         return this.onWrite(recordOf(body.operation));
+      case "activity": {
+        const since = recordOf(body.since);
+        const hours = since.hours;
+        return answered(
+          this.activityAnswer(String(recordOf(body.caller).environmentId), {
+            kind: String(since.kind),
+            ...(typeof hours === "number" ? { hours } : {}),
+          }),
+        );
+      }
+      case "seen":
+        return answered({ seenUpTo: Number(body.upTo) });
     }
   }
 }
@@ -720,8 +816,8 @@ export function mountSkillsPageWithHandlers(
     throw new Error("The skills page mount is a pool environment.");
   }
   const harness = mountTeamPage(source, {
-    ...handlers,
     "environment.list": () => environmentListFor(role),
+    ...handlers,
   });
   shell.environmentId = source.environmentId;
   useSkillsPickStore.setState({
@@ -975,9 +1071,11 @@ export function unmountSkillsPage(): void {
   toast.dismiss();
   cleanup();
   resetTeamPageHarness();
+  useJustAddedSkillStore.setState({ skillId: null });
   useSettingsEnvironmentPickStore.setState({ pick: null });
   useSkillsPickStore.setState({ pick: null });
   useSkillReviewRequestsStore.setState({ userId: null, requests: [] });
+  useSkillChangeLinesStore.setState({ userId: null, lines: [] });
   windowAttended?.mockRestore();
   windowAttended = null;
 }

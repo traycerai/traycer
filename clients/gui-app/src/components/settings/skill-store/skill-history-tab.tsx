@@ -318,10 +318,10 @@ function EntryComparison(props: {
   return (
     <SkillVersionComparison
       environmentId={props.environmentId}
-      skillId={props.skillId}
-      owner={props.owner}
+      skill={{ skillId: props.skillId, owner: props.owner }}
       compared={compared}
       headings={HISTORY_DIFF_HEADINGS}
+      movedAs="sentence"
       readFailed={READ_SKILL_FAILED}
       // A server from before History marked removals draws one as a version,
       // and a removal is never one to go back to.

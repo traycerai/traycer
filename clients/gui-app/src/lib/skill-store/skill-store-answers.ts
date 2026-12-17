@@ -62,22 +62,6 @@ const placeSchema = z.discriminatedUnion("kind", [
 ]);
 export type SkillPlace = z.infer<typeof placeSchema>;
 
-/**
- * A wider place the person may widen a skill to from here: the task its bots
- * are in, the whole environment, or all users. A task is offered only when
- * the person can open it, so it always has a name.
- */
-const wideningSchema = z.discriminatedUnion("kind", [
-  z.object({
-    kind: z.literal("factory"),
-    taskId: z.string(),
-    name: z.string(),
-  }),
-  z.object({ kind: z.literal("environment") }),
-  z.object({ kind: z.literal("all_users") }),
-]);
-export type SkillWidening = z.infer<typeof wideningSchema>;
-
 const ownerSchema = z.object({
   kind: z.enum(["team", "user"]),
   name: z.string().nullable(),
@@ -328,11 +312,6 @@ export const skillVersionSchema = z.object({
   /** Every place for the reviewer; those that apply here for anyone else. */
   places: z.array(placeSchema),
   files: z.array(versionFileSchema),
-  /**
-   * Where the person may widen this version to from here, narrowest first.
-   * Absent from a server that offers no widening, which leaves the chip plain.
-   */
-  wider: z.array(wideningSchema).optional(),
 });
 export type SkillVersion = z.infer<typeof skillVersionSchema>;
 
@@ -344,12 +323,13 @@ export const skillFilesSchema = z.object({
 /**
  * A write that was made (200). A freeze lists the environments whose change
  * went out of use, an unfreeze those whose change went into use; the screen
- * reads only how many.
+ * reads only how many. A change names the skill it made, which for an add is
+ * the new skill.
  */
 export const skillWrittenSchema = z.discriminatedUnion("outcome", [
-  z.object({ outcome: z.literal("live") }),
-  z.object({ outcome: z.literal("live_here") }),
-  z.object({ outcome: z.literal("waiting") }),
+  z.object({ outcome: z.literal("live"), skillId: z.string() }),
+  z.object({ outcome: z.literal("live_here"), skillId: z.string() }),
+  z.object({ outcome: z.literal("waiting"), skillId: z.string() }),
   z.object({ outcome: z.literal("frozen"), held: z.array(z.unknown()) }),
   z.object({ outcome: z.literal("unfrozen"), released: z.array(z.unknown()) }),
   // The first change to a built-in starts by adopting it: the answer names
@@ -364,6 +344,61 @@ export type SkillWritten = z.infer<typeof skillWrittenSchema>;
 
 /** The answer to a write that came too late (409): nothing was written. */
 export const skillStaleSchema = z.object({ outcome: z.literal("stale") });
+
+/** One change that took effect here: never a decline, nor one still waiting. */
+const activityChangeSchema = z.object({
+  /** The version used here just before it; null for a creation. */
+  before: z.string().nullable(),
+  at: z.number(),
+  change: z.discriminatedUnion("kind", [
+    z.object({ kind: z.literal("created") }),
+    z.object({ kind: z.literal("removed") }),
+    z.object({ kind: z.literal("restored") }),
+    /** `text`: its name or files changed; `places`: where it applies changed. */
+    z.object({
+      kind: z.literal("changed"),
+      text: z.boolean(),
+      places: z.boolean(),
+    }),
+  ]),
+  /** Who made it; for an accepted change, who asked for it. */
+  by: authorSchema,
+  /** The person made it by hand or accepted it, so it is never new to them. */
+  mine: z.boolean(),
+  /** It counts for the person's bell line. */
+  told: z.boolean(),
+});
+export type ActivityChange = z.infer<typeof activityChangeSchema>;
+
+const activitySkillSchema = z.object({
+  skillId: z.string(),
+  /** The name it has now, or had when it was removed. */
+  name: z.string(),
+  owner: ownerSchema,
+  /** The version used here now; null when it is removed or no longer here. */
+  now: z.string().nullable(),
+  /** Where it applies here now; for a removed skill, where it applied before. */
+  places: z.array(placeSchema),
+  /** Newest first, only those after the read's start. */
+  changes: z.tuple([activityChangeSchema], activityChangeSchema),
+});
+export type ActivitySkill = z.infer<typeof activitySkillSchema>;
+
+/**
+ * `activity`: each skill changed after the read's start, newest change first.
+ * `readAt` is the store's clock when it read, what the person's seen moment
+ * moves to once they have looked; `seenUpTo` is that moment, null when they
+ * never looked.
+ */
+export const skillActivitySchema = z.object({
+  readAt: z.number(),
+  seenUpTo: z.number().nullable(),
+  skills: z.array(activitySkillSchema),
+});
+export type SkillActivity = z.infer<typeof skillActivitySchema>;
+
+/** `seen`: the person's seen moment after the move. */
+export const skillSeenSchema = z.object({ seenUpTo: z.number() });
 
 /**
  * The name a skill goes by: its copy in use, a built-in's copy the name it

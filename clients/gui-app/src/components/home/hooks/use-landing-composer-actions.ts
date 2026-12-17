@@ -20,7 +20,7 @@ import { v4 as uuidv4 } from "uuid";
 import { useFirstTaskGuideStore } from "@/stores/onboarding/first-task-guide-store";
 import type {
   CreateEpicChatSeedV14,
-  CreateEpicResponseV12,
+  CreateEpicResponseV16,
   CreateEpicWorkspaceIdentifier,
   EpicCreateOwner,
   TaskRepoIdentifier,
@@ -81,6 +81,7 @@ import {
   flushLandingDraftProjection,
   retireDesktopDraftRunSelection,
   useLandingDraftStore,
+  sameNullableChatRunSettings,
 } from "@/stores/home/landing-draft-store";
 import {
   draftRuntimeRegistry,
@@ -437,7 +438,7 @@ export interface LandingPlacementRefusal {
   readonly message: string;
 }
 
-type LandingEpicCreateResult = CreateEpicResponseV12 & {
+type LandingEpicCreateResult = CreateEpicResponseV16 & {
   readonly createdOwner: EpicCreateOwner | null;
 };
 
@@ -1094,10 +1095,15 @@ export function useLandingComposerActions(
           initialMessage !== null,
           userId,
         );
+        const submittedSettings = () =>
+          useLandingDraftStore
+            .getState()
+            .drafts.find((row) => row.id === attempt.draftId)?.settings ?? null;
+        const settingsAtSend = submittedSettings();
         const sameSendingAccount = (): boolean =>
-          confirmedAccountId === null ||
-          (currentDraftBlobOwnerId() === confirmedAccountId &&
-            useAuthStore.getState().profile?.userId === confirmedAccountId);
+          userId === (useAuthStore.getState().profile?.userId ?? null) &&
+          (confirmedAccountId === null ||
+            currentDraftBlobOwnerId() === confirmedAccountId);
 
         let confirmedSource: ConfirmedLandingDraftSource | null = null;
         const ownsSubmittedRow = (): boolean => {
@@ -1242,6 +1248,12 @@ export function useLandingComposerActions(
           // task, and stays a draft with its newer marker. A draft
           // that goes goes still marked, so it is never stored as a shared
           // draft.
+          if (
+            !sameNullableChatRunSettings(settingsAtSend, submittedSettings())
+          ) {
+            placeCreatedEpicInBackground(epicId, epicTitle);
+            return;
+          }
           const asSent =
             settlement.kind === "current" &&
             introDraftMarkedAs(attempt.draftId, introAtSend);
@@ -1738,6 +1750,19 @@ export function useLandingComposerActions(
                 // makes resubmitting work. `useEpicCreateForClient.onSuccess` owns
                 // the user-facing message.
                 if (response.refusal !== undefined) {
+                  if (response.refusal.kind === "mismatch") {
+                    useInitialChatHandoffStore
+                      .getState()
+                      .markFailedByAction(
+                        { hostId: activeHostId, userId, epicId },
+                        chatId,
+                        clientActionId,
+                        response.refusal.message,
+                      );
+                    runtime.pendingTask.refused(attempt, response.refusal.kind);
+                    draftRuntimeRegistry.complete(attempt);
+                    return;
+                  }
                   runtime.pendingTask.refused(attempt, response.refusal.kind);
                   if (writePressEnded(input.press)) {
                     discardRetiredLandingEpic({ epicId, chatId });

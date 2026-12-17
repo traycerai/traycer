@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { useCountedNotificationSeverities } from "@/stores/notifications/counted-notification-severities-store";
+import { useSkillChangeLines } from "@/stores/notifications/skill-change-lines-store";
 import { useSkillReviewRequests } from "@/stores/notifications/skill-review-requests-store";
 
 /**
@@ -12,25 +13,28 @@ export const useNeedsYouTaskCountStore = create<{ readonly count: number }>(
 );
 
 /**
- * The notification surfaces' "needs you" count: the tasks, and each skill
- * change waiting for the person's decision, which no task holds. None while
- * Needs action is switched off on this device.
+ * The notification surfaces' "needs you" count: the tasks, and the skills
+ * part, which no task holds. None while Needs action is switched off on this
+ * device.
  */
 export function useNotificationsNeedsYouCount(): number {
   const counted = useCountedNotificationSeverities().needs_action;
   const count = useNeedsYouTaskCountStore((state) => state.count);
-  const skillRequests = useSkillReviewNeedsYouCount();
-  return (counted ? count : 0) + skillRequests;
+  const skills = useSkillsNeedsYouCount();
+  return (counted ? count : 0) + skills;
 }
 
 /**
- * The skill changes waiting for the person's decision alone, as the phone's
- * bell counts what needs them. The phone has never counted tasks there: its
- * app icon, which the server also sets while the app is closed, carries the
- * red count alone. None while Needs action is switched off on this device.
+ * The skills part alone, as the phone's bell counts what needs the person:
+ * each change waiting for their decision, and each changed-without-approval
+ * line once, however many skills it sums up. The phone has never counted
+ * tasks there: its app icon, which the server also sets while the app is
+ * closed, carries the red count alone. None while Needs action is switched
+ * off on this device.
  */
-export function useSkillReviewNeedsYouCount(): number {
+export function useSkillsNeedsYouCount(): number {
   const counted = useCountedNotificationSeverities().needs_action;
   const requests = useSkillReviewRequests().length;
-  return counted ? requests : 0;
+  const lines = useSkillChangeLines().length;
+  return counted ? requests + lines : 0;
 }

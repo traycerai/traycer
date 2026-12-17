@@ -26,10 +26,12 @@ import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   changeableSkill,
+  useSkillAppliesTo,
   useSkillFreeze,
   useSkillRemove,
   useSkillReset,
   useSkillWriteOnItsWay,
+  type ChangeableSkill,
 } from "@/hooks/skill-store/use-skill-store-writes";
 import type {
   Author,
@@ -41,6 +43,7 @@ import type {
 import {
   RESET_TO_TRAYCERS,
   authorName,
+  ownerEnvironmentName,
 } from "@/lib/skill-store/skill-store-words";
 import { useCompactRelativeTime } from "@/lib/relative-time";
 import { RestoreButton } from "./deleted-skills-tab";
@@ -61,10 +64,10 @@ import {
 } from "./skill-dialog-words";
 import { SkillFilesTab } from "./skill-files-tab";
 import { SkillHistory, SkillHistoryTab } from "./skill-history-tab";
+import { SkillHeaderAppliesTo } from "./skill-header-applies-to";
 import type { DeletedRow, SkillListsStatus } from "./skill-list-model";
-import { SkillHeaderPlaceChip } from "./skill-widen-menu";
 
-function focusPanelRatherThanPlaceChip(event: Event): void {
+function focusPanelRatherThanAppliesTo(event: Event): void {
   declineListSearchAutoFocus(event);
   if (event.defaultPrevented) return;
   event.preventDefault();
@@ -129,10 +132,7 @@ export function SkillDialog(props: {
   // Built-in list rather than as this copy.
   const reset = useSkillReset(props.environmentId, target, props.onClose);
   const writing = useSkillWriteOnItsWay(skill.skillId);
-  const traycersVersion =
-    changeable !== null && skill.reviewer
-      ? (skill.builtIn?.settled ?? null)
-      : null;
+  const traycersVersion = resetVersion(skill, changeable);
   return (
     <SkillDialogView
       name={skill.inUse.name}
@@ -142,16 +142,12 @@ export function SkillDialog(props: {
         history.data?.derivedFrom ?? null,
         props.openSource,
       )}
-      placeChip={
-        skill.builtIn === null ? (
-          <div className="max-w-full min-w-0">
-            <SkillHeaderPlaceChip
-              environmentId={props.environmentId}
-              skill={skill}
-              version={version}
-            />
-          </div>
-        ) : null
+      appliesTo={
+        <CopyAppliesTo
+          pageEnvironmentId={props.environmentId}
+          skill={skill}
+          storeStatus={props.storeStatus}
+        />
       }
       reviewer={skill.reviewer}
       frozen={skill.frozen}
@@ -196,6 +192,55 @@ export function SkillDialog(props: {
   );
 }
 
+/** Traycer's version a customized built-in resets to, offered to its reviewer while it can be changed; null elsewhere. */
+function resetVersion(
+  skill: SkillWithCopy,
+  changeable: ChangeableSkill | null,
+): string | null {
+  return changeable !== null && skill.reviewer
+    ? (skill.builtIn?.settled ?? null)
+    : null;
+}
+
+/**
+ * "Applies to" of a skill with a copy in use, offered as Remove is. It is set
+ * from the skill's own environment: a team's skill listed in Personal is
+ * still the team's.
+ */
+function CopyAppliesTo(props: {
+  readonly pageEnvironmentId: string;
+  readonly skill: SkillWithCopy;
+  readonly storeStatus: SkillListsStatus;
+}): ReactNode {
+  const { skill } = props;
+  const environment = {
+    environmentId: skill.owner.environmentId ?? props.pageEnvironmentId,
+    name: ownerEnvironmentName(skill.owner),
+    personal: skill.owner.kind === "user",
+  };
+  const apply = useSkillAppliesTo(environment, {
+    skillId: skill.skillId,
+    name: skill.inUse.name,
+  });
+  const writing = useSkillWriteOnItsWay(skill.skillId);
+  const base = changeableSkill(skill)?.base ?? null;
+  // A built-in's copy waits for the list's read, as its other controls do.
+  const ready = skill.builtIn === null || props.storeStatus === "ready";
+  return (
+    <SkillHeaderAppliesTo
+      name={skill.inUse.name}
+      environment={environment}
+      places={skill.inUse.places}
+      base={base}
+      disabled={base === null || writing || !ready}
+      pending={apply.isPending}
+      onApply={(appliesTo, { base, places }) => {
+        if (base !== null) apply.mutate({ appliesTo, base, places });
+      }}
+    />
+  );
+}
+
 /** An in-use copy is a built-in's only as this environment customized it. */
 function copyMarks(
   skill: SkillWithCopy,
@@ -218,8 +263,8 @@ type SkillDialogViewProps = {
   /** Null for a version saved before descriptions were kept; may hold line breaks. */
   readonly description: string | null;
   readonly marks: SkillMarks;
-  /** Where the skill applies, beside its name; null where it cannot move. */
-  readonly placeChip: ReactNode | null;
+  /** "Applies to", beside the name. */
+  readonly appliesTo: ReactNode;
   readonly reviewer: boolean;
   readonly frozen: boolean;
   readonly waiting: WaitingChange | undefined;
@@ -262,7 +307,7 @@ export function SkillDialogView(props: SkillDialogViewProps): ReactNode {
       name={props.name}
       description={props.description}
       marks={props.marks}
-      placeChip={props.placeChip}
+      appliesTo={props.appliesTo}
       controls={
         <>
           <SkillLock
@@ -341,7 +386,7 @@ export function RemovedSkillDialog(props: {
         builtIn: skill.builtIn ? "as-shipped" : null,
         derivedFrom: null,
       }}
-      placeChip={null}
+      appliesTo={null}
       controls={null}
       line={
         <SkillDialogStrip
@@ -402,7 +447,8 @@ function SkillDialogFrame(props: {
   /** Null for a version saved before descriptions were kept; may hold line breaks. */
   readonly description: string | null;
   readonly marks: SkillMarks;
-  readonly placeChip: ReactNode | null;
+  /** "Applies to", beside the name; null where it cannot be changed. */
+  readonly appliesTo: ReactNode;
   readonly controls: ReactNode;
   readonly line: ReactNode;
   readonly files: ReactNode;
@@ -423,7 +469,7 @@ function SkillDialogFrame(props: {
         showCloseButton={false}
         aria-describedby={undefined}
         className="flex h-[min(86dvh,calc(100dvh-2rem))] w-[min(92vw,52rem,var(--safe-area-width))] flex-col overflow-hidden sm:max-w-[min(92vw,52rem,var(--safe-area-width))]"
-        onOpenAutoFocus={focusPanelRatherThanPlaceChip}
+        onOpenAutoFocus={focusPanelRatherThanAppliesTo}
       >
         <div className="flex min-w-0 shrink-0 flex-col gap-1 py-3 ps-4 pe-3">
           <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-2">
@@ -431,7 +477,7 @@ function SkillDialogFrame(props: {
               <DialogTitle className="max-w-full min-w-0 truncate">
                 {props.name}
               </DialogTitle>
-              {props.placeChip}
+              {props.appliesTo}
               <SkillMarksView marks={props.marks} />
             </div>
             <div className="ms-auto flex shrink-0 items-center gap-1.5">
