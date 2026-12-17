@@ -15,8 +15,9 @@
  *   refused before the request went out, or retried, is unsent again.
  * - **Anchors** of a write are the baselines of that write and of every
  *   earlier write of its chain, and the target of every write of its chain
- *   being sent, of unknown outcome, or committed. A pin at an anchor
- *   supersedes nothing.
+ *   being sent, of unknown outcome, or committed, each only for the artifact
+ *   it was made on: another artifact once under the same id anchors nothing.
+ *   A pin at an anchor supersedes nothing.
  * - **Superseded:** the artifact deleted, another artifact under its id, or a
  *   pin off every anchor of a write settles it unless it is being sent; a
  *   write being sent is judged again once it settles. A write with no
@@ -33,8 +34,9 @@
  *   committed.
  * A write is checked again at its send guard, so evidence already received
  * stops a stale write before its request goes out, and a move is abandoned
- * there once evidence contradicts a link of its destination path. Main checks
- * once more as the request goes out. What was heard of an artifact is
+ * there once evidence contradicts a link of its destination path, or an
+ * earlier move from this device, still judged, puts a link's artifact
+ * elsewhere. Main checks once more as the request goes out. What was heard of an artifact is
  * forgotten when a write naming it is admitted, since nothing was heard of it
  * while no write named it, and until main's answer arrives nothing decides.
  */
@@ -55,6 +57,7 @@ import {
   sameLaneIdentity,
   UNCONFIRMED_WRITE_EXPIRY,
   type EpicWriteCommandIntent,
+  type LaneChainLink,
   type LaneWriteAdmission,
   type LaneWriteIntent,
 } from "./epic-write-command";
@@ -159,6 +162,39 @@ function heldValue(
     case "reparent-artifact":
       return answer.parentId;
   }
+}
+
+/** A value a write may hold without a peer's write, on the artifact it is of. */
+interface LaneAnchor {
+  readonly identity: LaneArtifactIdentity | null;
+  readonly value: string | number | null;
+}
+
+function isAnchored(
+  anchors: readonly LaneAnchor[],
+  identity: LaneArtifactIdentity,
+  value: string | number | null,
+): boolean {
+  return anchors.some(
+    (anchor) =>
+      anchor.identity !== null &&
+      sameLaneIdentity(anchor.identity, identity) &&
+      anchor.value === value,
+  );
+}
+
+/**
+ * Each write's artifact: its own baseline's, else the nearest earlier one's;
+ * `null` where no baseline is at or before it.
+ */
+function judgedIdentities(
+  chain: readonly AdmittedCommand[],
+): readonly (LaneArtifactIdentity | null)[] {
+  let identity: LaneArtifactIdentity | null = null;
+  return chain.map((command) => {
+    identity = command.intent.lane.baseline?.identity ?? identity;
+    return identity;
+  });
 }
 
 function chainKeyOf(command: AdmittedCommand): string {
@@ -321,7 +357,8 @@ export function createLaneWriteOutcomes(
 
   /**
    * Each write judged on its own anchors: the baselines up to it, and the
-   * target of every write of the chain that went out.
+   * target of every write of the chain that went out, each only for the
+   * artifact it was made on.
    */
   function judgeLive(
     first: AdmittedCommand,
@@ -329,35 +366,40 @@ export function createLaneWriteOutcomes(
     seen: HeardAnswer & { readonly answer: LiveAnswer },
   ): Judgement {
     const value = heldValue(first.intent, seen.answer);
+    const judged = judgedIdentities(chain);
+    // A write made before any baseline was taken is on the chain's first
+    // known artifact.
+    const firstKnown = judged.find((identity) => identity !== null) ?? null;
+    const anchors: LaneAnchor[] = chain.flatMap((command, index) =>
+      phaseOf(command) === "unsent"
+        ? []
+        : [
+            {
+              identity: judged[index] ?? firstKnown,
+              value: targetOf(command.intent),
+            },
+          ],
+    );
     const superseded: AdmittedCommand[] = [];
     const echoed: AdmittedCommand[] = [];
-    const anchors = new Set(
-      chain
-        .filter((command) => phaseOf(command) !== "unsent")
-        .map((command) => targetOf(command.intent)),
-    );
-    let identity: LaneArtifactIdentity | null = null;
-    for (const command of chain) {
+    chain.forEach((command, index) => {
       const { baseline } = command.intent.lane;
-      if (baseline !== null) {
-        anchors.add(baseline.value);
-        identity = baseline.identity;
-      }
-      const phase = phaseOf(command);
-      if (identity === null) continue;
+      if (baseline !== null) anchors.push(baseline);
+      const identity = judged[index];
+      if (identity === null) return;
       if (
         !sameLaneIdentity(identity, seen.answer.identity) ||
-        !anchors.has(value)
+        !isAnchored(anchors, identity, value)
       ) {
         if (isSettleable(command)) superseded.push(command);
       } else if (
-        phase === "unknown" &&
+        phaseOf(command) === "unknown" &&
         targetOf(command.intent) === value &&
         heardAfterDispatch(command, seen)
       ) {
         echoed.push(command);
       }
-    }
+    });
     const tail = chain.at(-1);
     const done =
       tail !== undefined &&
@@ -366,19 +408,59 @@ export function createLaneWriteOutcomes(
     return { superseded, echoed, finished: done ? chain : [] };
   }
 
-  /** Whether evidence heard contradicts a link of the move's destination path. */
+  /**
+   * The parents earlier moves from this device put `artifactId` under, while
+   * the queue still judges them: pending, or committed and not yet shown by
+   * the pin nor past their bound.
+   */
+  function earlierMoveTargets(
+    command: AdmittedCommand,
+    artifactId: string,
+  ): readonly (string | null)[] {
+    const targets: (string | null)[] = [];
+    for (const earlier of queue.list()) {
+      if (earlier.commandId === command.commandId) break;
+      if (
+        isAdmitted(earlier) &&
+        earlier.intent.kind === "reparent-artifact" &&
+        earlier.intent.artifactId === artifactId &&
+        earlier.intent.lane.authorityEpoch ===
+          command.intent.lane.authorityEpoch &&
+        (earlier.state === "pending" ||
+          (earlier.state === "committed" && !finished.has(earlier.commandId)))
+      ) {
+        targets.push(earlier.intent.parentId);
+      }
+    }
+    return targets;
+  }
+
+  /**
+   * Whether a link of the move's destination path is contradicted: by
+   * evidence heard, or by an earlier move from this device that puts the
+   * link's artifact elsewhere, which the rows may not show yet.
+   */
   function contradictsPath(command: AdmittedCommand): boolean {
     const path = command.intent.lane.destinationChain;
-    if (path === null || !refreshScope()) return false;
-    return path.some((link) => {
-      const answer = heard.get(link.artifactId)?.answer;
-      if (answer === undefined || answer.state === "unanswered") return false;
-      return (
-        answer.state !== "live" ||
-        !sameLaneIdentity(answer.identity, link.identity) ||
-        answer.parentId !== link.parentId
-      );
-    });
+    if (path === null) return false;
+    const heardCurrent = refreshScope();
+    return path.some(
+      (link) =>
+        earlierMoveTargets(command, link.artifactId).some(
+          (parentId) => parentId !== link.parentId,
+        ) ||
+        (heardCurrent && heardContradicts(link)),
+    );
+  }
+
+  function heardContradicts(link: LaneChainLink): boolean {
+    const answer = heard.get(link.artifactId)?.answer;
+    if (answer === undefined || answer.state === "unanswered") return false;
+    return (
+      answer.state !== "live" ||
+      !sameLaneIdentity(answer.identity, link.identity) ||
+      answer.parentId !== link.parentId
+    );
   }
 
   /** Settles every judgement's writes in one batch. */

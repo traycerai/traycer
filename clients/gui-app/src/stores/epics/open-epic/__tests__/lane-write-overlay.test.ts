@@ -240,7 +240,7 @@ describe("a write begun with no baseline", () => {
     expect(drawnTitle(rig, "base")).toBe("new");
   });
 
-  it("draws nothing, and releases its pin, when the command commits before any answer", () => {
+  it("draws nothing when the command commits before any answer, and releases its pin once the committed window ends", () => {
     const rig = openRig([entryOf(ARTIFACT, { title: "base" })]);
     const start = begin(rig.overlay, renameTo("new"));
     start.stamp("c1");
@@ -249,6 +249,9 @@ describe("a write begun with no baseline", () => {
     rig.settle();
 
     expect(rig.overlay.writes().overlay.size).toBe(0);
+    expect(pinned(rig, ARTIFACT)).toBe(true);
+    rig.advance(TTL_MS);
+    rig.settle();
     expect(pinned(rig, ARTIFACT)).toBe(false);
   });
 
@@ -660,6 +663,7 @@ describe("the child counts a move in flight shifts", () => {
   const ENTRIES = [
     entryOf("p", {}),
     entryOf("q", {}),
+    entryOf("r", {}),
     entryOf(ARTIFACT, { parentId: "p" }),
   ];
 
@@ -724,6 +728,24 @@ describe("the child counts a move in flight shifts", () => {
     rig.settleAllButFirst();
     rig.advance(0);
 
+    expect(deltas(rig)).toEqual({});
+  });
+
+  it("shifts a second move from the parent the pin shows to its target, until the pin or a level shows it there", () => {
+    const rig = opened();
+    rig.pin(ARTIFACT);
+    rig.pin("r");
+    write(rig, moveTo("q"), "c1");
+    rig.lane.upsert([entryOf(ARTIFACT, { parentId: "q" })]);
+    rig.settleAllButFirst();
+    rig.advance(0);
+
+    write(rig, moveTo("r"), "c2");
+
+    expect(deltas(rig)).toEqual({ q: -1, r: 1 });
+    rig.lane.upsert([entryOf(ARTIFACT, { parentId: "r" })]);
+    rig.settleAllButFirst();
+    rig.advance(0);
     expect(deltas(rig)).toEqual({});
   });
 
@@ -812,7 +834,7 @@ describe("the pins a write holds for evidence", () => {
     return rig;
   }
 
-  it("keeps the pin for a pending write when the first write's hold is released, and stops sending once it settles", () => {
+  it("keeps a committed write's hold until the pin shows its value, and a pending write's until it settles", () => {
     const rig = twoWrites();
     const before = rig.holds.released.get(ARTIFACT) ?? 0;
 
@@ -823,11 +845,15 @@ describe("the pins a write holds for evidence", () => {
       command("c2", renameTo("two"), "pending", "sending"),
     ]);
     rig.settle();
+    expect(rig.holds.released.get(ARTIFACT) ?? 0).toBe(before);
 
+    // The pin shows the first write's value: its hold goes, once.
+    rig.lane.upsert([entryOf(ARTIFACT, { title: "one" })]);
+    rig.settle();
     expect(rig.holds.released.get(ARTIFACT) ?? 0).toBe(before + 1);
     expect(pinned(rig, ARTIFACT)).toBe(true);
     rig.evidence.length = 0;
-    rig.lane.upsert([entryOf(ARTIFACT, { title: "two" })]);
+    rig.lane.upsert([entryOf(ARTIFACT, { title: "peer" })]);
     rig.settle();
     expect(rig.evidence).toHaveLength(1);
 
@@ -835,9 +861,11 @@ describe("the pins a write holds for evidence", () => {
       committed(renameTo("one"), "c1"),
       committed(renameTo("two"), "c2"),
     ]);
+    rig.lane.upsert([entryOf(ARTIFACT, { title: "two" })]);
     rig.settle();
+    expect(rig.holds.released).toEqual(rig.holds.acquired);
     rig.evidence.length = 0;
-    rig.lane.upsert([entryOf(ARTIFACT, { title: "peer" })]);
+    rig.lane.upsert([entryOf(ARTIFACT, { title: "peer again" })]);
     rig.settle();
     expect(rig.evidence).toEqual([]);
   });
@@ -876,6 +904,131 @@ describe("the pins a write holds for evidence", () => {
     expect(rig.holds.acquired).toEqual(acquired);
     expect(rig.holds.released).toEqual(released);
     expect(rig.evidence.at(-1)?.cycle).toBe(2);
+  });
+});
+
+describe("the evidence a committed write keeps", () => {
+  function committedOnce(): Rig {
+    const rig = openRig([entryOf(ARTIFACT, { title: "base" })]);
+    rig.scope = { authorityEpoch: rig.authority(), cycle: 1 };
+    rig.pin(ARTIFACT);
+    write(rig, renameTo("new"), "c1");
+    rig.overlay.followCommands([committed(renameTo("new"), "c1")]);
+    rig.settle();
+    return rig;
+  }
+
+  /** Whether a peer's answer reaches the worker now. */
+  function forwardsPeer(rig: Rig, title: string): boolean {
+    rig.evidence.length = 0;
+    rig.lane.upsert([entryOf(ARTIFACT, { title })]);
+    rig.settle();
+    return rig.evidence.length > 0;
+  }
+
+  it("still forwards a peer's answer within 30 s of the ACK, and ends at 30 s, releasing every hold once", () => {
+    const rig = committedOnce();
+
+    expect(forwardsPeer(rig, "peer")).toBe(true);
+    rig.advance(TTL_MS - 1);
+    expect(forwardsPeer(rig, "peer again")).toBe(true);
+
+    rig.advance(1);
+    rig.settle();
+    expect(rig.holds.released).toEqual(rig.holds.acquired);
+    expect(forwardsPeer(rig, "later peer")).toBe(false);
+    expect(rig.holds.extraReleases).toBe(0);
+  });
+
+  it("ends at the echo, and the 30 s bound then releases nothing more", () => {
+    const rig = committedOnce();
+
+    rig.lane.upsert([entryOf(ARTIFACT, { title: "new" })]);
+    rig.settle();
+    expect(forwardsPeer(rig, "peer")).toBe(false);
+    expect(rig.holds.released).toEqual(rig.holds.acquired);
+
+    rig.advance(TTL_MS);
+    rig.settle();
+    expect(rig.holds.released).toEqual(rig.holds.acquired);
+    expect(rig.holds.extraReleases).toBe(0);
+  });
+
+  it.each(["rejected", "abandoned", "superseded"] as const)(
+    "ends at once when the write ends %s",
+    (state) => {
+      const rig = openRig([entryOf(ARTIFACT, { title: "base" })]);
+      rig.scope = { authorityEpoch: rig.authority(), cycle: 1 };
+      rig.pin(ARTIFACT);
+      write(rig, renameTo("new"), "c1");
+      rig.overlay.followCommands([
+        command("c1", renameTo("new"), "pending", "sending"),
+      ]);
+
+      rig.overlay.followCommands([
+        command("c1", renameTo("new"), state, "settled"),
+      ]);
+      rig.settle();
+
+      expect(forwardsPeer(rig, "peer")).toBe(false);
+      expect(rig.holds.released).toEqual(rig.holds.acquired);
+    },
+  );
+
+  it("ends at once when the queue stops listing a write it listed", () => {
+    const rig = openRig([entryOf(ARTIFACT, { title: "base" })]);
+    rig.scope = { authorityEpoch: rig.authority(), cycle: 1 };
+    rig.pin(ARTIFACT);
+    write(rig, renameTo("new"), "c1");
+    rig.overlay.followCommands([
+      command("c1", renameTo("new"), "pending", "sending"),
+    ]);
+
+    rig.overlay.followCommands([]);
+    rig.settle();
+
+    expect(forwardsPeer(rig, "peer")).toBe(false);
+    expect(rig.holds.released).toEqual(rig.holds.acquired);
+  });
+});
+
+describe("a move whose path an earlier move from this device changes", () => {
+  const ROW = [entryOf("a", {}), entryOf("b", {})];
+
+  function movedUnder(artifactId: string, parentId: string): LaneWriteIntent {
+    return { kind: "reparent-artifact", artifactId, parentId };
+  }
+
+  it("refuses to begin through the path while the earlier move is not shown, and begins again once the pin shows it", () => {
+    const rig = openRig(ROW);
+    rig.scope = { authorityEpoch: rig.authority(), cycle: 1 };
+    for (const id of ["a", "b"]) rig.pin(id);
+    begin(rig.overlay, movedUnder("a", "b")).cancel();
+
+    write(rig, movedUnder("b", "a"), "c1");
+    rig.overlay.followCommands([committed(movedUnder("b", "a"), "c1")]);
+    rig.settle();
+
+    expect(rig.overlay.begin(movedUnder("a", "b"))).toBeNull();
+  });
+
+  it("refuses the attempt at the last check, with the earlier move held and the rows not showing it", () => {
+    const rig = openRig(ROW);
+    rig.scope = { authorityEpoch: rig.authority(), cycle: 1 };
+    for (const id of ["a", "b"]) rig.pin(id);
+    const second = begin(rig.overlay, movedUnder("a", "b"));
+    write(rig, movedUnder("b", "a"), "c1");
+    second.stamp("c2");
+    rig.settle();
+
+    expect(
+      rig.overlay.dispatch("c2", 1, movedUnder("a", "b"), {
+        pair: "state2Index1",
+        authorityEpoch: rig.authority(),
+        baseline: second.baseline,
+        destinationChain: second.destinationChain,
+      }),
+    ).toBe(false);
   });
 });
 

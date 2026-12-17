@@ -5,8 +5,10 @@
  * judges; main never settles a write from here.
  *
  * - **Holds.** A write holds its artifact's pin, and a move each pin on its
- *   destination path, from the moment it goes to the queue until the queue
- *   settles it or stops listing it. Drawing holds pins of its own.
+ *   destination path, from the moment it goes to the queue while the queue
+ *   may still judge it: while it is pending, and once committed until the pin
+ *   shows its value or 30 s pass. Any other outcome, or the queue no longer
+ *   listing it, releases them. Drawing holds pins of its own.
  * - **Order.** Main numbers each answer when it first hears it. A resend
  *   keeps the number, across record-mode cycles too, so an answer heard
  *   before an attempt went out never reads as newer than that attempt's mark.
@@ -18,16 +20,23 @@
  *   as unanswered.
  * - **The last check.** A move goes out only while current raw rows still
  *   show every link of its destination path: a live pin that matches, or,
- *   while the pin has no answer, a current listed row that matches. A write
- *   whose artifact is deleted or replaced, or whose authority the pins no
- *   longer answer for, does not go out either.
+ *   while the pin has no answer, a current listed row that matches. A link
+ *   whose artifact an earlier move from this device still holding evidence
+ *   puts elsewhere does not stand, since the rows may not show that move yet.
+ *   A write whose artifact is deleted or replaced, or whose authority the
+ *   pins no longer answer for, does not go out either. A path is taken on the
+ *   same terms when the move begins.
  *
  * The server does not say who wrote a value. An answer equal to a write's
  * target, heard after the write went out, may be a peer's write of the same
  * value, and the queue takes it as the write's echo.
  */
 import type { EpicIndexArtifact } from "@traycer/protocol/host/epic/index-subscribe";
-import type { CommandRecord } from "@traycer-clients/shared/replica-runtime";
+import type {
+  CommandRecord,
+  RuntimeScheduler,
+  RuntimeTimer,
+} from "@traycer-clients/shared/replica-runtime";
 import type {
   LaneArtifactIdentity,
   LaneDispatchMark,
@@ -67,6 +76,33 @@ function sameAnswer(a: PinAnswer, b: PinAnswer): boolean {
   return a.state === b.state;
 }
 
+type LiveAnswer = Extract<PinAnswer, { state: "live" }>;
+
+function writeTarget(intent: LaneWriteIntent): string | number | null {
+  switch (intent.kind) {
+    case "rename-artifact":
+      return intent.title;
+    case "update-artifact-status":
+      return intent.status;
+    case "reparent-artifact":
+      return intent.parentId;
+  }
+}
+
+function answerField(
+  intent: LaneWriteIntent,
+  answer: LiveAnswer,
+): string | number | null {
+  switch (intent.kind) {
+    case "rename-artifact":
+      return answer.title;
+    case "update-artifact-status":
+      return answer.status;
+    case "reparent-artifact":
+      return answer.parentId;
+  }
+}
+
 /** What main heard last of one artifact, numbered when it first heard it. */
 interface Heard {
   /** The authority the pins answered for. */
@@ -85,12 +121,22 @@ interface SentEvidence {
   readonly marks: Map<string, number>;
 }
 
+/**
+ * How long a committed write keeps its evidence while the pin has not shown
+ * its value: the write queue's own bound for judging a committed chain.
+ */
+const COMMITTED_EVIDENCE_MS = 30_000;
+
 /** The pins one write holds for evidence. */
 interface EvidenceHold {
+  readonly intent: LaneWriteIntent;
   readonly artifactIds: readonly string[];
   readonly releases: readonly (() => void)[];
   /** Whether the queue's records have listed the write. */
   listed: boolean;
+  /** Armed once the write is committed: its evidence then ends. */
+  timer: RuntimeTimer | null;
+  expired: boolean;
 }
 
 /** A write on its way to the queue, before the queue names it. */
@@ -131,6 +177,7 @@ interface LaneWriteEvidence {
 
 interface LaneWriteEvidenceSources {
   readonly records: ArtifactRecordPort;
+  readonly scheduler: RuntimeScheduler;
   /**
    * The current state@2 record mode's authority and cycle, `null` while none
    * is current: evidence is sent only under it.
@@ -159,6 +206,45 @@ export function createLaneWriteEvidence(
   let sent: SentEvidence | null = null;
   let disposed = false;
 
+  /**
+   * The parents earlier moves of `artifactId` from this device put it under,
+   * those still holding evidence and stamped before `commandId`, or all of
+   * them for `null`.
+   */
+  function earlierMoveTargets(
+    artifactId: string,
+    commandId: string | null,
+  ): readonly (string | null)[] {
+    const targets: (string | null)[] = [];
+    for (const [heldId, hold] of holds) {
+      if (heldId === commandId) break;
+      if (
+        hold.intent.kind === "reparent-artifact" &&
+        hold.intent.artifactId === artifactId
+      ) {
+        targets.push(hold.intent.parentId);
+      }
+    }
+    return targets;
+  }
+
+  /**
+   * The artifact as its live pin shows it, else as a current level lists it,
+   * while no earlier move from this device puts it elsewhere.
+   */
+  function rawRowAt(
+    artifactId: string,
+    commandId: string | null,
+  ): EpicIndexArtifact | null {
+    const row = rawRowOf(artifactId);
+    if (row === null) return null;
+    return earlierMoveTargets(artifactId, commandId).every(
+      (parentId) => parentId === row.parentId,
+    )
+      ? row
+      : null;
+  }
+
   /** The artifact as its live pin shows it, else as a current level lists it. */
   function rawRowOf(artifactId: string): EpicIndexArtifact | null {
     const pinned = records.pinnedRow(artifactId);
@@ -179,7 +265,7 @@ export function createLaneWriteEvidence(
     while (next !== null) {
       if (visited.has(next)) return "unproven";
       visited.add(next);
-      const row = rawRowOf(next);
+      const row = rawRowAt(next, null);
       if (row === null) return "unproven";
       chain.push({
         artifactId: next,
@@ -191,8 +277,8 @@ export function createLaneWriteEvidence(
     return chain;
   }
 
-  function linkStands(link: LaneChainLink): boolean {
-    const row = rawRowOf(link.artifactId);
+  function linkStands(link: LaneChainLink, commandId: string): boolean {
+    const row = rawRowAt(link.artifactId, commandId);
     return (
       row !== null &&
       sameLaneIdentity(identityOf(row), link.identity) &&
@@ -290,6 +376,7 @@ export function createLaneWriteEvidence(
   function flush(): void {
     if (disposed) return;
     hear();
+    if (releaseSettled()) hear();
     send();
   }
 
@@ -297,20 +384,45 @@ export function createLaneWriteEvidence(
     holds.delete(commandId);
     marks.delete(commandId);
     sent?.marks.delete(commandId);
+    hold.timer?.cancel();
     for (const releaseOne of hold.releases) releaseOne();
+  }
+
+  /** Whether the pin shows the committed write's value. */
+  function echoes(hold: EvidenceHold): boolean {
+    const answer = heard.get(hold.intent.artifactId)?.answer;
+    return (
+      answer?.state === "live" &&
+      answerField(hold.intent, answer) === writeTarget(hold.intent)
+    );
+  }
+
+  /** Whether the queue may still judge the write. */
+  function stillJudged(
+    commandId: string,
+    hold: EvidenceHold,
+    command: CommandRecord<EpicWriteCommandIntent> | undefined,
+  ): boolean {
+    // Not listed yet: the queue's records have not caught up with it.
+    if (command === undefined) return !hold.listed;
+    hold.listed = true;
+    if (command.state === "pending") return true;
+    if (command.state !== "committed" || hold.expired || echoes(hold)) {
+      return false;
+    }
+    hold.timer ??= sources.scheduler.schedule(COMMITTED_EVIDENCE_MS, () => {
+      if (disposed || holds.get(commandId) !== hold) return;
+      hold.expired = true;
+      flush();
+    });
+    return true;
   }
 
   /** `true` when a hold was released. */
   function releaseSettled(): boolean {
     let released = false;
     for (const [commandId, hold] of [...holds]) {
-      const command = commandsById.get(commandId);
-      if (command?.state === "pending") {
-        hold.listed = true;
-        continue;
-      }
-      // Not listed yet: the queue's records have not caught up with it.
-      if (command === undefined && !hold.listed) continue;
+      if (stillJudged(commandId, hold, commandsById.get(commandId))) continue;
       release(commandId, hold);
       released = true;
     }
@@ -327,9 +439,12 @@ export function createLaneWriteEvidence(
         ...(destinationChain ?? []).map((link) => link.artifactId),
       ];
       const hold: EvidenceHold = {
+        intent,
         artifactIds,
         releases: artifactIds.map((artifactId) => records.hold(artifactId)),
         listed: false,
+        timer: null,
+        expired: false,
       };
       starting.add(hold);
       // Numbered now, so an attempt sent before the queue's answer arrives
@@ -345,7 +460,6 @@ export function createLaneWriteEvidence(
           // The queue forgot what it heard of these artifacts when it
           // admitted the write, so their answers go again.
           for (const artifactId of artifactIds) sent?.pins.delete(artifactId);
-          releaseSettled();
           flush();
         },
         cancel() {
@@ -359,7 +473,7 @@ export function createLaneWriteEvidence(
       commandsById = new Map(
         commands.map((command) => [command.commandId, command]),
       );
-      if (releaseSettled()) flush();
+      flush();
     },
     dispatch(commandId, attempt, intent, lane) {
       if (disposed || records.authorityEpoch() !== lane.authorityEpoch) {
@@ -376,7 +490,7 @@ export function createLaneWriteEvidence(
       }
       if (
         lane.destinationChain !== null &&
-        !lane.destinationChain.every(linkStands)
+        !lane.destinationChain.every((link) => linkStands(link, commandId))
       ) {
         return false;
       }

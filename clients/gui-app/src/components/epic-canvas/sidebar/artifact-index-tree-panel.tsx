@@ -413,7 +413,12 @@ function IndexedArtifactRow(
   const canMutate = canEdit && !disconnected;
   const childPending = index.childCreates.get(id) ?? null;
   if (level === undefined) return null;
-  const selectionChain = servedSelectionChain(index.tree.servedLayout, id);
+  // A pick the selection keeps while no current level serves the row is shown,
+  // and toggled, through the chain it was made in.
+  const selectionChain =
+    servedSelectionChain(index.tree.servedLayout, id) ??
+    index.state.picks.get(id)?.chain ??
+    null;
   const positionKey = selectionChain?.at(-1);
   const toggleSelection = (): void => {
     if (canMutate && selectionChain !== null)

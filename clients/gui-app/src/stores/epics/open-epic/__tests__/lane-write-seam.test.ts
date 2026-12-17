@@ -208,3 +208,32 @@ describe("a move queued behind another write whose destination path changes befo
     },
   );
 });
+
+describe("a move queued behind a move of its own path's artifact from this device", () => {
+  it("abandons it when the first move succeeds before any pin or level shows it, with no host request, and sends the next write once", async () => {
+    const seam = await open();
+
+    // Both begin before either is stamped, so main's begin lets both queue.
+    const [first, second] = await Promise.all([
+      enqueue(seam, {
+        kind: "reparent-artifact",
+        artifactId: "b",
+        parentId: "a",
+      }),
+      enqueue(seam, {
+        kind: "reparent-artifact",
+        artifactId: "a",
+        parentId: "b",
+      }),
+    ]);
+    await sentCount(seam, 1);
+    seam.requests.at(0)?.answer(COMMITTED_AT_SEAM);
+    await reached(seam, first, { state: "committed" });
+    await reached(seam, second, { state: "abandoned" });
+
+    expect(seam.requests).toHaveLength(1);
+    // The worker's own send guard stopped it, before main's last check.
+    expect(seam.refused).toEqual([]);
+    await expectNextWriteSentOnce(seam, 1);
+  });
+});

@@ -399,6 +399,34 @@ describe("a move between two whole, current, loaded levels", () => {
     ).toBe(7);
   });
 
+  it("places a row at an unanswered move's target when the pin already shows it there, though the old level still lists it", () => {
+    const rig = opened();
+    const live = rig.pin("m1");
+    // The host applied the move: the pin shows the destination, the old
+    // level still lists the row, and the move has no answer.
+    const atDestination = {
+      ...live,
+      artifact: { ...live.artifact, parentId: "q" },
+    };
+    const writes = writesOf(
+      [reparent("m1", null, "q", false)],
+      new Map([["m1", atDestination]]),
+    );
+
+    const layout = rig.layout(writes, "p", "q");
+
+    expect(outline(layout)).toEqual([
+      "n1",
+      "p",
+      "  p1",
+      "q",
+      "  folder:docs",
+      "  b1",
+      "  m1",
+      "  z1",
+    ]);
+  });
+
   it("draws rows moved into one gap in the level's own order, whatever order they were written in", () => {
     const rig = opened();
     const writes = moveOf(rig, ["n1", "m1"]);

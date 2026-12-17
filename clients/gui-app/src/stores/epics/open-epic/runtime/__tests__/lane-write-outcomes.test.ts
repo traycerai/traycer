@@ -965,6 +965,38 @@ describe("createLaneWriteOutcomes", () => {
     });
   });
 
+  describe("an artifact replaced under the same id", () => {
+    it("never anchors the new artifact's write on a value the old artifact's write was sent with", async () => {
+      const h = makeHarness();
+      const sentOnOld = h.enqueueRename("a", "t1", baselineAt("base"));
+      const onReplacement = h.enqueueRename("a", "t2", {
+        identity: { kind: "ticket", createdAt: 101 },
+        value: "other",
+      });
+      await h.settle();
+
+      // A peer sets the replacement to the value the old write carried, and
+      // only then does the old write's delayed ACK arrive.
+      h.observe([
+        answered("a", {
+          state: "live",
+          identity: { kind: "ticket", createdAt: 101 },
+          title: "t1",
+          status: null,
+          parentId: null,
+        }),
+      ]);
+      await h.commit(sentOnOld.commandId);
+      await h.settle();
+
+      expect(h.command(onReplacement.commandId)).toMatchObject({
+        state: "superseded",
+        resolution: SUPERSEDED_BY_PIN,
+      });
+      expect(h.sent).toEqual([`${sentOnOld.commandId}#1`]);
+    });
+  });
+
   describe("main's marks", () => {
     function echoRig() {
       const h = makeHarness();
@@ -1109,6 +1141,65 @@ describe("createLaneWriteOutcomes", () => {
       await h.settle();
 
       expect(h.sent).toContain(`${move.commandId}#1`);
+    });
+  });
+
+  describe("a path changed by this device's own earlier move", () => {
+    const ancestor = (artifactId: string, parentId: string | null) =>
+      [{ artifactId, identity: IDENTITY, parentId }] as const;
+
+    async function twoMoves() {
+      const h = makeHarness();
+      const first = h.enqueueReparent(
+        "b",
+        "a",
+        { identity: IDENTITY, value: null },
+        ancestor("a", null),
+      );
+      const second = h.enqueueReparent(
+        "a",
+        "b",
+        { identity: IDENTITY, value: null },
+        ancestor("b", null),
+      );
+      const next = h.enqueueRename("y", "next", baselineAt("base"));
+      await h.settle();
+      return { h, first, second, next };
+    }
+
+    it("abandons a move whose path link an earlier committed move puts elsewhere, with no request, before any echo", async () => {
+      const { h, first, second, next } = await twoMoves();
+
+      await h.commit(first.commandId);
+      await h.settle();
+
+      expect(h.command(second.commandId).state).toBe("abandoned");
+      expect(h.sent).toEqual([`${first.commandId}#1`, `${next.commandId}#1`]);
+    });
+
+    it("sends a move whose path link the earlier move put where the path names it", async () => {
+      const h = makeHarness();
+      const first = h.enqueueReparent(
+        "b",
+        "a",
+        { identity: IDENTITY, value: null },
+        ancestor("a", null),
+      );
+      const second = h.enqueueReparent(
+        "c",
+        "b",
+        { identity: IDENTITY, value: null },
+        [
+          { artifactId: "b", identity: IDENTITY, parentId: "a" },
+          { artifactId: "a", identity: IDENTITY, parentId: null },
+        ],
+      );
+      await h.settle();
+
+      await h.commit(first.commandId);
+      await h.settle();
+
+      expect(h.sent).toContain(`${second.commandId}#1`);
     });
   });
 

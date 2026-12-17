@@ -171,25 +171,42 @@ function samePosition(a: EpicIndexPosition, b: EpicIndexPosition): boolean {
   }
 }
 
+/** Whether a reparent of `artifactId` still unanswered targets `parentId`. */
+function isUnansweredTarget(
+  overlay: PendingMetadataOverlay,
+  artifactId: string,
+  parentId: string | null,
+): boolean {
+  for (const mutation of overlay.values()) {
+    if (
+      mutation.kind === "reparent" &&
+      mutation.nodeId === artifactId &&
+      !mutation.landed &&
+      mutation.parentId === parentId
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Where a pending reparent places `artifactId`, judged against its pin: the
  * target, or `undefined` while it places nothing (no live pin, or a peer's
- * write superseded it).
+ * write superseded it). The host can apply a move before its answer
+ * arrives, so a pin at an unanswered move's own target places it there.
  */
 function movedParent(
   artifactId: string,
   pinned: EpicIndexPinnedRow,
   overlay: PendingMetadataOverlay,
 ): string | null | undefined {
-  const resolved = resolvePendingField(
-    overlay,
-    "reparent",
-    artifactId,
-    pinned.artifact.parentId,
-  );
+  const shown = pinned.artifact.parentId;
+  const resolved = resolvePendingField(overlay, "reparent", artifactId, shown);
   if (resolved.dead) {
-    return resolved.deadReason === "echo"
-      ? pinned.artifact.parentId
+    return resolved.deadReason === "echo" ||
+      isUnansweredTarget(overlay, artifactId, shown)
+      ? shown
       : undefined;
   }
   return resolved.value === null || typeof resolved.value === "string"

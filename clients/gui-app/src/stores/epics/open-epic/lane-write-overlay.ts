@@ -236,6 +236,7 @@ export function createLaneWriteOverlay(
   const echoed = new Map<string, PendingMetadataValue>();
   const evidence = createLaneWriteEvidence({
     records,
+    scheduler,
     scope: sources.scope,
     observe: sources.observe,
   });
@@ -399,8 +400,9 @@ export function createLaneWriteOverlay(
 
   /**
    * How far each parent's `childCount` moves for the moves no source shows
-   * yet, answered or not: the moved artifact's pin at its old parent or
-   * silent, and no current level listing it under its new parent.
+   * yet, answered or not: from the parent the moved artifact's pin shows, or
+   * the chain's first baseline while it is silent, to the chain's last
+   * target, until the pin or a current level shows it there.
    */
   function childDeltas(): Map<string, number> {
     const deltas = new Map<string, number>();
@@ -418,21 +420,16 @@ export function createLaneWriteOverlay(
       );
       const first = mutations.at(0);
       const last = mutations.at(-1);
-      if (
-        first === undefined ||
-        last === undefined ||
-        first.baseline === last.parentId
-      ) {
-        continue;
-      }
+      if (first === undefined || last === undefined) continue;
       const pinned = records.pinnedRow(first.nodeId);
+      const shown = pinned === null ? first.baseline : pinned.artifact.parentId;
       if (
-        (pinned !== null && pinned.artifact.parentId !== first.baseline) ||
+        shown === last.parentId ||
         records.listedUnder(first.nodeId, last.parentId)
       ) {
         continue;
       }
-      add(first.baseline, -1);
+      add(shown, -1);
       add(last.parentId, 1);
     }
     return deltas;
