@@ -1507,6 +1507,236 @@ describe("the no-op check against what readers draw", () => {
   });
 });
 
+describe("a rename begun from a listed peer value", () => {
+  /** Base→A is held; the lane then reopens listing the artifact titled `listed`. */
+  function listedAs(listed: string): Rig {
+    const rig = openRig([entryOf(ARTIFACT, { title: "Base" })]);
+    rig.scope = { authorityEpoch: rig.authority(), cycle: 1 };
+    rig.session.holdLevel(ROOT_LEVEL).setWindow({ start: 0, end: 10 });
+    rig.pin(ARTIFACT);
+    write(rig, renameTo("A"), "c1");
+    rig.overlay.applied("c1", 1);
+    rig.overlay.followCommands([committed(renameTo("A"), "c1")]);
+    rig.reopenHoldingPins([entryOf(ARTIFACT, { title: listed })]);
+    expect(rig.port.pinnedRow(ARTIFACT)).toBeNull();
+    return rig;
+  }
+
+  const drawnIds = (rig: Rig): string[] => [
+    ...rig.overlay.writes().overlay.keys(),
+  ];
+  const titleDrawn = (rig: Rig, title: string): string =>
+    drawnIndexArtifact(
+      entryOf(ARTIFACT, { title }).artifact,
+      rig.overlay.writes(),
+    ).title;
+
+  it("retires the drawn write the peer's value contradicts, and draws the new one from its own baseline, through the stamp and the returning pin", () => {
+    const rig = listedAs("Peer");
+
+    begin(rig.overlay, renameTo("A")).stamp("c2");
+    expect(drawnIds(rig)).toEqual(["c2"]);
+    expect(titleDrawn(rig, "Peer")).toBe("A");
+
+    rig.answerPins();
+
+    expect(drawnIds(rig)).toEqual(["c2"]);
+    expect(titleDrawn(rig, "Peer")).toBe("A");
+  });
+
+  it("keeps the earlier write when the listed row shows its own value", () => {
+    const rig = listedAs("A");
+
+    begin(rig.overlay, renameTo("B")).stamp("c2");
+
+    expect(drawnIds(rig)).toEqual(["c1", "c2"]);
+  });
+
+  it("does not retire a write made on another artifact under the id", () => {
+    const rig = listedAs("Peer");
+    rig.reopenHoldingPins([entryOf(ARTIFACT, { title: "Peer", createdAt: 2 })]);
+
+    begin(rig.overlay, renameTo("A")).stamp("c2");
+
+    expect(drawnIds(rig)).toEqual(["c1", "c2"]);
+  });
+
+  describe("under another authority", () => {
+    /** Base→A is held under the first authority; the second lists the row as Peer, and A is renamed there. */
+    function renamedUnderSecond(
+      first: LaneWriteIntent,
+      second: LaneWriteIntent,
+      peerRow: FakeIndexEntry,
+    ): Rig {
+      const rig = openRig([entryOf(ARTIFACT, { title: "Base" })]);
+      rig.scope = { authorityEpoch: rig.authority(), cycle: 1 };
+      rig.session.holdLevel(ROOT_LEVEL).setWindow({ start: 0, end: 10 });
+      rig.pin(ARTIFACT);
+      write(rig, first, "c1");
+      rig.lane.changeAuthorityEpoch("authority-2");
+      rig.settle();
+      rig.reopenHoldingPins([peerRow]);
+      rig.scope = { authorityEpoch: rig.authority(), cycle: 1 };
+      begin(rig.overlay, second).stamp("c2");
+      return rig;
+    }
+
+    it("does not retire a write drawn under the first authority", () => {
+      const rig = renamedUnderSecond(
+        renameTo("A"),
+        renameTo("A"),
+        entryOf(ARTIFACT, { title: "Peer" }),
+      );
+
+      expect(drawnIds(rig)).toEqual(["c1", "c2"]);
+    });
+
+    it("retires nothing of another field or another artifact", () => {
+      const status = (artifactId: string): LaneWriteIntent => ({
+        kind: "update-artifact-status",
+        artifactId,
+        artifactType: "ticket",
+        status: 2,
+      });
+      const ticket = entryOf(ARTIFACT, { kind: "ticket", title: "Peer" });
+      const sameFieldElsewhere = renamedUnderSecond(
+        status(ARTIFACT),
+        renameTo("A"),
+        ticket,
+      );
+
+      expect(drawnIds(sameFieldElsewhere)).toContain("c1");
+    });
+  });
+});
+
+describe("a committed move's path veto on main, kept apart from its command and hold", () => {
+  const ROW = [
+    entryOf("x", {}),
+    entryOf("p", {}),
+    entryOf("q", {}),
+    entryOf("r", {}),
+    entryOf("y", {}),
+  ];
+  const moveX = (parentId: string): LaneWriteIntent => ({
+    kind: "reparent-artifact",
+    artifactId: "x",
+    parentId,
+  });
+  const throughX: LaneWriteIntent = {
+    kind: "reparent-artifact",
+    artifactId: "y",
+    parentId: "x",
+  };
+  const gone = (
+    id: string,
+    parentId: string,
+  ): CommandRecord<EpicWriteCommandIntent> =>
+    command(id, moveX(parentId), "superseded", "settled");
+
+  function opened(): Rig {
+    const rig = openRig(ROW);
+    rig.scope = { authorityEpoch: rig.authority(), cycle: 1 };
+    rig.session.holdLevel(ROOT_LEVEL).setWindow({ start: 0, end: 10 });
+    for (const id of ["x", "p", "q", "r", "y"]) rig.pin(id);
+    return rig;
+  }
+
+  /** x→p goes out and is acknowledged, with the pin showing `seen` at the reply. */
+  function acknowledgedMove(rig: Rig, replaced: boolean): void {
+    const first = begin(rig.overlay, moveX("p"));
+    first.stamp("c1");
+    sendAs(rig, "c1", moveX("p"), first);
+    if (replaced) {
+      rig.lane.remove([markerOf("x")]);
+      rig.settle();
+      rig.lane.upsert([entryOf("x", { createdAt: 2 })]);
+      rig.settle();
+    }
+    rig.overlay.applied("c1", 1);
+    rig.overlay.followCommands([committed(moveX("p"), "c1")]);
+  }
+
+  it("stands after the queue supersedes the move on a replacement, until 30 s from its commit", () => {
+    const rig = opened();
+    acknowledgedMove(rig, true);
+    rig.overlay.followCommands([gone("c1", "p")]);
+
+    expect(rig.overlay.begin(throughX)).toBeNull();
+    rig.advance(29_999);
+    expect(rig.overlay.begin(throughX)).toBeNull();
+    rig.advance(1);
+    expect(rig.overlay.begin(throughX)).not.toBeNull();
+  });
+
+  it("stands after the queue no longer lists the move, until its bound", () => {
+    const rig = opened();
+    acknowledgedMove(rig, true);
+    rig.overlay.followCommands([]);
+
+    expect(rig.overlay.begin(throughX)).toBeNull();
+    rig.advance(30_000);
+    expect(rig.overlay.begin(throughX)).not.toBeNull();
+  });
+
+  it("is not taken again when its command stays listed past the bound and the queue publishes later", () => {
+    const rig = opened();
+    acknowledgedMove(rig, false);
+    rig.advance(30_001);
+    expect(rig.overlay.begin(throughX)).not.toBeNull();
+
+    // Cannot kill "end forgets while listed": main takes vetoes only from holds, and the committed hold ends at this same bound.
+    rig.overlay.followCommands([committed(moveX("p"), "c1")]);
+
+    expect(rig.overlay.begin(throughX)).not.toBeNull();
+  });
+
+  it("is not lifted by a peer's parent, but by an answer that shows the move's own, which stays shown after the command is superseded", () => {
+    const rig = opened();
+    acknowledgedMove(rig, false);
+    rig.lane.upsert([entryOf("x", { parentId: "q" })]);
+    rig.settle();
+    expect(rig.overlay.begin(throughX)).toBeNull();
+
+    rig.lane.upsert([entryOf("x", { parentId: "p" })]);
+    rig.settle();
+    rig.lane.upsert([entryOf("x", { parentId: "q" })]);
+    rig.settle();
+    expect(rig.overlay.begin(throughX)).not.toBeNull();
+    rig.overlay.followCommands([gone("c1", "p")]);
+
+    expect(rig.overlay.begin(throughX)).not.toBeNull();
+  });
+
+  it("is decided by the latest committed move: a shown one lifts the earlier unshown one, dismissed or not", () => {
+    for (const dismiss of [false, true]) {
+      const rig = opened();
+      const first = begin(rig.overlay, moveX("p"));
+      first.stamp("c1");
+      sendAs(rig, "c1", moveX("p"), first);
+      rig.overlay.applied("c1", 1);
+      rig.overlay.followCommands([committed(moveX("p"), "c1")]);
+      const second = begin(rig.overlay, moveX("r"));
+      second.stamp("c2");
+      sendAs(rig, "c2", moveX("r"), second);
+      rig.lane.upsert([entryOf("x", { parentId: "r" })]);
+      rig.settle();
+      rig.overlay.applied("c2", 1);
+      rig.overlay.followCommands([
+        committed(moveX("p"), "c1"),
+        { ...committed(moveX("r"), "c2"), issuedAtMs: 1 },
+      ]);
+      if (dismiss) {
+        rig.overlay.followCommands([committed(moveX("p"), "c1")]);
+      }
+
+      expect(rig.overlay.begin(throughX)).not.toBeNull();
+      rig.advance(30_001);
+      expect(rig.overlay.begin(throughX)).not.toBeNull();
+    }
+  });
+});
+
 describe("a replacement that overlaps the dispatch of a move", () => {
   const ROW = [entryOf("x", {}), entryOf("p", {}), entryOf("y", {})];
   const toP: LaneWriteIntent = {

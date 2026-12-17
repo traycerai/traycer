@@ -347,3 +347,35 @@ describe("a replacement that overlaps the host applying a move", () => {
     expect(await replacedAround(false)).not.toBeNull();
   });
 });
+
+describe("a move dismissed as soon as the host answered it", () => {
+  it("still vetoes a path through its artifact on main, which took the veto from its hold as the commit arrived", async () => {
+    const seam = await open();
+    const enqueued = enqueue(seam, MOVE_A_UNDER_P);
+    // The host answers as soon as the request reaches it, without waiting for main to hear the enqueue reply.
+    await sentCount(seam, 1);
+    seam.requests.at(0)?.answer(COMMITTED_AT_SEAM);
+    const move = await enqueued;
+    await reached(seam, move, { state: "committed" });
+
+    seam.handle.store.getState().discardWriteCommand(move);
+    await vi.waitFor(() => {
+      expect(
+        (seam.worker.view().writeCommands ?? []).some(
+          (command) => command.commandId === move,
+        ),
+      ).toBe(false);
+    });
+
+    const enqueuedBefore = seam.enqueued.length;
+    expect(
+      await seam.handle.store.getState().enqueueWriteCommand({
+        kind: "reparent-artifact",
+        artifactId: "b",
+        parentId: "a",
+      }),
+    ).toBeNull();
+    // Refused on main, before it asked the worker, which would refuse it too.
+    expect(seam.enqueued).toHaveLength(enqueuedBefore);
+  });
+});

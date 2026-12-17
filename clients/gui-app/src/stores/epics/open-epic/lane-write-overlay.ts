@@ -24,8 +24,10 @@
  *   still draws the acknowledged value, until the pin moves off it;
  * - all answered, it is dropped at once 30 s after its last-stamped write
  *   lands, never while a write in it is unanswered.
- * A command the queue refuses, abandons or supersedes drops its own write, and
- * a dropped write never returns.
+ * A write made from a row at a peer's value for the chain's earlier writes on
+ * that artifact drops them, and is judged from its own baseline. A command
+ * the queue refuses, abandons or supersedes drops its own write, and a
+ * dropped write never returns.
  */
 import type {
   EpicIndexArtifact,
@@ -399,6 +401,35 @@ export function createLaneWriteOverlay(
     return replaced.length > 0;
   }
 
+  /**
+   * Drops the drawn writes of `intent`'s field, made under `authorityEpoch` on
+   * the baseline's artifact, that the baseline shows a peer's value for: the
+   * write now made from that row takes over, judged from its own baseline.
+   * Only what is drawn goes; the queue still judges every command.
+   */
+  function retireContradicted(
+    intent: LaneWriteIntent,
+    baseline: LaneWriteBaseline,
+    authorityEpoch: string | null,
+  ): void {
+    const drawn = chainOf(chainKeyOf(intent)).flatMap(([commandId, write]) =>
+      write.mutation !== null &&
+      write.authorityEpoch === authorityEpoch &&
+      write.identity !== null &&
+      sameLaneIdentity(write.identity, baseline.identity)
+        ? [{ commandId, mutation: write.mutation }]
+        : [],
+    );
+    const verdict = judgeValue(
+      drawn.map(({ mutation }) => mutation),
+      mutationKindOf(intent),
+      intent.artifactId,
+      baseline.value,
+    );
+    if (verdict !== "peer") return;
+    for (const { commandId } of drawn) drop(commandId);
+  }
+
   /** `true` when a write of the chain was dropped. */
   function judgeChain(key: string): boolean {
     const first = chainOf(key).at(0)?.[1];
@@ -572,6 +603,9 @@ export function createLaneWriteOverlay(
             return;
           }
           echoed.delete(chainKeyOf(intent));
+          if (baseline !== null) {
+            retireContradicted(intent, baseline, authorityEpoch);
+          }
           held.set(commandId, {
             intent,
             authorityEpoch,

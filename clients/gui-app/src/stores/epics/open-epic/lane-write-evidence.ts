@@ -25,11 +25,10 @@
  * - **The path.** A move's destination path is taken when it begins from raw
  *   rows: a live pin, else a current listed row, for each link. A link is not
  *   taken where an earlier move from this device on the same authority puts
- *   its artifact elsewhere, since the rows may not show that move yet: the
- *   latest committed one still holding evidence, unless an answer heard
- *   after its last attempt went out has shown its parent or a later committed
- *   move's, or any not yet answered, whichever artifact holds the id when its
- *   request lands. A committed one made on another artifact than the row
+ *   its artifact elsewhere, since the rows may not show that move yet: any
+ *   not yet answered, whichever artifact holds the id when its request lands,
+ *   or a committed one's veto (`runtime/lane-move-vetoes.ts`), which outlasts
+ *   its command and its hold. One made on another artifact than the row
  *   shows counts unless main's sighting as the host's reply came back showed
  *   its own artifact live. That sighting rides the reply, so the queue judges
  *   the move on it too. A move not yet answered cannot undo one already
@@ -69,6 +68,7 @@ import {
   type LaneWriteAdmission,
   type LaneWriteIntent,
 } from "./runtime/epic-write-command";
+import { createMoveVetoes, type MoveVeto } from "./runtime/lane-move-vetoes";
 
 type PinAnswer = LanePinObservation["answer"];
 
@@ -163,12 +163,6 @@ interface EvidenceHold {
   /** Armed once the write is committed: its evidence then ends. */
   timer: RuntimeTimer | null;
   expired: boolean;
-  /**
-   * A later write of the same field on the same artifact, committed, has
-   * been shown: the rows are past this one, and stay so once that write's
-   * hold goes.
-   */
-  passed: boolean;
 }
 
 /** The attempt of a write main last handed to the transport. */
@@ -263,50 +257,114 @@ export function createLaneWriteEvidence(
     CommandRecord<EpicWriteCommandIntent>
   > = new Map();
   let sent: SentEvidence | null = null;
+  const moveVetoes = createMoveVetoes(sources.scheduler);
   let disposed = false;
 
   /**
    * Whether an earlier move from this device on the current authority puts
-   * `row`'s artifact under another parent than the row shows: the latest
-   * committed one still holding evidence that the rows have not shown, or any
-   * not yet answered, stamped or still on its way to the queue, since its
-   * request names only the id. A committed one made on another artifact than
-   * the row's counts unless its own artifact was the answer last sent as its
-   * host applied it.
+   * `row`'s artifact under another parent than the row shows: any not yet
+   * answered, stamped or still on its way to the queue, since its request
+   * names only the id, or the latest committed one's veto.
    */
   function earlierMovesConflict(row: EpicIndexArtifact): boolean {
-    const { parentId } = row;
-    const identity = identityOf(row);
-    const movesOf = (hold: EvidenceHold): string | null | undefined =>
+    const authorityEpoch = records.authorityEpoch();
+    const movesAway = (hold: EvidenceHold): boolean =>
       hold.intent.kind === "reparent-artifact" &&
       hold.intent.artifactId === row.id &&
-      hold.authorityEpoch === records.authorityEpoch()
-        ? hold.intent.parentId
-        : undefined;
-    let committed: string | null | undefined = undefined;
-    // Stamped in queue order, and every write still on its way is behind them.
+      hold.authorityEpoch === authorityEpoch &&
+      hold.intent.parentId !== row.parentId;
     for (const [commandId, hold] of holds) {
-      const target = movesOf(hold);
-      if (target === undefined) continue;
-      if (commandsById.get(commandId)?.state === "committed") {
-        if (
-          hold.identity !== null &&
-          !sameLaneIdentity(hold.identity, identity) &&
-          marks.get(commandId)?.ownAtReply === true
-        ) {
-          continue;
-        }
-        // A move the rows have shown, or passed, is no longer ahead of them.
-        committed = isShown(commandId) || hold.passed ? undefined : target;
-      } else if (target !== parentId) {
+      if (
+        commandsById.get(commandId)?.state !== "committed" &&
+        movesAway(hold)
+      ) {
         return true;
       }
     }
     for (const hold of starting) {
-      const target = movesOf(hold);
-      if (target !== undefined && target !== parentId) return true;
+      if (movesAway(hold)) return true;
     }
-    return committed !== undefined && committed !== parentId;
+    return (
+      authorityEpoch !== null &&
+      moveVetoes.conflicts(authorityEpoch, {
+        artifactId: row.id,
+        identity: identityOf(row),
+        parentId: row.parentId,
+      })
+    );
+  }
+
+  /**
+   * Takes each held move the queue has committed as a path veto, once. Main
+   * always holds a move by then: the queue answers the enqueue in the task
+   * that admits the move, and main stamps the hold as that answer arrives,
+   * while the commit needs main's later reply from the host, so the queue
+   * publishes it after its answer on the same ordered channel.
+   */
+  function noteCommittedMoves(
+    commands: readonly CommandRecord<EpicWriteCommandIntent>[],
+  ): void {
+    moveVetoes.follow(commands.map((command) => command.commandId));
+    for (const [commandId, hold] of holds) {
+      const { intent } = hold;
+      const command = commandsById.get(commandId);
+      if (
+        intent.kind !== "reparent-artifact" ||
+        command?.state !== "committed" ||
+        moveVetoes.has(commandId)
+      ) {
+        continue;
+      }
+      const marked = marks.get(commandId);
+      const ofAttempt =
+        marked?.mark.attempt === command.attempts ? marked : undefined;
+      moveVetoes.take(commandId, {
+        artifactId: intent.artifactId,
+        authorityEpoch: hold.authorityEpoch,
+        identity: hold.identity,
+        parentId: intent.parentId,
+        observedThrough: ofAttempt?.mark.observedThrough ?? null,
+        ownAtReply: ofAttempt?.ownAtReply === true,
+        shown: ofAttempt?.shown === true,
+      });
+    }
+  }
+
+  /**
+   * Notes each veto whose move an answer shows that main heard after its
+   * mark, under the record mode still current, as the queue does from the
+   * same answer.
+   */
+  function noteMovesShown(): void {
+    const scope = sources.scope();
+    if (scope === null) return;
+    for (const veto of moveVetoes.standing()) {
+      if (!veto.shown && veto.authorityEpoch === scope.authorityEpoch) {
+        veto.shown = heardShows(veto, scope);
+      }
+    }
+  }
+
+  /**
+   * Whether what main heard last of the veto's artifact, after its mark and
+   * under `scope`, shows the move's parent on the artifact it was made on.
+   */
+  function heardShows(veto: MoveVeto, scope: RecordScope): boolean {
+    const { identity, observedThrough } = veto;
+    const last = heard.get(veto.artifactId);
+    if (identity === null || observedThrough === null || last === undefined) {
+      return false;
+    }
+    const { answer } = last;
+    return (
+      last.authorityEpoch === scope.authorityEpoch &&
+      last.heardUnder?.authorityEpoch === scope.authorityEpoch &&
+      last.heardUnder.cycle === scope.cycle &&
+      last.seq > observedThrough &&
+      answer.state === "live" &&
+      sameLaneIdentity(answer.identity, identity) &&
+      answer.parentId === veto.parentId
+    );
   }
 
   /**
@@ -480,7 +538,7 @@ export function createLaneWriteEvidence(
     if (disposed) return;
     hear();
     noteShown();
-    notePassed();
+    noteMovesShown();
     // What was heard last reaches the queue before a release stops hearing
     // the artifact.
     send();
@@ -543,41 +601,6 @@ export function createLaneWriteEvidence(
     }
   }
 
-  /** Whether the rows have shown the write's last marked attempt. */
-  function isShown(commandId: string): boolean {
-    return marks.get(commandId)?.shown === true;
-  }
-
-  /**
-   * Marks each committed write that a later committed and shown write of the
-   * same field, on the same artifact, has passed.
-   */
-  function notePassed(): void {
-    const ordered = [...holds];
-    ordered.forEach(([commandId, hold], index) => {
-      const { identity } = hold;
-      if (
-        identity === null ||
-        commandsById.get(commandId)?.state !== "committed" ||
-        !isShown(commandId)
-      ) {
-        return;
-      }
-      for (const [earlierId, earlier] of ordered.slice(0, index)) {
-        if (
-          earlier.intent.kind === hold.intent.kind &&
-          earlier.intent.artifactId === hold.intent.artifactId &&
-          earlier.authorityEpoch === hold.authorityEpoch &&
-          (earlier.identity === null ||
-            sameLaneIdentity(earlier.identity, identity)) &&
-          commandsById.get(earlierId)?.state === "committed"
-        ) {
-          earlier.passed = true;
-        }
-      }
-    });
-  }
-
   /** Whether the queue may still judge the write. */
   function stillJudged(
     commandId: string,
@@ -627,7 +650,6 @@ export function createLaneWriteEvidence(
         listed: false,
         timer: null,
         expired: false,
-        passed: false,
       };
       starting.add(hold);
       // Numbered now, so an attempt sent before the queue's answer arrives
@@ -657,6 +679,7 @@ export function createLaneWriteEvidence(
       commandsById = new Map(
         commands.map((command) => [command.commandId, command]),
       );
+      noteCommittedMoves(commands);
       flush();
     },
     dispatch(commandId, attempt, intent, lane) {
@@ -713,6 +736,7 @@ export function createLaneWriteEvidence(
       }
       starting.clear();
       for (const [commandId, hold] of [...holds]) release(commandId, hold);
+      moveVetoes.dispose();
       heard.clear();
       marks.clear();
     },

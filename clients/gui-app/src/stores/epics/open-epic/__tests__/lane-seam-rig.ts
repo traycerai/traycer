@@ -51,6 +51,8 @@ export interface LaneSeam {
   readonly handle: OpenEpicStoreHandle;
   /** Every request main's last check let through to the host, in order. */
   readonly requests: HostRequest[];
+  /** Every `command/enqueue` main let through to the worker, in order. */
+  readonly enqueued: unknown[];
   /** Every attempt main's last check refused, in order. */
   readonly refused: { readonly commandId: string; readonly attempt: number }[];
   /** Holds main's evidence back from the worker until released. */
@@ -78,6 +80,7 @@ export async function openLaneSeam(
   const epoch = records.authority();
   const requests: HostRequest[] = [];
   const refused: { commandId: string; attempt: number }[] = [];
+  const enqueued: unknown[] = [];
   const handleHolder: { current: OpenEpicStoreHandle | null } = {
     current: null,
   };
@@ -139,7 +142,12 @@ export async function openLaneSeam(
     hostId: SEAM_HOST,
     onWakeTransport: () => undefined,
     runtime: {
-      port: worker.handle.port,
+      port: {
+        call: (kind, request, transfer) => {
+          if (kind === "command/enqueue") enqueued.push(request);
+          return worker.handle.port.call(kind, request, transfer);
+        },
+      },
       command: (command) => {
         if (holding.on && command.kind === "observe-lane-pins")
           held.push(command);
@@ -171,6 +179,7 @@ export async function openLaneSeam(
     worker,
     handle,
     requests,
+    enqueued,
     refused,
     holdEvidence: () => {
       holding.on = true;

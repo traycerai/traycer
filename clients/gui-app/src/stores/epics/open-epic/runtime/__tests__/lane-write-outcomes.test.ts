@@ -2341,6 +2341,156 @@ describe("createLaneWriteOutcomes", () => {
     });
   });
 
+  describe("a committed move's path veto, kept apart from its command", () => {
+    const REPLACEMENT = { kind: "ticket", createdAt: 101 } as const;
+    const ancestor = (artifactId: string) =>
+      [{ artifactId, identity: IDENTITY, parentId: null }] as const;
+    /** A move of y through x, which stands under `parentId` as `identity`. */
+    const throughX = (
+      identity: LaneChainLink["identity"],
+      parentId: string | null,
+    ): EpicWriteCommandIntent => ({
+      kind: "reparent-artifact",
+      artifactId: "y",
+      parentId: "x",
+      lane: {
+        pair: "state2Index1",
+        authorityEpoch: EPOCH,
+        baseline: baselineAt(null),
+        identity: IDENTITY,
+        destinationChain: [
+          { artifactId: "x", identity, parentId },
+          ...(parentId === null
+            ? []
+            : [{ artifactId: parentId, identity: IDENTITY, parentId: null }]),
+        ],
+      },
+    });
+    const live = (
+      identity: LaneChainLink["identity"],
+      parentId: string | null,
+    ): LaneReplySighting["answer"] => ({
+      state: "live",
+      identity,
+      title: "same",
+      status: null,
+      parentId,
+    });
+    const CURRENT = { authorityEpoch: EPOCH, cycle: 1 };
+
+    /** x→p is sent while the replacement answers live at the root; its reply comes back. */
+    async function replacedAtReply() {
+      const h = makeHarness();
+      const toP = h.enqueueReparent("x", "p", baselineAt("o"), ancestor("p"));
+      await h.settle();
+      h.observe([answered("x", live(REPLACEMENT, null))]);
+      await h.commitSeeing(toP.commandId, {
+        attempt: 1,
+        heardUnder: CURRENT,
+        answer: live(REPLACEMENT, null),
+      });
+      await h.settle();
+      return { h, toP };
+    }
+
+    it("stands after the queue supersedes the move on the replacement, until 30 s from its commit", async () => {
+      const { h, toP } = await replacedAtReply();
+      expect(h.command(toP.commandId).state).toBe("superseded");
+
+      expect(h.tryEnqueue(throughX(REPLACEMENT, null))).toBeNull();
+      await h.advance(SETTLE_MS - 1);
+      expect(h.tryEnqueue(throughX(REPLACEMENT, null))).toBeNull();
+      await h.advance(1);
+      expect(h.tryEnqueue(throughX(REPLACEMENT, null))).not.toBeNull();
+    });
+
+    it("stands after the person dismisses the move, while the pin is pending, until its bound", async () => {
+      const h = makeHarness();
+      const toP = h.enqueueReparent("x", "p", baselineAt("o"), ancestor("p"));
+      await h.settle();
+      h.observe([answered("x", { state: "unanswered" })]);
+      await h.commitSeeing(toP.commandId, {
+        attempt: 1,
+        heardUnder: CURRENT,
+        answer: { state: "unanswered" },
+      });
+      h.queue.discard(toP.commandId);
+      await h.settle();
+
+      expect(h.tryEnqueue(throughX(REPLACEMENT, null))).toBeNull();
+      await h.advance(SETTLE_MS - 1);
+      expect(h.tryEnqueue(throughX(REPLACEMENT, null))).toBeNull();
+      await h.advance(1);
+      expect(h.tryEnqueue(throughX(REPLACEMENT, null))).not.toBeNull();
+    });
+
+    it("is not lifted by a peer's parent, but by an answer that shows the move's own", async () => {
+      const h = makeHarness();
+      const toP = h.enqueueReparent("x", "p", baselineAt("o"), ancestor("p"));
+      await h.settle();
+      await h.commit(toP.commandId);
+      await h.settle();
+      h.observe([parentedUnder("x", "q")]);
+      await h.settle();
+      expect(h.command(toP.commandId).state).toBe("superseded");
+
+      expect(h.tryEnqueue(throughX(IDENTITY, "q"))).toBeNull();
+      h.observe([parentedUnder("x", "p")]);
+      await h.settle();
+      expect(h.tryEnqueue(throughX(IDENTITY, "q"))).not.toBeNull();
+    });
+
+    it("is not lifted by an answer of its own parent that main heard before the mark", async () => {
+      const h = makeHarness();
+      h.hear([parentedUnder("x", "p")]);
+      const toP = h.enqueueReparent("x", "p", baselineAt("o"), ancestor("p"));
+      await h.settle();
+      await h.commit(toP.commandId);
+      await h.settle();
+      h.resend();
+      await h.settle();
+
+      expect(h.tryEnqueue(throughX(IDENTITY, "q"))).toBeNull();
+    });
+
+    it("is not taken again when its command stays listed past the bound and the queue publishes later", async () => {
+      const h = makeHarness();
+      const toP = h.enqueueReparent("x", "p", baselineAt("o"), ancestor("p"));
+      await h.settle();
+      await h.commit(toP.commandId);
+      await h.settle();
+      await h.advance(SETTLE_MS + 1);
+      expect(h.tryEnqueue(throughX(IDENTITY, "q"))).not.toBeNull();
+
+      h.enqueueRename("other", "later", baselineAt("base"));
+      await h.settle();
+
+      expect(h.command(toP.commandId).state).not.toBe("pending");
+      expect(h.tryEnqueue(throughX(IDENTITY, "q"))).not.toBeNull();
+    });
+
+    it("is decided by the latest committed move: a shown one lifts the earlier unshown one, whether it is dismissed or not", async () => {
+      for (const dismiss of [false, true]) {
+        const h = makeHarness();
+        const toP = h.enqueueReparent("x", "p", baselineAt("o"), ancestor("p"));
+        await h.advance(1);
+        const toR = h.enqueueReparent("x", "r", baselineAt("o"), ancestor("r"));
+        await h.settle();
+        await h.commit(toP.commandId);
+        await h.settle();
+        h.observe([parentedUnder("x", "r")]);
+        await h.commit(toR.commandId);
+        await h.settle();
+        if (dismiss) h.queue.discard(toR.commandId);
+        await h.settle();
+
+        expect(h.tryEnqueue(throughX(IDENTITY, "r"))).not.toBeNull();
+        await h.advance(SETTLE_MS + 1);
+        expect(h.tryEnqueue(throughX(IDENTITY, "r"))).not.toBeNull();
+      }
+    });
+  });
+
   describe("a move committed while no mode is current", () => {
     const path = (parentId: string | null): readonly LaneChainLink[] => [
       { artifactId: "x", identity: IDENTITY, parentId },

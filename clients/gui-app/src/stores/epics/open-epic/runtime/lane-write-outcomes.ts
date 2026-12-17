@@ -52,10 +52,10 @@
  * there once evidence contradicts a link of its destination path. A move is
  * refused admission where an earlier move from this device of a link's
  * artifact puts it elsewhere: any still pending, since its request names only
- * the id, or the latest committed one still judged that no answer has shown
- * or passed. A committed one made on another artifact than the link names
- * counts unless main's sighting at the reply showed its own artifact: a
- * replacement seen while its request was out may be what it moved. Main
+ * the id, or a committed one's veto (`lane-move-vetoes.ts`), which outlasts
+ * its command. One made on another artifact than the link names counts
+ * unless main's sighting at the reply showed its own artifact: a replacement
+ * seen while its request was out may be what it moved. Main
  * checks once more as the request goes out. What was heard of an artifact is
  * forgotten when a write naming it is admitted, since nothing was heard of it
  * while no write named it, and until main's answer arrives nothing decides.
@@ -83,6 +83,7 @@ import {
   type LaneWriteAdmission,
   type LaneWriteIntent,
 } from "./epic-write-command";
+import { createMoveVetoes } from "./lane-move-vetoes";
 
 const LANE_WRITE_SETTLE_MS = 30_000;
 
@@ -296,23 +297,18 @@ export function createLaneWriteOutcomes(
   /** Committed chains no longer judged, by their last write's id. */
   const finished = new Set<string>();
   /**
-   * Committed writes a later committed and shown write of the same field, on
-   * the same artifact, has passed: kept while the queue lists them, whatever
-   * becomes of that later write.
-   */
-  const passed = new Set<string>();
-  /**
    * The attempt of each write whose reply main's sighting showed on the
    * artifact it was made on, as main judged that same sighting.
    */
   const ownAtReply = new Map<string, number>();
+  const moveVetoes = createMoveVetoes(environment.scheduler);
   const chainTimers = new Map<string, RuntimeTimer>();
   let followScheduled: RuntimeTimer | null = null;
   let disposed = false;
   const unsubscribe = queue.subscribe(() => {
-    // Noted as the queue publishes the commit, before a dismissal can take
-    // the later write out of the list; it settles nothing.
-    notePassed();
+    // Taken as the queue publishes the commit, before a dismissal can take
+    // the move out of the list; it settles nothing.
+    noteCommittedMoves();
     // The queue publishes inside its own transitions; judging there would
     // resolve, and pump, from inside one.
     followScheduled ??= environment.scheduler.schedule(0, () => {
@@ -531,46 +527,31 @@ export function createLaneWriteOutcomes(
   }
 
   /**
-   * Whether an earlier move from this device on the same authority, still
-   * judged, puts `link`'s artifact under another parent: the latest committed
-   * one whose attempt no answer has shown or passed and whose chain is not
-   * past its bound, or any still pending, whichever artifact holds the id
-   * when its request lands. A committed one made on another artifact than
-   * the link's counts unless main's sighting at its reply showed its own.
-   * A pending move cannot undo a committed one until it commits too.
+   * Whether an earlier move from this device on the same authority puts
+   * `link`'s artifact under another parent: any still pending, whichever
+   * artifact holds the id when its request lands, or the latest committed
+   * one's veto. A pending move cannot undo a committed one until it commits
+   * too.
    */
   function earlierMovesConflict(
     command: AdmittedCommand,
     link: LaneChainLink,
   ): boolean {
-    let committed: string | null | undefined = undefined;
+    const { authorityEpoch } = command.intent.lane;
     for (const earlier of queue.list()) {
       if (earlier.commandId === command.commandId) break;
       if (
-        !isAdmitted(earlier) ||
-        earlier.intent.kind !== "reparent-artifact" ||
-        earlier.intent.artifactId !== link.artifactId ||
-        earlier.intent.lane.authorityEpoch !==
-          command.intent.lane.authorityEpoch
+        isAdmitted(earlier) &&
+        earlier.state === "pending" &&
+        earlier.intent.kind === "reparent-artifact" &&
+        earlier.intent.artifactId === link.artifactId &&
+        earlier.intent.lane.authorityEpoch === authorityEpoch &&
+        earlier.intent.parentId !== link.parentId
       ) {
-        continue;
-      }
-      if (earlier.state === "pending") {
-        if (earlier.intent.parentId !== link.parentId) return true;
-      } else if (
-        earlier.state === "committed" &&
-        !finished.has(earlier.commandId) &&
-        (madeOn(earlier, link.identity) ||
-          ownAtReply.get(earlier.commandId) !== earlier.attempts)
-      ) {
-        // A move the rows have shown, or passed, is no longer ahead of them.
-        committed =
-          isShown(earlier) || passed.has(earlier.commandId)
-            ? undefined
-            : earlier.intent.parentId;
+        return true;
       }
     }
-    return committed !== undefined && committed !== link.parentId;
+    return moveVetoes.conflicts(authorityEpoch, link);
   }
 
   /** Whether the write was made on `identity`, or on no artifact known. */
@@ -647,24 +628,59 @@ export function createLaneWriteOutcomes(
     }
   }
 
-  /** Notes each committed write a later committed and shown one has passed. */
-  function notePassed(): void {
-    for (const chain of everyChain()) {
-      chain.forEach((command, index) => {
-        const { identity } = command.intent.lane;
-        if (
-          identity === null ||
-          command.state !== "committed" ||
-          !isShown(command)
-        ) {
-          return;
-        }
-        for (const earlier of chain.slice(0, index)) {
-          if (earlier.state === "committed" && madeOn(earlier, identity)) {
-            passed.add(earlier.commandId);
-          }
-        }
+  /** Takes each move the queue has just committed as a path veto. */
+  function noteCommittedMoves(): void {
+    const listed = queue.list();
+    moveVetoes.follow(listed.map((command) => command.commandId));
+    for (const command of listed) {
+      if (
+        !isAdmitted(command) ||
+        command.intent.kind !== "reparent-artifact" ||
+        command.state !== "committed" ||
+        moveVetoes.has(command.commandId)
+      ) {
+        continue;
+      }
+      const { commandId, attempts, intent } = command;
+      const mark = marks.get(commandId);
+      moveVetoes.take(commandId, {
+        artifactId: intent.artifactId,
+        authorityEpoch: intent.lane.authorityEpoch,
+        identity: intent.lane.identity,
+        parentId: intent.parentId,
+        observedThrough:
+          mark?.attempt === attempts ? mark.observedThrough : null,
+        ownAtReply: ownAtReply.get(commandId) === attempts,
+        shown: isShown(command),
       });
+    }
+  }
+
+  /**
+   * Notes each veto whose move an answer of `evidence` shows: first heard
+   * under the record mode `evidence` was sent under, after the move's mark,
+   * with its parent on the artifact it was made on.
+   */
+  function noteMovesShown(evidence: LanePinEvidence): void {
+    for (const veto of moveVetoes.standing()) {
+      const { identity, observedThrough } = veto;
+      if (
+        veto.shown ||
+        identity === null ||
+        observedThrough === null ||
+        veto.authorityEpoch !== evidence.authorityEpoch
+      ) {
+        continue;
+      }
+      veto.shown = evidence.pins.some(
+        ({ artifactId, seq, heardUnder, answer }) =>
+          artifactId === veto.artifactId &&
+          seq > observedThrough &&
+          sameScope(heardUnder, evidence) &&
+          answer.state === "live" &&
+          sameLaneIdentity(answer.identity, identity) &&
+          answer.parentId === veto.parentId,
+      );
     }
   }
 
@@ -773,10 +789,9 @@ export function createLaneWriteOutcomes(
         expiries.delete(commandId);
       }
     }
-    for (const commandId of [...finished, ...passed, ...ownAtReply.keys()]) {
+    for (const commandId of [...finished, ...ownAtReply.keys()]) {
       if (!listed.has(commandId)) {
         finished.delete(commandId);
-        passed.delete(commandId);
         ownAtReply.delete(commandId);
       }
     }
@@ -825,7 +840,7 @@ export function createLaneWriteOutcomes(
         }
       }
       noteShown(evidence);
-      notePassed();
+      noteMovesShown(evidence);
       // Only answers under the current mode judge; one in transit at the
       // handoff shows an attempt and nothing more.
       if (current) {
@@ -887,6 +902,7 @@ export function createLaneWriteOutcomes(
       followScheduled?.cancel();
       for (const { timer } of expiries.values()) timer.cancel();
       for (const timer of chainTimers.values()) timer.cancel();
+      moveVetoes.dispose();
       expiries.clear();
       chainTimers.clear();
       heard.clear();
