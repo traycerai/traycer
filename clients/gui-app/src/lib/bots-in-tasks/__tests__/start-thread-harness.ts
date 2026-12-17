@@ -16,7 +16,10 @@ import type {
   SetChatArchivedRequest,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { Chat } from "@traycer/protocol/persistence/epic/schemas";
-import type { SideConversation } from "@/lib/bots-in-tasks/start-thread";
+import type {
+  SideConversation,
+  ThreadFork,
+} from "@/lib/bots-in-tasks/start-thread";
 import {
   BASE_COMPUTER_METHODS,
   manifestOf,
@@ -97,6 +100,11 @@ export interface App {
   readonly connectionNegotiatesCreateChat: (minor: number) => void;
   /** The person branches a thread from the bot's message with `text`. */
   readonly startThreadFrom: (messageId: string, text: string) => void;
+  /** The person forks the bot into a thread, as Cross Question does at a card. */
+  readonly startForkedThread: (
+    anchor: { readonly messageId: string; readonly text: string } | null,
+    fork: ThreadFork,
+  ) => void;
   /** What a thread with `title`, branched from `anchorText`, is called. */
   readonly threadDisplayTitle: (
     title: string,
@@ -158,6 +166,7 @@ export type CreateChatAnswer =
   | "never"
   | "held"
   | "transport-error"
+  | "fork-unavailable"
   | CreateChatRefusal;
 
 /**
@@ -262,6 +271,19 @@ async function bootApp(createChat: CreateChatAnswer): Promise<App> {
             throw new HostRpcErrorClass({
               code: REFUSAL_CODES[createChat],
               message: "The host refused this create. Nothing was changed.",
+              requestId: createChat,
+              method: "epic.createChat",
+              fatalDetails: null,
+            });
+          }
+          if (
+            createChat === "fork-unavailable" &&
+            (request.forkSource ?? null) !== null
+          ) {
+            throw new HostRpcErrorClass({
+              code: "E_FORK_CHECKPOINT_UNAVAILABLE",
+              message:
+                "Cannot fork chat because it has no assistant checkpoint.",
               requestId: createChat,
               method: "epic.createChat",
               fatalDetails: null,
@@ -402,11 +424,20 @@ async function bootApp(createChat: CreateChatAnswer): Promise<App> {
       );
     },
     startThreadFrom: (messageId, text) => {
-      startThread.createBotThread(TASK_ID, BOT_ID, {
-        messageId,
-        at: 1_000,
-        text,
-      });
+      startThread.createBotThread(
+        TASK_ID,
+        BOT_ID,
+        { messageId, at: 1_000, text },
+        null,
+      );
+    },
+    startForkedThread: (anchor, fork) => {
+      startThread.createBotThread(
+        TASK_ID,
+        BOT_ID,
+        anchor === null ? null : { ...anchor, at: 1_000 },
+        fork,
+      );
     },
     threadDisplayTitle: startThread.threadDisplayTitle,
     negotiateCreateChatOnTaskHost: (minor) => {

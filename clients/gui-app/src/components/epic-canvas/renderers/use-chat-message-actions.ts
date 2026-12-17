@@ -21,6 +21,7 @@ import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import {
   buildAbForkWorkspaceSeed,
   buildForkWorkspaceSeed,
+  visibleWorktreeIntent,
 } from "@/lib/worktree/fork-workspace-seed";
 import {
   readStagedWorktreeIntent,
@@ -1168,7 +1169,8 @@ export function useChatMessageActions(
   // carried questions re-open as answerable.
   //
   // In a bot's or a thread's chat, Cross Question asks in a thread of the bot
-  // instead (`crossQuestionInThread`), routed as `/side` is.
+  // forked at the card instead (`crossQuestionInThread`), routed as `/side`
+  // is.
   const forkAtAssistantMessage = useCallback(
     (
       assistantMessageId: string | null,
@@ -1176,19 +1178,6 @@ export function useChatMessageActions(
       interviewBlockId: string | null,
       hosts: ForkDialogOpening,
     ) => {
-      if (
-        mode === "cross-question" &&
-        interviewBlockId !== null &&
-        crossQuestionInThread({
-          taskId: currentEpicId,
-          chatId: node.id,
-          hostId: tabHostId,
-          messages: storedMessagesRef.current,
-          interviewBlockId,
-        })
-      ) {
-        return;
-      }
       const sourceStagingKey: WorktreeStagingKey = {
         surface: "owner",
         hostId: tabHostId,
@@ -1200,6 +1189,24 @@ export function useChatMessageActions(
         binding: worktreeBinding,
         stagedIntent: readStagedWorktreeIntent(sourceStagingKey),
       };
+      if (
+        mode === "cross-question" &&
+        interviewBlockId !== null &&
+        crossQuestionInThread({
+          taskId: currentEpicId,
+          chatId: node.id,
+          hostId: tabHostId,
+          messages: storedMessagesRef.current,
+          assistantMessageId,
+          interviewBlockId,
+          worktreeIntent: visibleWorktreeIntent(
+            seedInput.binding,
+            seedInput.stagedIntent,
+          ),
+        })
+      ) {
+        return;
+      }
       const workspaceSeed =
         mode === "ab-worktree"
           ? buildAbForkWorkspaceSeed(seedInput)

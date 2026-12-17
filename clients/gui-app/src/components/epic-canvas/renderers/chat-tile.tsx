@@ -270,11 +270,9 @@ import {
 } from "@/lib/commands/actions/start-side-chat";
 import {
   openAskedThread,
+  openForkedThread,
   sideConversationOf,
-  startFreshThread,
 } from "@/lib/bots-in-tasks/start-thread";
-import { contentIsSubmittable } from "@/lib/composer/composer-content";
-import { recordDesktopDraftDeliveries } from "@/lib/persist/landing-sends-port";
 import type { CancelFn } from "@/lib/commands/actions/new-chat";
 import { visibleWorktreeIntent } from "@/lib/worktree/fork-workspace-seed";
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
@@ -5833,8 +5831,8 @@ function useChatTileSessionViewModel(
     state.access?.role,
   ]);
   useEvictedSendAckRefusals(handle, evictedSend?.refuse ?? null);
-  // `/btw` / `/side`: fork this chat and ask there, or, in a bot's or a
-  // thread's chat, ask in a new thread of the bot (`sideConversationOf`). The
+  // `/btw` / `/side`: fork this chat and ask there, in a bot's or a thread's
+  // chat into a new thread of the bot (`sideConversationOf`). The
   // tile contributes what only it knows about its own chat - owner, title,
   // lineage, workspace, pane - and `startSideChat` owns the create, its
   // recovery, and the open. Deliberately not gated on `canAct`: a viewer of
@@ -5859,18 +5857,6 @@ function useChatTileSessionViewModel(
       if (side.kind === "refused") {
         toast.error(side.message);
         return false;
-      }
-      // A bare `/btw` asks nothing: it opens a fresh thread as the bot's "+"
-      // does, its own text is done with as any handled command's is (a
-      // desktop draft's delivery is retired), and a queued message being
-      // edited stays queued.
-      if (side.kind === "thread" && !contentIsSubmittable(input.content)) {
-        startFreshThread(currentEpicId, side.botChatId);
-        recordDesktopDraftDeliveries(input.draftDeliveries);
-        if (activeEditingQueueItemId !== null) {
-          dispatchUi({ type: "endQueueEdit" });
-        }
-        return true;
       }
       const stagedKey: WorktreeStagingKey = {
         surface: "owner",
@@ -5929,6 +5915,15 @@ function useChatTileSessionViewModel(
                     chatId,
                     hostId: activeHostId,
                     ownerUserId: profile.userId,
+                  });
+                },
+                openCreated: (chatId) => {
+                  openForkedThread({
+                    taskId: currentEpicId,
+                    chatId,
+                    hostId: activeHostId,
+                    ownerUserId: profile.userId,
+                    name: "",
                   });
                 },
               }

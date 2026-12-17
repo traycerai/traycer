@@ -172,6 +172,10 @@ function unrelatedError(): HostRpcError {
 
 const scope = { hostId: HOST_ID, userId: USER_ID, epicId: EPIC_ID };
 
+function threadOf(botChatId: string): StartSideChatArgs["thread"] {
+  return { botChatId, open: vi.fn(), openCreated: vi.fn() };
+}
+
 describe("startSideChat", () => {
   beforeEach(() => {
     resetCanvasStore();
@@ -420,19 +424,21 @@ describe("startSideChat", () => {
   describe("in a bot's chat (thread set)", () => {
     const BOT_CHAT_ID = "bot-chat-1";
 
-    it("creates a thread of the bot: no forkSource, no workspace, parent the bot, untitled", () => {
+    it("forks the bot into a thread: thread and forkSource, parent the bot, untitled, the source's workspace", () => {
       const recorder = createChatRecorder();
       const open = vi.fn();
       startSideChat(
         baseArgs({
           createChat: recorder.createChat,
+          sourceChatId: BOT_CHAT_ID,
+          sourceOwnerUserId: "owner-1",
           worktreeIntent: WORKTREE_INTENT,
           placement: {
             kind: "beside",
             paneId: "pane-1",
             category: "side-chat",
           },
-          thread: { botChatId: BOT_CHAT_ID, open },
+          thread: { botChatId: BOT_CHAT_ID, open, openCreated: vi.fn() },
         }),
       );
 
@@ -445,6 +451,8 @@ describe("startSideChat", () => {
         title: "",
         chatId: request.chatId,
         settings: SETTINGS,
+        workspaceMode: "inherit",
+        worktreeIntent: WORKTREE_INTENT,
         initialMessage: {
           messageId: request.initialMessage?.messageId,
           clientActionId: request.initialMessage?.clientActionId,
@@ -453,6 +461,11 @@ describe("startSideChat", () => {
           settings: SETTINGS,
           accountContext: { type: "PERSONAL" },
           sentFromHostId: "host-local-typing",
+        },
+        forkSource: {
+          boundary: "latest",
+          sourceChatId: BOT_CHAT_ID,
+          sourceOwnerUserId: "owner-1",
         },
         thread: {
           botChatId: BOT_CHAT_ID,
@@ -474,8 +487,42 @@ describe("startSideChat", () => {
         useInitialChatHandoffStore.getState(),
         scope,
       );
-      expect(handoff?.worktreeIntent).toBeNull();
+      expect(handoff?.worktreeIntent).toBe(WORKTREE_INTENT);
       expect(handoff?.placement).toBeNull();
+    });
+
+    it("sends no workspace when the source has none, so the host gives the thread its bot's", () => {
+      const recorder = createChatRecorder();
+      startSideChat(
+        baseArgs({
+          createChat: recorder.createChat,
+          worktreeIntent: null,
+          thread: threadOf(BOT_CHAT_ID),
+        }),
+      );
+
+      const { request } = recorder.calls[0];
+      expect(request.worktreeIntent ?? null).toBeNull();
+      expect(request.workspaceMode).toBeUndefined();
+    });
+
+    it("in a thread's chat names that thread as the fork source and the bot as the thread's bot", () => {
+      const recorder = createChatRecorder();
+      startSideChat(
+        baseArgs({
+          createChat: recorder.createChat,
+          sourceChatId: "sibling-thread-1",
+          thread: threadOf(BOT_CHAT_ID),
+        }),
+      );
+
+      const { request } = recorder.calls[0];
+      expect(request.parentId).toBe(BOT_CHAT_ID);
+      expect(request.thread?.botChatId).toBe(BOT_CHAT_ID);
+      expect(request.forkSource).toMatchObject({
+        boundary: "latest",
+        sourceChatId: "sibling-thread-1",
+      });
     });
 
     it("builds a request only a host that reads threads keeps: its thread is stripped at 1.5", () => {
@@ -483,7 +530,7 @@ describe("startSideChat", () => {
       startSideChat(
         baseArgs({
           createChat: recorder.createChat,
-          thread: { botChatId: BOT_CHAT_ID, open: vi.fn() },
+          thread: threadOf(BOT_CHAT_ID),
         }),
       );
       const { request } = recorder.calls[0];
@@ -502,7 +549,7 @@ describe("startSideChat", () => {
       startSideChat(
         baseArgs({
           createChat: recorder.createChat,
-          thread: { botChatId: BOT_CHAT_ID, open },
+          thread: { botChatId: BOT_CHAT_ID, open, openCreated: vi.fn() },
         }),
       );
 
@@ -510,37 +557,90 @@ describe("startSideChat", () => {
       expect(open).toHaveBeenCalledWith(recorder.calls[0].request.chatId);
     });
 
-    it("does not retry a failed create and tracks no fork", () => {
-      const track = vi.spyOn(Analytics.getInstance(), "track");
+    it("retries a recoverable fork refusal once without forkSource, still as a thread", () => {
+      const onHistoryUnavailable = vi.fn();
       const recorder = createChatRecorder();
       startSideChat(
         baseArgs({
           createChat: recorder.createChat,
-          thread: { botChatId: BOT_CHAT_ID, open: vi.fn() },
+          onHistoryUnavailable,
+          worktreeIntent: WORKTREE_INTENT,
+          thread: threadOf(BOT_CHAT_ID),
         }),
       );
 
       recorder.calls[0].onError(checkpointUnavailableError());
 
-      expect(recorder.calls).toHaveLength(1);
-      const handoff = selectInitialChatHandoff(
-        useInitialChatHandoffStore.getState(),
-        scope,
+      expect(onHistoryUnavailable).toHaveBeenCalledWith("no-checkpoint");
+      expect(recorder.calls).toHaveLength(2);
+      const retry = recorder.calls[1].request;
+      expect(retry.forkSource).toBeNull();
+      expect(retry.thread).toEqual({
+        botChatId: BOT_CHAT_ID,
+        anchorMessageId: null,
+        anchorAt: null,
+      });
+      expect(retry.chatId).toBe(recorder.calls[0].request.chatId);
+    });
+
+    it("tracks ChatForked for a forked thread, without history after the retry", () => {
+      const track = vi.spyOn(Analytics.getInstance(), "track");
+      const first = createChatRecorder();
+      startSideChat(
+        baseArgs({
+          createChat: first.createChat,
+          thread: threadOf(BOT_CHAT_ID),
+        }),
       );
-      expect(handoff?.status).toBe("failed");
+      first.calls[0].onSuccess({ chatId: "t", initialTurnStarted: true });
+      expect(track).toHaveBeenCalledWith(
+        AnalyticsEvent.ChatForked,
+        expect.objectContaining({ include_history: true }),
+      );
+      track.mockClear();
 
       const second = createChatRecorder();
       startSideChat(
         baseArgs({
           createChat: second.createChat,
-          thread: { botChatId: BOT_CHAT_ID, open: vi.fn() },
+          thread: threadOf(BOT_CHAT_ID),
         }),
       );
-      second.calls[0].onSuccess({ chatId: "t", initialTurnStarted: true });
-      expect(track).not.toHaveBeenCalledWith(
+      second.calls[0].onError(checkpointUnavailableError());
+      second.calls[1].onSuccess({ chatId: "t2", initialTurnStarted: true });
+      expect(track).toHaveBeenCalledWith(
         AnalyticsEvent.ChatForked,
-        expect.anything(),
+        expect.objectContaining({ include_history: false }),
       );
+    });
+
+    it("a bare /btw forks too, and opens the made thread where threads open, not as a placed tab", () => {
+      const recorder = createChatRecorder();
+      const open = vi.fn();
+      const openCreated = vi.fn();
+      startSideChat(
+        baseArgs({
+          createChat: recorder.createChat,
+          content: EMPTY_CONTENT,
+          placement: {
+            kind: "beside",
+            paneId: "pane-1",
+            category: "side-chat",
+          },
+          thread: { botChatId: BOT_CHAT_ID, open, openCreated },
+        }),
+      );
+
+      const { request } = recorder.calls[0];
+      expect(request.initialMessage).toBeNull();
+      expect(request.thread?.botChatId).toBe(BOT_CHAT_ID);
+      expect(request.forkSource).toMatchObject({ boundary: "latest" });
+      expect(open).not.toHaveBeenCalled();
+
+      recorder.calls[0].onSuccess({ chatId: "made-thread" });
+
+      expect(openCreated).toHaveBeenCalledExactlyOnceWith("made-thread");
+      expect(open).not.toHaveBeenCalled();
     });
   });
 
@@ -625,7 +725,7 @@ describe("startSideChat", () => {
       const started = startSideChat(
         baseArgs({
           createChat: recorder.createChat,
-          thread: { botChatId: "bot-chat-1", open: vi.fn() },
+          thread: threadOf("bot-chat-1"),
         }),
       );
 

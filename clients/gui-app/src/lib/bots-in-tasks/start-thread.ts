@@ -1,12 +1,16 @@
 import { toast } from "sonner";
 import { v4 as uuidv4 } from "uuid";
 import type {
+  CreateChatForkSourceV11,
   CreateChatRequestV16,
   CreateChatThread,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import type { JsonContent } from "@traycer/protocol/common/registry";
-import type { WorktreeBindingWorkspaceMode } from "@traycer/protocol/host/worktree-schemas";
+import type {
+  WorktreeBindingWorkspaceMode,
+  WorktreeIntent,
+} from "@traycer/protocol/host/worktree-schemas";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import {
   HostMethodVersionUnsatisfiedError,
@@ -14,6 +18,7 @@ import {
   type HostRpcError,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import { invalidateEpicChatRecords } from "@/hooks/chats/use-epic-chat-records";
+import { classifyRecoverableForkFailure } from "@/lib/chats/recoverable-fork-refusal";
 import { contentIsSubmittable } from "@/lib/composer/composer-content";
 import {
   readComposerDraftSnapshot,
@@ -215,6 +220,13 @@ function creationKey(
   return JSON.stringify([taskId, botChatId, anchorMessageId]);
 }
 
+/** What a thread forked from its bot or from a thread of that bot carries. */
+export interface ThreadFork {
+  readonly source: CreateChatForkSourceV11;
+  /** The source thread's own workspace, or `null` for the bot's folders. */
+  readonly worktreeIntent: WorktreeIntent | null;
+}
+
 /**
  * Open the thread of `botChatId` that branches from `anchor`, creating it on
  * the bot's own host when the message has none yet: one thread per bot
@@ -229,13 +241,18 @@ function creationKey(
  * Does nothing when the task has no live session, the chat is not in it or
  * is not a settled bot of it (`isSettledBot`), or its host cannot make
  * threads; says the bot's notice when a person may not write to it.
+ *
+ * With a `fork`, a thread this call creates is a fork of the bot or of a
+ * thread of it, holding that conversation up to the fork's boundary; one the
+ * host cannot fork starts blank instead. `null` starts it blank.
  */
 export function createBotThread(
   taskId: string,
   botChatId: string,
   anchor: BotThreadAnchor | null,
+  fork: ThreadFork | null,
 ): void {
-  startBotThread(taskId, botChatId, anchor, null);
+  startBotThread(taskId, botChatId, anchor, { draft: null, fork });
 }
 
 /**
@@ -251,9 +268,9 @@ export function createBotThreadWithDraft(
   taskId: string,
   botChatId: string,
   anchor: BotThreadAnchor | null,
-  draft: JsonContent,
+  start: { readonly draft: JsonContent; readonly fork: ThreadFork | null },
 ): void {
-  startBotThread(taskId, botChatId, anchor, draft);
+  startBotThread(taskId, botChatId, anchor, start);
 }
 
 /** Opens the viewer's thread of the bot at the anchor, if it has one. */
@@ -274,7 +291,10 @@ function startBotThread(
   taskId: string,
   botChatId: string,
   anchor: BotThreadAnchor | null,
-  draft: JsonContent | null,
+  start: {
+    readonly draft: JsonContent | null;
+    readonly fork: ThreadFork | null;
+  },
 ): void {
   const handle = getOpenEpicRegistry().peek(taskId);
   if (handle === null) return;
@@ -323,12 +343,14 @@ function startBotThread(
       anchorAt:
         anchor === null || anchor.at === null ? null : Math.round(anchor.at),
     },
-    // The host gives a thread its bot's folders.
+    fork: start.fork,
+    // The host gives a thread its bot's folders when it names none.
     workspaceMode: null,
     failure: "Couldn't create the thread.",
     failed: () => undefined,
     created: (ownerUserId) => {
-      if (draft !== null) fillEmptyBox({ epicId: taskId, chatId }, draft);
+      if (start.draft !== null)
+        fillEmptyBox({ epicId: taskId, chatId }, start.draft);
       openCreatedThread({
         taskId,
         chatId,
@@ -361,8 +383,9 @@ function fillEmptyBox(address: ChatDraftAddress, quote: JsonContent): void {
 }
 
 /**
- * Where a `/btw` asked in `chatId` goes: a new thread of its bot, a refusal
- * the person reads, or a forked copy as for any other chat.
+ * Where a fork of `chatId` goes (`/btw`, `/side`, Cross Question, the fork
+ * dialog): a new thread of its bot, forked from `chatId`, a refusal the person
+ * reads, or a forked copy as for any other chat.
  */
 export type SideConversation =
   | { readonly kind: "thread"; readonly botChatId: string }
@@ -372,13 +395,14 @@ export type SideConversation =
 const FORK: SideConversation = { kind: "fork" };
 
 /**
- * Where a `/btw` asked in the chat `chatId` of `taskId`, shown on `hostId`,
- * goes. A bot of the viewer's starts a new thread of its own, and a thread a
+ * Where a fork of the chat `chatId` of `taskId` made on `hostId` goes. A bot
+ * of the viewer's forks into a new thread of its own, and a thread into a
  * sibling one, since a thread holds no threads. Everything else is forked as
  * before: an agent, a chat whose kind is not settled, a teammate's bot (the
- * host makes threads only on the person's own bots), a chat on a host that
- * cannot make threads, and any chat of a task with no live session. A bot the
- * person may not write to right now is refused with the bot's own notice.
+ * host makes threads only on the person's own bots), a fork onto another host
+ * than the bot's, a chat on a host that cannot make threads, and any chat of a
+ * task with no live session. A bot the person may not write to right now is
+ * refused with the bot's own notice.
  */
 export function sideConversationOf(
   taskId: string,
@@ -410,9 +434,9 @@ export function sideConversationOf(
 }
 
 /**
- * The bot a `/btw` asked in `chatId` starts a thread of - the chat itself for
- * a bot, its bot for a thread - when that bot is a settled, live bot of the
- * viewer's; `null` otherwise.
+ * The bot a fork of `chatId` makes a thread of - the chat itself for a bot,
+ * its bot for a thread - when that bot is a settled, live bot of the viewer's;
+ * `null` otherwise.
  */
 function viewersLiveBotAskedIn(
   state: OpenEpicState,
@@ -457,6 +481,31 @@ export function openAskedThread(input: {
       sessionHostId: handle.hostId,
     }),
   );
+}
+
+/**
+ * Open the thread `chatId` this client has just forked on `hostId` in the
+ * task's side pane, once it is among the task's rows (`openCreatedThread`).
+ * A fork that asks a question opens through {@link openAskedThread} instead.
+ */
+export function openForkedThread(input: {
+  readonly taskId: string;
+  readonly chatId: string;
+  readonly hostId: string;
+  readonly ownerUserId: string | null;
+  /** The title it was created with, `""` for untitled. */
+  readonly name: string;
+}): void {
+  const handle = getOpenEpicRegistry().peek(input.taskId);
+  if (handle === null) return;
+  openCreatedThread({
+    taskId: input.taskId,
+    chatId: input.chatId,
+    name: input.name,
+    ownerHostId: input.hostId,
+    ownerUserId: input.ownerUserId,
+    sessionHostId: handle.hostId,
+  });
 }
 
 /**
@@ -542,6 +591,7 @@ export function createTaskBot(taskId: string): boolean {
     title: "",
     parentId: null,
     thread: undefined,
+    fork: null,
     workspaceMode: (client) => taskWorkspaceMode(client, taskId),
     failure: "Couldn't add the bot.",
     failed: () => {
@@ -624,6 +674,12 @@ function sendTaskChatCreate(input: {
   readonly parentId: string | null;
   /** The bot thread to open, or `undefined` for any other chat. */
   readonly thread: CreateChatThread | undefined;
+  /**
+   * The chat the thread forks and the folders it works in, or `null` for a
+   * blank thread. A fork the host refuses as `classifyRecoverableForkFailure`
+   * reads it is sent once more as a blank thread.
+   */
+  readonly fork: ThreadFork | null;
   /** Reads how the chat takes the task's folders, or `null` to let the host decide. */
   readonly workspaceMode:
     | ((
@@ -635,6 +691,7 @@ function sendTaskChatCreate(input: {
   readonly created: (ownerUserId: string | null) => void;
 }): void {
   const { handle, key, chatId, hostId, title, parentId, thread } = input;
+  const { fork } = input;
   const client = resolveNamedHostClient(getHostBindingSnapshot(), hostId);
   if (client === null) {
     input.failed();
@@ -648,6 +705,16 @@ function sendTaskChatCreate(input: {
     title,
     chatId,
     ...(thread === undefined ? {} : { thread }),
+    ...(fork === null ? {} : { forkSource: fork.source }),
+    ...(fork === null || fork.worktreeIntent === null
+      ? {}
+      : {
+          worktreeIntent: fork.worktreeIntent,
+          workspaceMode: deriveWorkspaceMode(
+            fork.worktreeIntent.entries.length,
+            fork.worktreeIntent,
+          ),
+        }),
   };
   const ownerUserId = useAuthStore.getState().profile?.userId ?? null;
   creating.add(key);
@@ -694,13 +761,18 @@ function sendTaskChatCreate(input: {
     })
     .catch((error: unknown) => {
       release();
-      input.failed();
       clearPendingChatCreation(taskId, chatId);
       if (error instanceof OlderComputerError) {
+        input.failed();
         toast.error(error.message);
         return;
       }
       const hostError = toHostRpcError(error, "epic.createChat");
+      if (fork !== null && classifyRecoverableForkFailure(hostError) !== null) {
+        sendTaskChatCreate({ ...input, fork: null });
+        return;
+      }
+      input.failed();
       // The refusals only a thread meets: an older computer, a store with no
       // column for a thread's origin, a task still being updated. Expected,
       // and nothing was written, so nothing to report.
@@ -804,7 +876,7 @@ export function startFreshThread(taskId: string, botChatId: string): void {
     },
   });
   if (reused) return;
-  createBotThread(taskId, botChatId, null);
+  createBotThread(taskId, botChatId, null, null);
 }
 
 /**

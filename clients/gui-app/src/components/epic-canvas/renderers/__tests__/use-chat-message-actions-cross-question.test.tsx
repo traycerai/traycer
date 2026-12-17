@@ -6,10 +6,15 @@ import {
 } from "@/components/epic-canvas/renderers/use-chat-message-actions";
 import type { ChatMessageActionsInput } from "@/components/epic-canvas/renderers/use-chat-message-actions";
 import type { ChatForkDialogTarget } from "@/components/chat/chat-fork-dialog";
+import type { WorktreeIntent } from "@traycer/protocol/host/worktree-schemas";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import { fakeChatActions } from "./use-chat-message-actions-fixtures";
 
-const cross = vi.hoisted(() => ({ run: vi.fn() }));
+const cross = vi.hoisted(() => ({
+  run: vi.fn<
+    (input: { readonly worktreeIntent: WorktreeIntent | null }) => boolean
+  >(),
+}));
 vi.mock("@/lib/chats/cross-question-thread", () => ({
   crossQuestionInThread: cross.run,
 }));
@@ -88,10 +93,51 @@ describe("cross question fork action", () => {
       taskId: "epic-1",
       chatId: "chat-1",
       hostId: "host-1",
+      assistantMessageId: "m1",
       interviewBlockId: "b1",
       messages: [],
+      worktreeIntent: null,
     });
     expect(set).not.toHaveBeenCalled();
+  });
+  it("hands the thread route the chat's visible workspace", () => {
+    cross.run.mockReturnValue(true);
+    const { result } = renderHook(() =>
+      useChatMessageActions({
+        ...inputFor(vi.fn()),
+        worktreeBinding: {
+          entries: [
+            {
+              workspacePath: "/repo",
+              mode: "local",
+              repoIdentifier: null,
+              worktreePath: null,
+              branch: "development",
+              isPrimary: true,
+              isImported: false,
+              setupState: "not_required",
+              setupTerminalSessionId: null,
+              setupExitCode: null,
+              setupFailedAt: null,
+              createdAt: 0,
+              ownedSubmodules: [],
+            },
+          ],
+        },
+      }),
+    );
+    act(() =>
+      result.current.forkAtAssistantMessage(
+        "m1",
+        "cross-question",
+        "b1",
+        FORK_ON_SOURCE_HOST,
+      ),
+    );
+    const intent = cross.run.mock.calls[0][0].worktreeIntent;
+    expect(intent?.entries.map((entry) => entry.workspacePath)).toEqual([
+      "/repo",
+    ]);
   });
   it("opens the cross question fork dialog when thread routing declines", () => {
     cross.run.mockReturnValue(false);
