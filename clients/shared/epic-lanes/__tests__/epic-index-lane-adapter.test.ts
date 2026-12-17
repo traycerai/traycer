@@ -565,6 +565,7 @@ describe("epic index lane adapter", () => {
         levelId: "L1",
         revision: "from-the-old-epoch",
         total: 0,
+        folders: 0,
         start: 0,
         rows: [],
       });
@@ -587,6 +588,7 @@ describe("epic index lane adapter", () => {
         levelId: "L1",
         revision: "three-rows",
         total: 3,
+        folders: 0,
         start: 0,
         rows: ids("x", 3).map((id) => ({
           row: "artifact" as const,

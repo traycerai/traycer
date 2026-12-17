@@ -290,3 +290,46 @@ describe("the fake's delayed mode", () => {
     expect(lane.session.deliveredOfKind("range")).toHaveLength(1);
   });
 });
+
+describe("the folder rows a level answers with", () => {
+  it("counts a level's folders on its range, folders first", () => {
+    const r = rig([
+      entryOf("a1", {}),
+      entryOf("a2", {}),
+      entryOf("a3", {}),
+      entryOf("in-docs", { relativePath: "docs/in-docs.md" }),
+      entryOf("in-notes", { relativePath: "notes/in-notes.md" }),
+    ]);
+
+    const root = r.cover(ROOT_LEVEL);
+
+    const delivered = r.lane.session
+      .deliveredOfKind("range")
+      .filter((frame) => frame.levelId === root);
+    expect(delivered.map((frame) => frame.folders)).toEqual([2]);
+    expect(delivered[0].total).toBe(5);
+    expect(delivered[0].rows.map((row) => row.row)).toEqual([
+      "folder",
+      "folder",
+      "artifact",
+      "artifact",
+      "artifact",
+    ]);
+  });
+
+  it("sends the new folder count with levelsChanged when a write adds a folder", () => {
+    const r = rig([entryOf("a1", {})]);
+    r.cover(ROOT_LEVEL);
+    const before = r.lane.session.deliveredOfKind("levelsChanged").length;
+
+    r.lane.upsert([entryOf("filed", { relativePath: "docs/filed.md" })]);
+
+    const changed = r.lane.session
+      .deliveredOfKind("levelsChanged")
+      .slice(before)
+      .flatMap((frame) => frame.levels);
+    expect(changed.map((level) => [level.total, level.folders])).toEqual([
+      [2, 1],
+    ]);
+  });
+});

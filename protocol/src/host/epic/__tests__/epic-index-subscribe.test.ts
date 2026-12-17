@@ -251,6 +251,7 @@ function rangeFrame(overrides: object) {
     levelId: "l",
     revision: "r",
     total: 2,
+    folders: 0,
     start: 0,
     rows: [artifactRow(), artifactRow()],
     ...overrides,
@@ -380,13 +381,109 @@ describe("epic.index.subscribe@1.0 server frames", () => {
       childCount: 1,
     } as const;
     expect(
-      serverFrame.safeParse(rangeFrame({ total: 1, rows: [folder] })).success,
+      serverFrame.safeParse(
+        rangeFrame({ total: 1, folders: 1, rows: [folder] }),
+      ).success,
     ).toBe(true);
     expect(
       serverFrame.safeParse(
-        rangeFrame({ total: 1, rows: [{ ...folder, name: "research" }] }),
+        rangeFrame({
+          total: 1,
+          folders: 1,
+          rows: [{ ...folder, name: "research" }],
+        }),
       ).success,
     ).toBe(false);
+  });
+
+  describe("folders", () => {
+    const folder = {
+      row: "folder",
+      path: "research",
+      name: "research",
+      childCount: 1,
+    } as const;
+    const parses = (frame: object) => serverFrame.safeParse(frame).success;
+
+    it("accepts a range whose first `folders` rows are folder rows and the rest artifacts", () => {
+      expect(
+        parses(
+          rangeFrame({
+            total: 3,
+            folders: 1,
+            rows: [folder, artifactRow(), artifactRow()],
+          }),
+        ),
+      ).toBe(true);
+    });
+
+    it("refuses folders above total", () => {
+      expect(
+        parses(rangeFrame({ total: 2, folders: 2, rows: [folder, folder] })),
+      ).toBe(true);
+      expect(
+        parses(rangeFrame({ total: 2, folders: 3, rows: [folder, folder] })),
+      ).toBe(false);
+    });
+
+    it("refuses an artifact row at an offset below `folders`", () => {
+      expect(
+        parses(
+          rangeFrame({
+            total: 3,
+            folders: 2,
+            rows: [folder, artifactRow(), artifactRow()],
+          }),
+        ),
+      ).toBe(false);
+    });
+
+    it("refuses a folder row at an offset at or past `folders`", () => {
+      expect(
+        parses(
+          rangeFrame({
+            total: 2,
+            folders: 0,
+            rows: [artifactRow(), folder],
+          }),
+        ),
+      ).toBe(false);
+    });
+
+    it("judges a range by its offsets in the level, not its position in the frame", () => {
+      expect(
+        parses(
+          rangeFrame({
+            total: 5,
+            folders: 1,
+            start: 1,
+            rows: [artifactRow(), artifactRow()],
+          }),
+        ),
+      ).toBe(true);
+      expect(
+        parses(
+          rangeFrame({
+            total: 5,
+            folders: 3,
+            start: 1,
+            rows: [artifactRow(), artifactRow()],
+          }),
+        ),
+      ).toBe(false);
+    });
+
+    it("refuses a level of levelsChanged whose folders are above its total", () => {
+      const changed = (folders: number) =>
+        parses({
+          kind: "levelsChanged",
+          ...text,
+          generation: 1,
+          levels: [{ levelId: "l", revision: "r", total: 2, folders }],
+        });
+      expect(changed(2)).toBe(true);
+      expect(changed(3)).toBe(false);
+    });
   });
 
   it("states an ancestor folder step's name as the last segment of its path", () => {
@@ -624,6 +721,7 @@ describe("epic.index.subscribe@1.0 frame sizes", () => {
         levelId: `l${index}`,
         revision: "r",
         total: 1,
+        folders: 0,
       }));
     const frame = (count: number) =>
       serverFrame.safeParse({

@@ -152,6 +152,8 @@ function hashString(text: string): string {
 /** What a level serves one connection at one moment. */
 interface ComputedLevel {
   readonly rows: readonly EpicIndexLevelRow[];
+  /** The folder rows at the head of `rows`. */
+  readonly folders: number;
   readonly revision: string;
 }
 
@@ -1033,6 +1035,7 @@ export class FakeEpicIndexLane implements IStreamClient<HostStreamRpcRegistry> {
       levelId,
       revision: computed.revision,
       total: computed.rows.length,
+      folders: computed.folders,
       start: range.start,
       rows,
     });
@@ -1286,6 +1289,7 @@ export class FakeEpicIndexLane implements IStreamClient<HostStreamRpcRegistry> {
     }
     const computed = {
       rows,
+      folders: rows.filter((row) => row.row === "folder").length,
       revision: hashString(JSON.stringify([this.authorityEpoch, key, rows])),
     };
     connection.levelCache.set(cacheKey, {
@@ -1312,7 +1316,12 @@ export class FakeEpicIndexLane implements IStreamClient<HostStreamRpcRegistry> {
     forcePins: boolean,
   ): void {
     if (session.connection !== connection) return;
-    const changed: { levelId: string; revision: string; total: number }[] = [];
+    const changed: {
+      levelId: string;
+      revision: string;
+      total: number;
+      folders: number;
+    }[] = [];
     for (const [levelId, level] of connection.levels) {
       const computed = this.computeLevel(connection, level.key);
       if (computed.revision === level.revision) continue;
@@ -1321,6 +1330,7 @@ export class FakeEpicIndexLane implements IStreamClient<HostStreamRpcRegistry> {
         levelId,
         revision: computed.revision,
         total: computed.rows.length,
+        folders: computed.folders,
       });
     }
     if (changed.length > 0) {

@@ -37,12 +37,13 @@
  * The client watches a level under a handle of its own choosing (`levelId`)
  * with up to {@link EPIC_INDEX_MAX_RANGES_PER_LEVEL} row ranges, by offset
  * under the level's order. Each range is answered with `range`: the level's
- * `revision`, its `total`, and the rows. A range read REPLACES what the client
+ * `revision`, its `total`, its `folders` (how many of its rows are folder
+ * rows, which come first) and the rows. A range read REPLACES what the client
  * held for that range. There are no per-row add or remove events inside a
  * level. When anything in a covered level changes - a row added, removed,
  * re-sorted, or changed, its `childCount` included - the server sends
- * `levelsChanged` with the level's new revision and total, and the client
- * re-reads the ranges it wants by watching again.
+ * `levelsChanged` with the level's new revision, total and folders, and the
+ * client re-reads the ranges it wants by watching again.
  *
  * Ordering inside a level, every sort mode:
  *
@@ -907,6 +908,19 @@ export type EpicIndexLocatedAnswer = z.infer<
   typeof epicIndexLocatedAnswerSchema
 >;
 
+/** A level's folder rows are some of its rows. */
+function refineFoldersWithinTotal(
+  level: { readonly total: number; readonly folders: number },
+  ctx: z.RefinementCtx,
+): void {
+  if (level.folders <= level.total) return;
+  ctx.addIssue({
+    code: "custom",
+    path: ["folders"],
+    message: "A level's folder rows are no more than its total.",
+  });
+}
+
 const epicIndexServerFrameFields = {
   ...epicLaneEpochFrameFields,
   ...epicLaneTextFrameFields,
@@ -957,21 +971,33 @@ export const epicIndexSubscribeServerFrameSchemaV10 = lazySchema(() =>
         levelId: epicIndexLevelIdSchema,
         revision: epicIndexRevisionSchema,
         total: countSchema,
+        folders: countSchema,
         start: countSchema,
         rows: z
           .array(epicIndexLevelRowSchema)
           .max(EPIC_INDEX_MAX_ROWS_PER_RANGE),
       })
       .superRefine((frame, ctx) => {
+        refineFoldersWithinTotal(frame, ctx);
         if (
-          frame.start + frame.rows.length <=
+          frame.start + frame.rows.length >
           Math.max(frame.total, frame.start)
-        )
-          return;
-        ctx.addIssue({
-          code: "custom",
-          path: ["rows"],
-          message: "A range holds no row past the level's total.",
+        ) {
+          ctx.addIssue({
+            code: "custom",
+            path: ["rows"],
+            message: "A range holds no row past the level's total.",
+          });
+        }
+        frame.rows.forEach((row, index) => {
+          if ((row.row === "folder") === frame.start + index < frame.folders)
+            return;
+          ctx.addIssue({
+            code: "custom",
+            path: ["rows", index],
+            message:
+              "Folder rows are exactly the level's first `folders` rows.",
+          });
         });
       }),
     z.object({
@@ -988,11 +1014,14 @@ export const epicIndexSubscribeServerFrameSchemaV10 = lazySchema(() =>
       generation: epicIndexGenerationSchema,
       levels: z
         .array(
-          z.object({
-            levelId: epicIndexLevelIdSchema,
-            revision: epicIndexRevisionSchema,
-            total: countSchema,
-          }),
+          z
+            .object({
+              levelId: epicIndexLevelIdSchema,
+              revision: epicIndexRevisionSchema,
+              total: countSchema,
+              folders: countSchema,
+            })
+            .superRefine(refineFoldersWithinTotal),
         )
         .min(1)
         .max(EPIC_INDEX_MAX_LEVELS),

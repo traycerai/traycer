@@ -748,6 +748,7 @@ describe("artifact index session: coverage", () => {
         levelId: "L1",
         revision: "retired",
         total: 0,
+        folders: 0,
         start: 0,
         rows: [],
       });
