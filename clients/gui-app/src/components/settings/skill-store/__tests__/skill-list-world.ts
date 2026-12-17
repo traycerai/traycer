@@ -93,6 +93,7 @@ export const RELEASE_BOT_PICK: SkillsPick = {
   chatId: "chat-release",
   name: "Release bot",
   appearance: null,
+  taskName: null,
   environment: TEAM_ENVIRONMENT,
 };
 

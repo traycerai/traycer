@@ -218,6 +218,7 @@ describe("what a pick's list holds", () => {
     chatId: "chat-ops",
     name: "Ops bot",
     appearance: null,
+    taskName: null,
     environment: TEAM_ENVIRONMENT,
   };
 
@@ -362,6 +363,7 @@ describe("what pressing a sub-heading picks", () => {
         chatId: "chat-docs",
         name: "Docs bot",
         appearance: null,
+        taskName: null,
         environment: TEAM_ENVIRONMENT,
       },
       "Bot · Release bot": { ...RELEASE_BOT_PICK, appearance: savedLook },

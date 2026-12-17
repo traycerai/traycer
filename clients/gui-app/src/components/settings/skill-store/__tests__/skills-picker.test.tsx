@@ -506,6 +506,53 @@ describe("a bot's row", () => {
     );
   });
 
+  describe("once picked", () => {
+    it("draws the picked bot's sprite with its task and environment, and the other twin's when that one is picked, so the two buttons differ", async () => {
+      const { panel, user } = await openPickerOn(twoScribes());
+      await user.click(
+        within(panel).getAllByRole("button", { name: /^Scribe/ })[0],
+      );
+
+      const inRoadmap = await waitForTrigger(/Roadmap/);
+
+      const roadmapButton = said(inRoadmap);
+      expect(roadmapButton).toMatch(/^Scribe.*Roadmap · Acme$/);
+      expect(spriteIn(inRoadmap, ROADMAP_BOT)).toBe(
+        mascotMarkup(ROADMAP_BOT, OWN_LOOK, "xs"),
+      );
+      const reopened = await openPicker(user, /Roadmap/);
+      await user.click(
+        (
+          await within(reopened).findAllByRole("button", { name: /^Scribe/ })
+        )[1],
+      );
+
+      const inRelease = await waitForTrigger(/Release 2\.1/);
+
+      expect(said(inRelease)).toMatch(/^Scribe.*Release 2\.1 · Acme$/);
+      expect(spriteIn(inRelease, RELEASE_BOT)).toBe(
+        mascotMarkup(RELEASE_BOT, null, "xs"),
+      );
+      expect(
+        within(inRelease).queryByTestId(`bot-mascot-${ROADMAP_BOT}`),
+      ).toBeNull();
+      expect(said(inRelease)).not.toBe(roadmapButton);
+    });
+
+    it("draws the sprite, the name and the environment of a picked bot whose row named no task, and no task", async () => {
+      mountOnAcme(new SkillStoreShell());
+      const user = typingUser();
+
+      await pickInPicker(user, "Acme", "Scribe");
+
+      const button = await waitForTrigger(/^Scribe/);
+      expect(said(button)).toBe("ScribeAcme");
+      expect(spriteIn(button, "chat-scribe")).toBe(
+        mascotMarkup("chat-scribe", null, "xs"),
+      );
+    });
+  });
+
   describe("with a task name too long for the row", () => {
     const LONG_TASK = "Release 2.1";
 

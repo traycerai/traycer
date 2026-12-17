@@ -259,6 +259,7 @@ describe("wire shapes, reason and pick defaults", () => {
         chatId: "chat-release",
         name: "Release bot",
         appearance: null,
+        taskName: null,
         environment: env,
       }),
     ).toEqual({ kind: "only", places: [RELEASE_BOT] });

@@ -3,12 +3,23 @@ import { act, cleanup, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { resetTeamPageHarness } from "@/components/settings/environment/__tests__/team-configuration-test-support";
+import {
+  OWN_LOOK,
+  mascotMarkup,
+} from "@/components/task-bots/__tests__/chat-mark-fixture";
 import { openSkill } from "@/components/settings/skill-store/open-skills-page";
 import { environmentPick } from "@/lib/skill-store/skills-pick";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { useSkillsPickStore } from "@/stores/settings/skills-pick-store";
 import { resetSettingsOpenIntentForTests } from "@/stores/tabs/settings-open-intent-store";
+import {
+  RELEASE_BOT,
+  RELEASE_TASK_PICK,
+  TEAM_OWNER,
+  TEAM_PICK,
+  skillOn,
+} from "./skill-list-world";
 import {
   ACME_PLACE,
   ENVIRONMENT_ID,
@@ -18,9 +29,12 @@ import {
   byBot,
   findListRow,
   listedSkill,
+  mountSkillsPageForPick,
   mountSkillsPageInApp,
   pickInPicker,
   placesInTwoEnvironments,
+  shippedSkillsHandlers,
+  spriteIn,
   unmountSkillsPage,
   waitingChange,
 } from "./skill-store-test-support";
@@ -86,31 +100,85 @@ describe("where the Skills page opens", () => {
 });
 
 describe("a bot pick stored by an earlier build", () => {
-  it("opens the page on that bot, which had no saved look to store", async () => {
-    const shell = shellOfTwoEnvironments();
-    // What an earlier build wrote: no look, as the pick has none to name.
-    window.localStorage.setItem(
-      String(useSkillsPickStore.persist.getOptions().name),
-      JSON.stringify({
-        state: {
-          pick: {
-            kind: "bot",
-            taskId: "task-roadmap",
-            chatId: "chat-scribe",
-            name: "Scribe",
-            environment: ACME_PLACE,
+  /** What the pick button says, with the spaces its separators are drawn with read as spaces. */
+  function said(button: HTMLElement): string {
+    return button.textContent.replaceAll("\u00a0", " ");
+  }
+
+  it.each([
+    {
+      stored: "before a bot's look and its task's name were kept",
+      extra: {},
+      look: null,
+    },
+    {
+      stored: "after its look was kept, and before its task's name was",
+      extra: { appearance: OWN_LOOK },
+      look: OWN_LOOK,
+    },
+  ])(
+    "opens the page on that bot, drawn with its sprite and its environment and no task, as stored $stored",
+    async ({ extra, look }) => {
+      const shell = shellOfTwoEnvironments();
+      window.localStorage.setItem(
+        String(useSkillsPickStore.persist.getOptions().name),
+        JSON.stringify({
+          state: {
+            pick: {
+              kind: "bot",
+              taskId: "task-roadmap",
+              chatId: "chat-scribe",
+              name: "Scribe",
+              ...extra,
+              environment: ACME_PLACE,
+            },
           },
-        },
-        version: useSkillsPickStore.persist.getOptions().version,
-      }),
+          version: useSkillsPickStore.persist.getOptions().version,
+        }),
+      );
+      await useSkillsPickStore.persist.rehydrate();
+
+      mountSkillsPageInApp(shell, "admin");
+
+      const button = await screen.findByRole("button", { name: /^Scribe/ });
+      expect(said(button)).toBe("ScribeAcme");
+      expect(spriteIn(button, "chat-scribe")).toBe(
+        mascotMarkup("chat-scribe", look, "xs"),
+      );
+      expect(await findListRow("acme-notes")).toBeTruthy();
+      expect(screen.queryByText("own-notes")).toBeNull();
+    },
+  );
+});
+
+describe("a bot picked from its sub-heading", () => {
+  async function pickReleaseBotFrom(
+    pick: Parameters<typeof mountSkillsPageForPick>[1],
+  ): Promise<string> {
+    const shell = new SkillStoreShell();
+    shell.skills = [skillOn(TEAM_OWNER, "review-steps", [RELEASE_BOT])];
+    mountSkillsPageForPick(shell, pick, "admin", shippedSkillsHandlers([]));
+    const user = userEvent.setup();
+
+    await user.click(
+      await screen.findByRole("button", { name: "Bot · Release bot" }),
     );
-    await useSkillsPickStore.persist.rehydrate();
 
-    mountSkillsPageInApp(shell, "admin");
+    const button = await screen.findByRole("button", { name: /^Release bot/ });
+    expect(spriteIn(button, "chat-release")).toBe(
+      mascotMarkup("chat-release", null, "xs"),
+    );
+    return button.textContent.replaceAll("\u00a0", " ");
+  }
 
-    expect(await screen.findByRole("button", { name: /^Scribe/ })).toBeTruthy();
-    expect(await findListRow("acme-notes")).toBeTruthy();
-    expect(screen.queryByText("own-notes")).toBeNull();
+  it("names the task on the pick button when it is picked in that task's list", async () => {
+    expect(await pickReleaseBotFrom(RELEASE_TASK_PICK)).toMatch(
+      /^Release bot.*Release 2\.1 · traycerai$/,
+    );
+  });
+
+  it("names no task on the pick button when it is picked in an environment's list", async () => {
+    expect(await pickReleaseBotFrom(TEAM_PICK)).toBe("Release bottraycerai");
   });
 });
 
