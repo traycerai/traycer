@@ -229,13 +229,13 @@ function InboxNavRow(props: {
             ref={triggerRef}
             variant={props.variant}
             active={open}
-            aria-label={inboxAccessibleLabel(
-              needsYouCount,
+            aria-label={inboxAccessibleLabel({
+              count: needsYouCount,
               changedWithoutApproval,
-              pill?.tone === "attention" ? pill.count : 0,
+              attention: pill?.tone === "attention" ? pill.count : 0,
               quiet,
               unavailable,
-            )}
+            })}
             data-testid="side-strip-inbox"
             onPointerDown={onTriggerPointerDown}
             onKeyDown={onTriggerKeyDown}
@@ -483,13 +483,15 @@ function inboxTooltip(unavailable: boolean, chord: ChordString | null): string {
  * is no more announced than it is drawn. Its amber `count` is said in two
  * parts: what needs the person, and the changed-without-approval lines among
  * it, which need no decision. */
-function inboxAccessibleLabel(
-  count: number,
-  changedWithoutApproval: number,
-  attention: number,
-  quiet: boolean,
-  unavailable: boolean,
-): string {
+function inboxAccessibleLabel(marks: {
+  readonly count: number;
+  readonly changedWithoutApproval: number;
+  readonly attention: number;
+  readonly quiet: boolean;
+  readonly unavailable: boolean;
+}): string {
+  const { count, changedWithoutApproval, attention, quiet, unavailable } =
+    marks;
   const needsYou = count - changedWithoutApproval;
   const parts = [
     needsYou > 0 ? `${needsYou} need you` : null,
