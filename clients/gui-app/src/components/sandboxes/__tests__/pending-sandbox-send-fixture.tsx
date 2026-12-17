@@ -1091,6 +1091,7 @@ vi.mock("@/hooks/sandboxes/use-sandbox-settings-status", () => ({
   useSandboxSettingsStatus: (row: SandboxSummary | null) => ({
     // A failed item keeps the host's settings unready, as the real read does.
     ready: mocks.settingsStatus === undefined,
+    readyNow: () => mocks.settingsStatus === undefined,
     data: mocks.settingsStatus,
     failure:
       row?.guestConfigured === false || mocks.settingsStatus !== undefined

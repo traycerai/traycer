@@ -1051,6 +1051,14 @@ function PendingSendDelivery(
     sandbox.environment,
     props.chatLineReady,
   );
+  // Preparation can outlive the settings read, the connection or this row.
+  const liveSettings = useRef<(() => boolean) | null>(null);
+  useLayoutEffect(() => {
+    liveSettings.current = client === null ? null : sandbox.settingsCurrent;
+    return () => {
+      liveSettings.current = null;
+    };
+  }, [client, sandbox.settingsCurrent]);
   const event = sandboxObservation(stageBlocker(stage), environment);
   const plan = transitionPendingSend(
     pendingSendState(send, stageBlocker(stage)),
@@ -1081,7 +1089,15 @@ function PendingSendDelivery(
     );
     if (resolved === null || executePendingStageDecision(resolved, runner))
       return;
+    function settingsCurrent(latest: StagedSandbox): boolean {
+      return (
+        latest.clientRequestId === stage.clientRequestId &&
+        latest.createdSandboxId === stage.createdSandboxId &&
+        liveSettings.current?.() === true
+      );
+    }
     executePendingReadiness({
+      settingsCurrent,
       decision: resolved.decision,
       send: resolved.send,
       stage: resolved.stage,
@@ -1232,6 +1248,7 @@ function executePendingStageDecision(
 /** Executes the query and preparation effects after the owner checked identity and mailbox. */
 function executePendingReadiness(input: {
   readonly decision: PendingSendTransition;
+  readonly settingsCurrent: (latest: StagedSandbox) => boolean;
   readonly send: PendingSandboxSend;
   readonly stage: StagedSandbox;
   readonly client: HostClient<HostRpcRegistry> | null;
@@ -1261,6 +1278,7 @@ function executePendingReadiness(input: {
   clearPendingSandboxFailure(surfaceKey);
   preparePendingReadySend({
     send,
+    settingsCurrent: input.settingsCurrent,
     stage: current,
     client,
     prepareFixFile: input.prepareFixFile,
@@ -1274,6 +1292,7 @@ function executePendingReadiness(input: {
 /** Executes preparation against the same destination observation the kernel authorized. */
 function preparePendingReadySend(input: {
   readonly send: PendingSandboxSend;
+  readonly settingsCurrent: (latest: StagedSandbox) => boolean;
   readonly stage: StagedSandbox;
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly prepareFixFile: PrepareSetupFixFile;
@@ -1310,6 +1329,7 @@ function preparePendingReadySend(input: {
   else if (client !== null)
     prepareAndDeliverSend({
       send,
+      settingsCurrent: input.settingsCurrent,
       hostId,
       client,
       settings,
@@ -1629,6 +1649,7 @@ function useWatchedSandboxRow(
   readonly ready: boolean;
   readonly refetch: () => Promise<unknown>;
   readonly environment: PendingSendFacts;
+  readonly settingsCurrent: () => boolean;
   readonly rowState: HostSandboxState | null;
 } {
   const stage = readStagedSandbox(surfaceKey) ?? send?.stopStage ?? null;
@@ -1695,6 +1716,11 @@ function useWatchedSandboxRow(
     ready: row.ready,
     refetch: row.refetch,
     environment,
+    settingsCurrent: () =>
+      environment.host === "awake" &&
+      !environment.frozen &&
+      environment.settingsReady &&
+      settings.readyNow(),
     rowState,
   };
 }
@@ -1913,6 +1939,7 @@ function isAgentReadinessFailure(failure: StagedSandbox["failure"]): boolean {
  */
 function prepareAndDeliverSend(input: {
   readonly send: PendingSandboxSend;
+  readonly settingsCurrent: (latest: StagedSandbox) => boolean;
   readonly hostId: string;
   readonly client: HostClient<HostRpcRegistry>;
   readonly prepareFixFile: PrepareSetupFixFile;
@@ -1998,6 +2025,7 @@ function prepareAndDeliverSend(input: {
       if (!decision.effects.includes("persist-claim") || latest === null)
         return;
       return deliverPendingSend({
+        settingsCurrent: input.settingsCurrent,
         send,
         stage: latest,
         hostId,
@@ -2194,6 +2222,7 @@ type CreateChatAsync = (
 
 /** Records the exact chat payload durably before any host request can begin. */
 function deliverPendingSend(input: {
+  readonly settingsCurrent: (latest: StagedSandbox) => boolean;
   readonly send: PendingSandboxSend;
   readonly stage: StagedSandbox;
   readonly hostId: string;
@@ -2204,6 +2233,8 @@ function deliverPendingSend(input: {
 }): void {
   const { send, hostId, settings } = input;
   if (send.request.kind !== "chat" && send.request.kind !== "message") return;
+  // Both the local claim and the desktop proof write synchronously from here.
+  if (!input.settingsCurrent(input.stage)) return;
   claimPendingDispatch(send, input.stage, {
     epicId: send.epicId,
     hostId,
