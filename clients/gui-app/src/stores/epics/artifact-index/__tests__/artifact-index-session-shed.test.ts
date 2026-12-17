@@ -174,6 +174,24 @@ describe("shedCache", () => {
     repin();
   });
 
+  it("never gives back a negative size, nor grows, for an uncovered page whose rows are all anchors but one", () => {
+    const rig = openRigOf(FAR_ROWS);
+    pageLeftAnchored(
+      rig,
+      Array.from({ length: 99 }, (_, offset) => offset),
+    );
+    const before = rig.session.memory();
+    expect(before.cacheBytes).toBeGreaterThanOrEqual(0);
+
+    const freed = rig.session.shedCache(NOTHING_MORE_THAN_ENOUGH);
+
+    expect(freed).toBeGreaterThanOrEqual(0);
+    expect(rig.session.memory().heapBytes).toBeLessThanOrEqual(
+      before.heapBytes,
+    );
+    expect(rig.session.memory().cacheBytes).toBeGreaterThanOrEqual(0);
+  });
+
   it("leaves the rows a reader shows, the pins it holds and the cache of nothing else", () => {
     const rig = withShownAndCachedLevels();
     const held = rig.session.acquirePin("a00003", "row");

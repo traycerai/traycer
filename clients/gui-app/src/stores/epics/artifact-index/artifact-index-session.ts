@@ -377,7 +377,7 @@ export function createArtifactIndexSession(
   const rowBound: IndexCacheTarget = {
     maxCachedRows: CACHED_INDEX_ROWS,
     shedBytes: 0,
-    rangeBytes: (range) => sizer.rangeBytes(range),
+    evictedBytes: (range, anchors) => sizer.evictedBytes(range, anchors),
   };
   const memoryListeners = new Set<() => void>();
   const locates = new Map<
@@ -715,8 +715,16 @@ export function createArtifactIndexSession(
         const kept = cacheProtection().get(canonicalKey);
         const counted =
           cachedRows -
-          indexLevelCachedRows(indexLevelOf(state, canonicalKey), kept) +
-          indexLevelCachedRows(indexLevelOf(next, canonicalKey), kept);
+          indexLevelCachedRows(
+            indexLevelOf(state, canonicalKey),
+            kept,
+            rowBound.evictedBytes,
+          ) +
+          indexLevelCachedRows(
+            indexLevelOf(next, canonicalKey),
+            kept,
+            rowBound.evictedBytes,
+          );
         if (counted <= CACHED_INDEX_ROWS) {
           cachedRows = counted;
           return next;

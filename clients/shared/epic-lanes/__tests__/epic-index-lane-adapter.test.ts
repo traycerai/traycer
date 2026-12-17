@@ -226,6 +226,23 @@ describe("epic index lane adapter", () => {
       ]);
     });
 
+    it("sends the outer frame of a subscription the consumer's own handler ended by a reconnect never, and declares once on the new one", () => {
+      let reconnected = false;
+      const rig = withNotice(() => {
+        if (reconnected) return;
+        reconnected = true;
+        rig.lane.session.requestReconnect();
+      });
+
+      rig.adapter.watch([
+        { levelId: "L1", key: ROOT_LEVEL, ranges: FIRST_TEN },
+      ]);
+
+      const frames = rig.lane.session.sentOfKind("watch");
+      expect(frames).toHaveLength(1);
+      expect(frames[0].levels.map((level) => level.levelId)).toEqual(["L1"]);
+    });
+
     it("leaves a level out of the frame when the consumer unwatches it while told, and sends none when none is left", () => {
       const first = withNotice((a) => {
         a.unwatch(["L2"]);

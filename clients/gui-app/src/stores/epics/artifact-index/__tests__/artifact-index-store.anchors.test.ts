@@ -59,9 +59,13 @@ function held(state: ArtifactIndexState): [number, number][] {
   ]);
 }
 
-/** A bound of `maxCachedRows` rows of cache, with no bytes to shed. */
+/** A bound of `maxCachedRows` rows of cache, with no bytes to shed, each row of a byte. */
 function rowBound(maxCachedRows: number): IndexCacheTarget {
-  return { maxCachedRows, shedBytes: 0, rangeBytes: () => 0 };
+  return {
+    maxCachedRows,
+    shedBytes: 0,
+    evictedBytes: (range, anchors) => range.rows.length - anchors.length,
+  };
 }
 
 function keeping(
@@ -140,5 +144,92 @@ describe("boundIndexCache: anchored rows", () => {
     const released = boundIndexCache(anchored, new Map(), rowBound(0));
 
     expect(indexLevelOf(released.state, KEY)).toBeNull();
+  });
+});
+
+describe("applyIndexRange: a read narrower than a held range", () => {
+  function readAt(
+    state: ArtifactIndexState,
+    start: number,
+    count: number,
+    revision: string,
+  ): ArtifactIndexState {
+    return applyIndexRange(state, KEY, {
+      start,
+      count,
+      revision,
+      total: 1_000,
+      rows: rows(start, count),
+      readAt: 5,
+    });
+  }
+
+  function heldWhole(): ArtifactIndexState {
+    return read(
+      ensureIndexLevel(INITIAL_ARTIFACT_INDEX_STATE, ROOT_LEVEL, 0),
+      0,
+      200,
+      1,
+    );
+  }
+
+  function revisions(state: ArtifactIndexState): [number, string][] {
+    return (indexLevelOf(state, KEY)?.ranges ?? []).map((range) => [
+      range.start,
+      range.revision,
+    ]);
+  }
+
+  it("keeps the part of the range outside the read, at its revision and with the same rows", () => {
+    const before = heldWhole();
+    const after = readAt(before, 0, 100, "r2");
+
+    expect(held(after)).toEqual([
+      [0, 100],
+      [100, 100],
+    ]);
+    expect(revisions(after)).toEqual([
+      [0, "r2"],
+      [100, "r1"],
+    ]);
+    const kept = indexLevelOf(after, KEY)?.ranges[1].rows ?? [];
+    const old = indexLevelOf(before, KEY)?.ranges[0].rows ?? [];
+    expect(kept).toHaveLength(100);
+    kept.forEach((row, index) => expect(row).toBe(old[100 + index]));
+  });
+
+  it("keeps both sides of a read in the middle of the range", () => {
+    const after = readAt(heldWhole(), 50, 100, "r2");
+
+    expect(held(after)).toEqual([
+      [0, 50],
+      [50, 100],
+      [150, 50],
+    ]);
+    expect(revisions(after)).toEqual([
+      [0, "r1"],
+      [50, "r2"],
+      [150, "r1"],
+    ]);
+  });
+
+  it("keeps an anchor at a row the read left, through a bound that evicts the rest", () => {
+    const narrowed = readAt(heldWhole(), 0, 100, "r2");
+
+    const bounded = boundIndexCache(narrowed, keeping([], [150]), rowBound(0));
+
+    expect(held(bounded.state)).toEqual([[150, 1]]);
+    expect(bounded.cachedRows).toBe(0);
+  });
+
+  it("keeps a range whole, uncounted, when evicting it would free no bytes", () => {
+    const bounded = boundIndexCache(heldWhole(), keeping([], [10]), {
+      maxCachedRows: 0,
+      shedBytes: 0,
+      evictedBytes: () => 0,
+    });
+
+    expect(held(bounded.state)).toEqual([[0, 200]]);
+    expect(bounded.cachedRows).toBe(0);
   });
 });
