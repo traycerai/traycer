@@ -24,6 +24,7 @@ import {
   unmountSkillsPage,
   waitingChange,
   type MountedSkillsPage,
+  type PlaceRow,
 } from "./skill-store-test-support";
 
 /** Each search goes to the server once the person pauses typing. */
@@ -376,6 +377,66 @@ describe("searching in the picker", () => {
         .filter((call) => call.body.kind === "tasks")
         .map((call) => call.body.cursor),
     ).toEqual([null, "3", "6"]);
+  });
+});
+
+describe("a kind with nothing in it", () => {
+  /** The page opened on Acme, with the server knowing no place of `kind`. */
+  function mountOnAcmeWithout(
+    shell: SkillStoreShell,
+    kind: PlaceRow["kind"],
+  ): MountedSkillsPage {
+    shell.places = placesInTwoEnvironments().filter((row) => row.kind !== kind);
+    useSkillsPickStore.setState({ pick: environmentPick(ACME_PLACE) });
+    return mountSkillsPageInApp(shell, "admin");
+  }
+
+  it.each([
+    {
+      chosen: "Environments",
+      kind: "environment",
+      says: "No environments yet.",
+    },
+    { chosen: "Tasks", kind: "task", says: "No tasks yet." },
+    { chosen: "Bots", kind: "bot", says: "No bots yet." },
+  ] as const)(
+    "says $says, with nothing to clear, when $chosen is chosen and nothing is typed",
+    async ({ chosen, kind, says }) => {
+      mountOnAcmeWithout(new SkillStoreShell(), kind);
+      const user = typingUser();
+      const panel = await openPicker(user, "Acme");
+
+      await user.click(filter(panel, chosen));
+
+      expect(await within(panel).findByRole("status")).toHaveProperty(
+        "textContent",
+        says,
+      );
+      expect(within(panel).queryByText("No matches")).toBeNull();
+      expect(
+        within(panel).queryByRole("button", {
+          name: "Clear search and filters",
+        }),
+      ).toBeNull();
+    },
+  );
+
+  it("says No bots yet. once the debounce settles after a search that found nothing is cleared, not No matches", async () => {
+    mountOnAcmeWithout(new SkillStoreShell(), "bot");
+    const user = typingUser();
+    const panel = await openPicker(user, "Acme");
+    await user.click(filter(panel, "Bots"));
+    await typeAndPause(user, panel, "zzz");
+    expect(await within(panel).findByText("No matches")).toBeTruthy();
+
+    await user.clear(searchField(panel));
+    await vi.advanceTimersByTimeAsync(TYPING_PAUSE_MS);
+
+    expect(await within(panel).findByText("No bots yet.")).toBeTruthy();
+    expect(within(panel).queryByText("No matches")).toBeNull();
+    expect(
+      within(panel).queryByRole("button", { name: "Clear search and filters" }),
+    ).toBeNull();
   });
 });
 
