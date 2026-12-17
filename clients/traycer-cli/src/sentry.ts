@@ -5,7 +5,7 @@ import {
   scrubSentryTransactionInPlace,
 } from "@traycer-clients/shared/platform/sentry-scrub";
 import { config } from "./config";
-import { trackingHttpModule } from "./sentry-transport";
+import { cliSentryTransport, trackingHttpModule } from "./sentry-transport";
 
 const dsn = process.env.TRAYCER_CLI_SENTRY_DSN;
 if (dsn) {
@@ -22,6 +22,8 @@ if (dsn) {
     // the event loop open past `Sentry.close()`. This hands it a module that
     // tracks its requests; see sentry-transport.ts and runner/exit.ts.
     transportOptions: { httpModule: trackingHttpModule },
+    // On a sandbox, writes envelopes to the host's spool instead.
+    transport: cliSentryTransport,
     tracesSampleRate: samplingRate,
     profilesSampleRate: samplingRate,
     attachStacktrace: true,
