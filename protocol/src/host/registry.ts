@@ -16660,10 +16660,10 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
       },
     },
   },
-  // The task's artifact index by coverage: levels read by row range, pinned
-  // ids, and the reader's read marks held for the connection
-  // (`epic/index-subscribe.ts`). Shares `epic.state.subscribe`'s source and
-  // authority. A peer without it serves the index on `epic.state.subscribe@1`.
+  // The task's artifact index by coverage: levels read by row range and
+  // pinned ids, held for the connection (`epic/index-subscribe.ts`). Shares
+  // `epic.state.subscribe`'s source and authority. A peer without it serves
+  // the index on `epic.state.subscribe@1`.
   "epic.index.subscribe": {
     1: {
       latestMinor: 0,

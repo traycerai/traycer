@@ -19,29 +19,21 @@ afterEach(() => {
 
 describe("<ArtifactFilterMenu />", () => {
   function renderMenu(): void {
-    render(
-      <ArtifactFilterMenu
-        epicId={EPIC_ID}
-        tabId={TAB_ID}
-        onMarkAllRead={() => undefined}
-        markAllReadDisabled={false}
-      />,
-    );
+    render(<ArtifactFilterMenu epicId={EPIC_ID} tabId={TAB_ID} />);
   }
 
   it("summarizes active clauses on its persistent trigger", () => {
     const store = useLeftPanelStore.getState();
     store.toggleArtifactStatus(EPIC_ID, 0);
     store.toggleArtifactKind(EPIC_ID, "spec");
-    store.setArtifactRead(EPIC_ID, "unread");
 
     renderMenu();
 
     const trigger = screen.getByRole("button", {
-      name: "Filter artifacts, 3 filters active",
+      name: "Filter artifacts, 2 filters active",
     });
     expect(trigger.className).not.toContain("bg-accent/70");
-    expect(trigger.textContent).toBe("3");
+    expect(trigger.textContent).toBe("2");
   });
 
   it("keeps the filter axes in the root and opens each detail to the right", () => {
@@ -54,7 +46,8 @@ describe("<ArtifactFilterMenu />", () => {
     expect(screen.getByText("Ordering")).toBeTruthy();
     expect(screen.getByText("Status")).toBeTruthy();
     expect(screen.getByText("Type")).toBeTruthy();
-    expect(screen.getByText("Read state")).toBeTruthy();
+    expect(screen.queryByText("Read state")).toBeNull();
+    expect(screen.queryByText("Mark all as read")).toBeNull();
     expect(screen.queryByText("Collapse all")).toBeNull();
 
     const orderingRow = screen

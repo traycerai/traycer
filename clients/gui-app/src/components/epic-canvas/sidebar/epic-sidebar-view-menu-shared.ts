@@ -15,12 +15,10 @@ import {
   type SortMode,
 } from "@/lib/epic-sort";
 import {
-  ARTIFACT_READ,
   ARTIFACT_STATUS,
   CHAT_ARCHIVE_VISIBILITY,
   CHAT_OWNERSHIP,
   isSortModeActive,
-  type ArtifactReadFilter,
   type ArtifactStatusFilter,
   type ChatArchiveVisibility,
   type ChatOwnershipFilter,
@@ -29,7 +27,7 @@ import {
 /** The facets an Agents view menu can offer. */
 export type ChatViewDetail = "ordering" | "show" | "ownership";
 /** The facets an Artifacts view menu can offer. */
-export type ArtifactViewDetail = "ordering" | "status" | "type" | "read";
+export type ArtifactViewDetail = "ordering" | "status" | "type";
 
 export const CHAT_DETAIL_LABELS: Readonly<Record<ChatViewDetail, string>> = {
   ordering: "Ordering",
@@ -43,7 +41,6 @@ export const ARTIFACT_DETAIL_LABELS: Readonly<
   ordering: "Ordering",
   status: "Status",
   type: "Type",
-  read: "Read state",
 };
 
 export const CHAT_OWNERSHIP_OPTIONS: ReadonlyArray<{
@@ -91,15 +88,6 @@ export const ARTIFACT_KIND_OPTIONS: ReadonlyArray<EpicArtifactKind> = [
   "html",
   "canvas",
   "file",
-];
-
-export const ARTIFACT_READ_OPTIONS: ReadonlyArray<{
-  readonly value: ArtifactReadFilter;
-  readonly label: string;
-}> = [
-  { value: ARTIFACT_READ.All, label: "All" },
-  { value: ARTIFACT_READ.Unread, label: "Unread" },
-  { value: ARTIFACT_READ.Read, label: "Read" },
 ];
 
 /**

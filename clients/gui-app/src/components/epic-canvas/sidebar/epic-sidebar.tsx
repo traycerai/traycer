@@ -87,7 +87,6 @@ import { EMPTY_CANVAS } from "@/stores/epics/canvas/canvas-state";
 import { LeftPanelSectionHeader } from "@/components/epic-canvas/sidebar/epic-sidebar-header";
 import { BotsRailFilter } from "@/components/task-bots/task-panel/task-panel-bots-filter";
 import {
-  ArtifactReadLifecycleBridge,
   EmptyArtifacts,
   ArtifactTreePanelBody,
 } from "@/components/epic-canvas/sidebar/epic-sidebar-artifact-tree";
@@ -199,7 +198,6 @@ import {
   isMarkdownArtifactKind,
   type EpicNodeKind,
 } from "@/lib/artifacts/node-display";
-import { useArtifactReadStateStore } from "@/stores/epics/artifact-read-state-store";
 import { useArtifactSearchAvailable } from "@/components/epic-canvas/sidebar/artifact-search-availability";
 import { usePanelHeaderSearchStore } from "@/stores/epics/panel-header-search-store";
 import {
@@ -256,7 +254,6 @@ import {
   type SidebarBulkSelectionValue,
 } from "@/components/epic-canvas/sidebar/epic-sidebar-selection";
 import { SidebarPanelEmptyState } from "@/components/epic-canvas/sidebar/sidebar-panel-empty-state";
-import { useUnreadArtifactReadTargets } from "@/components/epic-canvas/sidebar/epic-sidebar-panel-filters";
 import { FileTreeWorkspacesUnavailable } from "@/components/epic-canvas/sidebar/file-tree-workspaces-unavailable";
 import { useHostDirectoryEntryForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import {
@@ -841,9 +838,6 @@ export function EpicLeftPanelHost(props: EpicLeftPanelHostProps) {
       data-epic-id={epicId}
       data-left-panel-id={displayed.active.id}
     >
-      {definitions === EPIC_LEFT_PANEL_DEFINITIONS_BY_ID && (
-        <ArtifactReadLifecycleBridge epicId={epicId} tabId={tabId} />
-      )}
       {/* A5a: the sidebar renders GitHub and markdown links (PR rows, comment
           bodies) OUTSIDE `renderTile`, so without this they would have no
           in-app destination and every one of them would open externally. */}
@@ -2489,28 +2483,14 @@ function OpeningArtifactActions(props: LeftPanelHeaderSlotProps) {
           testId="epic-sidebar-more-artifacts"
         />
       </DropdownMenu>
-      <ArtifactFilterMenu
-        epicId={props.epicId}
-        tabId={props.tabId}
-        onMarkAllRead={noopMarkRead}
-        markAllReadDisabled
-      />
+      <ArtifactFilterMenu epicId={props.epicId} tabId={props.tabId} />
     </div>
   );
 }
 
-function noopMarkRead(): void {}
-
 function ArtifactsPanelActions(props: LeftPanelHeaderSlotProps) {
   const selection = useSidebarBulkSelection();
-  const unreadArtifacts = useUnreadArtifactReadTargets(props.epicId);
-  const markRead = useArtifactReadStateStore((state) => state.markRead);
   const collapseAll = useCollapseAllPanelAction(props.tabId, "artifacts");
-  const markAllRead = useCallback(() => {
-    unreadArtifacts.forEach((artifact) => {
-      markRead(props.epicId, artifact.id, artifact.updatedAt);
-    });
-  }, [markRead, props.epicId, unreadArtifacts]);
   if (selection.selectionMode) return <SidebarBulkSelectionActions />;
   return (
     <div className="flex items-center gap-0.5">
@@ -2532,12 +2512,7 @@ function ArtifactsPanelActions(props: LeftPanelHeaderSlotProps) {
         searching={props.mode === "search"}
         onCollapseAll={collapseAll}
       />
-      <ArtifactFilterMenu
-        epicId={props.epicId}
-        tabId={props.tabId}
-        onMarkAllRead={markAllRead}
-        markAllReadDisabled={unreadArtifacts.length === 0}
-      />
+      <ArtifactFilterMenu epicId={props.epicId} tabId={props.tabId} />
     </div>
   );
 }

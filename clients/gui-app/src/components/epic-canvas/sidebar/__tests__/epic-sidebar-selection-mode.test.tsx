@@ -158,7 +158,6 @@ interface TestState {
   /** The tab's front panel; the reveal is served only by the panel in front. */
   activeLeftPanelId: "artifacts" | "chats";
   expandedIds: ReadonlySet<string>;
-  unreadArtifactIds: ReadonlySet<string>;
   tree: {
     readonly rootIds: readonly string[];
     readonly childrenByParent: Readonly<Record<string, readonly string[]>>;
@@ -234,7 +233,6 @@ const testState = vi.hoisted<TestState>(() => ({
   chatFilterOwnership: "all",
   activeLeftPanelId: "artifacts",
   expandedIds: new Set<string>(),
-  unreadArtifactIds: new Set<string>(),
   tree: {
     rootIds: [],
     childrenByParent: {},
@@ -337,21 +335,7 @@ vi.mock("@/components/epic-canvas/add-node-options", () => ({
 }));
 
 vi.mock("@/components/epic-canvas/sidebar/epic-sidebar-filter-menu", () => ({
-  ArtifactFilterMenu: (props: {
-    readonly onMarkAllRead: () => void;
-    readonly markAllReadDisabled: boolean;
-  }) => (
-    <>
-      <button type="button">Artifact filter</button>
-      <button
-        type="button"
-        disabled={props.markAllReadDisabled}
-        onClick={props.onMarkAllRead}
-      >
-        Mark all unread artifacts as read
-      </button>
-    </>
-  ),
+  ArtifactFilterMenu: () => <button type="button">Artifact filter</button>,
 }));
 
 vi.mock("@/components/epic-canvas/sidebar/epic-terminal-sidebar", () => ({
@@ -1245,36 +1229,6 @@ vi.mock("@/hooks/providers/use-providers-list-query", () => ({
   }),
 }));
 
-const seedEpicArtifacts = vi.hoisted(() => vi.fn());
-const markRead = vi.hoisted(() => vi.fn());
-const useArtifactReadStateStoreMock = vi.hoisted(() => {
-  const store = Object.assign(
-    vi.fn((selector: (state: unknown) => unknown) =>
-      selector({
-        lastSeenByArtifact: {},
-        markRead,
-        seedAtByEpic: {},
-        seedEpicArtifacts,
-      }),
-    ),
-    {
-      getState: () => ({
-        lastSeenByArtifact: {},
-        markRead,
-        seedAtByEpic: {},
-        seedEpicArtifacts,
-      }),
-    },
-  );
-  return store;
-});
-
-vi.mock("@/stores/epics/artifact-read-state-store", () => ({
-  isArtifactUnread: (args: { readonly artifactId: string }) =>
-    testState.unreadArtifactIds.has(args.artifactId),
-  useArtifactReadStateStore: useArtifactReadStateStoreMock,
-}));
-
 // `importOriginal` keeps the real `tilePlacement` defaults: a row click runs
 // the real `openTile` seam, which reads placement off `getState()`.
 vi.mock("@/stores/settings/settings-store", async (importOriginal) => {
@@ -1390,7 +1344,6 @@ describe("epic sidebar selection mode", () => {
     testState.chatFilterOwnership = "all";
     testState.activeLeftPanelId = "artifacts";
     testState.expandedIds = new Set<string>();
-    testState.unreadArtifactIds = new Set<string>();
     testState.tree = {
       rootIds: [],
       childrenByParent: {},
@@ -1529,6 +1482,10 @@ describe("epic sidebar selection mode", () => {
     expect(
       screen.getByText("No matches for the current filters."),
     ).not.toBeNull();
+    expect(
+      screen.getByText("Status or Type may be hiding artifacts."),
+    ).not.toBeNull();
+    expect(screen.queryByText(/Read state/)).toBeNull();
     expect(screen.queryByText("No artifacts yet.")).toBeNull();
   });
 
@@ -1680,58 +1637,6 @@ describe("epic sidebar selection mode", () => {
     expect(
       screen.queryByRole("button", { name: "Add artifact" }),
     ).not.toBeNull();
-  });
-
-  it("disables mark-all-read when no artifacts are unread", () => {
-    seedArtifactTree();
-
-    const { rerender } = render(
-      <EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />,
-    );
-
-    const markAllReadButton = screen.getByRole("button", {
-      name: "Mark all unread artifacts as read",
-    });
-
-    expect(markAllReadButton.matches(":disabled")).toBe(true);
-
-    testState.unreadArtifactIds = new Set(["ticket-child"]);
-    rerender(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
-
-    expect(
-      screen
-        .getByRole("button", {
-          name: "Mark all unread artifacts as read",
-        })
-        .matches(":disabled"),
-    ).toBe(false);
-
-    testState.unreadArtifactIds = new Set<string>();
-    rerender(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
-
-    expect(
-      screen
-        .getByRole("button", {
-          name: "Mark all unread artifacts as read",
-        })
-        .matches(":disabled"),
-    ).toBe(true);
-  });
-
-  it("marks every unread artifact read from the artifact header action", () => {
-    seedArtifactTree();
-    testState.unreadArtifactIds = new Set(["spec-root", "ticket-child"]);
-
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
-
-    fireEvent.click(
-      screen.getByRole("button", {
-        name: "Mark all unread artifacts as read",
-      }),
-    );
-
-    expect(markRead).toHaveBeenCalledWith(EPIC_ID, "spec-root", 2);
-    expect(markRead).toHaveBeenCalledWith(EPIC_ID, "ticket-child", 2);
   });
 
   it("exports one artifact from its row actions without a role", () => {
@@ -2283,97 +2188,6 @@ describe("epic sidebar selection mode", () => {
         .getByTestId("epic-sidebar-delete-selected-artifacts")
         .matches(":disabled"),
     ).toBe(false);
-  });
-
-  it("renders nested unread markers inside the artifact row title area", () => {
-    seedArtifactTree();
-    testState.unreadArtifactIds = new Set(["ticket-child"]);
-
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
-
-    const row = screen.getByTestId("epic-sidebar-item-ticket-child");
-    const marker = screen.getByTestId("epic-sidebar-unread-ticket-child");
-    expect(row.contains(marker)).toBe(true);
-    expect(marker.className).not.toContain("absolute");
-    expect(marker.getAttribute("data-unread-marker")).toBe("self");
-    // Solid bar (exact token, not the muted `bg-info/50` descendant class)
-    // for the artifact's own unread state.
-    expect(marker.classList.contains("bg-info")).toBe(true);
-    // An expanded, read parent shows no marker (its child carries its own bar).
-    expect(screen.queryByTestId("epic-sidebar-unread-spec-root")).toBeNull();
-  });
-
-  it("shows a descendant unread marker on a collapsed parent artifact", () => {
-    seedArtifactTree();
-    testState.expandedIds = new Set<string>();
-    testState.unreadArtifactIds = new Set(["ticket-child"]);
-
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
-
-    expect(screen.queryByTestId("epic-sidebar-item-ticket-child")).toBeNull();
-    const marker = screen.getByTestId("epic-sidebar-unread-spec-root");
-    expect(
-      screen.getByTestId("epic-sidebar-item-spec-root").contains(marker),
-    ).toBe(true);
-    expect(marker.getAttribute("data-unread-marker")).toBe("descendant");
-    // A muted (not full-opacity) bar distinguishes "contains unread" from "is unread".
-    expect(marker.className).toContain("bg-info/50");
-  });
-
-  it("hides the descendant marker once the parent is expanded", () => {
-    seedArtifactTree();
-    testState.expandedIds = new Set(["spec-root"]);
-    testState.unreadArtifactIds = new Set(["ticket-child"]);
-
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
-
-    // Expanded: the child is visible with its own marker and the parent shows
-    // none (no double-signal of the same unread artifact).
-    expect(
-      screen.getByTestId("epic-sidebar-unread-ticket-child"),
-    ).not.toBeNull();
-    expect(screen.queryByTestId("epic-sidebar-unread-spec-root")).toBeNull();
-  });
-
-  it("seeds the artifact read baseline once the snapshot is loaded", () => {
-    seedArtifactTree();
-
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
-
-    expect(seedEpicArtifacts).toHaveBeenCalledWith(
-      EPIC_ID,
-      expect.arrayContaining([
-        expect.objectContaining({ id: "spec-root" }),
-        expect.objectContaining({ id: "ticket-child" }),
-      ]),
-    );
-  });
-
-  it("does not seed the read baseline before the snapshot is loaded", () => {
-    seedArtifactTree();
-    testState.snapshotLoaded = false;
-
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
-
-    expect(seedEpicArtifacts).not.toHaveBeenCalled();
-  });
-
-  it("marks the active artifact read when it is the active tile", () => {
-    seedArtifactTree();
-    testState.activeArtifactId = "ticket-child";
-
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
-
-    expect(markRead).toHaveBeenCalledWith(EPIC_ID, "ticket-child", 1);
-  });
-
-  it("does not mark read when the active tile is not an artifact", () => {
-    seedArtifactTree();
-    testState.activeArtifactId = "chat-root";
-
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
-
-    expect(markRead).not.toHaveBeenCalled();
   });
 
   /** Enter select mode, check `ids`, open the artifact delete dialog. */

@@ -450,7 +450,6 @@ function SampleArtifactsBody(): ReactNode {
               }
               statusValue={null}
               showStatusDot={false}
-              unreadMarkerVariant={null}
             />
           </div>
         </SampleTreeItem>

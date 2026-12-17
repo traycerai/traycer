@@ -16,8 +16,6 @@ import {
   type SeededArtifact,
 } from "@/components/epic-canvas/sidebar/test-support/artifact-tree-store-fixture";
 import { SORT_FIELD } from "@/lib/epic-sort";
-
-import { useArtifactReadStateStore } from "@/stores/epics/artifact-read-state-store";
 import { useEpicSidebarExpansionStore } from "@/stores/epics/epic-sidebar-expansion-store";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import {
@@ -67,7 +65,7 @@ const ARTIFACTS: readonly SeededArtifact[] = [
   seededSpec("parent", 10, null),
   KID_A,
   { ...seededSpec("kid-b", 2, "parent"), title: "b" },
-  { ...seededSpec("unrelated", 5, null), title: "z" },
+  { ...seededSpec("unrelated", 5, null), title: "z", kind: "ticket" },
 ];
 
 let handle: OpenedStoreForTest | null = null;
@@ -102,10 +100,6 @@ function stampKidA(): void {
 beforeEach(() => {
   taskPanelLayout.reset();
   walks.count = 0;
-  useArtifactReadStateStore.setState({
-    seedAtByEpic: {},
-    lastSeenByArtifact: {},
-  });
   useEpicSidebarExpansionStore.setState({
     userExpandedByScope: {},
     userCollapsedByScope: {},
@@ -175,14 +169,9 @@ describe("a stamp that reorders a row's child list under a name sort", () => {
 
 describe("a stamp while a filter is on and a reveal is up", () => {
   it("does not walk the rows again", async () => {
-    // Only `unrelated` is unread: the filter leaves out the reveal's target.
-    useArtifactReadStateStore.getState().seedEpicArtifacts(EPIC_ID, [
-      { id: "parent", updatedAt: 10 },
-      { id: "kid-a", updatedAt: 1 },
-      { id: "kid-b", updatedAt: 2 },
-    ]);
+    // Only `unrelated` is a ticket: the filter leaves out the reveal's target.
     act(() => {
-      useLeftPanelStore.getState().setArtifactRead(EPIC_ID, "unread");
+      useLeftPanelStore.getState().toggleArtifactKind(EPIC_ID, "ticket");
     });
     expect(drawnIds()).toEqual(["unrelated"]);
     expect(screen.queryByRole("treeitem", { name: /^b/ })).toBeNull();
@@ -206,7 +195,7 @@ describe("a stamp while a filter is on and a reveal is up", () => {
     ).toBeDefined();
     const walked = walks.count;
 
-    // An artifact the reveal has nothing to do with, and still unread.
+    // An artifact the reveal has nothing to do with, and still matching the filter.
     act(() => {
       stampSeededArtifact(openHandle(), ARTIFACTS[3], 200);
     });

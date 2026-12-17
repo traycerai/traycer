@@ -15,14 +15,7 @@
  * search uses, so the two compose without either side special-casing the other.
  */
 import { useMemo } from "react";
-import { useShallow } from "zustand/react/shallow";
-import { useEpicArtifactRecords, useEpicTreeIndex } from "@/lib/epic-selectors";
-import { isEpicArtifactKind } from "@/lib/artifacts/node-display";
 import { useEpicStore } from "@/hooks/use-epic-store";
-import {
-  isArtifactUnread,
-  useArtifactReadStateStore,
-} from "@/stores/epics/artifact-read-state-store";
 import {
   artifactStatusesMatching,
   isArtifactFilterActive,
@@ -37,30 +30,24 @@ import {
 export const FILTERED_EMPTY_TITLE = "No matches for the current filters.";
 
 /**
- * The Artifacts counterpart. Named rather than derived because its three facets
+ * The Artifacts counterpart. Named rather than derived because its two facets
  * combine freely - a status and a kind constraint routinely narrow together, so
  * singling one out would be a guess.
  */
 export const ARTIFACT_FILTER_EMPTY_DESCRIPTION =
-  "Status, Type, or Read state may be hiding artifacts.";
+  "Status or Type may be hiding artifacts.";
 
 /**
- * Artifacts the active status / kind / read filter MATCHES. Status and read are
- * evaluated only against artifacts that carry them; specs and reviews (status
- * `null`, never assignable) drop out whenever a status constraint is set.
- * `null` when no filter is active.
+ * Artifacts the active status / kind filter MATCHES. Status is evaluated only
+ * against artifacts that carry one; specs and reviews (status `null`, never
+ * assignable) drop out whenever a status constraint is set. `null` when no
+ * filter is active.
  */
 export function useArtifactFilterMatchIds(
   epicId: string,
 ): ReadonlySet<string> | null {
   const filter = useArtifactFilter(epicId);
   const artifacts = useEpicStore((s) => s.artifacts);
-  const readState = useArtifactReadStateStore(
-    useShallow((s) => ({
-      seedAtByEpic: s.seedAtByEpic,
-      lastSeenByArtifact: s.lastSeenByArtifact,
-    })),
-  );
   return useMemo(() => {
     if (!isArtifactFilterActive(filter)) return null;
     const statusSet = new Set<number>(
@@ -78,60 +65,8 @@ export function useArtifactFilterMatchIds(
       ) {
         continue;
       }
-      if (filter.read !== "all") {
-        const unread = isArtifactUnread({
-          epicId,
-          artifactId: artifact.id,
-          updatedAt: artifact.updatedAt,
-          seedAtByEpic: readState.seedAtByEpic,
-          lastSeenByArtifact: readState.lastSeenByArtifact,
-        });
-        if (filter.read === "unread" && !unread) continue;
-        if (filter.read === "read" && unread) continue;
-      }
       matches.add(artifact.id);
     }
     return matches;
-  }, [filter, artifacts, readState, epicId]);
-}
-
-/** One artifact a "mark all as read" pass would advance, and to what. */
-export interface ArtifactReadTarget {
-  readonly id: string;
-  readonly updatedAt: number;
-}
-
-/**
- * The unread artifacts a panel's "Mark all as read" would clear. Read state is
- * renderer-side, so this walks the projection rather than asking the host.
- */
-export function useUnreadArtifactReadTargets(
-  epicId: string,
-): ReadonlyArray<ArtifactReadTarget> {
-  const records = useEpicArtifactRecords();
-  const tree = useEpicTreeIndex();
-  const readState = useArtifactReadStateStore(
-    useShallow((s) => ({
-      seedAtByEpic: s.seedAtByEpic,
-      lastSeenByArtifact: s.lastSeenByArtifact,
-    })),
-  );
-  return useMemo(
-    () =>
-      records.flatMap((record) => {
-        if (!isEpicArtifactKind(record.type)) return [];
-        if (!Object.hasOwn(tree.nodeById, record.id)) return [];
-        const node = tree.nodeById[record.id];
-        return isArtifactUnread({
-          epicId,
-          artifactId: record.id,
-          updatedAt: node.updatedAt,
-          seedAtByEpic: readState.seedAtByEpic,
-          lastSeenByArtifact: readState.lastSeenByArtifact,
-        })
-          ? [{ id: record.id, updatedAt: node.updatedAt }]
-          : [];
-      }),
-    [epicId, readState, records, tree],
-  );
+  }, [filter, artifacts]);
 }

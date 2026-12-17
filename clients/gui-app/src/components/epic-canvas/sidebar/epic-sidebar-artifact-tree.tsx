@@ -10,7 +10,6 @@ import {
   EPIC_NODE_ICONS,
   FILE_ARTIFACT_VIEWER_ICONS,
   isCreatableArtifactKind,
-  isEpicArtifactKind,
   isMarkdownArtifactKind,
   type EpicNodeKind,
 } from "@/lib/artifacts/node-display";
@@ -89,10 +88,6 @@ import {
   useEpicSidebarExpansionStore,
 } from "@/stores/epics/epic-sidebar-expansion-store";
 import {
-  isArtifactUnread,
-  useArtifactReadStateStore,
-} from "@/stores/epics/artifact-read-state-store";
-import {
   useAncestorIds,
   useEpicArtifactStatus,
   useEpicConnectionStatus,
@@ -142,8 +137,6 @@ import {
   ArtifactNodeIcon,
   ArtifactRowChevron,
   ArtifactRowView,
-  ArtifactUnreadMarker,
-  type ArtifactUnreadMarkerVariant,
 } from "./artifact-row-view";
 import { useArtifactTreeSurface } from "./artifact-tree-surface";
 import {
@@ -151,8 +144,6 @@ import {
   collectWithAncestors,
   isFilteredTreeEmpty,
   mergeForcedExpanded,
-  SidebarFilterVisibilityContext,
-  useSidebarVisibleIds,
 } from "./epic-sidebar-filter";
 import { useMaybeSidebarBulkSelection } from "./epic-sidebar-selection";
 import {
@@ -187,7 +178,6 @@ import { useDragSourceDisabled } from "@/components/epic-canvas/dnd/use-drag-sou
 import { SidebarReparentRowDropWrapper } from "@/components/epic-canvas/sidebar/sidebar-reparent-row-drop-wrapper";
 import { SidebarPanelEmptyState } from "@/components/epic-canvas/sidebar/sidebar-panel-empty-state";
 import type {
-  ArtifactsSlice,
   EpicTreeNodeType,
   TreeSlice,
 } from "@/stores/epics/open-epic/types";
@@ -213,7 +203,6 @@ const ARTIFACTS_TREE_FILTER: TreeFilterFn = (type) =>
 const EMPTY_SELECTED_IDS: ReadonlySet<string> = new Set<string>();
 const noopToggleSelection = (_id: string): void => undefined;
 const noopRowAction = (): void => undefined;
-const EMPTY_DESCENDANT_ENTRIES: ReadonlyArray<ArtifactDescendantEntry> = [];
 const NO_PENDING_CHILDREN: ReadonlyMap<string, string> = new Map();
 
 /**
@@ -225,16 +214,6 @@ const NO_PENDING_CHILDREN: ReadonlyMap<string, string> = new Map();
  */
 const ARTIFACT_ROW_HEIGHT_REM = 1.75;
 const ARTIFACT_ROW_GAP_REM = 0.125;
-
-interface ArtifactReadSeedEntry {
-  readonly id: string;
-  readonly updatedAt: number;
-}
-
-interface ArtifactDescendantEntry {
-  readonly id: string;
-  readonly updatedAt: number;
-}
 
 interface PanelRootsAnswer {
   readonly nodeById: TreeSlice["nodeById"];
@@ -419,7 +398,7 @@ function usePanelRootIds(
 }
 
 /**
- * Visible-id set for an active artifact filter (status / kind / read): the
+ * Visible-id set for an active artifact filter (status / kind): the
  * filter's matches, expanded to include ancestors so a matched ticket nested
  * under a spec stays reachable in the rendered tree. `null` when no filter is
  * active.
@@ -494,7 +473,7 @@ function useStableIdList(next: readonly string[]): readonly string[] {
 /**
  * The set as last returned, while each write produces the same ids. The
  * filter recomputes its matches on every write to the task; its readers (the
- * panel's grouping, every mounted row's unread answer) compare by identity.
+ * panel's grouping) compare by identity.
  */
 function useStableIdSet(
   next: ReadonlySet<string> | null,
@@ -506,114 +485,11 @@ function useStableIdSet(
 }
 
 /**
- * Collect the artifact-kind descendants of `nodeId` (id + version) so a
- * collapsed parent can roll up "contains unread artifacts" without mounting its
- * children. When a filter is active (`visibleIds !== null`), descendants hidden
- * by the filter are skipped along with their subtree - the rollup must never
- * point at a child the user cannot reach by expanding. Cycle-guarded via
- * `visited`.
- */
-function collectDescendantArtifactEntries(
-  nodeId: string,
-  tree: TreeSlice,
-  visibleIds: ReadonlySet<string> | null,
-): ReadonlyArray<ArtifactDescendantEntry> {
-  const rootChildren = Object.hasOwn(tree.childrenByParent, nodeId)
-    ? tree.childrenByParent[nodeId]
-    : null;
-  if (rootChildren === null || rootChildren.length === 0) {
-    return EMPTY_DESCENDANT_ENTRIES;
-  }
-  const entries: ArtifactDescendantEntry[] = [];
-  const visited = new Set<string>([nodeId]);
-  const stack = [...rootChildren];
-  while (stack.length > 0) {
-    const id = stack.pop();
-    if (id === undefined || visited.has(id)) continue;
-    visited.add(id);
-    // A filtered-out node has no visible descendants (the visible set is
-    // matches plus their ancestors), so skip its whole subtree.
-    if (visibleIds !== null && !visibleIds.has(id)) continue;
-    if (!Object.hasOwn(tree.nodeById, id)) continue;
-    const node = tree.nodeById[id];
-    if (isEpicArtifactKind(node.type)) {
-      entries.push({ id, updatedAt: node.updatedAt });
-    }
-    if (Object.hasOwn(tree.childrenByParent, id)) {
-      for (const childId of tree.childrenByParent[id]) stack.push(childId);
-    }
-  }
-  return entries;
-}
-
-/** The read-state fields the variant is computed from. */
-interface ArtifactReadStateFacts {
-  readonly seedAtByEpic: Readonly<Record<string, number>>;
-  readonly lastSeenByArtifact: Readonly<
-    Record<string, Readonly<Record<string, number>>>
-  >;
-}
-
-/**
- * The marker's answer, as a pure function of both stores. Shared by the two
- * subscriptions below so they cannot drift into computing different rules.
- */
-function computeArtifactUnreadMarkerVariant(args: {
-  readonly epicId: string;
-  readonly nodeId: string;
-  readonly isArtifactKind: boolean;
-  readonly expanded: boolean;
-  readonly visibleIds: ReadonlySet<string> | null;
-  readonly tree: TreeSlice;
-  readonly readState: ArtifactReadStateFacts;
-}): ArtifactUnreadMarkerVariant | null {
-  const { epicId, nodeId, isArtifactKind, expanded, tree, readState } = args;
-  if (!isArtifactKind) return null;
-  // Read `updatedAt` HERE rather than taking it as an argument. Taking it meant
-  // the caller had to subscribe to the whole node to supply it, so every body
-  // write re-rendered the row to recompute a variant that almost never flips.
-  const selfUpdatedAt = Object.hasOwn(tree.nodeById, nodeId)
-    ? tree.nodeById[nodeId].updatedAt
-    : 0;
-  if (
-    isArtifactUnread({
-      epicId,
-      artifactId: nodeId,
-      updatedAt: selfUpdatedAt,
-      seedAtByEpic: readState.seedAtByEpic,
-      lastSeenByArtifact: readState.lastSeenByArtifact,
-    })
-  ) {
-    return "self";
-  }
-  if (expanded) return null;
-  for (const entry of collectDescendantArtifactEntries(
-    nodeId,
-    tree,
-    args.visibleIds,
-  )) {
-    if (
-      isArtifactUnread({
-        epicId,
-        artifactId: entry.id,
-        updatedAt: entry.updatedAt,
-        seedAtByEpic: readState.seedAtByEpic,
-        lastSeenByArtifact: readState.lastSeenByArtifact,
-      })
-    ) {
-      return "descendant";
-    }
-  }
-  return null;
-}
-
-/**
  * The parts of a row's tree node that the row RENDERS. Deliberately not the
  * whole `TreeNode`: that carries `updatedAt`, which the host stamps on every
  * body write, so `useEpicTreeNode` handed the row a new object ~4/s and
  * re-rendered it (and its whole unmemoized chrome subtree) for a field it does
- * not display. The unread marker still tracks `updatedAt` - it reads it itself,
- * and returns a variant rather than the timestamp.
+ * not display.
  */
 interface ArtifactRowNodeFacts {
   readonly type: EpicTreeNodeType;
@@ -628,224 +504,6 @@ function useArtifactRowNode(nodeId: string): ArtifactRowNodeFacts | null {
       return { type: node.type, title: node.title };
     }),
   );
-}
-
-/**
- * Per-node unread marker variant, subscribed narrowly so marking one artifact
- * read re-renders only the affected row and its collapsed ancestors - never the
- * whole tree. The read-state selector returns a scalar variant, so Zustand
- * bails the render for any node whose variant did not flip. Returns:
- *   - "self": this artifact itself has unread changes.
- *   - "descendant": this collapsed parent hides unread artifacts.
- *   - null: nothing to show (non-artifact row, or expanded parent with no self
- *     unread).
- * This mirrors the per-entity `useIsActive...` pattern instead of threading a
- * tab-wide map through the recursive node tree.
- */
-function useArtifactUnreadMarkerVariant(args: {
-  readonly epicId: string;
-  readonly nodeId: string;
-  readonly isArtifactKind: boolean;
-  readonly expanded: boolean;
-}): ArtifactUnreadMarkerVariant | null {
-  const { epicId, nodeId, isArtifactKind, expanded } = args;
-  const visibleIds = useSidebarVisibleIds();
-  const epicStoreHandle = useOpenEpicHandle();
-  // ## Two subscriptions, one answer
-  //
-  // The variant is a function of BOTH stores - the tree (an artifact's
-  // `updatedAt`) and the read state (when it was last seen) - so subscribing to
-  // one and reading the other non-reactively would go stale on changes to the
-  // other. Subscribing to a raw input from either (the node, or `updatedAt`)
-  // would re-render the row on every body write, which is the whole defect.
-  //
-  // So both stores are subscribed, and BOTH selectors return the ANSWER: each
-  // reads its own store reactively and the other via `getState()` at selection
-  // time, which is current because the selector re-runs on its own store's
-  // change and on every render. Zustand bails a subscriber whose selector
-  // output is unchanged, so the row re-renders only when the variant actually
-  // flips - not on the ~4/s stamps that leave it alone.
-  //
-  // The two values are equal by construction (same pure function, same two
-  // stores); `??` simply consumes both.
-  const byTree = useEpicStore((state: OpenEpicState) =>
-    computeArtifactUnreadMarkerVariant({
-      epicId,
-      nodeId,
-      isArtifactKind,
-      expanded,
-      visibleIds,
-      tree: state.tree,
-      readState: useArtifactReadStateStore.getState(),
-    }),
-  );
-  const byReadState = useArtifactReadStateStore((state) =>
-    computeArtifactUnreadMarkerVariant({
-      epicId,
-      nodeId,
-      isArtifactKind,
-      expanded,
-      visibleIds,
-      tree: epicStoreHandle.store.getState().tree,
-      readState: state,
-    }),
-  );
-  return byTree ?? byReadState;
-}
-
-interface FolderUnreadAnswer extends ArtifactReadStateFacts {
-  readonly epicId: string;
-  readonly tree: TreeSlice;
-  readonly visibleIds: ReadonlySet<string> | null;
-  readonly variant: ArtifactUnreadMarkerVariant | null;
-}
-
-/**
- * Last answer per folder, keyed by the folder's member list, which keeps its
- * identity while the folder's membership holds. A folder can hold thousands
- * of artifacts and its marker is asked on every store notification, most of
- * which (a chat streaming) change neither the tree nor the read state.
- */
-const folderUnreadAnswers = new WeakMap<
-  readonly string[],
-  FolderUnreadAnswer
->();
-
-/**
- * A collapsed folder is marked "descendant" when any artifact in it would be
- * marked on a collapsed row of its own: unread itself, or holding an unread
- * artifact. An open folder shows its rows' markers instead, as an expanded
- * parent artifact does.
- */
-function computeArtifactFolderUnreadMarkerVariant(args: {
-  readonly epicId: string;
-  readonly memberIds: readonly string[];
-  readonly expanded: boolean;
-  readonly visibleIds: ReadonlySet<string> | null;
-  readonly tree: TreeSlice;
-  readonly readState: ArtifactReadStateFacts;
-}): ArtifactUnreadMarkerVariant | null {
-  const { epicId, memberIds, visibleIds, tree, readState } = args;
-  if (args.expanded) return null;
-  const answer = folderUnreadAnswers.get(memberIds);
-  if (
-    answer?.epicId === epicId &&
-    answer.tree === tree &&
-    answer.visibleIds === visibleIds &&
-    answer.seedAtByEpic === readState.seedAtByEpic &&
-    answer.lastSeenByArtifact === readState.lastSeenByArtifact
-  ) {
-    return answer.variant;
-  }
-  const marked = memberIds.some(
-    (nodeId) =>
-      Object.hasOwn(tree.nodeById, nodeId) &&
-      computeArtifactUnreadMarkerVariant({
-        epicId,
-        nodeId,
-        isArtifactKind: isEpicArtifactKind(tree.nodeById[nodeId].type),
-        expanded: false,
-        visibleIds,
-        tree,
-        readState,
-      }) !== null,
-  );
-  const variant = marked ? "descendant" : null;
-  folderUnreadAnswers.set(memberIds, {
-    epicId,
-    tree,
-    visibleIds,
-    seedAtByEpic: readState.seedAtByEpic,
-    lastSeenByArtifact: readState.lastSeenByArtifact,
-    variant,
-  });
-  return variant;
-}
-
-/** A folder row's marker, subscribed the way an artifact row's is (above). */
-function useArtifactFolderUnreadMarkerVariant(args: {
-  readonly epicId: string;
-  readonly memberIds: readonly string[];
-  readonly expanded: boolean;
-}): ArtifactUnreadMarkerVariant | null {
-  const { epicId, memberIds, expanded } = args;
-  const visibleIds = useSidebarVisibleIds();
-  const epicStoreHandle = useOpenEpicHandle();
-  const byTree = useEpicStore((state: OpenEpicState) =>
-    computeArtifactFolderUnreadMarkerVariant({
-      epicId,
-      memberIds,
-      expanded,
-      visibleIds,
-      tree: state.tree,
-      readState: useArtifactReadStateStore.getState(),
-    }),
-  );
-  const byReadState = useArtifactReadStateStore((state) =>
-    computeArtifactFolderUnreadMarkerVariant({
-      epicId,
-      memberIds,
-      expanded,
-      visibleIds,
-      tree: epicStoreHandle.store.getState().tree,
-      readState: state,
-    }),
-  );
-  return byTree ?? byReadState;
-}
-
-function artifactsForReadSeed(
-  artifacts: ArtifactsSlice,
-): ReadonlyArray<ArtifactReadSeedEntry> {
-  if (artifacts.allIds.length === 0) return [];
-  return artifacts.allIds.flatMap((artifactId) => {
-    if (!Object.hasOwn(artifacts.byId, artifactId)) return [];
-    const artifact = artifacts.byId[artifactId];
-    return [{ id: artifact.id, updatedAt: artifact.updatedAt }];
-  });
-}
-
-export function ArtifactReadLifecycleBridge(props: {
-  readonly epicId: string;
-  readonly tabId: string;
-}) {
-  const { epicId, tabId } = props;
-  const snapshotLoaded = useEpicStore((s) => s.snapshotLoaded);
-  const artifacts = useEpicStore((s) => s.artifacts);
-  const activeArtifactId = useActiveEpicArtifactId(tabId);
-  // Only real artifacts may clear unread state. `useActiveEpicArtifactId` can
-  // return any active tile id (chat/terminal too); `byId` already excludes
-  // those, and the kind guard keeps the invariant explicit if ids ever unify.
-  const activeArtifact = useEpicStore((s) => {
-    if (activeArtifactId === null) return null;
-    if (!Object.hasOwn(s.artifacts.byId, activeArtifactId)) return null;
-    const artifact = s.artifacts.byId[activeArtifactId];
-    return isEpicArtifactKind(artifact.kind) ? artifact : null;
-  });
-
-  useEffect(() => {
-    if (!snapshotLoaded) return;
-    // Seed exactly once per epic per device. The store action is itself
-    // idempotent, but checking the guard here avoids rebuilding the full seed
-    // array (O(artifacts)) on every later projection for the epic's lifetime.
-    if (
-      Object.hasOwn(useArtifactReadStateStore.getState().seedAtByEpic, epicId)
-    ) {
-      return;
-    }
-    useArtifactReadStateStore
-      .getState()
-      .seedEpicArtifacts(epicId, artifactsForReadSeed(artifacts));
-  }, [artifacts, epicId, snapshotLoaded]);
-
-  useEffect(() => {
-    if (activeArtifact === null) return;
-    useArtifactReadStateStore
-      .getState()
-      .markRead(epicId, activeArtifact.id, activeArtifact.updatedAt);
-  }, [activeArtifact, epicId]);
-
-  return null;
 }
 
 /**
@@ -1359,11 +1017,9 @@ export function ArtifactTreePanelBody(props: ArtifactTreePanelBodyProps) {
   }
 
   return (
-    <SidebarFilterVisibilityContext.Provider value={visibleIds}>
-      <ArtifactPanelSearchShell epicId={epicId} tabId={tabId}>
-        {panelContent}
-      </ArtifactPanelSearchShell>
-    </SidebarFilterVisibilityContext.Provider>
+    <ArtifactPanelSearchShell epicId={epicId} tabId={tabId}>
+      {panelContent}
+    </ArtifactPanelSearchShell>
   );
 }
 
@@ -1405,11 +1061,6 @@ const ArtifactFolderRow = memo(function ArtifactFolderRow(
   const { setNodeRef } = useDroppable({
     id: getPaneScopedDndId(tabId, getSidebarReparentFolderDropId(folderKey)),
     data: dropData,
-  });
-  const unreadMarkerVariant = useArtifactFolderUnreadMarkerVariant({
-    epicId,
-    memberIds: props.memberIds,
-    expanded,
   });
   const revealed = useArtifactTreeSurface()?.revealRowControls ?? false;
   const toggle = useCallback(() => {
@@ -1458,10 +1109,6 @@ const ArtifactFolderRow = memo(function ArtifactFolderRow(
             finger={revealed}
           />
           <span className="flex min-w-0 flex-1 items-center gap-1.5">
-            <ArtifactUnreadMarker
-              nodeId={folderKey}
-              variant={unreadMarkerVariant}
-            />
             <FolderIcon
               aria-hidden
               className="size-3.5 shrink-0 text-muted-foreground/70"
@@ -1631,15 +1278,6 @@ const ArtifactNode = memo(function ArtifactNode(props: ArtifactNodeProps) {
   // state flips, instead of receiving the tab-wide `activeArtifactId` (which
   // re-rendered the whole tree on every selection).
   const isActive = useIsActiveEpicArtifact(tabId, nodeId);
-  const isArtifactKind = isEpicArtifactKind(artifactType);
-  // Per-node read-state subscription (mirrors `useIsActiveEpicArtifact`): only
-  // the rows whose marker actually flips re-render, not the whole tree.
-  const unreadMarkerVariant = useArtifactUnreadMarkerVariant({
-    epicId,
-    nodeId,
-    isArtifactKind,
-    expanded,
-  });
 
   const fileViewer = useEpicFileArtifactViewer(nodeId);
   const Icon =
@@ -1872,7 +1510,6 @@ const ArtifactNode = memo(function ArtifactNode(props: ArtifactNodeProps) {
       onDoubleClick={rowDoubleClick}
       statusValue={statusValue}
       showStatusDot={showStatusDot}
-      unreadMarkerVariant={unreadMarkerVariant}
       addChildIsPending={addChildIsPending}
       onAddChild={performAddChild}
       onStartRename={startRename}
@@ -1923,7 +1560,6 @@ interface ArtifactNodeShellProps {
   readonly onDoubleClick: (event: React.MouseEvent<HTMLButtonElement>) => void;
   readonly statusValue: number | null;
   readonly showStatusDot: boolean;
-  readonly unreadMarkerVariant: ArtifactUnreadMarkerVariant | null;
   readonly addChildIsPending: boolean;
   readonly onAddChild: (type: EpicNodeKind) => void;
   readonly onStartRename: () => void;
@@ -1974,7 +1610,6 @@ function ArtifactNodeShell(props: ArtifactNodeShellProps) {
     onDoubleClick,
     statusValue,
     showStatusDot,
-    unreadMarkerVariant,
     addChildIsPending,
     onAddChild,
     onStartRename,
@@ -2035,7 +1670,6 @@ function ArtifactNodeShell(props: ArtifactNodeShellProps) {
             onKeyDown={onRenameKeyDown}
             nodeName={nodeName}
             nodeId={nodeId}
-            unreadMarkerVariant={unreadMarkerVariant}
           />
         ) : (
           <ArtifactRowButton
@@ -2059,7 +1693,6 @@ function ArtifactNodeShell(props: ArtifactNodeShellProps) {
             iconStyle={iconStyle}
             statusValue={statusValue}
             showStatusDot={showStatusDot}
-            unreadMarkerVariant={unreadMarkerVariant}
             selectionMode={selectionMode}
             isSelected={isSelected}
             onToggleSelection={onToggleSelection}
@@ -2150,7 +1783,6 @@ interface ArtifactRenameRowProps {
   readonly onKeyDown: (event: KeyboardEvent<HTMLInputElement>) => void;
   readonly nodeName: string;
   readonly nodeId: string;
-  readonly unreadMarkerVariant: ArtifactUnreadMarkerVariant | null;
 }
 
 function ArtifactRenameRow(props: ArtifactRenameRowProps) {
@@ -2166,7 +1798,6 @@ function ArtifactRenameRow(props: ArtifactRenameRowProps) {
     onKeyDown,
     nodeName,
     nodeId,
-    unreadMarkerVariant,
   } = props;
   return (
     <div
@@ -2180,7 +1811,6 @@ function ArtifactRenameRow(props: ArtifactRenameRowProps) {
       }}
     >
       <TreeChevronSpacer />
-      <ArtifactUnreadMarker nodeId={nodeId} variant={unreadMarkerVariant} />
       <ArtifactNodeIcon
         Icon={Icon}
         artifactIconColorMode={artifactIconColorMode}
@@ -2223,7 +1853,6 @@ interface ArtifactRowButtonProps {
   readonly iconStyle: { color: string | undefined } | undefined;
   readonly statusValue: number | null;
   readonly showStatusDot: boolean;
-  readonly unreadMarkerVariant: ArtifactUnreadMarkerVariant | null;
   readonly selectionMode: boolean;
   readonly isSelected: boolean;
   readonly onToggleSelection: (id: string) => void;
@@ -2251,7 +1880,6 @@ function ArtifactRowButton(props: ArtifactRowButtonProps) {
     iconStyle,
     statusValue,
     showStatusDot,
-    unreadMarkerVariant,
     selectionMode,
     isSelected,
     onToggleSelection,
@@ -2350,7 +1978,6 @@ function ArtifactRowButton(props: ArtifactRowButtonProps) {
           iconStyle={iconStyle}
           statusValue={statusValue}
           showStatusDot={showStatusDot}
-          unreadMarkerVariant={unreadMarkerVariant}
         />
       </label>
     );
@@ -2389,7 +2016,6 @@ function ArtifactRowButton(props: ArtifactRowButtonProps) {
         iconStyle={iconStyle}
         statusValue={statusValue}
         showStatusDot={showStatusDot}
-        unreadMarkerVariant={unreadMarkerVariant}
       />
     </button>
   );

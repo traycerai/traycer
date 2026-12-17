@@ -99,7 +99,6 @@ const holder = vi.hoisted((): Holder => ({
     computerNeeded: false,
     isUnsupported: false,
     isError: false,
-    readFilterUnavailable: false,
     isFetching: false,
     refetch: () => {},
   },
@@ -271,7 +270,6 @@ const INACTIVE_SEARCH: ArtifactSearchResults = {
   computerNeeded: false,
   isUnsupported: false,
   isError: false,
-  readFilterUnavailable: false,
   isFetching: false,
   refetch: () => {},
 };
