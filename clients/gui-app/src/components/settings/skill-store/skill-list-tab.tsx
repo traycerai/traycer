@@ -516,15 +516,14 @@ export function ChangedBy(props: {
 
 /**
  * Words led by an author's name, with the bot mark before them when an agent,
- * a bot or its worker, made it. A long one is cut at its end, never to
- * nothing: the mark or an ellipsis stays between the separators around it.
+ * a bot or its worker, made it. A long one is cut at its end.
  */
 function AuthorName(props: {
   readonly author: Author;
   readonly words: string;
 }): ReactNode {
   return (
-    <span className="flex min-w-4 items-center gap-0.5 overflow-hidden">
+    <span className="flex min-w-0 items-center gap-0.5">
       {authorIsAgent(props.author) ? (
         <Bot className="size-3 shrink-0" aria-hidden />
       ) : null}
@@ -611,7 +610,11 @@ function WaitingLineRow(props: {
             end of who asked, so what the change does and when always show. */}
         <span className="flex max-w-full min-w-0 items-center overflow-hidden whitespace-nowrap text-muted-foreground">
           <span className="shrink-0">{words.action}&nbsp;·&nbsp;</span>
-          <AuthorName author={props.change.by} words={words.from} />
+          {/* Never cut to nothing: the bot mark or an ellipsis stays between
+              the two separators. */}
+          <span className="flex min-w-4 overflow-hidden">
+            <AuthorName author={props.change.by} words={words.from} />
+          </span>
           <span className="shrink-0 tabular-nums">&nbsp;·&nbsp;{age}</span>
         </span>
       </span>
