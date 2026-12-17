@@ -400,10 +400,9 @@ function DecisionNotes(props: {
  * Decline and Accept, once the change is on screen: nobody settles a change
  * they have not been shown, so a comparison that cannot be drawn leaves both
  * off. A choice that lands tells the page, which moves the review on to the
- * next change waiting; one that came too late closes the review. Both are
- * known only once the list has been read again after the write. While any
- * write on the skill is on its way, or once this one has landed, neither can
- * be pressed.
+ * next change waiting or closes it; one that came too late closes it. Both
+ * are known only once the list has been read again after the write. While
+ * any write on the skill is on its way, neither can be pressed.
  */
 function ReviewerFooter(props: {
   readonly environmentId: string;
@@ -416,9 +415,7 @@ function ReviewerFooter(props: {
 }): ReactNode {
   const settle = useSkillSettle(props.environmentId, props.skill);
   const writing = useSkillWriteOnItsWay(props.skill.skillId);
-  // The page holds a decided review until it can read what comes next.
-  const decided = settle.data?.kind === "written";
-  const unavailable = !props.shown || writing || decided;
+  const unavailable = !props.shown || writing;
   const choose = (settlement: SkillSettlement): void => {
     settle.mutate(settlement, {
       onSuccess: (result) => {
