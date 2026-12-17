@@ -36,6 +36,7 @@ import { useSkillsPickStore } from "@/stores/settings/skills-pick-store";
 import { useSettingsOpenIntentStore } from "@/stores/tabs/settings-open-intent-store";
 import { BellReader } from "./bell-reader";
 import {
+  PERSONAL_OWNER,
   TEAM_OWNER,
   TEAM_PICK,
   skillOn,
@@ -50,8 +51,10 @@ import {
   activityChange,
   activitySkill,
   byPerson,
+  minutesAgo,
   signInAsPerson,
   unmountSkillsPage,
+  waitingChange,
   type ShellCall,
 } from "./skill-store-test-support";
 
@@ -538,5 +541,127 @@ describe("the bell's Changed without approval line", () => {
       expect(screen.queryByRole("tab", { name: "History" })).toBeNull();
       expect(activityList().textContent).toContain("checks");
     });
+  });
+});
+
+/**
+ * Two skills waiting for the person's decision in the team, and one in
+ * Personal asked between them: the bell lists them newest first, gamma, then
+ * Personal's journal, then alpha.
+ */
+function mountWaitingInTeamAndPersonal(): void {
+  const shell = new SkillStoreShell();
+  shell.skillsIn.set(ENVIRONMENT_ID, [
+    withWaiting(
+      skillOn(TEAM_OWNER, "alpha", [WHOLE_ENVIRONMENT]),
+      "alpha-w",
+      30,
+    ),
+    withWaiting(
+      skillOn(TEAM_OWNER, "gamma", [WHOLE_ENVIRONMENT]),
+      "gamma-w",
+      10,
+    ),
+  ]);
+  shell.skillsIn.set(PERSONAL_ENVIRONMENT_ID, [
+    withWaiting(
+      skillOn(PERSONAL_OWNER, "journal", [WHOLE_ENVIRONMENT]),
+      "journal-w",
+      20,
+    ),
+  ]);
+  mountBell(shell, [PERSONAL, TRAYCERAI]);
+}
+
+describe("the bell's row for several skills waiting in one environment", () => {
+  let scrollIntoView: MockInstance<Element["scrollIntoView"]>;
+
+  beforeEach(() => {
+    scrollIntoView = vi.spyOn(Element.prototype, "scrollIntoView");
+  });
+
+  afterEach(() => {
+    scrollIntoView.mockRestore();
+  });
+
+  it("draws the team's two skills as one row where its newest request is, beside Personal's own row, and counts every change", async () => {
+    mountWaitingInTeamAndPersonal();
+
+    const group = await screen.findByTestId("skill-review-environment-item");
+    expect(
+      within(group).getByText("2 skills waiting for approval"),
+    ).toBeTruthy();
+    expect(
+      within(group).getByText("traycerai · latest from Scribe"),
+    ).toBeTruthy();
+    // The newest change's age, not the older one's 30m.
+    expect(within(group).getByText("10m")).toBeTruthy();
+    // One Review for the row, not one for each skill.
+    expect(within(group).getByText("Review")).toBeTruthy();
+    const rows = within(screen.getByTestId("needs-you-group")).getAllByTestId(
+      /^skill-review(-environment)?-item$/,
+    );
+    expect(rows.map((row) => row.dataset.testid)).toEqual([
+      "skill-review-environment-item",
+      "skill-review-item",
+    ]);
+    expect(within(rows[1]).getByText("journal")).toBeTruthy();
+    expect(screen.getByText("Needs you · 3")).toBeTruthy();
+  });
+
+  it("opens the team's Needs approval list on the Skills tab with no review open, and brings it into view with focus", async () => {
+    mountWaitingInTeamAndPersonal();
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    // Away from Skills first, so the press has to bring the page back to it.
+    await user.click(await screen.findByRole("tab", { name: /^Activity/ }));
+    await screen.findByRole("tab", { name: /^Activity/, selected: true });
+
+    const group = await screen.findByTestId("skill-review-environment-item");
+    await user.click(group);
+
+    const list = await screen.findByRole("region", { name: "Needs approval" });
+    await waitFor(() => expect(document.activeElement).toBe(list));
+    expect(
+      screen.getByRole("tab", { name: /^Skills/, selected: true }),
+    ).toBeTruthy();
+    expect(scrollIntoView.mock.contexts).toContain(list);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("does not bring the list into view or focus it again on coming back to Skills", async () => {
+    mountWaitingInTeamAndPersonal();
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    const group = await screen.findByTestId("skill-review-environment-item");
+    await user.click(group);
+    const opened = await screen.findByRole("region", {
+      name: "Needs approval",
+    });
+    await waitFor(() => expect(document.activeElement).toBe(opened));
+
+    await user.click(screen.getByRole("tab", { name: /^Deleted/ }));
+    await screen.findByRole("tab", { name: /^Deleted/, selected: true });
+    await user.click(screen.getByRole("tab", { name: /^Skills/ }));
+
+    const back = await screen.findByRole("region", { name: "Needs approval" });
+    expect(document.activeElement).not.toBe(back);
+    expect(scrollIntoView.mock.contexts).not.toContain(back);
+  });
+
+  it("keeps two waiting versions of one skill as two rows, with no row for the environment", async () => {
+    const shell = new SkillStoreShell();
+    shell.skillsIn.set(ENVIRONMENT_ID, [
+      {
+        ...skillOn(TEAM_OWNER, "notes", [WHOLE_ENVIRONMENT]),
+        waiting: [
+          waitingChange({ version: "notes-w1", at: minutesAgo(10) }),
+          waitingChange({ version: "notes-w2", at: minutesAgo(30) }),
+        ],
+      },
+    ]);
+    mountBell(shell, [PERSONAL, TRAYCERAI]);
+
+    expect(await screen.findAllByTestId("skill-review-item")).toHaveLength(2);
+    expect(screen.queryByTestId("skill-review-environment-item")).toBeNull();
+    expect(screen.getByText("Needs you · 2")).toBeTruthy();
   });
 });
