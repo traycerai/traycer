@@ -177,10 +177,14 @@ export function listRows(
   );
   const shippedById = new Map(shipped?.map((skill) => [skill.id, skill]));
   const rows: ListRow[] = [];
-  const copied = new Set<string>();
+  const copied = new Set(
+    skills.flatMap((skill) =>
+      skill.builtIn !== null && standsInForAppFolder(skill)
+        ? [builtInIdOf(skill.builtIn)]
+        : [],
+    ),
+  );
   for (const skill of skills) {
-    if (skill.builtIn !== null && standsInForAppFolder(skill))
-      copied.add(builtInIdOf(skill.builtIn));
     if (skill.inUse !== null) {
       rows.push(rowInUse(skill, skill.inUse, skills));
       continue;
