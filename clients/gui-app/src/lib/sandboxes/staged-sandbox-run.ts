@@ -1215,6 +1215,7 @@ async function readRow(
   started: StartedSandbox,
   surfaceKey: string,
 ): Promise<SandboxSummary | null | undefined> {
+  const before = readStagedSandbox(surfaceKey);
   const response = await deps.queryClient
     .fetchQuery({
       ...sandboxListQueryOptions(deps.auth, deps.userId, true),
@@ -1225,7 +1226,7 @@ async function readRow(
   const { sandboxId } = started;
   const row = response.sandboxes.find((item) => item.id === sandboxId) ?? null;
   if (!listIsCurrent(response, started, row)) {
-    reportAwakeBeforeAdmission(surfaceKey, started, row, deps.now());
+    reportAwakeBeforeAdmission(surfaceKey, before, row, deps.now());
     return undefined;
   }
   const sentAt = sandboxListReadSentAt(response);
@@ -1257,14 +1258,16 @@ async function readRow(
     : row;
 }
 
-/** Awake but not yet admitted: the line shows the woken sandbox; nothing hands off. */
+/** Awake but not yet admitted: the line shows the woken sandbox while the run drives it; nothing hands off. */
 function reportAwakeBeforeAdmission(
   surfaceKey: string,
-  started: StartedSandbox,
+  before: StagedSandbox | null,
   row: SandboxSummary | null,
   now: number,
 ): void {
-  if (row?.hostId === started.hostId && setup.needsSetup(row))
+  const requestId = before?.clientRequestId;
+  if (!before || !requestId || !stillCurrent(surfaceKey, requestId)) return;
+  if (row?.hostId === before.createdHostId && setup.needsSetup(row))
     report(surfaceKey, "applying", now);
 }
 

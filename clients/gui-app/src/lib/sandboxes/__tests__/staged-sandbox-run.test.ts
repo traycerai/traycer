@@ -1832,6 +1832,40 @@ describe("runStagedSandbox settling", () => {
       expect(readSettings).not.toHaveBeenCalled();
     });
 
+    it.each(["Cancel", "a host change"])(
+      "does not write the awake step when %s lands during the list read",
+      async (change) => {
+        useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
+        const { auth, deps } = harness(
+          { lists: [listOf(row({ state: "awake" }))] },
+          true,
+        );
+        const held = Promise.withResolvers<SandboxListFetchResult>();
+        const listed = Promise.withResolvers<void>();
+        const read = auth.listSandboxes.bind(auth);
+        vi.spyOn(auth, "listSandboxes").mockImplementation(() => {
+          if (auth.requests.length === 0) return read();
+          listed.resolve();
+          return held.promise;
+        });
+        const running = run(false, {
+          ...deps,
+          sleep: () => deps.sleep(STAGED_CREATE_BUDGET_MS),
+        });
+        await listed.promise;
+        const store = useStagedSandboxStore.getState();
+        if (change === "Cancel") store.cancel(surfaceKey);
+        const changed =
+          change === "Cancel"
+            ? Promise.resolve()
+            : store.pick(surfaceKey, RESTING, RESTING.hostId);
+        held.resolve(listOf(row({ state: "awake" })));
+        await Promise.all([running, changed]);
+
+        expect(readStagedSandbox(surfaceKey)?.step).not.toBe("applying");
+      },
+    );
+
     it("does not accept a matching ready row when the list read was not admitted", async () => {
       useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
       const { deps } = harness({}, true);
@@ -1903,12 +1937,12 @@ describe("runStagedSandbox settling", () => {
       vi.spyOn(deps.queryClient, "fetchQuery").mockImplementation((read) => {
         if (!woke) return fetchQuery(read);
         woke = false;
-        vi.spyOn(auth, "listSandboxes").mockImplementationOnce(
-          () => held.promise,
-        );
+        vi.spyOn(auth, "listSandboxes").mockImplementationOnce(() => {
+          // The composer unmounts once the run's first read after the wake has reached the host.
+          unmount();
+          return held.promise;
+        });
         const answer = fetchQuery(read);
-        // The composer unmounts while the run's first read after the wake is out.
-        unmount();
         held.resolve(listOf(resting("awake")));
         return answer;
       });
