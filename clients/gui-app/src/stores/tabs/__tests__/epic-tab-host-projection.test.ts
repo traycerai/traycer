@@ -24,10 +24,8 @@ import { getHeaderTabs } from "@/stores/tabs/use-header-tabs";
 import type { HeaderTab } from "@/stores/tabs/types";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
-// Honestly-typed, zero-implementation factory - mirrors
-// `session-registry.test.ts` / `use-chat-archive-support.test.ts`. The
-// projection path under test only ever reads `handle.store` (via `build()`)
-// and the `handleHostIds` stamp; it never touches the stream transport.
+// The projection path under test only ever reads `handle.store` (via
+// `build()`) and the `handleHostIds` stamp, so its session's lanes stay silent.
 function buildHandle(epicId: string): OpenedStoreForTest {
   return openStoreForTest({
     epicId: epicId,
