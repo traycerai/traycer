@@ -3,6 +3,7 @@ import {
   SHIPPED,
   changedSkill,
   confirmRemoval,
+  confirmReset,
   shellWith,
   deletedBuiltIn,
   setAdoptedCopy,
@@ -955,6 +956,7 @@ describe("built-ins on the Skills tab", () => {
     await user.click(
       await screen.findByRole("menuitem", { name: "Reset to Traycer's" }),
     );
+    await confirmReset(user, "traycer-changed");
 
     await findNotice("Reset to Traycer's");
     expect(shell.writes()).toEqual([
@@ -1055,6 +1057,7 @@ describe("built-ins on the Skills tab", () => {
       await user.click(
         await screen.findByRole("menuitem", { name: "Reset to Traycer's" }),
       );
+      await confirmReset(user, "traycer-changed");
 
       await findNotice("Reset to Traycer's");
       expect(shell.writes()).toEqual([
@@ -1398,6 +1401,36 @@ describe("built-ins on the Skills tab", () => {
 
     expect(within(dialog).queryByRole("button", { name: "More" })).toBeNull();
     expect(within(dialog).getByRole("button", { name: "Review" })).toBeTruthy();
+  });
+});
+
+describe("Reset on a built-in its owner changed", () => {
+  it("asks once, with its words, and sends nothing when the person cancels", async () => {
+    const shell = shellWith(changedSkill(undefined));
+    mountBuiltInPage(shell, true, "admin");
+    const user = userEvent.setup();
+    const dialog = await openShippedSkill(user, "traycer-changed");
+    await user.click(within(dialog).getByRole("button", { name: "More" }));
+
+    await user.click(
+      await screen.findByRole("menuitem", { name: "Reset to Traycer's" }),
+    );
+
+    const question = await screen.findByRole("dialog", {
+      name: "Reset traycer-changed?",
+    });
+    expect(
+      within(question).getByText(
+        "Agents use Traycer's own again. The earlier version stays in History.",
+      ),
+    ).toBeTruthy();
+    await user.click(within(question).getByRole("button", { name: "Cancel" }));
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("dialog", { name: "Reset traycer-changed?" }),
+      ).toBeNull(),
+    );
+    expect(shell.writes()).toEqual([]);
   });
 });
 
