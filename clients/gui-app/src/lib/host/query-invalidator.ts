@@ -44,6 +44,8 @@ import { isWorktreeChangedStreamCovered } from "@/lib/worktree/worktree-changed-
 const ACTIVE_REFETCH_EXEMPT_METHODS: ReadonlySet<string> = new Set([
   "agent.gui.listModels",
   "agent.gui.listCommands",
+  // The toolbar owns eligibility refresh on selection, evidence or interaction.
+  "epic.index.canExportSelection",
 ]);
 
 /**

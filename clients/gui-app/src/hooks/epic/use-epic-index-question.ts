@@ -197,11 +197,14 @@ export interface UseEpicIndexQuestionArgs<
  * while the lane still says the confirmation it came in under is in force,
  * and a reader wants it. If that ask fails or is cancelled, the
  * `unavailable` answer stands; a failure is not retried, and stands with it.
+ * Export eligibility is refreshed by the toolbar on interaction or new
+ * evidence.
  */
 export function useEpicIndexQuestion<Method extends EpicIndexQuestionMethod>(
   args: UseEpicIndexQuestionArgs<Method>,
 ): HostQueryResult<ResponseOfMethod<HostRpcRegistry, Method>> {
   const { session, client, method, params, passIsCurrent } = args;
+  const interactive = method === "epic.index.canExportSelection";
   const confirmation = useEpicIndexConfirmation(session);
   const cacheKeyIdentity =
     args.passId === undefined ? [confirmation] : [args.passId, confirmation];
@@ -232,7 +235,10 @@ export function useEpicIndexQuestion<Method extends EpicIndexQuestionMethod>(
   // option type conditional, and a `retry` written into it is refused.
   const options = {
     enabled: args.enabled && confirmation !== null,
-    staleTime: answerStaleTime,
+    staleTime: interactive ? Infinity : answerStaleTime,
+    ...(interactive
+      ? { refetchOnWindowFocus: false, refetchOnReconnect: false }
+      : {}),
     placeholderData: args.keepPreviousAnswer
       ? previousAnswerUnder(confirmation)
       : undefined,
@@ -242,6 +248,7 @@ export function useEpicIndexQuestion<Method extends EpicIndexQuestionMethod>(
     // nothing left to ask. An invalid selection cursor also ends its pass.
     // Other failures keep the client's own retry policy.
     retry: (failureCount: number, error: Error): boolean => {
+      if (interactive) return false;
       const entry = queryClient.getQueryCache().get(entryHash);
       if (entry !== undefined && isUnavailableAnswer(entry.state.data)) {
         return false;
@@ -267,7 +274,11 @@ export function useEpicIndexQuestion<Method extends EpicIndexQuestionMethod>(
     preflight: () => {
       const entry = queryClient.getQueryCache().get(entryHash);
       if (entry === undefined || !admits(entry)) throw refused();
-      if (!mayAskAgain(entry, entry.state.data)) throw refused();
+      if (
+        !mayAskAgain(entry, entry.state.data) ||
+        (interactive && isUnavailableAnswer(entry.state.data))
+      )
+        throw refused();
       if (isUnavailableAnswer(entry.state.data)) RECOVERY_SENT.add(entry);
     },
     dispatchIsCurrent,
@@ -278,11 +289,21 @@ export function useEpicIndexQuestion<Method extends EpicIndexQuestionMethod>(
   // also waits for the host to be ready.
   const { data, fetchStatus, isEnabled, refetch } = result;
   useEffect(() => {
+    if (interactive) return;
     if (!isEnabled || fetchStatus !== "idle" || !isLoadingAnswer(data)) return;
     const entry = queryClient.getQueryCache().get(entryHash);
     if (entry === undefined || !admits(entry)) return;
     if (!mayAskAgain(entry, data)) return;
     void refetch({ cancelRefetch: false });
-  }, [admits, data, entryHash, fetchStatus, isEnabled, queryClient, refetch]);
+  }, [
+    admits,
+    data,
+    entryHash,
+    fetchStatus,
+    interactive,
+    isEnabled,
+    queryClient,
+    refetch,
+  ]);
   return result;
 }

@@ -1,0 +1,352 @@
+import type { IStreamClient } from "@traycer-clients/shared/host-transport/i-stream-client";
+import type {
+  IStreamSession,
+  StreamCloseReason,
+} from "@traycer-clients/shared/host-transport/i-stream-session";
+import {
+  ARTIFACT_SUBSCRIBE_IDENTITY_GUARD_MINOR,
+  artifactSubscribeServerFrameSchemaV17,
+} from "@traycer/protocol/host/epic/artifact-subscribe";
+import {
+  EPIC_INDEX_EXPORT_WINDOW,
+  epicIndexExportSelectionServerFrameSchemaV10,
+  type EpicIndexExportSelectionOpenRequestV10,
+  type EpicIndexExportSelectionServerFrameV10,
+} from "@traycer/protocol/host/epic/index-export";
+import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
+import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
+import * as Y from "yjs";
+import { displayTitle } from "@/lib/display-title";
+import {
+  serializeArtifactMarkdown,
+  type ArtifactExportSource,
+} from "./artifact-export";
+
+export const INDEX_EXPORT_METHOD = "epic.index.exportSelection";
+const BODY_METHOD = "artifact.subscribe";
+const BODY_MOVED = Symbol("bodyMoved");
+type ExportFrame = EpicIndexExportSelectionServerFrameV10;
+type ExportEntry = Extract<ExportFrame, { kind: "entry" }>;
+type ExportStreamClient = IStreamClient<HostStreamRpcRegistry>;
+
+export interface IndexedArtifactExport {
+  readonly artifacts: readonly ArtifactExportSource[];
+  readonly planned: number;
+  readonly read: number;
+  readonly skipped: number;
+}
+
+interface OpenExportPlan {
+  readonly frames: ReadableStream<ExportFrame>;
+  readonly credit: () => void;
+  readonly close: () => void;
+}
+
+function interrupted(): Error {
+  return new Error("The export was interrupted.");
+}
+
+function accessEnded(reason: StreamCloseReason | null): boolean {
+  if (reason?.kind !== "fatalError") return false;
+  return (
+    reason.signInVerdict !== null ||
+    reason.details.code === "UNAUTHORIZED" ||
+    reason.details.code === "FORBIDDEN" ||
+    reason.details.code === "NOT_FOUND"
+  );
+}
+
+function openPlan(
+  client: ExportStreamClient,
+  request: EpicIndexExportSelectionOpenRequestV10,
+  authorityEpoch: string,
+  abort: AbortController,
+): OpenExportPlan {
+  abort.signal.throwIfAborted();
+  const session = client.subscribe(INDEX_EXPORT_METHOD, request);
+  let open = true;
+  let credits = EPIC_INDEX_EXPORT_WINDOW;
+  let receivedEntries = false;
+  const close = (): void => {
+    if (!open) return;
+    open = false;
+    session.close();
+  };
+
+  const frames = new ReadableStream<ExportFrame>({
+    start(controller) {
+      const fail = (error: Error): void => {
+        if (!open) return;
+        close();
+        controller.error(error);
+        abort.abort(error);
+      };
+      abort.signal.addEventListener("abort", () => fail(interrupted()), {
+        once: true,
+      });
+      session.onServerFrame((envelope, bytes) => {
+        if (!open) return;
+        const parsed =
+          epicIndexExportSelectionServerFrameSchemaV10.safeParse(envelope);
+        if (!parsed.success || bytes !== null) {
+          fail(interrupted());
+          return;
+        }
+        const frame = parsed.data;
+        if (
+          frame.kind !== "unavailable" &&
+          frame.authorityEpoch !== authorityEpoch
+        ) {
+          fail(interrupted());
+          return;
+        }
+        if (frame.kind === "unavailable" && receivedEntries) {
+          fail(interrupted());
+          return;
+        }
+        if (frame.kind === "end" || frame.kind === "unavailable") {
+          controller.enqueue(frame);
+          controller.close();
+          close();
+          return;
+        }
+        if (credits === 0) {
+          fail(interrupted());
+          return;
+        }
+        receivedEntries = true;
+        credits -= 1;
+        controller.enqueue(frame);
+      });
+      session.onStatusChange((status) => {
+        // Re-declaring a sent plan would capture a different publication.
+        if (
+          status === "closed" ||
+          (status === "reconnecting" && session.hasSentOpenRequest())
+        ) {
+          fail(interrupted());
+        }
+      });
+    },
+    cancel: close,
+  });
+  return {
+    frames,
+    credit: () => {
+      if (!open) return;
+      credits += 1;
+      session.sendClientFrame(
+        { kind: "credit", entries: 1, hasBinaryPayload: false },
+        null,
+      );
+    },
+    close,
+  };
+}
+
+function markdownFromSeed(entry: ExportEntry, bytes: Uint8Array): string {
+  const doc = new Y.Doc();
+  try {
+    Y.applyUpdate(doc, bytes);
+    return serializeArtifactMarkdown(
+      doc.getXmlFragment(artifactBodyFragmentName(entry.artifactId)),
+    );
+  } finally {
+    doc.destroy();
+  }
+}
+
+async function readGuardedBody(
+  client: ExportStreamClient,
+  epicId: string,
+  entry: ExportEntry,
+  signal: AbortSignal,
+): Promise<string | null> {
+  const request = {
+    epicId,
+    artifactId: entry.artifactId,
+    authorityEpoch: entry.authorityEpoch,
+    identityGuard: entry.identityGuard,
+  };
+  const open = (): Promise<GuardedBody> => {
+    signal.throwIfAborted();
+    const session = client.subscribeAtVersion?.(
+      BODY_METHOD,
+      { major: 1, minor: ARTIFACT_SUBSCRIBE_IDENTITY_GUARD_MINOR },
+      request,
+    );
+    return session === undefined
+      ? Promise.resolve(null)
+      : waitForGuardedBody(session, entry, signal);
+  };
+  const first = await open();
+  if (first !== BODY_MOVED) return first;
+  // Open a new logical body stream. Reconnecting a mux session would
+  // interrupt the still-open frozen plan on the same carrier.
+  const reopened = await open();
+  return reopened === BODY_MOVED ? null : reopened;
+}
+
+type GuardedBody = string | null | typeof BODY_MOVED;
+
+function waitForGuardedBody(
+  session: IStreamSession,
+  entry: ExportEntry,
+  signal: AbortSignal,
+): Promise<GuardedBody> {
+  const result = Promise.withResolvers<GuardedBody>();
+  const onAbort = (): void => result.reject(interrupted());
+  signal.addEventListener("abort", onAbort, { once: true });
+  session.onStatusChange((status, reason) => {
+    if (status !== "closed") return;
+    if (accessEnded(reason)) result.reject(interrupted());
+    else result.resolve(null);
+  });
+  session.onServerFrame((envelope, bytes) => {
+    if (signal.aborted) return;
+    const version = session.getNegotiatedSchemaVersion();
+    if (
+      version?.major !== 1 ||
+      version.minor < ARTIFACT_SUBSCRIBE_IDENTITY_GUARD_MINOR
+    ) {
+      result.resolve(null);
+      return;
+    }
+    const parsed = artifactSubscribeServerFrameSchemaV17.safeParse(envelope);
+    if (!parsed.success) {
+      result.resolve(null);
+      return;
+    }
+    const frame = parsed.data;
+    if (frame.kind === "pong") return;
+    if (frame.artifactId !== entry.artifactId) {
+      result.resolve(null);
+      return;
+    }
+    if (frame.authorityEpoch !== entry.authorityEpoch) {
+      result.reject(interrupted());
+      return;
+    }
+    if (frame.kind === "unavailable") {
+      if (frame.code === "staleAuthorityEpoch") result.reject(interrupted());
+      else result.resolve(frame.code === "bodyMoved" ? BODY_MOVED : null);
+      return;
+    }
+    if (frame.kind !== "doc") return;
+    if (bytes === null || frame.seededFromOffer === true) {
+      result.resolve(null);
+      return;
+    }
+    try {
+      result.resolve(markdownFromSeed(entry, bytes));
+    } catch {
+      result.resolve(null);
+    }
+  });
+  if (signal.aborted) onAbort();
+  return result.promise.finally(() => {
+    signal.removeEventListener("abort", onAbort);
+    session.close();
+  });
+}
+
+interface PlanProgress {
+  readonly ids: Set<string>;
+  readonly plannedIds: Set<string>;
+  readonly artifacts: ArtifactExportSource[];
+  planSkips: number;
+  bodySkips: number;
+}
+
+async function consumeEntry({
+  progress,
+  frame,
+  client,
+  epicId,
+  signal,
+}: {
+  readonly progress: PlanProgress;
+  readonly frame: Exclude<ExportFrame, { kind: "end" | "unavailable" }>;
+  readonly client: ExportStreamClient;
+  readonly epicId: string;
+  readonly signal: AbortSignal;
+}): Promise<void> {
+  if (progress.ids.has(frame.artifactId)) throw interrupted();
+  progress.ids.add(frame.artifactId);
+  if (frame.kind === "skipped") {
+    progress.planSkips += 1;
+    return;
+  }
+  if (frame.parentId !== null && !progress.plannedIds.has(frame.parentId)) {
+    throw interrupted();
+  }
+  progress.plannedIds.add(frame.artifactId);
+  const markdown = await readGuardedBody(client, epicId, frame, signal);
+  signal.throwIfAborted();
+  if (markdown === null) progress.bodySkips += 1;
+  progress.artifacts.push({
+    id: frame.artifactId,
+    title: displayTitle(frame.title, frame.artifactKind),
+    parentId: frame.parentId,
+    markdown,
+  });
+}
+
+export async function readIndexedArtifactExport(args: {
+  readonly client: ExportStreamClient;
+  readonly request: EpicIndexExportSelectionOpenRequestV10;
+  readonly authorityEpoch: string;
+  readonly signal: AbortSignal;
+}): Promise<IndexedArtifactExport> {
+  const { client, request, authorityEpoch, signal } = args;
+  signal.throwIfAborted();
+  const abort = new AbortController();
+  const cancel = (): void => abort.abort(interrupted());
+  signal.addEventListener("abort", cancel, { once: true });
+  const progress: PlanProgress = {
+    ids: new Set(),
+    plannedIds: new Set(),
+    artifacts: [],
+    planSkips: 0,
+    bodySkips: 0,
+  };
+  let plan: OpenExportPlan | null = null;
+  try {
+    plan = openPlan(client, request, authorityEpoch, abort);
+    const reader = plan.frames.getReader();
+    for (;;) {
+      const { done, value: frame } = await reader.read();
+      abort.signal.throwIfAborted();
+      if (done) throw interrupted();
+      if (frame.kind === "unavailable") {
+        throw new Error("The export plan is not available yet.");
+      }
+      if (frame.kind === "end") {
+        if (
+          frame.entries !== progress.plannedIds.size ||
+          frame.skipped !== progress.planSkips
+        ) {
+          throw interrupted();
+        }
+        return {
+          artifacts: progress.artifacts,
+          planned: frame.entries,
+          read: frame.entries - progress.bodySkips,
+          skipped: frame.skipped + progress.bodySkips,
+        };
+      }
+      await consumeEntry({
+        progress,
+        frame,
+        client,
+        epicId: request.epicId,
+        signal: abort.signal,
+      });
+      plan.credit();
+    }
+  } finally {
+    signal.removeEventListener("abort", cancel);
+    plan?.close();
+    cancel();
+  }
+}

@@ -41,7 +41,8 @@ import {
   CHAT_NOT_ADOPTED_COPY,
   type ChatWriteRoute,
 } from "@/stores/epics/open-epic/chat-write-routing";
-import { useEpicExportArtifacts } from "@/hooks/epic/use-epic-export-artifacts-mutation";
+import { useArtifactRowExport } from "@/hooks/epic/use-artifact-row-export";
+import { useIndexArtifactExportAvailable } from "@/hooks/epic/use-index-artifact-export";
 import {
   countsNestedMarkdown,
   hasNestedMarkdownArtifacts,
@@ -121,6 +122,7 @@ interface RowMenuInput {
 
 function rowMenuEntries(
   input: RowMenuInput,
+  exportAvailable: boolean,
 ): ReadonlyArray<SidebarRowMenuEntry> {
   const { nodeId, kind, canMutate, renameRoute, deleteRoute } = input;
   const isTerminal = kind === "terminal";
@@ -138,7 +140,7 @@ function rowMenuEntries(
     id: includeNested ? `export-nested-${format}` : `export-${format}`,
     label: includeNested ? EXPORT_NESTED_LABELS[format] : EXPORT_LABELS[format],
     icon: <FileDown className="size-3.5" />,
-    disabled: input.exportPending || !known,
+    disabled: input.exportPending || !exportAvailable || !known,
     disabledTooltip: null,
     variant: "default",
     testIds: includeNested
@@ -241,7 +243,7 @@ function ProjectedRowMenuItems(props: SwitcherRowMenuItemsProps) {
   );
   return (
     <SidebarDropdownMenuItems
-      entries={rowMenuEntries({ ...input, exportable, exportNested })}
+      entries={rowMenuEntries({ ...input, exportable, exportNested }, true)}
     />
   );
 }
@@ -258,6 +260,7 @@ function LaneArtifactMenuItems(
   },
 ) {
   const { input, open } = props;
+  const exportAvailable = useIndexArtifactExportAvailable(props.session);
   const pin = useArtifactPin(open ? input.nodeId : null, "row");
   const exportable = useRemovedWhileOpen(pinnedMarkdown(pin), open);
   const descendants = useEpicIndexSubtreeDescendants({
@@ -272,7 +275,10 @@ function LaneArtifactMenuItems(
   );
   return (
     <SidebarDropdownMenuItems
-      entries={rowMenuEntries({ ...input, exportable, exportNested })}
+      entries={rowMenuEntries(
+        { ...input, exportable, exportNested },
+        exportAvailable,
+      )}
     />
   );
 }
@@ -407,7 +413,7 @@ function SwitcherRowActionsBody(
   const artifactRenameId = kind === "artifact" ? nodeId : null;
   const renameBusy = useWriteFieldBusy(epicHandle, "rename", artifactRenameId);
   const deleteArtifact = useEpicDeleteArtifact(nodeId);
-  const exportArtifacts = useEpicExportArtifacts();
+  const exportArtifacts = useArtifactRowExport(epicId, nodeId);
   const isArtifact = kind === "artifact";
   const indexSession = useArtifactIndexSession();
   const laneDeleteSession = isArtifact ? indexSession : null;
