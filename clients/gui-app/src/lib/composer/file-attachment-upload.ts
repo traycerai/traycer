@@ -72,6 +72,37 @@ export interface FileAttachmentUploadTarget {
 
 export type FilePutRequest = Extract<DraftsPutBlobRequestV12, { kind: "file" }>;
 
+/** Keep bytes in IndexedDB as blobs, not a base64 copy on each keystroke. */
+export interface LocalDraftFile {
+  readonly hash: string;
+  readonly fileName: string;
+  readonly mediaType: string;
+  readonly file: File;
+}
+
+export function uploadDraftFile(input: {
+  file: LocalDraftFile;
+  target: FileAttachmentUploadTarget;
+  put: PutFileBlob;
+  press: WritePress;
+  current: () => boolean;
+}): Promise<void> {
+  const { file, target, put, press, current } = input;
+  const signal = guardHostDispatch(AbortSignal.any([]), current);
+  return runSerially(async () => {
+    const outcome = await putFile({
+      target,
+      put,
+      press,
+      signal,
+      file: file.file,
+      identity: file,
+    });
+    if (outcome !== "stored")
+      throw new Error("Couldn't send the attachment. Try again.");
+  });
+}
+
 export interface PutFileBlobVariables {
   readonly target: FileAttachmentUploadTarget;
   readonly request: FilePutRequest;
@@ -442,6 +473,7 @@ export type FileInsertion = (
  * through `settle` and the status registry above.
  */
 export async function attachFileAttachment(input: {
+  readonly saveLocal?: ((file: LocalDraftFile) => Promise<void>) | undefined;
   readonly file: File;
   readonly target: FileAttachmentUploadTarget;
   readonly put: PutFileBlob;
@@ -459,8 +491,9 @@ export async function attachFileAttachment(input: {
   if (!draftMirrorWriteIsCurrent(lifetime) || writePressEnded(input.press))
     return "dropped";
   let hash: string;
+  let bytes: ArrayBuffer;
   try {
-    const bytes = await untilAborted(file.arrayBuffer(), lifetime);
+    bytes = await untilAborted(file.arrayBuffer(), lifetime);
     if (!draftMirrorWriteIsCurrent(lifetime) || writePressEnded(input.press))
       return "dropped";
     hash = await untilAborted(sha256Hex(new Uint8Array(bytes)), lifetime);
@@ -480,6 +513,16 @@ export async function attachFileAttachment(input: {
     size: file.size,
     uploadState: "pending",
   };
+  if (input.saveLocal) {
+    await input.saveLocal({
+      hash,
+      fileName: attrs.fileName,
+      mediaType: attrs.mediaType,
+      file: new File([bytes], attrs.fileName, { type: attrs.mediaType }),
+    });
+    if (!fileUploadIsCurrent(lifetime, input.press)) return "dropped";
+    return insert({ ...attrs, uploadState: null });
+  }
   const controller = new AbortController();
   setUploadEntry(attrs.id, { status: "uploading", controller });
   const placed = insert(attrs);

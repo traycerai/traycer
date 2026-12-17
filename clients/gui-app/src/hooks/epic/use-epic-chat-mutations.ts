@@ -8,6 +8,7 @@ import {
 } from "@tanstack/react-query";
 import type {
   CreateChatRequestV16,
+  CreateChatRequestV18,
   CreateChatResponse,
   CreateChatResponseV17,
   DeleteChatRequest,
@@ -99,6 +100,38 @@ import { currentViewerGeneration } from "@/stores/auth/viewer-generation";
 import { sendsAsQueueOwner } from "@/lib/auth/queued-write-owner";
 import { blobClientOnPress, writePressEnded } from "@/hooks/use-write-press";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+
+/** Draft receipts may point at an existing chat; never seed the proposal. */
+export function useEpicSendChatDraft(userId: string) {
+  const client = useTabHostClient();
+  const current = (request: CreateChatRequestV18) =>
+    client?.getActiveHostId() === request.hostId &&
+    sendsAsQueueOwner(client, userId);
+  return useHostMutation<
+    HostRpcRegistry,
+    "epic.createChat",
+    void,
+    CreateChatRequestV18
+  >({
+    client,
+    method: "epic.createChat",
+    requiredHostMethodVersion: () => ({
+      method: "epic.createChat",
+      version: { major: 1, minor: 8 },
+    }),
+    mapVariables(request) {
+      refuseChatOnOlderComputer(request.epicId, request.hostId);
+      if (!current(request))
+        throw new Error(
+          "Reconnect to the computer and account that started this draft.",
+        );
+      return request;
+    },
+    dispatchSignalFor: (request) =>
+      guardHostDispatch(AbortSignal.any([]), () => current(request)),
+    options: { mutationKey: epicMutationKeys.createChat(), retry: false },
+  });
+}
 
 /**
  * Variables for `useEpicCreateChatForHostClient.mutate`/`mutateAsync`

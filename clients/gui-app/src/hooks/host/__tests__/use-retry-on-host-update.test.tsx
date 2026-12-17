@@ -83,6 +83,7 @@ const ignore = (): void => undefined;
 
 function BrowserTile(): ReactNode {
   useScreencastSession({
+    captureArea: null,
     client: stream.binding?.client ?? null,
     scope: SCOPE,
     hostId: HOST_ID,

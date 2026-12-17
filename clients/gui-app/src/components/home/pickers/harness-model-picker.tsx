@@ -1406,6 +1406,7 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
           providerSwitchSlug(embedding, providerId),
           profileId,
         );
+        store.getState().onExplicitPick?.({ profileId });
         store.getState().recordAccountPick();
         if (store.getState().catalog.hostId !== null) {
           useComposerHarnessMemoryStore

@@ -31,7 +31,6 @@ import {
 import { ActivityTab, ActivityTabDot } from "./activity-tab";
 import { ReviewHistoryEntry } from "./review-history-entry";
 import { DeletedSkillsTab } from "./deleted-skills-tab";
-import { TeamViewingHostPicker } from "@/components/settings/environment/team-viewing-host-picker";
 import { BuiltInFollowingDialog } from "./built-in-following-dialog";
 import { SkillListTab } from "./skill-list-tab";
 import { usePickListing, type PickListing } from "./use-pick-listing";
@@ -107,7 +106,6 @@ export function SkillsForPick(props: {
   useRereadSkillStoreOnFocus(environmentId);
   const deletedRefused = deletedState?.data === null;
   const listing = usePickListing(props.pick, list.data, removedHere);
-  const [picking, setPicking] = useState(false);
   // A new pick starts on Skills with nothing searched. A trip through
   // Deleted keeps the search.
   const [search, setSearch] = useState("");
@@ -194,7 +192,6 @@ export function SkillsForPick(props: {
             }}
             search={search}
             onSearch={setSearch}
-            onPickHost={() => setPicking(true)}
             onPick={props.onPick}
             onOpen={openManually}
             onOpenSkill={openSkill}
@@ -219,11 +216,6 @@ export function SkillsForPick(props: {
           />
         </TabsContent>
       </Tabs>
-      <TeamViewingHostPicker
-        open={picking}
-        onOpenChange={setPicking}
-        configurationName={props.pick.environment.name}
-      />
       {list.data === undefined || list.data === null ? null : (
         <OpenedBuiltIn
           environment={props.pick.environment}
