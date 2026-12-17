@@ -16,7 +16,8 @@
  *   neither covered, drawn nor anchored ({@link IndexLevelHold.setAnchors})
  *   are a cache of at most {@link CACHED_INDEX_ROWS} rows (`boundIndexCache`),
  *   fewer once the memory plane the task is charged to is over its limit
- *   ({@link ArtifactIndexSession.shedCache}).
+ *   ({@link ArtifactIndexSession.shedCache}). A page that is mostly anchors,
+ *   which evicting would not make smaller, is kept whole and is not cache.
  * - **Pins** ({@link ArtifactIndexSession.acquirePin}): an id at a grade, while
  *   a component is mounted. Reference-counted; the wire holds each id once at
  *   the grade that covers every holder. Past the pin budget, holders wait:
@@ -151,7 +152,9 @@ export interface IndexLevelHold {
    * expanded row whose level it splices in there). The store keeps those rows
    * while the level is held, though the lane need not cover them: losing one
    * would take its level out of the reader's layout. It keeps the rows alone,
-   * not the pages around them, so a reader's expansions cost a row each.
+   * not the pages around them, so a reader's expansions cost a row each,
+   * unless a page is mostly anchors: evicting it would not make it smaller,
+   * so it is kept whole.
    */
   setAnchors(offsets: readonly number[]): void;
   release(): void;

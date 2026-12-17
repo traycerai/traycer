@@ -800,3 +800,47 @@ describe("one reading of the clock per flush", () => {
     expect(states).toHaveLength(33);
   });
 });
+
+describe("a restart on the starting grid", () => {
+  it("declares no held revision for rows cut from a longer page, and reads them", () => {
+    const r = openRig(indexEntries());
+    const docs = measureReplies(r, { first: 100, extensions: [] });
+    // The grid has grown: the second page read is 200 rows.
+    r.move(docs, 1_000, 120, 150);
+    r.answerAfter(1_000, 10);
+    expect(lastRanges(r, DOCS)[0]).toEqual({ start: 0, count: 200 });
+    // The restart is planned on the starting grid, from the window at 0.
+    r.move(docs, 1_100, 0, 30);
+    r.lane.session.drop();
+    r.lane.session.connect();
+    r.lane.flush();
+    r.settle();
+    expect(lastRanges(r, DOCS)).toEqual([{ start: 0, count: 100 }]);
+    const watches = watchCount(r);
+    const readsOf100 = (): number =>
+      r.lane.session
+        .deliveredOfKind("range")
+        .filter((frame) => frame.start === 100).length;
+    const before = readsOf100();
+
+    r.move(docs, 1_200, 120, 150);
+
+    const declared = r.lane.session.sentOfKind("watch").slice(watches);
+    expect(
+      declared.flatMap((frame) =>
+        frame.levels.flatMap((level) =>
+          level.ranges
+            .filter((range) => range.start === 100)
+            .map((range) => range.heldRevision),
+        ),
+      ),
+    ).toEqual([null]);
+    r.answerAfter(1_200, 10);
+    expect(readsOf100()).toBe(before + 1);
+    expect(
+      r.lane.session
+        .deliveredOfKind("rangeUnchanged")
+        .filter((frame) => frame.start === 100),
+    ).toEqual([]);
+  });
+});

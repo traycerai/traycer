@@ -13,6 +13,7 @@ import {
   boundIndexCache,
   canonicalIndexLevelKey,
   ensureIndexLevel,
+  heldRangeRevision,
   indexLevelOf,
   type ArtifactIndexState,
   type IndexCacheProtection,
@@ -231,5 +232,58 @@ describe("applyIndexRange: a read narrower than a held range", () => {
 
     expect(held(bounded.state)).toEqual([[0, 200]]);
     expect(bounded.cachedRows).toBe(0);
+  });
+});
+
+describe("heldRangeRevision: only rows read whole", () => {
+  function level(state: ArtifactIndexState) {
+    const held = indexLevelOf(state, KEY);
+    if (held === null) throw new Error("The level is not held.");
+    return held;
+  }
+
+  function cutFromTwoHundred(): ArtifactIndexState {
+    const whole = read(
+      ensureIndexLevel(INITIAL_ARTIFACT_INDEX_STATE, ROOT_LEVEL, 0),
+      0,
+      200,
+      1,
+    );
+    return applyIndexRange(whole, KEY, {
+      start: 0,
+      count: 100,
+      revision: "r1",
+      total: 1_000,
+      rows: rows(0, 100),
+      readAt: 2,
+    });
+  }
+
+  it("declares none for a range cut from another, and one again once its exact rows are read", () => {
+    const cut = cutFromTwoHundred();
+
+    expect(held(cut)).toEqual([
+      [0, 100],
+      [100, 100],
+    ]);
+    expect(heldRangeRevision(level(cut), { start: 0, count: 100 })).toBe("r1");
+    expect(
+      heldRangeRevision(level(cut), { start: 100, count: 100 }),
+    ).toBeNull();
+
+    const reread = read(cut, 100, 100, 3);
+
+    expect(heldRangeRevision(level(reread), { start: 100, count: 100 })).toBe(
+      "r1",
+    );
+  });
+
+  it("declares none for the one-row range an eviction leaves of an anchor", () => {
+    const bounded = boundIndexCache(twoPages(), keeping([], [10]), rowBound(0));
+
+    expect(held(bounded.state)).toEqual([[10, 1]]);
+    expect(
+      heldRangeRevision(level(bounded.state), { start: 10, count: 1 }),
+    ).toBeNull();
   });
 });

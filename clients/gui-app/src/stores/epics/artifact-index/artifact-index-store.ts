@@ -30,9 +30,16 @@ import type { StreamConnectionStatus } from "@traycer-clients/shared/host-transp
 export interface HeldIndexRange {
   readonly start: number;
   readonly count: number;
-  /** The revision these rows were read at, declared when the range is covered again. */
+  /** The revision these rows were read at. */
   readonly revision: EpicIndexRevision;
   readonly rows: readonly EpicIndexLevelRow[];
+  /**
+   * Whether these are the rows read for exactly this `start` and `count`,
+   * kept whole since. Only such a range's revision is declared when it is
+   * covered again; a range cut from another, by a read or an eviction, is
+   * drawn but claims no revision on the wire.
+   */
+  readonly readWhole: boolean;
   /** When this range was last read, for evicting cached ranges. */
   readonly readAt: number;
 }
@@ -285,7 +292,7 @@ function heldOutside(
     const rows = range.rows.slice(from - range.start, to - range.start);
     return rows.length === 0
       ? []
-      : [{ ...range, start: from, count: to - from, rows }];
+      : [{ ...range, start: from, count: to - from, rows, readWhole: false }];
   };
   return [
     ...(range.start < start ? part(range.start, start) : []),
@@ -317,6 +324,7 @@ export function applyIndexRange(
       revision: read.revision,
       rows: read.rows,
       readAt: read.readAt,
+      readWhole: true,
     },
   ].sort((a, b) => a.start - b.start);
   return withLevel(state, canonicalKey, {
@@ -370,9 +378,10 @@ export function applyIndexLevelChanged(
 }
 
 /**
- * The revision the rows held for exactly this `start` and `count` were read
- * at, whether or not it is the level's latest: declared with the range, it
- * lets the lane answer `rangeUnchanged` when they still are the rows there.
+ * The revision the rows read for exactly this `start` and `count`, and kept
+ * whole since, were read at, whether or not it is the level's latest:
+ * declared with the range, it lets the lane answer `rangeUnchanged` when they
+ * still are the rows there. A range cut from another declares none.
  */
 export function heldRangeRevision(
   level: IndexLevel,
@@ -380,7 +389,9 @@ export function heldRangeRevision(
 ): EpicIndexRevision | null {
   const held = level.ranges.find(
     (candidate) =>
-      candidate.start === range.start && candidate.count === range.count,
+      candidate.readWhole &&
+      candidate.start === range.start &&
+      candidate.count === range.count,
   );
   return held?.revision ?? null;
 }
@@ -619,6 +630,7 @@ function anchorRanges(
     start: offset,
     count: 1,
     rows: [range.rows[offset - range.start]],
+    readWhole: false,
   }));
 }
 
