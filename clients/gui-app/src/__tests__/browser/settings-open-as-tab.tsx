@@ -21,6 +21,13 @@ import { TabNavigationRouteBridge } from "@/components/layout/bridges/tab-naviga
 import { SystemTabModalSurface } from "@/components/layout/dialogs/system-tab-modal-host";
 import { SideTabStrip } from "@/components/layout/tabs/side-strip/side-tab-strip";
 import { SettingsSurface } from "@/components/settings/settings-surface";
+import { HistorySurface } from "@/components/epics/history-surface";
+import { historySearchParamsSchema } from "@/lib/history-search";
+import {
+  historyScopeParamsSchema,
+  historyScopeToParams,
+  parseHistoryScope,
+} from "@/lib/history-scope";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   HostRuntimeProvider,
@@ -165,12 +172,32 @@ export function ModalLayer(): ReactNode {
           hostId: null,
         });
       },
+      openHistory: () => {
+        modal.openHistory();
+      },
+      navigateToAlpha: () => {
+        void router.navigate({
+          to: "/epics/$epicId/$tabId",
+          params: { epicId: "fixture-alpha", tabId: "fixture-alpha" },
+          search: {
+            focusedAt: undefined,
+            focusArtifactId: undefined,
+            focusAgentPublicId: undefined,
+            focusThreadId: undefined,
+            migrationSource: undefined,
+            focusPaneId: undefined,
+            focusTileInstanceId: undefined,
+          },
+        });
+      },
       navigateToSettingsIndex: () => {
         void navigate({ to: "/settings" });
       },
       state: () => ({
         settings: useTabsStore.getState().systemTabs.settings,
+        history: useTabsStore.getState().systemTabs.history,
         pathname: router.state.location.pathname,
+        search: router.state.location.search,
       }),
     };
   }, [modal, navigate, router]);
@@ -198,10 +225,14 @@ declare global {
     __settingsOpenAsTab?: {
       readonly ready: true;
       readonly openSettings: () => void;
+      readonly openHistory: () => void;
+      readonly navigateToAlpha: () => void;
       readonly navigateToSettingsIndex: () => void;
       readonly state: () => {
         readonly settings: { readonly openedAsTab?: boolean } | null;
+        readonly history: { readonly openedAsTab?: boolean } | null;
         readonly pathname: string;
+        readonly search: Readonly<Record<string, unknown>>;
       };
     };
   }
@@ -260,6 +291,22 @@ function buildRouter() {
     path: "/epics/$epicId",
     component: TaskBody,
   });
+  const historyParentRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: "/epics",
+    component: Outlet,
+  });
+  const historyIndexRoute = createRoute({
+    getParentRoute: () => historyParentRoute,
+    path: "/",
+    validateSearch: (search: Record<string, unknown>) => ({
+      ...historySearchParamsSchema.parse(search),
+      ...historyScopeParamsSchema.parse(
+        historyScopeToParams(parseHistoryScope(search)),
+      ),
+    }),
+    component: () => <HistorySurface />,
+  });
   const settingsIndexRoute = createRoute({
     getParentRoute: () => rootRoute,
     path: "/settings",
@@ -275,6 +322,7 @@ function buildRouter() {
       indexRoute,
       epicTabRoute,
       epicRoute,
+      historyParentRoute.addChildren([historyIndexRoute]),
       settingsIndexRoute,
       settingsRoute,
     ]),

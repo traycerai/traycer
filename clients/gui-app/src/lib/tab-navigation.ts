@@ -79,7 +79,10 @@ import {
   noteSystemModalRequest,
 } from "@/stores/tabs/system-tab-modal-bridge";
 import { useHistorySearchStore } from "@/stores/home/history-search-store";
-import { parseHistorySearch } from "@/lib/history-search";
+import {
+  historySearchToParams,
+  parseHistorySearch,
+} from "@/lib/history-search";
 import { parseHistoryScope } from "@/lib/history-scope";
 import { armHistoryModalScope } from "@/lib/history-scope-handoff";
 import { useSettingsSectionStore } from "@/stores/tabs/settings-section-store";
@@ -96,6 +99,7 @@ export {
   openExactEpicTabIntent,
   openEpicTabIntent,
   openPhaseMigrationIntent,
+  promoteHistoryTabIntent,
   promoteSettingsTabIntent,
   resourceEpicTabIntent,
   settingsTabIntent,
@@ -755,15 +759,20 @@ function routeSearch(
 function systemActivationTarget(
   intent: Extract<
     TabActivationIntent,
-    { kind: "history" | "settings" | "promote-settings" }
+    {
+      kind: "history" | "settings" | "promote-settings" | "promote-history";
+    }
   >,
 ): CoordinatedTabActivationTarget {
-  if (intent.kind === "history") {
+  if (intent.kind === "history" || intent.kind === "promote-history") {
     return {
       kind: "system",
       systemKind: "history",
       name: DEFAULT_HISTORY_TAB_NAME,
       lastPath: "/epics",
+      ...(intent.kind === "promote-history"
+        ? { openedAsTab: true as const }
+        : {}),
     };
   }
   return {
@@ -1259,7 +1268,8 @@ export class TabNavigationController {
     if (
       intent.kind === "history" ||
       intent.kind === "settings" ||
-      intent.kind === "promote-settings"
+      intent.kind === "promote-settings" ||
+      intent.kind === "promote-history"
     ) {
       return systemActivationTarget(intent);
     }
@@ -1303,6 +1313,9 @@ export class TabNavigationController {
         ? settingsTabIntent(requested.section)
         : null;
     }
+    if (requested.kind === "promote-history") {
+      return ref.kind === "history" ? historyTabIntent() : null;
+    }
     if (requested.kind === "open-phase-migration") {
       if (ref.kind !== "epic") return null;
       return existingEpicTabIntentWithNestedFocus({
@@ -1332,10 +1345,20 @@ export class TabNavigationController {
     ref: TabRef,
     requestedSearch: TabNavigationOptions["search"],
   ): TabNavigationOptions["search"] {
-    const rememberedHistorySearch =
+    const committedHistorySearch =
       intent.kind === "history"
         ? this.latestRouteByRef.get(tabRefKey(ref))?.committedSearch
         : undefined;
+    // The person's History tab keeps its search in the History memory too,
+    // with what was typed but not yet written to the address when they left
+    // it (`useHistorySearchState`), so going back shows that.
+    const rememberedHistorySearch =
+      committedHistorySearch !== undefined && systemTabHeldAsTab("history")
+        ? {
+            ...committedHistorySearch,
+            ...historySearchToParams(useHistorySearchStore.getState().search),
+          }
+        : committedHistorySearch;
     if (
       typeof requestedSearch === "function" &&
       rememberedHistorySearch !== undefined

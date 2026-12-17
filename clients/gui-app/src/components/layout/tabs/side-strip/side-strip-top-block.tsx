@@ -18,10 +18,10 @@ import type { EdgeSide } from "@/lib/layout/layout-arrangement";
 import { cn } from "@/lib/utils";
 import { useShownChord } from "@/stores/settings/keybinding-store";
 import { useTabsStore } from "@/stores/tabs/store";
-import { fixedSettingsItemId } from "@/stores/tabs/fixed-system-tabs";
+import { fixedSystemTabItemId } from "@/stores/tabs/fixed-system-tabs";
 import type { HeaderTab } from "@/stores/tabs/types";
 import { SideHomeRow, type SideHomeRowAlign } from "./side-home-row";
-import { SideSettingsTabRow } from "./side-system-tab-row";
+import { SideSystemTabRow } from "./side-system-tab-row";
 import { moveFocusByArrow } from "./side-strip-handlers";
 import {
   SideStripNavRows,
@@ -247,26 +247,37 @@ function OpenTabsControls(
 }
 
 /**
- * Home over the task list, while it is on, then the Settings tab while the
- * person has Settings open as a tab, both above the list's header and outside
- * its groups. Expanded: their fixed rows, inset as the list's rows are, each
- * icon where a task title starts. Collapsed: a divider under the rail's controls, then their tiles first in
- * the rail's 8px rhythm the task tiles continue.
+ * Home over the task list, while it is on, then the Settings and History tabs
+ * the person has open as tabs, in that order, all above the list's
+ * header and outside its groups. Expanded: their fixed rows, inset as the
+ * list's rows are, each icon where a task title starts. Collapsed: a divider
+ * under the rail's controls, then their tiles first in the rail's 8px rhythm
+ * the task tiles continue.
  */
 function TaskListHome(props: SideStripTopBlockProps): ReactNode {
   const home = sideFixedRows(props, "task-rows");
   const heldSettings = useTabsStore(
-    (state) => fixedSettingsItemId(state) !== null,
+    (state) => fixedSystemTabItemId(state, "settings") !== null,
   );
-  if (home === null && !heldSettings) return null;
-  const settings = heldSettings ? (
-    <SideSettingsTabRow
+  const heldHistory = useTabsStore(
+    (state) => fixedSystemTabItemId(state, "history") !== null,
+  );
+  // Settings, then History, whichever was opened first.
+  const held = [
+    ...(heldSettings ? (["settings"] as const) : []),
+    ...(heldHistory ? (["history"] as const) : []),
+  ];
+  if (home === null && held.length === 0) return null;
+  const systemRows = held.map((kind) => (
+    <SideSystemTabRow
+      key={kind}
+      kind={kind}
       variant={props.variant}
       tabs={props.tabs}
       onClose={props.onCloseTab}
     />
-  ) : null;
-  // Home and Settings are tabs, so they sit in a tablist of their own, whose
+  ));
+  // Home, Settings and History are tabs, so they sit in a tablist of their own, whose
   // arrow keys move between them as the task list's do between its rows.
   const fixedTabs = (className: string) => (
     <div
@@ -280,7 +291,7 @@ function TaskListHome(props: SideStripTopBlockProps): ReactNode {
       className={className}
     >
       {home}
-      {settings}
+      {systemRows}
     </div>
   );
   if (props.variant === "expanded") {

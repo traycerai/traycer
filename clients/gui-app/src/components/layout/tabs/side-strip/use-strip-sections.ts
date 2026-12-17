@@ -1,3 +1,4 @@
+import { useFixedSystemItems } from "./fixed-system-items";
 import { useContext, useMemo } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { shallow } from "zustand/shallow";
@@ -95,9 +96,13 @@ export function useStripSections(
   const localRows = useAppLocalNotificationsStore((state) => state.byId);
   const coverage = useAccountActivityCoverage();
   const notificationRows = useMergedNotificationRows();
+  const fixedSystemItems = useFixedSystemItems();
   const stripItems = useMemo(
-    () => stripItemTabsOf({ headerItemIds, layoutItems, tabs }),
-    [headerItemIds, layoutItems, tabs],
+    () =>
+      stripItemTabsOf({ headerItemIds, layoutItems, tabs }).filter(
+        (item) => !fixedSystemItems.has(item.itemId),
+      ),
+    [fixedSystemItems, headerItemIds, layoutItems, tabs],
   );
   // The waiting-reason subscriptions are keyed on the ids' identity, which
   // holds until they or their order change, though any tab's change rebuilds

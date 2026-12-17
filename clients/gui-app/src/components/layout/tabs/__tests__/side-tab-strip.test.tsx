@@ -106,6 +106,8 @@ import {
 } from "@/stores/chats/chat-transcript-jump-store";
 import { usePaneEmphasisStore } from "@/stores/epics/canvas/pane-emphasis-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { useEpicDndStore } from "@/components/epic-canvas/dnd/dnd-store";
+import { HEADER_TAB_DND_TYPE } from "@/components/layout/tabs/header-tab-dnd";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
@@ -120,6 +122,7 @@ import type { LayoutSnapshot } from "@/lib/layout/layout-snapshot";
 import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
 import { tabItemId } from "@/stores/tabs/layout";
 import { useTabsStore } from "@/stores/tabs/store";
+import { openHeldHistoryTab } from "@/stores/tabs/__tests__/system-tab-test-support";
 import { useTitleBarDragStore } from "@/stores/layout/title-bar-drag-store";
 import { useKeybindingStore } from "@/stores/settings/keybinding-store";
 import type { TabRef } from "@/stores/tabs/types";
@@ -659,6 +662,11 @@ function buildRouter(
     path: "/elsewhere",
     component: () => null,
   });
+  const historyRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: "/epics",
+    component: () => null,
+  });
   // New Task navigates to a fresh draft; this route is what its
   // navigation resolves to, mirroring `tab-strip.test.tsx`'s own draft route.
   const draftRoute = createRoute({
@@ -677,6 +685,7 @@ function buildRouter(
       epicTabRoute,
       epicRoute,
       elsewhereRoute,
+      historyRoute,
       draftRoute,
       settingsRoute,
     ]),
@@ -734,6 +743,7 @@ function resetStores(): void {
     true,
   );
   useTabsStore.setState(useTabsStore.getInitialState(), true);
+  useEpicDndStore.setState(useEpicDndStore.getInitialState(), true);
   useSideTabStripStore.setState({
     widthPx: 240,
     collapsed: false,
@@ -1697,6 +1707,174 @@ describe("<SideTabStrip />", () => {
         expect(useTabsStore.getState().stripOrder).toEqual(stripOrderBefore);
       },
     );
+
+    it.each(["settings-first", "history-first"] as const)(
+      "pins Settings before History after opening %s and closes only History",
+      async (openingOrder) => {
+        if (openingOrder === "settings-first") {
+          openHeldSettingsTab();
+          openHeldHistoryTab();
+        } else {
+          openHeldHistoryTab();
+          openHeldSettingsTab();
+        }
+        await renderStrip("/epics", LEFT_STRIP);
+
+        const settings = screen.getByTestId("tab-settings-settings");
+        const history = screen.getByTestId("tab-history-history");
+        expect(settings.closest('[role="tablist"]')).not.toBeNull();
+        expect(history.closest('[role="tablist"]')).not.toBeNull();
+        expect(
+          (settings.compareDocumentPosition(history) &
+            Node.DOCUMENT_POSITION_FOLLOWING) !==
+            0,
+        ).toBe(true);
+        expect(history.getAttribute("aria-selected")).toBe("true");
+        settings.focus();
+        fireEvent.keyDown(settings, { key: "ArrowDown" });
+        expect(document.activeElement).toBe(history);
+        fireEvent.click(screen.getByTestId("tab-close-history-history"));
+
+        await waitFor(() => {
+          expect(useTabsStore.getState().systemTabs.history).toBeNull();
+          expect(screen.queryByTestId("tab-history-history")).toBeNull();
+        });
+        expect(useTabsStore.getState().systemTabs.settings).toMatchObject({
+          openedAsTab: true,
+        });
+      },
+    );
+
+    it.each(["layered", "activity"] as const)(
+      "draws one fixed History tile outside the draggable task list in the %s rail",
+      async (view) => {
+        openEpicTabs(["Alpha", "Beta"]);
+        openHeldHistoryTab();
+        setSideStripView(view);
+        useSideTabStripStore.setState({ collapsed: true });
+        await renderStrip("/", LEFT_STRIP);
+
+        const tiles = screen.getAllByTestId("tab-history-history");
+        expect(tiles).toHaveLength(1);
+        expect(tiles[0]?.getAttribute("draggable")).toBeNull();
+        expect(tiles[0]?.closest("[data-strip-item-id]")).toBeNull();
+      },
+    );
+
+    it("draws an end drop after the last task when held History is last in the rail", async () => {
+      const [alpha] = openEpicTabs(["Alpha", "Beta"]);
+      openHeldHistoryTab();
+      useSideTabStripStore.setState({ collapsed: true });
+      await renderStrip("/epics", LEFT_STRIP);
+
+      const betaTile = screen.getByTestId("tab-epic-e-beta");
+      useEpicDndStore.getState().headerTabDragStarted(
+        {
+          kind: HEADER_TAB_DND_TYPE,
+          stripItemId: tabItemId(alpha),
+          tabKind: "epic",
+          tabId: alpha.id,
+          index: 0,
+        },
+        null,
+        null,
+        null,
+      );
+      useEpicDndStore.getState().headerStripDropIndexChanged(3);
+
+      await waitFor(() => {
+        expect(
+          within(betaTile)
+            .getByTestId("tab-drop-indicator")
+            .getAttribute("data-side"),
+        ).toBe("after");
+      });
+    });
+
+    it("anchors an end drop before a held History tab when dragging the last rail task", async () => {
+      const [, beta] = openEpicTabs(["Alpha", "Beta"]);
+      openHeldHistoryTab();
+      useSideTabStripStore.setState({ collapsed: true });
+      await renderStrip("/epics", LEFT_STRIP);
+
+      const alphaTile = screen.getByTestId("tab-epic-e-alpha");
+      const betaTile = screen.getByTestId("tab-epic-e-beta");
+      useEpicDndStore.getState().headerTabDragStarted(
+        {
+          kind: HEADER_TAB_DND_TYPE,
+          stripItemId: tabItemId(beta),
+          tabKind: "epic",
+          tabId: beta.id,
+          index: 1,
+        },
+        null,
+        null,
+        null,
+      );
+      useEpicDndStore.getState().headerStripDropIndexChanged(3);
+
+      await waitFor(() => {
+        expect(
+          within(alphaTile)
+            .getByTestId("tab-drop-indicator")
+            .getAttribute("data-side"),
+        ).toBe("after");
+        expect(within(betaTile).queryByTestId("tab-drop-indicator")).toBeNull();
+      });
+    });
+
+    it("keeps a split tile and the following task's drop slot after fixed History", async () => {
+      const [alpha, beta, gamma] = openEpicTabs(["Alpha", "Beta", "Gamma"]);
+      openHeldHistoryTab();
+      const history = { kind: "history" as const, id: "history" };
+      const split = {
+        kind: "split" as const,
+        id: "split-after-history",
+        left: { kind: "tab" as const, ref: beta },
+        right: { kind: "tab" as const, ref: gamma },
+        focusedSide: "left" as const,
+        routeBackingSide: "left" as const,
+        leftRatio: 0.5,
+      };
+      useTabsStore.setState((state) => ({
+        ...state,
+        items: [
+          { kind: "tab", id: tabItemId(history), ref: history },
+          split,
+          { kind: "tab", id: tabItemId(alpha), ref: alpha },
+        ],
+        activeItemId: tabItemId(alpha),
+        stripOrder: [history, beta, gamma, alpha],
+      }));
+      useSideTabStripStore.setState({ collapsed: true });
+      await renderStrip("/epics", LEFT_STRIP);
+
+      const splitTile = screen.getByTestId(
+        "split-tab-group-split-after-history",
+      );
+      expect(splitTile).toBeDefined();
+      useEpicDndStore.getState().headerTabDragStarted(
+        {
+          kind: HEADER_TAB_DND_TYPE,
+          stripItemId: tabItemId(alpha),
+          tabKind: "epic",
+          tabId: alpha.id,
+          index: 2,
+        },
+        null,
+        null,
+        null,
+      );
+      useEpicDndStore.getState().headerStripDropIndexChanged(3);
+
+      await waitFor(() => {
+        expect(
+          within(splitTile)
+            .getByTestId("tab-drop-indicator")
+            .getAttribute("data-side"),
+        ).toBe("after");
+      });
+    });
 
     it("shows and selects the held Settings row, then closes its tab", async () => {
       openHeldSettingsTab();
@@ -5616,6 +5794,69 @@ describe("<SideTabStrip />", () => {
       });
     });
   });
+
+  it.each([
+    ["layered", false],
+    ["layered", true],
+    ["activity", true],
+  ] as const)(
+    "keeps Alt+7 and Next on tasks in the %s %s view with History held",
+    async (view, collapsed) => {
+      openEpicTabs([
+        "Alpha",
+        "Beta",
+        "Gamma",
+        "Delta",
+        "Epsilon",
+        "Zeta",
+        "Golf",
+      ]);
+      openHeldHistoryTab();
+      setSideStripView(view);
+      useSideTabStripStore.setState({ collapsed });
+      useKeybindingStore.setState({
+        bindings: { ...getDefaultBindings(), "epic.next": "alt+j" },
+      });
+      const router = buildRouter(
+        "/epics/e-alpha/e-alpha",
+        LEFT_STRIP,
+        undefined,
+      );
+      try {
+        render(
+          <KeybindingProvider router={router}>
+            <RouterProvider router={router} />
+          </KeybindingProvider>,
+        );
+        await screen.findByTestId("tab-epic-e-golf");
+        const firstVisibleTask = screen
+          .getAllByTestId(/^tab-epic-/)[0]
+          ?.getAttribute("data-testid")
+          ?.replace("tab-epic-", "");
+        expect(firstVisibleTask).toBeDefined();
+
+        fireEvent.keyDown(window, {
+          code: "Digit7",
+          key: "7",
+          altKey: true,
+        });
+        await waitFor(() =>
+          expect(router.state.location.pathname).toBe("/epics/e-golf/e-golf"),
+        );
+
+        await act(() => router.navigate({ to: "/epics" }));
+        await waitFor(() =>
+          expect(router.state.location.pathname).toBe("/epics"),
+        );
+        fireEvent.keyDown(window, { code: "KeyJ", key: "j", altKey: true });
+        await waitFor(() =>
+          expect(router.state.location.pathname).toContain(firstVisibleTask),
+        );
+      } finally {
+        useKeybindingStore.setState({ bindings: getDefaultBindings() });
+      }
+    },
+  );
 });
 
 /** The nav's own width transition finishing, as the browser reports it. */

@@ -22,6 +22,8 @@ import {
 } from "@/stores/tabs/use-system-tab-modal";
 import { useSettingsSectionStore } from "@/stores/tabs/settings-section-store";
 import { useTabsStore } from "@/stores/tabs/store";
+import { openHeldHistoryTab } from "@/stores/tabs/__tests__/system-tab-test-support";
+import { tabItemId } from "@/stores/tabs/layout";
 import { systemTabOverlaySearchSchema } from "@/lib/system-tab-overlay-search";
 import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
 import { useHistorySearchStore } from "@/stores/home/history-search-store";
@@ -454,6 +456,27 @@ describe("openHistory viewport gate", () => {
     expect(router.history.canGoBack()).toBe(false);
   });
 
+  it("selects a held History tab when History is opened", async () => {
+    setInnerWidth(1024);
+    openHeldHistoryTab();
+    const router = buildHistoryRouter();
+    render(<RouterProvider router={router} />);
+    await waitFor(() => expect(modalProbe.current).not.toBeNull());
+
+    act(() => modalProbe.current?.openHistory());
+
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe("/epics");
+      expect(useTabsStore.getState().activeItemId).toBe(
+        tabItemId({ kind: "history", id: "history" }),
+      );
+    });
+    expect(router.state.location.search).not.toHaveProperty("historyOverlay");
+    expect(useTabsStore.getState().systemTabs.history).toMatchObject({
+      openedAsTab: true,
+    });
+  });
+
   it("routes to the /epics page on a wide window while the app is not up", async () => {
     setInnerWidth(1024);
     clearModalApi();
@@ -540,8 +563,17 @@ describe("openSettings carries tab and draft into the settings-open-intent store
       path: "/settings/permissions",
       component: () => <div data-testid="settings-permissions-route" />,
     });
+    const historyRoute = createRoute({
+      getParentRoute: () => rootRoute,
+      path: "/epics",
+      component: () => <div data-testid="history-route" />,
+    });
     return createRouter({
-      routeTree: rootRoute.addChildren([indexRoute, settingsPermissionsRoute]),
+      routeTree: rootRoute.addChildren([
+        indexRoute,
+        settingsPermissionsRoute,
+        historyRoute,
+      ]),
       history: createMemoryHistory({ initialEntries: ["/"] }),
     });
   }
@@ -627,6 +659,37 @@ describe("openSettings carries tab and draft into the settings-open-intent store
         tab: "judge",
         draft: null,
       });
+    });
+  });
+
+  it("opens Settings over a held History tab without replacing its route", async () => {
+    setInnerWidth(1024);
+    openHeldHistoryTab();
+    const router = buildIntentRouter();
+    render(<RouterProvider router={router} />);
+    await waitFor(() => expect(modalProbe.current).not.toBeNull());
+    await act(async () => {
+      await router.navigate({ to: "/epics" });
+    });
+
+    act(() =>
+      modalProbe.current?.openSettings({
+        section: "permissions",
+        tab: null,
+        draft: null,
+        resetToGeneral: false,
+        hostId: null,
+      }),
+    );
+
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe("/epics");
+      expect(router.state.location.search).toMatchObject({
+        settingsOverlay: true,
+      });
+    });
+    expect(useTabsStore.getState().systemTabs.history).toMatchObject({
+      openedAsTab: true,
     });
   });
 

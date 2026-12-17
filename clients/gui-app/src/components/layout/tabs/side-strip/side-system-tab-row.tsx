@@ -1,9 +1,10 @@
 import type { KeyboardEvent, ReactNode } from "react";
-import { Settings } from "lucide-react";
+import { History, Settings } from "lucide-react";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
 import { navigateToTabIntent } from "@/lib/tab-navigation";
 import { tabResolveIntent } from "@/stores/tabs/registry";
 import { isSettingsPath } from "@/stores/tabs/kinds/settings";
+import { isHistoryPath } from "@/stores/tabs/kinds/history";
 import { NO_TAB_COLORS, type HeaderTab } from "@/stores/tabs/types";
 import {
   SideTabRow,
@@ -17,24 +18,31 @@ import {
   SIDE_FIXED_ROW_TONE,
 } from "./side-strip-tokens";
 
+const SYSTEM_TAB_ROW = {
+  settings: { Icon: Settings, isPath: isSettingsPath },
+  history: { Icon: History, isPath: isHistoryPath },
+} as const;
+
 /**
- * The Settings tab the person opened from the Settings modal ("Open as a
+ * The Settings or History tab the person opened from its modal ("Open as a
  * tab"), while it is open: a fixed row above the task list's header, under
- * Home, drawn as Home's row is: the gear on the row's padding, where a task
+ * Home, drawn as Home's row is: the icon on the row's padding, where a task
  * title starts, the title after it, and the close where a task row's is. It
  * is not a task: it has no drag, no environment and no group.
  */
-export function SideSettingsTabRow(props: {
+export function SideSystemTabRow(props: {
+  readonly kind: "settings" | "history";
   readonly variant: SideTabRowVariant;
   readonly tabs: readonly HeaderTab[];
   readonly onClose: (tab: HeaderTab) => void;
 }): ReactNode {
-  const { variant, tabs, onClose } = props;
+  const { kind, variant, tabs, onClose } = props;
+  const { Icon, isPath } = SYSTEM_TAB_ROW[kind];
   const navigate = useNavigate();
   const active = useRouterState({
-    select: (state) => isSettingsPath(state.location.pathname),
+    select: (state) => isPath(state.location.pathname),
   });
-  const tab = tabs.find((candidate) => candidate.kind === "settings");
+  const tab = tabs.find((candidate) => candidate.kind === kind);
   if (tab === undefined) return null;
   const activate = (): void => {
     navigateToTabIntent(navigate, tabResolveIntent(tab), undefined);
@@ -44,8 +52,8 @@ export function SideSettingsTabRow(props: {
     tabIndex: 0,
     "aria-selected": active,
     "aria-label": tab.name,
-    "data-testid": "tab-settings-settings",
-    "data-tab-kind": "settings",
+    "data-testid": `tab-${kind}-${kind}`,
+    "data-tab-kind": kind,
     onClick: activate,
     onKeyDown: (event: KeyboardEvent<HTMLDivElement>) => {
       if (event.key !== "Enter" && event.key !== " ") return;
@@ -63,8 +71,8 @@ export function SideSettingsTabRow(props: {
       active={active}
       session={null}
       colors={NO_TAB_COLORS}
-      titleIcon={<Settings className={SIDE_FIXED_ROW_ICON_CLASS} />}
-      tile={{ kind: "icon", icon: <Settings className="size-4" /> }}
+      titleIcon={<Icon className={SIDE_FIXED_ROW_ICON_CLASS} />}
+      tile={{ kind: "icon", icon: <Icon className="size-4" /> }}
       badge={null}
       agents={NO_LIVE_AGENTS}
       status={null}
@@ -82,7 +90,7 @@ export function SideSettingsTabRow(props: {
           const hadFocus =
             document.activeElement instanceof HTMLElement &&
             document.activeElement.closest(
-              '[data-testid="tab-settings-settings"]',
+              `[data-testid="tab-${kind}-${kind}"]`,
             ) !== null;
           onClose(tab);
           // The row goes with the tab: keyboard focus moves to the open
