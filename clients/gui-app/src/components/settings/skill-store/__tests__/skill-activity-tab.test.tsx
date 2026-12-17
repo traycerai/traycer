@@ -526,6 +526,56 @@ describe("the Activity tab", () => {
     ).toBeTruthy();
   });
 
+  it("folds edits after a creation, and moves in a row, each into one step", async () => {
+    const shell = new SkillStoreShell();
+    const { readAt, at } = clock();
+    answerPeriod(shell, readAt, readAt, [
+      activitySkill({
+        skillId: "notes",
+        changes: [
+          activityChange({ at: at(2) }),
+          activityChange({ at: at(6) }),
+          activityChange({ at: at(20), kind: "created", before: null }),
+        ],
+      }),
+      activitySkill({
+        skillId: "deploys",
+        changes: [
+          activityChange({
+            at: at(5),
+            before: "moved",
+            text: false,
+            places: true,
+          }),
+          activityChange({
+            at: at(9),
+            before: "made",
+            text: true,
+            places: true,
+          }),
+          activityChange({ at: at(18), kind: "created", before: null }),
+        ],
+      }),
+    ]);
+    mountSkillsPageForPick(
+      shell,
+      TEAM_PICK,
+      "admin",
+      shippedSkillsHandlers([]),
+    );
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByRole("tab", { name: /^Activity/ }));
+    expect(
+      rowText(await findActivityList()).map((row) =>
+        row.replaceAll(/\s+/g, " ").trim(),
+      ),
+    ).toEqual([
+      "notesCreated and edited · Integration head · 2m View",
+      "deploysCreated and edited · Applies to changed · Integration head · 5m View",
+    ]);
+  });
+
   it("does not link a removed skill that an older Skills listing still holds", async () => {
     const shell = new SkillStoreShell();
     const { readAt, at } = clock();
@@ -636,8 +686,6 @@ describe("the Activity tab", () => {
     const user = userEvent.setup();
 
     await user.click(await screen.findByRole("tab", { name: /^Activity/ }));
-    // A removal that put nothing in use would be the whole line. This one did
-    // not last, and the row still names it rather than starting at the dot.
     expect(
       await screen.findByText("Removed · Integration head · 3m"),
     ).toBeTruthy();
