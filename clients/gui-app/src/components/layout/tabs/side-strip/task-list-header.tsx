@@ -94,7 +94,8 @@ function TaskListViewOptions(): ReactNode {
   // Whether the menu was last used with the pointer. A pick made that way
   // leaves focus where it falls as the menu goes: handed back to the icon,
   // that focus shows, and opens the icon's label over the list until focus
-  // moves on. A key's pick and Escape still hand focus back.
+  // moves on. A key's pick and Escape still hand focus back. A release marks
+  // it, so a press that starts on the icon and ends on an item counts too.
   const usedByPointer = useRef(false);
   return (
     <DropdownMenu>
@@ -128,8 +129,8 @@ function TaskListViewOptions(): ReactNode {
       </DropdownMenuTrigger>
       <DropdownMenuContent
         align="end"
-        className="w-48"
-        onPointerDown={() => {
+        className="w-max"
+        onPointerUp={() => {
           usedByPointer.current = true;
         }}
         onKeyDown={() => {

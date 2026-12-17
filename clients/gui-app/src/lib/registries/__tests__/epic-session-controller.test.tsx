@@ -3051,7 +3051,7 @@ async function holdFencedPoolCandidate(
   assertTestFixture(originalHandle, "expected the outgoing pool handle");
 
   act(() => {
-    outgoing.status.onConnectionStatus("connecting", null, null, null);
+    outgoing.status.onConnectionStatus("reconnecting", null, null, "held");
   });
   const intent: EpicWriteCommandIntent = {
     kind: "update-epic-title",
@@ -6760,7 +6760,12 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
 
       if (!safeRequeue) {
         act(() => {
-          outgoing.status.onConnectionStatus("connecting", null, null, null);
+          outgoing.status.onConnectionStatus(
+            "reconnecting",
+            null,
+            null,
+            "held",
+          );
         });
       }
       const commandId = await originalHandle.store
@@ -7865,7 +7870,12 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       ).toBe("host-a");
 
       act(() => {
-        poolCandidate.status.onConnectionStatus("connecting", null, null, null);
+        poolCandidate.status.onConnectionStatus(
+          "reconnecting",
+          null,
+          null,
+          "held",
+        );
       });
       const intent: EpicWriteCommandIntent = {
         kind: "update-epic-title",
@@ -7995,7 +8005,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
         return adoptPoolReplacementWrites(replacement);
       };
       act(() => {
-        outgoing.status.onConnectionStatus("connecting", null, null, null);
+        outgoing.status.onConnectionStatus("reconnecting", null, null, "held");
       });
       const commandId = await originalHandle.store
         .getState()
@@ -8077,7 +8087,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     assertTestFixture(originalHandle, "expected the original pool handle");
 
     act(() => {
-      outgoing.status.onConnectionStatus("connecting", null, null, null);
+      outgoing.status.onConnectionStatus("reconnecting", null, null, "held");
     });
     commitSidebarReparentDrop({
       epicId: EPIC_ID,

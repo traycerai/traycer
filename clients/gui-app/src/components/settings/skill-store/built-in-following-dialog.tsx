@@ -28,6 +28,7 @@ import { useBuiltInFollowingAction } from "./use-built-in-following-action";
 
 export function BuiltInFollowingDialog(props: {
   readonly environmentId: string;
+  readonly builtInId: string;
   readonly name: string;
   readonly skill: ListedSkill | null;
   readonly reviewer: boolean;
@@ -40,7 +41,11 @@ export function BuiltInFollowingDialog(props: {
   const read = useHostQuery({
     client: props.client,
     method: "environment.builtInSkills.read",
-    params: { environmentId: props.environmentId, name: props.name },
+    params: {
+      environmentId: props.environmentId,
+      name: props.name,
+      id: props.builtInId,
+    },
     cacheKeyIdentity: undefined,
     options: { enabled: props.client !== null },
   });

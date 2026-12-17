@@ -2339,6 +2339,7 @@ function waitingNotesRequest(): SkillReviewRequest {
       frozen: false,
       reviewer: true,
       builtIn: null,
+      followsBuiltIn: null,
       shared: "v1",
       inUse: {
         version: "v1",

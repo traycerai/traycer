@@ -192,6 +192,8 @@ export const sandboxMutationKeys = {
   verbs: () => sandboxVerbMutationPrefix,
   verb: (sandboxId: string) =>
     [...sandboxVerbMutationPrefix, sandboxId] as const,
+  cancelWake: (userId: string | null, sandboxId: string, operationId: string) =>
+    ["auth", "sandbox", "cancel-wake", userId, sandboxId, operationId] as const,
   // Per sandbox: a setup draft's release stopping the sandbox it made. Not
   // under `verb`: the pending-send line counts every pending mutation under
   // that prefix as its own Stop in flight.

@@ -120,6 +120,7 @@ const CANVAS_TARGET_KINDS: ReadonlyArray<EpicRootDropTargetKind> = [
 const SIDEBAR_NODE_TARGET_KINDS: ReadonlyArray<EpicRootDropTargetKind> = [
   ...CANVAS_TARGET_KINDS,
   "sidebar-reparent-row",
+  "sidebar-reparent-folder",
   "sidebar-reparent-panel",
 ];
 
@@ -171,11 +172,13 @@ const TARGET_KIND_PRIORITY = {
   "left-panel-rail-list": 4,
   "left-panel-body": 5,
   "artifact-tab-group-body": 6,
-  // Sidebar reparent targets: the row beats the panel so hovering a row picks
-  // the row and only true empty space picks the panel (root drop). Sidebar and
-  // canvas occupy disjoint regions, so ranking below the canvas chrome is moot
-  // for cross-group overlaps - only row-vs-panel matters.
+  // Sidebar reparent targets: a row (or a folder row, which refuses the
+  // drop) beats the panel, so hovering a row picks the row and only true
+  // empty space picks the panel (root drop). Sidebar and canvas occupy
+  // disjoint regions, so ranking below the canvas chrome is moot for
+  // cross-group overlaps - only row-vs-panel matters.
   "sidebar-reparent-row": 7,
+  "sidebar-reparent-folder": 7,
   "sidebar-reparent-panel": 8,
 } as const satisfies Record<EpicRootDropTargetKind, number>;
 

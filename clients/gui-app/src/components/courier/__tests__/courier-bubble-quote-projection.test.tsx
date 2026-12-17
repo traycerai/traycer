@@ -1,3 +1,4 @@
+import { NO_EXCHANGE_PEERS } from "@/components/courier/courier-bot-exchanges";
 import { renderHook } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
@@ -124,6 +125,7 @@ function bubblesOf(
   rows: ReadonlyArray<ChatMessage>,
 ): ReadonlyArray<ChatMessage["segments"][number]> {
   return projectCourierTranscript({
+    exchangePeers: NO_EXCHANGE_PEERS,
     messages: rows,
     judgingApprovalIds: new Set(),
   }).flatMap((row) => row.segments);

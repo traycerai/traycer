@@ -892,14 +892,18 @@ export function createEpicRecordsReplica(
 
   function applyLocalUpdate(updateBytes: Uint8Array): void {
     if (isDisposed()) return;
-    if (!isWritablePermissionRole(session.writeGateRole())) return;
+    // A doc update has already happened. Retain it locally across a
+    // lane interruption, but never admit a new command on that basis.
+    const localOnly = attachedHead === "lane" && !session.isWritableRole();
+    const role = localOnly ? session.permissionRole() : session.writeGateRole();
+    if (!isWritablePermissionRole(role)) return;
     // Gate on the renderer↔host transport, NOT the combined visible status.
     // When the host's cloud link drops the pill shows "reconnecting" but the
     // LOCAL transport stays open, and edits must keep flowing to the host: it
     // durably persists them (SQLite pending-update store) while offline and
     // replays them on restart. Queuing here instead strands them in memory and
     // loses them on restart - the pending-update-replay regression this guards.
-    if (session.transportStatus() === "open") {
+    if (!localOnly && session.transportStatus() === "open") {
       send({ kind: "root-update", update: updateBytes });
       return;
     }
@@ -1325,7 +1329,7 @@ export function createEpicRecordsReplica(
   ): boolean {
     if (
       !session.hasFreshRootSnapshotForOpenCycle() ||
-      !isWritablePermissionRole(session.permissionRole())
+      !session.isWritableRole()
     )
       return false;
     const raw = readAdoptionRawState();
@@ -1464,7 +1468,7 @@ export function createEpicRecordsReplica(
   }: DependentWriteAdoptionInput): boolean {
     if (
       !session.hasFreshRootSnapshotForOpenCycle() ||
-      !isWritablePermissionRole(session.permissionRole())
+      !session.isWritableRole()
     ) {
       return false;
     }

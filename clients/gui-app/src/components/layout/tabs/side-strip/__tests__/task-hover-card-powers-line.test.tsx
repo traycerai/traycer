@@ -154,7 +154,11 @@ const READ_ONLY_ROWS = [
   },
   {
     why: "named unchecked",
-    result: { uncheckedChatIds: [{ ownerUserId: OWNER, chatId: "bot-1" }] },
+    result: {
+      uncheckedChatIds: [
+        { ownerUserId: OWNER, chatId: "bot-1", reason: "no-evidence" },
+      ],
+    },
     line: CHAT_POWERS_ROW_LINE.unchecked,
   },
   {

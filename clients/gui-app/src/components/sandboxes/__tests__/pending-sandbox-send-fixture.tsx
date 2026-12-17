@@ -424,6 +424,14 @@ const mocks = vi.hoisted(() => ({
       gesture: SandboxVerbGesture,
     ) => Promise<SandboxWakeOutcome | null>
   >(),
+  /** Route `startSandboxWake` to the real implementation, over `runSandboxVerb`. */
+  realWake: false,
+  /** What reached the control plane's lifecycle route, in order. */
+  runSandboxVerb: vi.fn<StagedSandboxRunDeps["auth"]["runSandboxVerb"]>(() =>
+    Promise.reject(new Error("Unexpected sandbox lifecycle request")),
+  ),
+  /** Whether this client may ask a lifecycle route to wait for capacity. */
+  capacityWaitSupported: false,
   /** What reached the sandbox's client, in order: puts, then the create. */
   wire: [] as string[],
   filePuts: [] as Array<{
@@ -860,8 +868,7 @@ const hostBinding = vi.hoisted(() => {
         environmentId: "env-acme",
       }),
     listSandboxes: mocks.listSandboxes,
-    runSandboxVerb: () =>
-      Promise.reject(new Error("Unexpected sandbox lifecycle request")),
+    runSandboxVerb: mocks.runSandboxVerb,
   } satisfies StagedSandboxRunDeps["auth"];
 
   return {
@@ -876,6 +883,7 @@ const hostBinding = vi.hoisted(() => {
       signInCurrent: (chosen: ChosenSignIn): boolean =>
         chosen.identityGeneration === sandboxSession.generation &&
         chosen.accountGeneration === sandboxSession.generation,
+      supportsCapacityWait: (): boolean => mocks.capacityWaitSupported,
       environmentCloud: () => ({ onOriginSignIn: () => true }),
       readSandboxSetupBuildLog: mocks.readSetupLog,
     },
@@ -971,14 +979,23 @@ vi.mock("@/hooks/host/use-host-directory-entry", () => ({
   useHostDirectoryEntry: () => null,
 }));
 
-vi.mock("@/lib/sandboxes/sandbox-wake", () => ({
-  startSandboxWake: (
-    _queryClient: unknown,
-    _binding: unknown,
-    hostId: string,
-    gesture: SandboxVerbGesture,
-  ) => mocks.wake(hostId, gesture),
-}));
+vi.mock("@/lib/sandboxes/sandbox-wake", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/lib/sandboxes/sandbox-wake")>();
+  return {
+    ...actual,
+    // `realWake` runs the real wake, so what it sends is `runSandboxVerb`'s.
+    startSandboxWake: (
+      queryClient: Parameters<typeof actual.startSandboxWake>[0],
+      binding: Parameters<typeof actual.startSandboxWake>[1],
+      hostId: string,
+      gesture: SandboxVerbGesture,
+    ) =>
+      mocks.realWake
+        ? actual.startSandboxWake(queryClient, binding, hostId, gesture)
+        : mocks.wake(hostId, gesture),
+  };
+});
 
 vi.mock("@/hooks/auth/use-auth-user-query", () => ({
   useAuthUser: () => ({ data: mocks.authUser }),
@@ -1741,6 +1758,12 @@ beforeEach(() => {
   mocks.harnessRefetches = 0;
   mocks.wake.mockReset();
   mocks.wake.mockResolvedValue({ kind: "awake" });
+  mocks.realWake = false;
+  mocks.capacityWaitSupported = false;
+  mocks.runSandboxVerb.mockReset();
+  mocks.runSandboxVerb.mockImplementation(() =>
+    Promise.reject(new Error("Unexpected sandbox lifecycle request")),
+  );
   resetNegotiatedManifests();
   // The sandbox's host is a known older build: it serves forks and has no
   // environment.status, which the staged run reads as an unsupported method (an
