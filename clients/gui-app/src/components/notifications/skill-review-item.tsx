@@ -1,4 +1,5 @@
-import { useId, type ReactNode } from "react";
+import { useId, useLayoutEffect, useRef, type ReactNode } from "react";
+import { useIsPresent } from "motion/react";
 import {
   skillReviewFeedId,
   skillReviewRowFeedId,
@@ -57,6 +58,13 @@ export function SkillReviewEnvironmentItem(props: {
  * one touch target; it is named by its Review and described by the rest. Only
  * a decision removes it: Mark read and Clear act on notifications, and this
  * is none.
+ *
+ * Needs attention's section still draws its rows while it fades out. A row
+ * leaving with it keeps any focus it holds but is marked departing, as a
+ * notification row is, so Up and Down step on from it to a live row, and a
+ * press no longer opens a change that is already decided. Removed while it
+ * holds focus, it hands focus to the center's heading, where a keyboard open
+ * lands, so Up and Down still reach the feed.
  */
 function ReviewRow(props: {
   readonly testId: string;
@@ -69,14 +77,29 @@ function ReviewRow(props: {
   const age = useCompactRelativeTime(props.at);
   const labelId = useId();
   const detailId = useId();
+  const leaving = !useIsPresent();
+  const button = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    const element = button.current;
+    return () => {
+      if (element === null || document.activeElement !== element) return;
+      element
+        .closest("[data-notification-center]")
+        ?.querySelector<HTMLElement>("[data-notification-center-heading]")
+        ?.focus();
+    };
+  }, []);
   return (
     <button
+      ref={button}
       type="button"
       data-testid={props.testId}
       data-notification-id={props.feedId}
+      data-notification-departing={leaving ? "" : undefined}
+      aria-disabled={leaving}
       aria-labelledby={labelId}
       aria-describedby={detailId}
-      onClick={props.onReview}
+      onClick={leaving ? undefined : props.onReview}
       className="group flex w-full min-w-0 flex-col items-start gap-2 rounded-lg px-2.5 py-2 text-left outline-none hover:bg-foreground/5 focus-visible:bg-foreground/5 focus-visible:ring-1 focus-visible:ring-ring/50 focus-visible:ring-inset active:press-scrim"
     >
       <span id={detailId} className="flex w-full min-w-0 items-start gap-2">
