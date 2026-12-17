@@ -50,7 +50,7 @@ import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { modifiersFromMouseEvent } from "@/lib/canvas/tile-open/intent";
 import { useOpenEpicId } from "@/lib/epic-selectors";
 import { useOptionalHostClient } from "@/lib/host/runtime";
-import { cn } from "@/lib/utils";
+import { REFERENCE_CHIP_BUTTON } from "@/components/ui/reference-chip-styles";
 import { onMiddleClick } from "@/lib/dom/on-middle-click";
 import { EpicSessionGate } from "@/providers/epic-session-gate";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
@@ -358,10 +358,7 @@ function AgentReferenceButton(props: {
         type="button"
         onClick={props.onOpen}
         onAuxClick={onMiddleClick(props.onOpen)}
-        className={cn(
-          "mx-0.25 inline-flex max-w-[min(26rem,80vw)] items-center gap-1 rounded-md border border-primary/25 bg-primary/10 px-1.5 py-0.5 align-baseline",
-          "text-ui-sm font-medium text-primary transition-colors hover:bg-primary/15 hover:text-primary focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none",
-        )}
+        className={REFERENCE_CHIP_BUTTON}
         data-agent-reference={props.agent.id}
         // Excluded from quote selection: it's an interactive chip inside quotable
         // prose, so a drag across it must not append its label as quoted text.

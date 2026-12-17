@@ -122,36 +122,102 @@ describe("the agents list across an in-place session swap", () => {
     useAuthStore.getState().setSignedOut();
   });
 
-  it("uses the bot harness for a thread unless the creation states its own", async () => {
-    const session = openLoadedEpicSessionAtHost(EPIC_ID, COMPUTER);
-    session.store
-      .getState()
-      .applyChatRecords(
-        [{ ...chatListRow("bot", "Bot", 1), runSettingsSummary: "grok" }],
+  it.each([
+    {
+      case: "the viewer's bot on the requested host",
+      botHost: COMPUTER,
+      botOwner: VIEWER,
+      inherited: "future-harness",
+    },
+    {
+      case: "an environment-owned bot the requested host lists as the viewer's",
+      botHost: COMPUTER,
+      botOwner: "env_team",
+      inherited: "future-harness",
+    },
+    {
+      case: "a same-id bot on a different host",
+      botHost: POOL,
+      botOwner: VIEWER,
+      inherited: undefined,
+    },
+  ])(
+    "shows the pending harness for $case and keeps explicit settings",
+    async ({ botHost, botOwner, inherited }) => {
+      const session = openLoadedEpicSessionAtHost(EPIC_ID, COMPUTER);
+      session.store.getState().applyChatRecords(
+        [
+          {
+            ...chatListRow("bot", "Bot", 1),
+            chatKind: "bot",
+            ownerUserId: botOwner,
+            originHostId: botHost,
+            runSettingsSummary: "future-harness",
+          },
+        ],
         null,
       );
+      mountEpicSession(session);
+      await waitFor(() => expect(chatIds(session)).toEqual(["bot"]));
+
+      beginPendingChatCreation(EPIC_ID, {
+        ...pending("thread-inherited"),
+        parentChatId: "bot",
+        thread: { botChatId: "bot", anchorMessageId: null, anchorAt: null },
+        harnessId: undefined,
+      });
+      beginPendingChatCreation(EPIC_ID, {
+        ...pending("thread-own"),
+        parentChatId: "bot",
+        thread: { botChatId: "bot", anchorMessageId: null, anchorAt: null },
+        harnessId: "codex",
+      });
+
+      await waitFor(() => {
+        const chats = session.store.getState().chats.byId;
+        expect(chats["thread-inherited"]).toMatchObject({
+          runSettingsSummary: inherited,
+        });
+        expect(chats["thread-own"].runSettingsSummary).toBe("codex");
+      });
+    },
+  );
+
+  it("keeps the pending harness unset when the same-id bot belongs to the account now signed in", async () => {
+    const otherUserId = "user-b";
+    signedInAs(otherUserId);
+    const session = openLoadedEpicSessionAtHost(EPIC_ID, COMPUTER);
+    session.store.getState().applyChatRecords(
+      [
+        {
+          ...chatListRow("bot", "Bot", 1),
+          chatKind: "bot",
+          ownerUserId: otherUserId,
+          originHostId: COMPUTER,
+          runSettingsSummary: "cursor",
+        },
+      ],
+      null,
+    );
     mountEpicSession(session);
     await waitFor(() => expect(chatIds(session)).toEqual(["bot"]));
 
     beginPendingChatCreation(EPIC_ID, {
-      chatId: "thread-inherited",
-      hostId: COMPUTER,
-      title: "",
-      ownerUserId: VIEWER,
+      ...pending("thread-inherited"),
       parentChatId: "bot",
       thread: { botChatId: "bot", anchorMessageId: null, anchorAt: null },
+      harnessId: undefined,
     });
-    beginPendingChatCreation(EPIC_ID, {
-      ...pending("thread-own"),
-      parentChatId: "bot",
-      thread: { botChatId: "bot", anchorMessageId: null, anchorAt: null },
-      harnessId: "codex",
-    });
+    await session.flush();
+    signedInAs(VIEWER);
 
     await waitFor(() => {
-      const chats = session.store.getState().chats.byId;
-      expect(chats["thread-inherited"].runSettingsSummary).toBe("grok");
-      expect(chats["thread-own"].runSettingsSummary).toBe("codex");
+      expect(
+        session.store.getState().chats.byId["thread-inherited"],
+      ).toMatchObject({
+        userId: VIEWER,
+        runSettingsSummary: undefined,
+      });
     });
   });
 

@@ -452,8 +452,25 @@ describe("the task panel's More menu, its groups", () => {
     expect(screen.queryByTestId("epic-usage-menu-item")).toBeNull();
   });
 
+  it("opens Dashboard independently of Usage", async () => {
+    recordNegotiatedHostMethods("host-test", [
+      "host.usage.summary",
+      "host.factory.metrics",
+    ]);
+    await openMenu(true);
+    expect(screen.getByTestId("epic-usage-menu-item")).toBeDefined();
+    await userEvent
+      .setup()
+      .click(screen.getByRole("menuitem", { name: "Dashboard" }));
+    expect(
+      await screen.findByRole("dialog", { name: "Dashboard" }),
+    ).toBeDefined();
+    expect(usageDialogs()).toHaveLength(0);
+  });
+
   it("draws the Usage group's separator, once, before Usage when the snapshot is loaded", async () => {
     const menu = await openMenu(true);
+    expect(screen.queryByTestId("task-dashboard-menu-item")).toBeNull();
 
     expect(separators(menu)).toHaveLength(1);
     expect(separators(menu)[0].nextElementSibling).toBe(

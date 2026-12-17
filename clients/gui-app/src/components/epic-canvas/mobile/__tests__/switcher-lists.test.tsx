@@ -118,7 +118,6 @@ vi.mock("@/lib/epic-selectors", async (importOriginal) => {
     useEpicAgentActivityTiers: () => holder.activityTiers,
     // Read by the archive rule the Show facet brings with it.
     useEpicArchivedNodeIds: (): ReadonlyArray<string> => [],
-    useEpicChatHarnessId: () => null,
     useEpicPermissionRole: () => holder.role,
     // The chat projection's OWN host. Deliberately distinct from the `hostId` on
     // the records above, which is the serving computer for chat rows.

@@ -55,7 +55,7 @@ export interface HostRequestSpec<
    * `cacheKeyIdentity`, for a request whose entry must not be shared with an
    * earlier one of the same params.
    */
-  readonly cacheKeyIdentity?: string;
+  readonly cacheKeyIdentity?: string | ReadonlyArray<string>;
   /** Operation identity outside method scope, still cancelled by host scope. */
   readonly operationScope?: ReadonlyArray<string>;
   /** Local scheduling identity for an allowlisted operation-scoped read. */

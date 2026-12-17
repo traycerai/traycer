@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Bot, ExternalLink } from "lucide-react";
 import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
@@ -17,12 +17,14 @@ import { useCompactRelativeTime } from "@/lib/relative-time";
 import { cn } from "@/lib/utils";
 import {
   HISTORY_DIFF_HEADINGS,
+  HISTORY_EVENTS,
   READ_SKILL_FAILED,
   derivedFromLine,
 } from "./skill-dialog-words";
 import type {
   ListedSkill,
   SavedByAgent,
+  SkillOwner,
 } from "@/lib/skill-store/skill-store-answers";
 import { historyEntries, type HistoryEntry } from "./skill-history-entries";
 import { useComparedChange } from "./skill-version-change";
@@ -30,23 +32,100 @@ import { SkillVersionComparison } from "./skill-version-comparison";
 
 const OPEN_IN_CHAT = "Open in chat";
 
+/**
+ * A listed skill's History, with "Restore this version" on an entry the
+ * person may go back to. `openedAt`: the version a chat's card asked for.
+ */
 export function SkillHistoryTab(props: {
   readonly environmentId: string;
   readonly skill: ListedSkill;
   readonly canRestore: boolean;
+  readonly openedAt: string | null;
   readonly onClose: () => void;
 }): ReactNode {
-  const history = useSkillHistoryQuery(
-    props.environmentId,
-    props.skill.skillId,
+  const { skill } = props;
+  const changeable = changeableSkill(skill);
+  return (
+    <SkillHistory
+      environmentId={props.environmentId}
+      skillId={skill.skillId}
+      owner={skill.owner}
+      inUseVersion={skill.inUse?.version ?? skill.shared ?? ""}
+      markerVersion={skill.builtIn?.settled ?? null}
+      openedAt={props.openedAt}
+      restore={
+        changeable === null
+          ? null
+          : {
+              skill: changeable,
+              available: props.canRestore,
+              onRestored: (restored) => {
+                if (skill.builtIn?.settled === restored) props.onClose();
+              },
+            }
+      }
+    />
   );
+}
+
+/**
+ * What "Restore this version" writes to: the skill as it can change, whether
+ * the person may restore now, and what follows a restore.
+ */
+type RestoreTarget = {
+  readonly skill: ChangeableSkill;
+  readonly available: boolean;
+  readonly onRestored: (version: string) => void;
+};
+
+/**
+ * A skill's History: its entries, newest first, and what the chosen one
+ * changed. It opens on the entry for `openedAt`, the version itself or the
+ * waiting change it accepted, and otherwise on the newest. `restore` offers
+ * "Restore this version" beside a version the skill can go back to; null
+ * where it cannot.
+ */
+export function SkillHistory(props: {
+  readonly environmentId: string;
+  readonly skillId: string;
+  readonly owner: SkillOwner;
+  readonly inUseVersion: string;
+  readonly markerVersion: string | null;
+  readonly openedAt: string | null;
+  readonly restore: RestoreTarget | null;
+}): ReactNode {
+  const history = useSkillHistoryQuery(props.environmentId, props.skillId);
   const [chosenVersion, setChosenVersion] = useState<string | null>(null);
+  const openedEntry = useRef<HTMLLIElement>(null);
+  const read = history.data;
+  const drawn =
+    read === null || read === undefined
+      ? null
+      : {
+          ...historyEntries(read, props.inUseVersion, props.markerVersion),
+          derivedFrom: read.derivedFrom,
+        };
+  const opened =
+    props.openedAt === null
+      ? undefined
+      : drawn?.entries.find(
+          (entry) =>
+            entry.version === props.openedAt ||
+            entry.request === props.openedAt,
+        );
+  // Once History has drawn the entry asked for, it is brought into view: on
+  // a long History it may sit far below the newest.
+  const openedVersion = opened?.version;
+  useEffect(() => {
+    if (openedVersion !== undefined)
+      openedEntry.current?.scrollIntoView({ block: "nearest" });
+  }, [openedVersion]);
   // Null is a refusal stored in place of the versions, so a later transport
   // failure has nothing authorized to put back, including after this tab
   // remounts. A transport failure of a read that had versions leaves them.
   // A cold read, with nothing stored, still offers Retry.
-  if (history.data === null || history.data === undefined) {
-    if (history.data === null || history.isError)
+  if (drawn === null) {
+    if (read === null || history.isError)
       return (
         <div className="px-5 py-4">
           <TeamReadFailed
@@ -61,25 +140,24 @@ export function SkillHistoryTab(props: {
       </div>
     );
   }
-  const { entries, currentVersion, createdVersion } = historyEntries(
-    history.data,
-    props.skill.inUse?.version ?? props.skill.shared ?? "",
-    props.skill.builtIn?.settled ?? null,
-  );
+  const { entries, currentVersion, createdVersion } = drawn;
   const chosen =
-    entries.find((entry) => entry.version === chosenVersion) ?? entries.at(0);
+    entries.find((entry) => entry.version === chosenVersion) ??
+    opened ??
+    entries.at(0);
   const derivedFrom =
-    history.data.derivedFrom === null
-      ? null
-      : derivedFromLine(history.data.derivedFrom);
-  const changeable = changeableSkill(props.skill);
+    drawn.derivedFrom === null ? null : derivedFromLine(drawn.derivedFrom);
   return (
     <div className="flex min-h-0 flex-1 flex-col sm:grid sm:grid-cols-10">
       <ol className="flex max-h-[25dvh] shrink-0 flex-col gap-0.5 overflow-y-auto border-b border-border/60 p-2 sm:col-span-3 sm:max-h-none sm:border-e sm:border-b-0">
         {entries.map((entry) => (
           // The open icon sits over the entry's corner, outside its button:
           // a button may not hold another.
-          <li key={entry.version} className="relative">
+          <li
+            key={entry.version}
+            ref={entry === opened ? openedEntry : undefined}
+            className="relative"
+          >
             <HistoryEntryButton
               entry={entry}
               current={entry.version === currentVersion}
@@ -96,27 +174,13 @@ export function SkillHistoryTab(props: {
       </ol>
       <div className="flex min-h-0 min-w-0 flex-1 flex-col px-5 py-4 sm:col-span-7">
         {chosen === undefined ? null : (
-          <EntryComparison
+          <ChosenEntry
             key={chosen.version}
             environmentId={props.environmentId}
-            skill={props.skill}
-            beforeVersion={chosen.beforeVersion}
-            version={chosen.version}
-            action={
-              changeable === null ||
-              chosen.version === currentVersion ? null : (
-                <RestoreThisVersion
-                  environmentId={props.environmentId}
-                  skill={changeable}
-                  version={chosen.version}
-                  available={props.canRestore}
-                  onRestored={(version) => {
-                    if (props.skill.builtIn?.settled === version)
-                      props.onClose();
-                  }}
-                />
-              )
-            }
+            skillId={props.skillId}
+            owner={props.owner}
+            entry={chosen}
+            restore={chosen.version === currentVersion ? null : props.restore}
           />
         )}
       </div>
@@ -207,17 +271,59 @@ function OpenInChat(props: { readonly agent: SavedByAgent }): ReactNode {
   );
 }
 
+/**
+ * What History says of the chosen entry: a removal or a restore, which it
+ * was; a version, what it changed, with "Restore this version" beside it
+ * where `restore` allows.
+ */
+function ChosenEntry(props: {
+  readonly environmentId: string;
+  readonly skillId: string;
+  readonly owner: SkillOwner;
+  readonly entry: HistoryEntry;
+  readonly restore: RestoreTarget | null;
+}): ReactNode {
+  const { entry } = props;
+  if (entry.event !== null)
+    return (
+      <p className="text-muted-foreground">
+        {HISTORY_EVENTS[entry.event].said}
+      </p>
+    );
+  return (
+    <EntryComparison
+      environmentId={props.environmentId}
+      skillId={props.skillId}
+      owner={props.owner}
+      beforeVersion={entry.beforeVersion}
+      version={entry.version}
+      action={
+        props.restore === null ? null : (
+          <RestoreThisVersion
+            environmentId={props.environmentId}
+            skill={props.restore.skill}
+            version={entry.version}
+            available={props.restore.available}
+            onRestored={props.restore.onRestored}
+          />
+        )
+      }
+    />
+  );
+}
+
 /** What the chosen entry changed against its preceding shared version. */
 function EntryComparison(props: {
   readonly environmentId: string;
-  readonly skill: ListedSkill;
+  readonly skillId: string;
+  readonly owner: SkillOwner;
   readonly beforeVersion: string | null;
   readonly version: string;
   readonly action: ReactNode;
 }): ReactNode {
   const compared = useComparedChange({
     environmentId: props.environmentId,
-    skillId: props.skill.skillId,
+    skillId: props.skillId,
     beforeVersion: props.beforeVersion,
     afterVersion: props.version,
     keepPlaces: false,
@@ -225,11 +331,13 @@ function EntryComparison(props: {
   return (
     <SkillVersionComparison
       environmentId={props.environmentId}
-      skill={props.skill}
+      skill={{ skillId: props.skillId, owner: props.owner }}
       compared={compared}
       headings={HISTORY_DIFF_HEADINGS}
       movedAs="sentence"
       readFailed={READ_SKILL_FAILED}
+      // A server from before History marked removals draws one as a version,
+      // and a removal is never one to go back to.
       action={
         compared.kind === "read" && !compared.change.gone ? props.action : null
       }

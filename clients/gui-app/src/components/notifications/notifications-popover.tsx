@@ -34,8 +34,8 @@ import { NeedsYouItem } from "@/components/notifications/needs-you-item";
 import { SkillChangeLineItem } from "@/components/notifications/skill-change-line-item";
 import { SkillReviewItem } from "@/components/notifications/skill-review-item";
 import {
+  openSkill,
   openSkillActivity,
-  openSkillReview,
 } from "@/components/settings/skill-store/open-skills-page";
 import { PERSONAL_CONFIGURATION_ID } from "@/lib/settings-environment-pages";
 import {
@@ -698,17 +698,14 @@ export function NotificationsPopover(
   const handleReview = useCallback(
     (request: SkillReviewRequest) => {
       onNavigate();
-      openSkillReview(
+      openSkill(
         {
           environmentId: request.environmentId,
           name: request.environmentName,
           personal: request.configurationId === PERSONAL_CONFIGURATION_ID,
         },
-        {
-          environmentId: request.environmentId,
-          skillId: request.skill.skillId,
-          version: request.change.version,
-        },
+        request.skill.skillId,
+        { kind: "review", version: request.change.version },
       );
     },
     [onNavigate],

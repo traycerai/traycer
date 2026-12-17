@@ -17,6 +17,8 @@ import {
 } from "@/components/epic-canvas/panels/epic-sweep-action";
 import {
   EpicUsageLabelledButton,
+  TaskDashboardAction,
+  TaskDashboardMenuDialog,
   EpicUsageMenuDialog,
 } from "@/components/epic-canvas/panels/epic-usage-entry-point";
 import { EpicWriteCommandsDialog } from "@/components/epic-canvas/panels/epic-write-commands-dialog";
@@ -86,6 +88,12 @@ function TaskCardStatusRows(props: {
         {snapshotLoaded ? (
           <>
             <EpicDurabilityRemedies />
+            <TaskDashboardAction
+              surface="card"
+              onSelect={() =>
+                openDialog({ epicId, tabId, dialog: "dashboard" })
+              }
+            />
             <EpicUsageLabelledButton
               onSelect={() => {
                 openDialog({ epicId, tabId, dialog: "usage" });
@@ -170,6 +178,13 @@ function TaskCardDialogs(props: {
   };
   return (
     <TabSessionScope snapshot={snapshot}>
+      {target.dialog === "dashboard" ? (
+        <TaskDashboardMenuDialog
+          epicId={target.epicId}
+          open
+          onOpenChange={onOpenChange}
+        />
+      ) : null}
       {target.dialog === "usage" ? (
         <EpicUsageMenuDialog
           epicId={target.epicId}

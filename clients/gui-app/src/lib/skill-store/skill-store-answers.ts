@@ -235,9 +235,14 @@ export const deletedSkillsSchema = z.object({
 });
 
 const settlingSchema = z.discriminatedUnion("took", [
-  /** It accepted a waiting change as it was: who asked, and why. */
+  /**
+   * It accepted a waiting change as it was: that change's version, which a
+   * chat's card for it names (null from a server that predates the field),
+   * who asked, and why.
+   */
   z.object({
     took: z.literal("request"),
+    request: z.string().nullable().default(null),
     by: authorSchema,
     reason: z.string(),
   }),
@@ -252,6 +257,8 @@ const historyVersionSchema = z.object({
   at: z.number(),
   /** It was, or became, the shared version. */
   shared: z.boolean(),
+  /** It removes the skill. A server that predates the field leaves it out. */
+  gone: z.boolean().default(false),
   /** What a reviewer's settling did; null on every other version, and on a settling that did neither. */
   settled: settlingSchema.nullable(),
   /**
