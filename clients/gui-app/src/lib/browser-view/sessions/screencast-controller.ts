@@ -5409,8 +5409,15 @@ export function createScreencastController(options: {
     event: ReactPointerEvent<HTMLButtonElement>,
   ): void => {
     const { velocity } = touch;
-    // A lift where the last move was reports no motion of its own.
-    if (event.clientX !== velocity.x || event.clientY !== velocity.y)
+    // Once a move has set the speed, the lift's point does not change it, as
+    // in Chromium's and Android's velocity trackers: a phone can report the
+    // lift a few pixels behind its last move, and a flick must not lose its
+    // speed to that. The lift carries the speed only when the average holds
+    // no move, and a lift where the last move was reports no motion of its own.
+    if (
+      velocity.at === velocity.since &&
+      (event.clientX !== velocity.x || event.clientY !== velocity.y)
+    )
       sampleVelocity(velocity, event.clientX, event.clientY, event.timeStamp);
     // The average began from rest; weigh that start back out.
     const covered =

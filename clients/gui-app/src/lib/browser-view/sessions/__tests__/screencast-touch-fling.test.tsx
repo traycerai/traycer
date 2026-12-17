@@ -103,6 +103,73 @@ function lastSeq(sent: readonly BrowserScreencastClientFrame[]): number {
 const sum = (values: readonly number[]): number =>
   values.reduce((total, value) => total + value, 0);
 
+/** An event of a recorded swipe: its type, its time stamp in ms and its client Y. */
+type RecordedEvent = readonly [
+  "pointerdown" | "pointermove" | "pointerup",
+  number,
+  number,
+];
+
+const RECORDED_TOUCH = {
+  pointerdown: "pointerDown",
+  pointermove: "pointerMove",
+  pointerup: "pointerUp",
+} as const;
+
+/** Android emulator swipes, as they arrived. */
+const RECORDED: Readonly<
+  Record<"r01" | "r05" | "r06", readonly RecordedEvent[]>
+> = {
+  r01: [
+    ["pointerdown", 2204569, 482],
+    ["pointermove", 2204598, 464],
+    ["pointermove", 2204614, 450],
+    ["pointermove", 2204648, 429],
+    ["pointermove", 2204665, 419],
+    ["pointerup", 2204681, 422],
+  ],
+  r05: [
+    ["pointerdown", 2262044, 482],
+    ["pointermove", 2262065, 465],
+    ["pointermove", 2262081, 455],
+    ["pointermove", 2262115, 434],
+    ["pointermove", 2262131, 425],
+    ["pointerup", 2262147, 422],
+  ],
+  r06: [
+    ["pointerdown", 2276085, 482],
+    ["pointermove", 2276114, 459],
+    ["pointermove", 2276131, 449],
+    ["pointermove", 2276147, 440],
+    ["pointermove", 2276180, 420],
+    ["pointerup", 2276197, 422],
+  ],
+};
+
+/** Plays the events with their own gaps, then answers what the fling sent after the lift. */
+function tailOfReplay(events: readonly RecordedEvent[]): number {
+  const { overlay, sent } = armed();
+  let previous = events[0][1];
+  for (const [type, at, clientY] of events) {
+    vi.advanceTimersByTime(at - previous);
+    previous = at;
+    touch(overlay, RECORDED_TOUCH[type], clientY);
+  }
+  const dragged = wheels(sent).length;
+  vi.advanceTimersByTime(5000);
+  return sum(wheels(sent).slice(dragged));
+}
+
+/** The swipe with its lift moved to `liftY`, at the same time. */
+function liftedAt(
+  events: readonly RecordedEvent[],
+  liftY: number,
+): RecordedEvent[] {
+  return events.map((event) =>
+    event[0] === "pointerup" ? ["pointerup", event[1], liftY] : event,
+  );
+}
+
 describe("a touch fling", () => {
   it("keeps sending decaying wheels in the drag's direction after a fast lift, and none after a slow steady drag", () => {
     const fast = armed();
@@ -424,5 +491,55 @@ describe("a touch fling", () => {
     vi.advanceTimersByTime(2000);
 
     expect(wheels(mounted.sent).length).toBe(atEdge);
+  });
+
+  it.each(["r01", "r06"] as const)(
+    "flings a flick whose lift steps back against the motion, as recorded (%s)",
+    (name) => {
+      expect(tailOfReplay(RECORDED[name])).toBeGreaterThan(100);
+    },
+  );
+
+  it("launches at the speed the moves set, wherever the lift's point lands", () => {
+    const moved = RECORDED.r05;
+    const inPlace = tailOfReplay(liftedAt(moved, 425));
+    const stepBack = tailOfReplay(liftedAt(moved, 428));
+    const stepForward = tailOfReplay(liftedAt(moved, 422));
+
+    expect(inPlace).toBeGreaterThan(100);
+    expect(stepBack).toBeCloseTo(inPlace, 0);
+    expect(stepForward).toBeCloseTo(inPlace, 0);
+  });
+
+  it("never flings in the first direction after the finger reverses fast", () => {
+    const { overlay, sent } = armed();
+    touch(overlay, "pointerDown", 400);
+    let clientY = 400;
+    for (const step of [-25, -25, -25, -25, 25, 25, 25, 25, 25, 25]) {
+      vi.advanceTimersByTime(16);
+      clientY += step;
+      touch(overlay, "pointerMove", clientY);
+    }
+    vi.advanceTimersByTime(8);
+    touch(overlay, "pointerUp", clientY);
+    const dragged = wheels(sent).length;
+    vi.advanceTimersByTime(5000);
+
+    expect(sum(wheels(sent).slice(dragged))).toBeLessThan(-300);
+  });
+
+  it("keeps no momentum when the finger lifts at another point after resting longer than the rest limit", () => {
+    const { overlay, sent } = armed();
+    touch(overlay, "pointerDown", 400);
+    for (let step = 1; step <= 3; step += 1) {
+      vi.advanceTimersByTime(16);
+      touch(overlay, "pointerMove", 400 - 80 * step);
+    }
+    vi.advanceTimersByTime(60);
+    touch(overlay, "pointerUp", 120);
+    const dragged = wheels(sent).length;
+    vi.advanceTimersByTime(5000);
+
+    expect(wheels(sent).length).toBe(dragged);
   });
 });
