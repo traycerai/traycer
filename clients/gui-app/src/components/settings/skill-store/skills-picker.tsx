@@ -11,6 +11,10 @@ import {
   X,
 } from "lucide-react";
 import { UnreadCountBadge } from "@/components/notifications/unread-count-badge";
+import {
+  SettingsSegmentedControl,
+  type SettingsSegmentedOption,
+} from "@/components/settings/controls/settings-segmented-control";
 import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
@@ -46,14 +50,11 @@ const SEARCH_DEBOUNCE_MS = 200;
 /** About a row: the next page is asked for before the list runs out. */
 const NEXT_PAGE_MARGIN_PX = 36;
 
-const KIND_FILTERS: readonly {
-  readonly kind: SkillPlacesKind;
-  readonly label: string;
-}[] = [
-  { kind: "all", label: "All" },
-  { kind: "environments", label: "Environments" },
-  { kind: "tasks", label: "Tasks" },
-  { kind: "bots", label: "Bots" },
+const KIND_FILTERS: readonly SettingsSegmentedOption<SkillPlacesKind>[] = [
+  { value: "all", label: "All" },
+  { value: "environments", label: "Environments" },
+  { value: "tasks", label: "Tasks" },
+  { value: "bots", label: "Bots" },
 ];
 
 /**
@@ -198,20 +199,14 @@ function SkillsPickerPanel({
           spellCheck={false}
         />
       </InputGroup>
-      <div role="group" aria-label="Kind" className="flex flex-wrap gap-0.5">
-        {KIND_FILTERS.map((filter) => (
-          <Button
-            key={filter.kind}
-            type="button"
-            size="xs"
-            variant="ghost"
-            aria-pressed={kind === filter.kind}
-            onClick={() => setKind(filter.kind)}
-          >
-            {filter.label}
-          </Button>
-        ))}
-      </div>
+      <SettingsSegmentedControl
+        value={kind}
+        options={KIND_FILTERS}
+        onChange={setKind}
+        ariaLabel="Kind"
+        disabled={false}
+        fill
+      />
       <PlaceList
         places={places}
         pick={pick}
