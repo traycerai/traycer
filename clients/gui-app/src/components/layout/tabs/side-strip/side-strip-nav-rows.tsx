@@ -20,7 +20,10 @@ import {
 } from "@/lib/keybindings/chord";
 import { cn } from "@/lib/utils";
 import { admitsLocalPlane, useAuthStore } from "@/stores/auth/auth-store";
-import { useNotificationsNeedsYouCount } from "@/stores/notifications/needs-you-task-count-store";
+import {
+  useChangedWithoutApprovalCount,
+  useNotificationsNeedsYouCount,
+} from "@/stores/notifications/needs-you-task-count-store";
 import { useShownChord } from "@/stores/settings/keybinding-store";
 import { isHistoryPath } from "@/stores/tabs/kinds/history";
 import {
@@ -198,9 +201,10 @@ function InboxNavRow(props: {
     contentHandlers,
     popoverProps,
   } = useNotificationCenter();
-  // Tasks, as the Needs you header counts them, and skill changes waiting
-  // for a decision; the drawer lists requests.
+  // Tasks, as the Needs you header counts them, skill changes waiting for a
+  // decision, and the changed-without-approval lines; the drawer lists requests.
   const needsYouCount = useNotificationsNeedsYouCount();
+  const changedWithoutApproval = useChangedWithoutApprovalCount();
   const attentionCount = bellState.kind === "attention" ? bellState.count : 0;
   const pill = inboxPillOf({
     needsYou: needsYouCount,
@@ -227,6 +231,7 @@ function InboxNavRow(props: {
             active={open}
             aria-label={inboxAccessibleLabel(
               needsYouCount,
+              changedWithoutApproval,
               pill?.tone === "attention" ? pill.count : 0,
               quiet,
               unavailable,
@@ -475,15 +480,22 @@ function inboxTooltip(unavailable: boolean, chord: ChordString | null): string {
 }
 
 /** Names the marks the row draws, so a kind switched off in Settings → Alerts
- * is no more announced than it is drawn. */
+ * is no more announced than it is drawn. Its amber `count` is said in two
+ * parts: what needs the person, and the changed-without-approval lines among
+ * it, which need no decision. */
 function inboxAccessibleLabel(
-  needsYou: number,
+  count: number,
+  changedWithoutApproval: number,
   attention: number,
   quiet: boolean,
   unavailable: boolean,
 ): string {
+  const needsYou = count - changedWithoutApproval;
   const parts = [
     needsYou > 0 ? `${needsYou} need you` : null,
+    changedWithoutApproval > 0
+      ? `${changedWithoutApproval} changed without approval`
+      : null,
     attention > 0 ? `${attention} need attention` : null,
     quiet ? "unread activity" : null,
     unavailable ? "status unavailable" : null,

@@ -10,7 +10,10 @@ import { useMotionEnabled } from "@/lib/animation/use-motion-enabled";
 import { bellAccessibleLabel, bellMarkOf } from "@/lib/notifications/bell-mark";
 import { cn } from "@/lib/utils";
 import { useNotificationBellState } from "@/stores/notifications/merged-notifications";
-import { useSkillsNeedsYouCount } from "@/stores/notifications/needs-you-task-count-store";
+import {
+  useChangedWithoutApprovalCount,
+  useSkillsNeedsYouCount,
+} from "@/stores/notifications/needs-you-task-count-store";
 
 /**
  * The same arrival the desktop bell's badge uses, at the `LeaderDigitBadge`
@@ -74,6 +77,7 @@ export function MobileNotificationsButton(): ReactNode {
   const handleOpen = useOpenMobileNotificationCenter();
   const bellState = useNotificationBellState();
   const needsYouCount = useSkillsNeedsYouCount();
+  const changedWithoutApproval = useChangedWithoutApprovalCount();
   const mark = bellMarkOf(bellState, needsYouCount);
   const motionEnabled = useMotionEnabled();
   const sizeClass = useTaskListTopButtonClass();
@@ -83,7 +87,11 @@ export function MobileNotificationsButton(): ReactNode {
       type="button"
       variant="muted"
       size="icon-sm"
-      aria-label={bellAccessibleLabel(bellState, needsYouCount)}
+      aria-label={bellAccessibleLabel(
+        bellState,
+        needsYouCount,
+        changedWithoutApproval,
+      )}
       data-testid="mobile-notifications-button"
       className={cn("relative shrink-0", sizeClass)}
       onClick={handleOpen}
