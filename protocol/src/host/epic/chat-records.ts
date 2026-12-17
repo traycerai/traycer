@@ -1728,22 +1728,32 @@ export const LIST_CHAT_RECORDS_MAX_IDS = GET_CHAT_RUN_SETTINGS_BATCH_MAX_IDS;
 export const LIST_CHAT_RECORDS_PAGE_MAX_ROWS = 1000;
 
 /**
- * The most a `page` reply (its rows and `next`) may encode to as UTF-8 JSON:
- * the transport's bulk threshold, {@link BULK_QOS_BODY_THRESHOLD_BYTES}, so a
- * page is about as large as a body the transport sends without bulk flow
- * control. The response frame around the reply adds its request id, method
- * and version. A server ends a page early, with `next`, before a row would
- * cross the bound. A page of one row may exceed it, because a row larger than
- * the bound could otherwise never be served.
+ * The most a `page` reply may encode to as UTF-8 JSON, the whole reply with
+ * its `kind`, rows and actual `next` counted; a reply of exactly this many
+ * bytes fits. It is the transport's bulk threshold,
+ * {@link BULK_QOS_BODY_THRESHOLD_BYTES}, a scheduling target rather than a
+ * transport limit, so a page is about as large as a body the transport sends
+ * without bulk flow control. The response frame around the reply adds its
+ * request id, method and version.
+ *
+ * A server ends a page, with `next`, before a second row would cross the
+ * bound, and never skips a row to stay within it. A page of one row may cross
+ * it, with the `next` that row needs, because a row that alone crosses it
+ * could otherwise never be served; the transport's message cap
+ * (`MAX_MUX_MESSAGE_BYTES`, `host-transport/mux.ts`) still bounds that page.
  */
 export const LIST_CHAT_RECORDS_PAGE_MAX_BYTES = BULK_QOS_BODY_THRESHOLD_BYTES;
 
 /**
- * A chat's role in its task, as a `search` select's `roles` names it. The
- * first rule that applies decides, on every serving peer as in the app:
+ * A chat's role in its task, as a `search` select's `roles` names it. A role
+ * is read after the identity rules ({@link listChatRecordsSelectSchema}): only
+ * for a row the viewer is granted, and against the parents the viewer is
+ * shown. The first rule that applies decides, on every serving peer as in the
+ * app:
  *
  * 1. a stated `chatKind`: `bot`, `thread` or `agent`;
- * 2. a stated `threadOf`: `thread`, whatever the parent;
+ * 2. a stated `threadOf`: `thread`, whatever the parent, one the viewer is not
+ *    shown included;
  * 3. no parent: `bot`;
  * 4. a parent among the task's artifacts, live or deleted: `artifact-chat`;
  * 5. a parent that is a chat or terminal agent of the task the viewer is
@@ -2082,9 +2092,9 @@ const listChatRecordsResponseV113ArmsSchema = lazySchema(() =>
  *   recency of every row a quiet write touched since `cutAt.touchRevision`,
  *   archived ones included, since a caller may hold archived rows; a caller
  *   drops a patch for a row it does not hold.
- * - `page` (for `archived` and `search`): at most `limit` rows within
- *   {@link LIST_CHAT_RECORDS_PAGE_MAX_BYTES}. `next` continues it, and is
- *   `null` on the last page.
+ * - `page` (for `archived` and `search`): at most `limit` rows, encoding to at
+ *   most {@link LIST_CHAT_RECORDS_PAGE_MAX_BYTES} unless it holds a single
+ *   row. `next` continues it, and is `null` on the last page.
  * - `rows` (for `ids`): each requested id once, either as its winner's row in
  *   `chats` or in `absent`, so the two together name at most
  *   {@link LIST_CHAT_RECORDS_MAX_IDS} ids. `absent` means no visible winner for that id in a

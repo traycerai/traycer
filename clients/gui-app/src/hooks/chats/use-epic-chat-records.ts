@@ -80,6 +80,29 @@ function reconnectCounter(store: StoreApi<OpenEpicState>): {
   return counter;
 }
 
+// How many times a read that sent a stamp was answered in an arm only a read
+// with `select` receives, per store. Part of the same facts, so no tab of the
+// task sends a stamp it held before such an answer: the tabs share the store
+// and the list's cache entry, and a retry may leave from any of them. A read
+// that sent no stamp does not count, so a host that keeps answering that way
+// moves the facts once, not on every failure.
+const wrongArmAnswersByStore = new WeakMap<StoreApi<OpenEpicState>, number>();
+
+/** Fails a whole read answered in `kind`, counting it when it sent a stamp. */
+function failWholeReadAnsweredWith(
+  kind: string,
+  store: StoreApi<OpenEpicState> | null,
+  requestContext: { readonly sentStamp: boolean } | null | undefined,
+): never {
+  if (store !== null && requestContext?.sentStamp === true) {
+    wrongArmAnswersByStore.set(
+      store,
+      (wrongArmAnswersByStore.get(store) ?? 0) + 1,
+    );
+  }
+  throw new Error(`epic.listChatRecords answered a whole read with "${kind}".`);
+}
+
 // The facts the list's latest request left under, per store, or the facts a
 // follow-up already consumed. A first request that settles in an error
 // carries no answer to compare, so an edge it joined is read from here: one
@@ -378,10 +401,11 @@ export function useEpicSyncChatRecords(
   // (epic, viewer, host, store generation), so the stamp dies with the row set
   // it describes - see {@link useRecordListStamp}.
   // A snapshot, never `unchanged`, after a mutation invalidated the list, a
-  // reconnect, or a change in the list's negotiated version: the facts below
-  // ride with each dispatch, and a held stamp is sent back only under the
-  // facts it was answered under. A downgrade's unchanged reply would
-  // otherwise keep richer public ids the older host never states.
+  // reconnect, a change in the list's negotiated version, or an answer in an
+  // arm this read cannot receive: the facts below ride with each dispatch,
+  // and a held stamp is sent back only under the facts it was answered under.
+  // A downgrade's unchanged reply would otherwise keep richer public ids the
+  // older host never states.
   // The reconnect and the version change also ask for that snapshot at once,
   // rather than leaving it to the next poll.
   const reconnects = useMemo(
@@ -415,8 +439,9 @@ export function useEpicSyncChatRecords(
         invalidationsByHost.get(invalidationKey(hostId)) ?? 0,
         reconnects?.count ?? 0,
         listVersionKey(hostId),
+        store === null ? 0 : (wrongArmAnswersByStore.get(store) ?? 0),
       ].join(":"),
-    [hostId, reconnects],
+    [hostId, reconnects, store],
   );
   const heldSnapshotFacts = useRef<string | null>(null);
   const stamp = useRecordListStamp({
@@ -427,6 +452,10 @@ export function useEpicSyncChatRecords(
     readSnapshotIncompleteSeq: readChatSnapshotIncompleteSeq,
     readRowSetGeneration: readRefsViewerGeneration,
   });
+  // The stamp a dispatch sends: the one held, under the facts it was answered
+  // under, else none.
+  const stampToSend = (): RecordListStamp | null =>
+    heldSnapshotFacts.current === readSnapshotFacts() ? stamp.read() : null;
   const query = useHostQueryWithResponseMap<
     HostRpcRegistry,
     "epic.listChatRecords",
@@ -437,6 +466,7 @@ export function useEpicSyncChatRecords(
       readonly refsSeq: number;
       readonly refsViewerGeneration: number;
       readonly snapshotFacts: string;
+      readonly sentStamp: boolean;
       readonly publicIdStated: boolean;
       readonly viewerUserId: string;
     } | null
@@ -448,11 +478,7 @@ export function useEpicSyncChatRecords(
     // What this client holds, at the moment the request leaves. An older host
     // never sees it at all: the request is projected onto the negotiated
     // minor, and `@1.2`'s schema has no `knownRevision` to project it into.
-    buildRequest: (base) => ({
-      ...base,
-      knownRevision:
-        heldSnapshotFacts.current === readSnapshotFacts() ? stamp.read() : null,
-    }),
+    buildRequest: (base) => ({ ...base, knownRevision: stampToSend() }),
     options: {
       enabled: epicId.length > 0 && viewerUserId.length > 0,
       staleTime: 10_000,
@@ -483,20 +509,23 @@ export function useEpicSyncChatRecords(
         refsSeq: state.chatRecordRefs.seq,
         refsViewerGeneration: state.chatRecordRefs.viewerGeneration,
         snapshotFacts,
+        // `buildRequest` ran in this same dispatch, just before.
+        sentStamp: stampToSend() !== null,
         publicIdStated: listStatesPublicIds(hostId),
         viewerUserId,
       };
     },
     mapResponse: ({ response, requestContext }) => {
       // This read sends no `select`, so only the whole list's arms answer it.
-      // Any other arm is a malformed answer: the read fails as one does, so
-      // nothing in it is applied and the rows held stay, and the stamp goes
-      // so the next read asks for the whole list.
+      // Any other arm fails the read as a malformed answer does: none of its
+      // rows or its stamp is applied, the list is not marked complete, and
+      // once the retries are spent the list reads as failed. Rows applied
+      // from earlier answers stay; the rows a session carried from the one it
+      // replaced, shown only until its first answer, retire then, as on any
+      // failed read. An answer to a read that sent a stamp moves the facts,
+      // so no tab sends one again until a whole answer is applied.
       if (response.kind !== "snapshot" && response.kind !== "unchanged") {
-        stamp.hold(null, null, null);
-        throw new Error(
-          `epic.listChatRecords answered a whole read with "${response.kind}".`,
-        );
+        failWholeReadAnsweredWith(response.kind, store, requestContext);
       }
       nextRecordAnswerSequence += 1;
       const context = requestContext ?? null;

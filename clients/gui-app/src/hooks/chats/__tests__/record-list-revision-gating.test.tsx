@@ -4576,13 +4576,21 @@ describe("an answer no whole read can receive", () => {
     revision: 4,
     touchRevision: 2,
   };
+  const nextStamp: RecordListStamp = {
+    epoch: "E",
+    revision: 5,
+    touchRevision: 2,
+  };
   const archivedRow = chatRow({
     chatId: "chat-z",
     archived: true,
     archivedAt: 3,
   });
 
-  it("fails the read, keeps the held rows, and retries without the held stamp", async () => {
+  /** A tab holds a whole answer's stamp; its next read gets a `page`, and its two retries too. */
+  async function sendStampedReadAnsweredWithAPage(): Promise<{
+    unmount: () => void;
+  }> {
     fixture.chatHandler.impl = () => ({
       kind: "snapshot",
       publicationRedirectRevision: null,
@@ -4595,7 +4603,6 @@ describe("an answer no whole read can receive", () => {
     await waitForRecordEvent(() => {
       expect(fixture.handle.store.getState().chats.allIds).toEqual(["chat-a"]);
     });
-
     fixture.chatHandler.impl = () => ({
       kind: "page",
       chats: [archivedRow],
@@ -4606,6 +4613,11 @@ describe("an answer no whole read can receive", () => {
       expect(chatCalls(fixture.messenger)).toHaveLength(4);
       expect(fixture.handle.store.getState().chatRecordListFailed).toBe(true);
     });
+    return view;
+  }
+
+  it("fails the read, keeps the held rows, and retries without the held stamp", async () => {
+    const view = await sendStampedReadAnsweredWithAPage();
 
     const knownRevisions = chatCalls(fixture.messenger).map(
       (call) => call.knownRevision,
@@ -4618,27 +4630,93 @@ describe("an answer no whole read can receive", () => {
     view.unmount();
   });
 
-  it("does not mark the list answered when it is the first answer", async () => {
+  it("sends no stamp from an answer cached before it, until a snapshot dispatched after it is applied", async () => {
+    const first = await sendStampedReadAnsweredWithAPage();
+    first.unmount();
+    // The late tab's own read is held, so the answer cached before the `page`
+    // is applied while the next read is still to leave.
+    const snapshot = (): ChatListResponse => ({
+      kind: "snapshot",
+      publicationRedirectRevision: null,
+      listStamp: nextStamp,
+      chats: [chatRow({ chatId: "chat-a" })],
+    });
+    fixture.chatHandler.impl = () => new Promise<ChatListResponse>(() => {});
+    const late = renderHook(useBothRecordSyncHooks, {
+      wrapper: fixture.Wrapper,
+    });
+    await waitForRecordEvent(() => {
+      expect(chatCalls(fixture.messenger)).toHaveLength(5);
+    });
+    fixture.chatHandler.impl = snapshot;
+    repollChatRecords(fixture.queryClient);
+    await waitForRecordEvent(() => {
+      expect(chatCalls(fixture.messenger)).toHaveLength(6);
+      expect(fixture.handle.store.getState().chatRecordListFailed).toBe(false);
+    });
+    expect(chatCalls(fixture.messenger)[5]?.knownRevision).toBeNull();
+
+    repollChatRecords(fixture.queryClient);
+    await waitForRecordEvent(() => {
+      expect(chatCalls(fixture.messenger)).toHaveLength(7);
+    });
+    expect(chatCalls(fixture.messenger)[6]?.knownRevision).toEqual(nextStamp);
+
+    late.unmount();
+  });
+
+  it("asks no more than the retries for a first read answered wrongly, and settles it as failed with the carried rows retired", async () => {
+    const source = newSession(false);
+    source.store
+      .getState()
+      .applyChatRecords([chatRow({ chatId: "chat-carried" })], null);
+    await source.flush();
+    fixture.handle.store
+      .getState()
+      .carryProvisionalRecords(
+        source.store.getState().chats,
+        source.store.getState().recordStandIns,
+      );
+    await fixture.handle.flush();
+    expect(fixture.handle.store.getState().chats.allIds).toEqual([
+      "chat-carried",
+    ]);
+    const {
+      docResident: _home,
+      evicted: _evicted,
+      ...liveRecord
+    } = chatRow({ chatId: "chat-live" });
+    fixture.handle.store.getState().applyChatRecordDelta({
+      kind: "upsert",
+      epicId: EPIC_ID,
+      record: liveRecord,
+    });
+    await fixture.handle.flush();
+    expect(fixture.handle.store.getState().chats.allIds).toEqual(
+      expect.arrayContaining(["chat-carried", "chat-live"]),
+    );
     fixture.chatHandler.impl = () => ({
       kind: "unarchivedSnapshot",
       publicationRedirectRevision: null,
       listStamp: { scope: "unarchived", cutAt: heldStamp },
       chats: [chatRow({ chatId: "chat-z" })],
     });
-    const view = renderHook(useBothRecordSyncHooks, {
-      wrapper: fixture.Wrapper,
-    });
-    await quietWindowAfter(
-      () => undefined,
-      () => {
-        expect(chatCalls(fixture.messenger)).toHaveLength(1);
-      },
-    );
 
+    const mounted: { unmount: () => void }[] = [];
+    const asked = await askedInTheWindowAfter(() => {
+      mounted.push(
+        renderHook(useBothRecordSyncHooks, { wrapper: fixture.Wrapper }),
+      );
+    }, 3);
+
+    expect(asked).toBe(3);
+    await fixture.handle.flush();
     const state = fixture.handle.store.getState();
+    expect(state.chatRecordListFailed).toBe(true);
     expect(state.chatRecordListAuthoritative).toBe(false);
-    expect(state.chats.allIds).toEqual([]);
+    expect(state.chats.allIds).toEqual(["chat-live"]);
 
-    view.unmount();
+    for (const view of mounted) view.unmount();
+    source.store.getState().dispose();
   });
 });

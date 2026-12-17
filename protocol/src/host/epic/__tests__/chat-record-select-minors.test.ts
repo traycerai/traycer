@@ -286,43 +286,74 @@ describe("epic.listChatRecords select bounds", () => {
     expect(rows(0, LIST_CHAT_RECORDS_MAX_IDS + 1)).toBe(false);
   });
 
-  it("bounds the encoded bytes of a page of more than one row, and not of one row", () => {
+  describe("the encoded bytes of a page", () => {
     const encode = new TextEncoder();
-    const pageWithTitles = (titles: readonly string[]) => ({
+    const pageWithTitles = (
+      titles: readonly string[],
+      next: string | null,
+    ) => ({
       kind: "page",
       chats: titles.map((title, index) => ({
         ...row,
         chatId: `chat-${index}`,
         title,
       })),
-      next: null,
+      next,
     });
-    const bytesOf = (titles: readonly string[]): number =>
-      encode.encode(
-        JSON.stringify(responseSchema.parse(pageWithTitles(titles))),
-      ).length;
-    const titlesTotalling = (bytes: number): string[] => {
-      const room = bytes - bytesOf(["", ""]);
+    const bytesOf = (page: unknown): number =>
+      encode.encode(JSON.stringify(page)).length;
+    const accepts = (titles: readonly string[], next: string | null): boolean =>
+      responseSchema.safeParse(pageWithTitles(titles, next)).success;
+    const emptyTitles = ["", ""];
+    const titlesTotalling = (bytes: number, next: string | null): string[] => {
+      const room = bytes - bytesOf(pageWithTitles(emptyTitles, next));
       return [
         "x".repeat(Math.floor(room / 2)),
         "x".repeat(Math.ceil(room / 2)),
       ];
     };
 
-    const atBound = titlesTotalling(LIST_CHAT_RECORDS_PAGE_MAX_BYTES);
-    expect(bytesOf(atBound)).toBe(LIST_CHAT_RECORDS_PAGE_MAX_BYTES);
-    expect(responseSchema.safeParse(pageWithTitles(atBound)).success).toBe(
-      true,
-    );
-    const pastBound = titlesTotalling(LIST_CHAT_RECORDS_PAGE_MAX_BYTES + 1);
-    expect(responseSchema.safeParse(pageWithTitles(pastBound)).success).toBe(
-      false,
-    );
+    it("fits exactly the bound for more than one row, and refuses a byte more", () => {
+      const atBound = titlesTotalling(LIST_CHAT_RECORDS_PAGE_MAX_BYTES, null);
+      expect(bytesOf(pageWithTitles(atBound, null))).toBe(
+        LIST_CHAT_RECORDS_PAGE_MAX_BYTES,
+      );
+      expect(accepts(atBound, null)).toBe(true);
+      expect(
+        accepts(
+          titlesTotalling(LIST_CHAT_RECORDS_PAGE_MAX_BYTES + 1, null),
+          null,
+        ),
+      ).toBe(false);
+    });
 
-    const oneRowPastBound = ["x".repeat(LIST_CHAT_RECORDS_PAGE_MAX_BYTES + 1)];
-    expect(
-      responseSchema.safeParse(pageWithTitles(oneRowPastBound)).success,
-    ).toBe(true);
+    it("counts UTF-8 bytes, not string length", () => {
+      const room =
+        LIST_CHAT_RECORDS_PAGE_MAX_BYTES -
+        bytesOf(pageWithTitles(emptyTitles, null));
+      const wide = "é".repeat(Math.ceil(room / 4) + 1);
+      const page = pageWithTitles([wide, wide], null);
+      expect(JSON.stringify(page).length).toBeLessThan(
+        LIST_CHAT_RECORDS_PAGE_MAX_BYTES,
+      );
+      expect(bytesOf(page)).toBeGreaterThan(LIST_CHAT_RECORDS_PAGE_MAX_BYTES);
+      expect(accepts([wide, wide], null)).toBe(false);
+    });
+
+    it("counts the cursor the page carries", () => {
+      const titles = titlesTotalling(
+        LIST_CHAT_RECORDS_PAGE_MAX_BYTES - 1,
+        null,
+      );
+      expect(accepts(titles, null)).toBe(true);
+      expect(accepts(titles, "cursor-1")).toBe(false);
+    });
+
+    it("lets a single row exceed the bound, with a cursor after it", () => {
+      expect(
+        accepts(["x".repeat(LIST_CHAT_RECORDS_PAGE_MAX_BYTES + 1)], "cursor-1"),
+      ).toBe(true);
+    });
   });
 });
 
