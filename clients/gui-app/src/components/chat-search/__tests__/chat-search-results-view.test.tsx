@@ -858,7 +858,7 @@ describe("an untitled match is named by its chat's kind in a task open here", ()
   }
 
   function openTask(epicId: string, rows: readonly ChatProjection[]): void {
-    const session = newEmptyEpicSession(epicId, "host-a");
+    const session = newEmptyEpicSession(epicId, "host-a").handle;
     session.store.setState({
       chats: {
         allIds: rows.map((row) => row.id),

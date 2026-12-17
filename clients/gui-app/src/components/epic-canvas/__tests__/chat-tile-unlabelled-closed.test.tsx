@@ -25,6 +25,7 @@ import {
   CHAT_ARTIFACT,
   cleanUpQueueEditTileTest,
   EPIC_ID,
+  holdChatRecordList,
   hostState,
   renderChatTile,
   resetQueueEditTileTest,
@@ -225,6 +226,8 @@ describe("a kind-less chat of the lane's host, while the lane has no result yet"
 
 describe("a labelled chat of the lane's host", () => {
   it("restored on open never shows the neutral notice, with no result yet", async () => {
+    // The chat's record is the case's to publish, with its kind.
+    holdChatRecordList();
     renderChatTile();
     await waitFor(() => {
       expect(__getOpenEpicRegistryForTests().get(EPIC_ID)).not.toBeNull();

@@ -63,6 +63,7 @@ describe("courierThreadMarks received exchange rows", () => {
       group: true,
       viewerUserId: null,
       ownerUserId: null,
+      authors: null,
     });
 
     expect(marks.authorStart.has(key)).toBe(false);
