@@ -1190,15 +1190,19 @@ describe("an opened built-in beside a team's changed copy", () => {
     ).toBeTruthy();
     expect(within(dialog).queryByText("Changed copy.")).toBeNull();
     expect(lockOf(dialog).frozen.hasAttribute("disabled")).toBe(true);
+    // Read before the menu opens: its modal layer hides the dialog from role
+    // queries, and a missing button would then read as a disabled one.
+    expect(
+      within(dialog)
+        .getByRole("button", { name: /^Applies to/ })
+        .hasAttribute("disabled"),
+    ).toBe(true);
     await user.click(within(dialog).getByRole("button", { name: "More" }));
     expect(
       (await screen.findByRole("menuitem", { name: "Remove" })).getAttribute(
         "aria-disabled",
       ),
     ).toBe("true");
-    expect(
-      within(dialog).queryByRole("button", { name: /^Applies to/ }),
-    ).toBeNull();
   });
 
   it("opens the copy as a skill from its row under its bot, with the team's text and its controls", async () => {
@@ -1245,15 +1249,26 @@ describe("an opened built-in beside a team's changed copy", () => {
     expect(lockOf(source).frozen.hasAttribute("disabled")).toBe(true);
   });
 
-  /** traycer-new is open as the app's own; then the list gains a changed copy of it on `places`. */
-  async function openOwnThenGainCopyOn(
+  /**
+   * traycer-new is open as the app's own and active: read, Frozen and Applies
+   * to enabled. Then the list gains a changed copy of it on `places`.
+   */
+  async function openActiveOwnThenGainCopyOn(
     places: readonly Place[],
-  ): Promise<HTMLElement> {
+  ): Promise<void> {
     const shell = shellWith();
     const harness = mountBuiltInPage(shell, true, "admin");
     const user = userEvent.setup();
-    const dialog = await openShippedSkill(user, "traycer-new");
-    expect(within(dialog).queryByText("Customized")).toBeNull();
+    const own = await openShippedSkill(user, "traycer-new");
+    await waitFor(() =>
+      expect(lockOf(own).frozen.hasAttribute("disabled")).toBe(false),
+    );
+    expect(
+      within(own)
+        .getByRole("button", { name: /^Applies to/ })
+        .hasAttribute("disabled"),
+    ).toBe(false);
+    expect(within(own).queryByText("Customized")).toBeNull();
 
     shell.skills = [
       changedSkill({
@@ -1273,24 +1288,40 @@ describe("an opened built-in beside a team's changed copy", () => {
         queryKey: skillStoreQueryKeys.list(SIGNED_IN_USER, ENVIRONMENT_ID),
       });
     });
-    return screen.findByRole("dialog", { name: "traycer-new" });
   }
 
-  it("moves an open built-in to a changed copy that covers the whole environment", async () => {
-    const dialog = await openOwnThenGainCopyOn([{ kind: "environment" }]);
+  const openTraycerNew = () =>
+    within(screen.getByRole("dialog", { name: "traycer-new" }));
+
+  it("moves an open built-in to a changed copy that covers the whole environment, with Applies to still on", async () => {
+    await openActiveOwnThenGainCopyOn([{ kind: "environment" }]);
 
     await waitFor(() =>
-      expect(within(dialog).getByText("Customized")).toBeTruthy(),
+      expect(openTraycerNew().getByText("Customized")).toBeTruthy(),
     );
+    expect(
+      openTraycerNew()
+        .getByRole("button", { name: /^Applies to/ })
+        .hasAttribute("disabled"),
+    ).toBe(false);
   });
 
-  it("keeps an open built-in on Traycer's own when the changed copy covers only one bot", async () => {
-    const dialog = await openOwnThenGainCopyOn([RELEASE_BOT]);
+  it("turns an open built-in read-only, staying on Traycer's own, when the changed copy covers only one bot", async () => {
+    await openActiveOwnThenGainCopyOn([RELEASE_BOT]);
 
     await waitFor(() =>
-      expect(lockOf(dialog).frozen.hasAttribute("disabled")).toBe(true),
+      expect(
+        lockOf(
+          screen.getByRole("dialog", { name: "traycer-new" }),
+        ).frozen.hasAttribute("disabled"),
+      ).toBe(true),
     );
-    expect(within(dialog).queryByText("Customized")).toBeNull();
-    expect(within(dialog).getByText("Built-in")).toBeTruthy();
+    expect(
+      openTraycerNew()
+        .getByRole("button", { name: /^Applies to/ })
+        .hasAttribute("disabled"),
+    ).toBe(true);
+    expect(openTraycerNew().queryByText("Customized")).toBeNull();
+    expect(openTraycerNew().getByText("Built-in")).toBeTruthy();
   });
 });
