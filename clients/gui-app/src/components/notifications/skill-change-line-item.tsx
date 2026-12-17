@@ -1,4 +1,4 @@
-import { useRef, type ReactNode } from "react";
+import { useRef, type KeyboardEvent, type ReactNode } from "react";
 import { Sparkles } from "lucide-react";
 import {
   NotificationRowControlButton,
@@ -18,6 +18,9 @@ import { useHeadingFocusOnRemoval } from "./use-heading-focus-on-removal";
  * environment's Activity tab, which reads every change there, and its tick
  * reads the changes the line counts. Removed while it holds focus, it hands
  * focus to the center's heading.
+ *
+ * As on a notification's row, the row itself is where Up and Down land, so
+ * they step on from its tick too, and Enter on it opens the line.
  */
 export function SkillChangeLineItem(props: {
   readonly line: SkillChangeLine;
@@ -27,11 +30,22 @@ export function SkillChangeLineItem(props: {
   const { line } = props;
   const row = useRef<HTMLDivElement>(null);
   useHeadingFocusOnRemoval(row);
+  // Only the row's own keys: Enter on the tick reads the line, and must not
+  // also open it.
+  const onRowKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
+    if (event.target !== event.currentTarget) return;
+    if (event.key !== "Enter" && event.key !== " ") return;
+    event.preventDefault();
+    props.onOpen(line);
+  };
   return (
     <div
       ref={row}
+      tabIndex={-1}
+      onKeyDown={onRowKeyDown}
       data-testid="skill-change-line"
-      className="relative flex items-start gap-2.5 py-2.5 pr-4 pl-6 hover:bg-foreground/6 has-[:focus-visible]:bg-foreground/6 active:press-scrim pointer-coarse:touch-chrome"
+      data-notification-id={skillChangeFeedId(line)}
+      className="relative flex items-start gap-2.5 py-2.5 pr-4 pl-6 outline-none hover:bg-foreground/6 focus-visible:bg-foreground/6 focus-visible:ring-1 focus-visible:ring-ring/50 focus-visible:ring-inset has-[:focus-visible]:bg-foreground/6 active:press-scrim pointer-coarse:touch-chrome"
     >
       <span
         aria-hidden
@@ -43,10 +57,8 @@ export function SkillChangeLineItem(props: {
       >
         <Sparkles className="size-4 text-muted-foreground" />
       </span>
-      {/* The arrow keys land here, as on a notification's own button. */}
       <button
         type="button"
-        data-notification-id={skillChangeFeedId(line)}
         onClick={() => props.onOpen(line)}
         className="min-w-0 flex-1 rounded-sm text-left text-ui-sm leading-snug font-semibold wrap-anywhere text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
       >
