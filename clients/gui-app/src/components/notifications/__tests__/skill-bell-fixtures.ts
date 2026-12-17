@@ -73,12 +73,17 @@ export function waitingSkillRequest(
   };
 }
 
-function changedWithoutApprovalLine(index: number): SkillChangeLine {
+/** An environment's changed-without-approval line, its newest counted change made at `at`. */
+export function changedWithoutApprovalLine(
+  index: number,
+  at: number,
+): SkillChangeLine {
   return {
     configurationId: `env-${index}`,
     environmentId: `env-${index}`,
     environmentName: `Team ${index}`,
     text: `Skill ${index} changed`,
+    at,
   };
 }
 
@@ -93,7 +98,7 @@ export function seedSkillBell(userId: string, mix: SkillBellMix): void {
   useSkillChangeLinesStore.setState({
     userId,
     lines: Array.from({ length: mix.notices }, (_unused, index) =>
-      changedWithoutApprovalLine(index),
+      changedWithoutApprovalLine(index, 1_000),
     ),
   });
 }

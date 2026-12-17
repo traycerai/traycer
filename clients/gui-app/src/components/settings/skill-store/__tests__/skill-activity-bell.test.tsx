@@ -235,10 +235,63 @@ function needsAttentionSection(): HTMLElement {
   return section;
 }
 
+/** The bell's Recent activity section, where its changed-without-approval lines sit among the notifications. */
+function recentActivitySection(): HTMLElement {
+  const section = screen.getByText("Recent activity").closest("section");
+  if (section === null) throw new Error("Recent activity has no section");
+  return section;
+}
+
+/** Where the person's seen moment for `environmentId` was moved to, in the order it was posted. */
+function seenUpTo(
+  shell: SkillStoreShell,
+  environmentId: string,
+): readonly unknown[] {
+  return shell
+    .callsTo("seen")
+    .filter((call) => environmentOf(call) === environmentId)
+    .map((call) => call.body.upTo);
+}
+
 function activityList(): HTMLElement {
   const list = document.querySelector('[aria-label="Activity"]');
   if (!(list instanceof HTMLElement)) throw new Error("Activity has no rows");
   return list;
+}
+
+/** One line in each of two environments, each counting a change of its own. */
+function mountLinesInBothEnvironments(): {
+  readonly shell: SkillStoreShell;
+  readonly at: (minutes: number) => number;
+} {
+  const shell = new SkillStoreShell();
+  const { readAt, at } = clock();
+  showChanges(
+    shell,
+    readAt,
+    new Map([
+      [
+        PERSONAL_ENVIRONMENT_ID,
+        [
+          activitySkill({
+            skillId: "notes",
+            changes: [activityChange({ at: at(3) })],
+          }),
+        ],
+      ],
+      [
+        ENVIRONMENT_ID,
+        [
+          activitySkill({
+            skillId: "checks",
+            changes: [activityChange({ at: at(2) })],
+          }),
+        ],
+      ],
+    ]),
+  );
+  mountBell(shell, [PERSONAL, TRAYCERAI]);
+  return { shell, at };
 }
 
 describe("the bell's Changed without approval line", () => {
@@ -267,9 +320,11 @@ describe("the bell's Changed without approval line", () => {
     const line = await screen.findByRole("button", {
       name: "Integration head updated migrations",
     });
-    const group = screen.getByTestId("changed-without-approval-group");
-    expect(within(group).getByText("Changed without approval")).toBeTruthy();
-    expect(within(group).getAllByTestId("skill-change-line")).toEqual([line]);
+    expect(
+      within(recentActivitySection()).getAllByRole("button", {
+        name: "Integration head updated migrations",
+      }),
+    ).toEqual([line]);
     expect(
       screen.getByRole("button", {
         name: "Notifications, 1 changed without approval, status unavailable",
@@ -300,14 +355,11 @@ describe("the bell's Changed without approval line", () => {
       }),
     ).toBe(true);
     // With nothing else in the feed, the panel says the person is caught up.
-    // The group is hidden once it has no line.
     expect(
       within(await screen.findByTestId("notifications-empty")).getByText(
         "You're all caught up",
       ),
     ).toBeTruthy();
-    expect(screen.queryByTestId("changed-without-approval-group")).toBeNull();
-    expect(screen.queryByText("Changed without approval")).toBeNull();
     // Still on the page, and named without the notice.
     expect(
       screen.getByRole("button", {
@@ -375,6 +427,74 @@ describe("the bell's Changed without approval line", () => {
         name: "Notifications, 1 changed without approval, status unavailable",
       }),
     ).toBeTruthy();
+  });
+
+  it("reads a line with its tick up to its newest counted change, and hands the focus the tick held to the heading", async () => {
+    const shell = new SkillStoreShell();
+    const { readAt, at } = clock();
+    showChanges(
+      shell,
+      readAt,
+      new Map([
+        [
+          ENVIRONMENT_ID,
+          [
+            activitySkill({
+              skillId: "migrations",
+              changes: [activityChange({ at: at(7) })],
+            }),
+            activitySkill({
+              skillId: "checks",
+              changes: [activityChange({ at: at(2) })],
+            }),
+          ],
+        ],
+      ]),
+    );
+    mountBell(shell, [PERSONAL, TRAYCERAI]);
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByTestId("skill-change-line-mark-read"));
+
+    await waitFor(() =>
+      expect(screen.queryByTestId("skill-change-line")).toBeNull(),
+    );
+    // The newest change the line counts, not the moment it was read.
+    expect(seenUpTo(shell, ENVIRONMENT_ID)).toEqual([at(2)]);
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        screen.getByRole("heading", { name: "Notifications" }),
+      ),
+    );
+  });
+
+  it("reads every line with Mark all read, which acts with only lines unread", async () => {
+    const { shell, at } = mountLinesInBothEnvironments();
+    const user = userEvent.setup();
+    await screen.findAllByTestId("skill-change-line");
+    const markAll = screen.getByTestId("notifications-mark-all-read");
+    expect(markAll.hasAttribute("disabled")).toBe(false);
+
+    await user.click(markAll);
+
+    await waitFor(() => {
+      expect(seenUpTo(shell, PERSONAL_ENVIRONMENT_ID)).toEqual([at(3)]);
+      expect(seenUpTo(shell, ENVIRONMENT_ID)).toEqual([at(2)]);
+    });
+  });
+
+  it("reads every line with Clear once it is confirmed", async () => {
+    const { shell, at } = mountLinesInBothEnvironments();
+    const user = userEvent.setup();
+    await screen.findAllByTestId("skill-change-line");
+
+    await user.click(screen.getByTestId("notifications-clear-all"));
+    await user.click(await screen.findByTestId("confirm-action"));
+
+    await waitFor(() => {
+      expect(seenUpTo(shell, PERSONAL_ENVIRONMENT_ID)).toEqual([at(3)]);
+      expect(seenUpTo(shell, ENVIRONMENT_ID)).toEqual([at(2)]);
+    });
   });
 
   it("names a creation, a removal, a restore, and where a skill applies, one line each", async () => {
@@ -472,7 +592,7 @@ describe("the bell's Changed without approval line", () => {
     expect(document.querySelector("[data-sonner-toast]")).toBeNull();
   });
 
-  it("shows the waiting decision as a row among Needs attention's and hides Changed without approval", async () => {
+  it("shows the waiting decision as a row among Needs attention's and no changed-without-approval line", async () => {
     const shell = new SkillStoreShell();
     const { readAt, at } = clock();
     shell.skillsIn.set(ENVIRONMENT_ID, [
@@ -503,8 +623,6 @@ describe("the bell's Changed without approval line", () => {
     // The waiting skill is also on the Skills page, so the name is read from the bell's section.
     expect(within(needsAttentionSection()).getByText("pending")).toBeTruthy();
     expect(screen.queryByTestId("needs-you-group")).toBeNull();
-    expect(screen.queryByTestId("changed-without-approval-group")).toBeNull();
-    expect(screen.queryByText("Changed without approval")).toBeNull();
     expect(screen.queryByTestId("skill-change-line")).toBeNull();
   });
 

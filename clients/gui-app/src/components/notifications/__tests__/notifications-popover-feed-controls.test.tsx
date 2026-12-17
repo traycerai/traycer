@@ -37,7 +37,10 @@ import {
   openNotificationsStream,
 } from "@/stores/notifications/notifications-store";
 import { useNotificationsPopoverStore } from "@/stores/notifications/notifications-popover-store";
-import { useSkillChangeLinesStore } from "@/stores/notifications/skill-change-lines-store";
+import {
+  skillChangeFeedId,
+  useSkillChangeLinesStore,
+} from "@/stores/notifications/skill-change-lines-store";
 import {
   useSkillReviewRequestsStore,
   type SkillReviewRequest,
@@ -69,7 +72,10 @@ import type {
 import { ALL_NOTIFICATION_CATEGORIES } from "@/lib/notifications/notification-category";
 import { useNotificationCenterGeometry } from "@/hooks/notifications/use-notification-center-geometry";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
-import { waitingSkillRequest } from "./skill-bell-fixtures";
+import {
+  changedWithoutApprovalLine,
+  waitingSkillRequest,
+} from "./skill-bell-fixtures";
 
 const reconnectEngine = createHostReconnectEngine();
 
@@ -2313,6 +2319,35 @@ describe("NotificationsPopover feed controls (T05)", () => {
       expect(focusedRowId()).toBe("host:recent");
     });
 
+    it("steps from the notification above a changed-without-approval line onto it, then onto the one below, and back", async () => {
+      const now = Date.now();
+      applyHostSnapshot({
+        entries: [
+          hostDone("above", now - 60_000, null),
+          hostDone("below", now - 600_000, null),
+        ],
+        summary: { unreadCount: 2, attentionCount: 0 },
+        recentCursor: null,
+        attentionCursor: null,
+      });
+      signInUserA();
+      const line = changedWithoutApprovalLine(0, now - 120_000);
+      useSkillChangeLinesStore.setState({ userId: "user-a", lines: [line] });
+      renderPopover();
+
+      await screen.findByTestId("skill-change-line");
+      const shell = screen.getByTestId("notifications-popover");
+      const order = ["host:above", skillChangeFeedId(line), "host:below"];
+      for (const id of order) {
+        fireEvent.keyDown(shell, { key: "ArrowDown" });
+        expect(focusedRowId()).toBe(id);
+      }
+      for (const id of order.slice(0, -1).reverse()) {
+        fireEvent.keyDown(shell, { key: "ArrowUp" });
+        expect(focusedRowId()).toBe(id);
+      }
+    });
+
     it("leaves modified arrows to the rest of the app", async () => {
       seedTraversalFeed();
       renderPopover();
@@ -2387,6 +2422,120 @@ describe("NotificationsPopover feed controls (T05)", () => {
       expect(
         notificationIds(within(updates).getAllByTestId(/^skill-review/)),
       ).toEqual(["skill-review-environment:env-team"]);
+    });
+  });
+
+  describe("changed-without-approval lines among Recent activity's rows", () => {
+    it("draws a line as a row of Recent activity between a newer and an older notification, with its age and its tick", async () => {
+      const now = Date.now();
+      applyHostSnapshot({
+        entries: [
+          hostDone("newer", now - 60_000, null),
+          hostDone("older", now - 600_000, null),
+        ],
+        summary: { unreadCount: 2, attentionCount: 0 },
+        recentCursor: null,
+        attentionCursor: null,
+      });
+      signInUserA();
+      useSkillChangeLinesStore.setState({
+        userId: "user-a",
+        lines: [changedWithoutApprovalLine(0, now - 120_000)],
+      });
+      renderPopover();
+
+      const recent = sectionLabelled(
+        await screen.findByText("Recent activity"),
+      );
+      const rows = within(recent).getAllByTestId(
+        /^(notification-entry|skill-change-line)$/,
+      );
+      expect(rows.map((row) => row.dataset.testid)).toEqual([
+        "notification-entry",
+        "skill-change-line",
+        "notification-entry",
+      ]);
+      expect(within(rows[1]).getByText("Skill 0 changed")).toBeTruthy();
+      expect(within(rows[1]).getByText("2m ago")).toBeTruthy();
+      expect(
+        within(rows[1]).getByRole("button", { name: "Mark as read" }),
+      ).toBeTruthy();
+      expect(screen.queryByText("Changed without approval")).toBeNull();
+    });
+
+    it("puts a line from yesterday under a Yesterday separator of its own among today's notifications", async () => {
+      const startOfToday = new Date();
+      startOfToday.setHours(0, 0, 0, 0);
+      // Today's notification stays today even a minute past midnight.
+      const today = Math.max(startOfToday.getTime() + 1, Date.now() - 60_000);
+      applyHostSnapshot({
+        entries: [hostDone("today", today, null)],
+        summary: { unreadCount: 1, attentionCount: 0 },
+        recentCursor: null,
+        attentionCursor: null,
+      });
+      signInUserA();
+      useSkillChangeLinesStore.setState({
+        userId: "user-a",
+        lines: [
+          changedWithoutApprovalLine(
+            0,
+            startOfToday.getTime() - 12 * 3_600_000,
+          ),
+        ],
+      });
+      renderPopover();
+
+      const recent = sectionLabelled(
+        await screen.findByText("Recent activity"),
+      );
+      const items = within(recent).getAllByTestId(
+        /^(notification-temporal-separator|notification-entry|skill-change-line)$/,
+      );
+      expect(
+        items.map((item) =>
+          item.dataset.testid === "notification-temporal-separator"
+            ? item.textContent
+            : item.dataset.testid,
+        ),
+      ).toEqual([
+        "Today",
+        "notification-entry",
+        "Yesterday",
+        "skill-change-line",
+      ]);
+    });
+
+    it("hides the line under a category filter without collaboration and shows the filter-empty state, then shows it again", async () => {
+      signInUserA();
+      useSkillChangeLinesStore.setState({
+        userId: "user-a",
+        lines: [changedWithoutApprovalLine(0, Date.now() - 120_000)],
+      });
+      useNotificationsPopoverStore.setState({
+        categories: new Set(
+          [...ALL_NOTIFICATION_CATEGORIES].filter(
+            (category) => category !== "collaboration",
+          ),
+        ),
+      });
+      renderPopover();
+
+      expect(
+        within(
+          await screen.findByTestId("notifications-filter-empty"),
+        ).getByText("No activity matches this filter."),
+      ).toBeTruthy();
+      expect(screen.queryByTestId("skill-change-line")).toBeNull();
+
+      act(() => {
+        useNotificationsPopoverStore.setState({
+          categories: ALL_NOTIFICATION_CATEGORIES,
+        });
+      });
+
+      expect(await screen.findByTestId("skill-change-line")).toBeTruthy();
+      expect(screen.queryByTestId("notifications-filter-empty")).toBeNull();
     });
   });
 
