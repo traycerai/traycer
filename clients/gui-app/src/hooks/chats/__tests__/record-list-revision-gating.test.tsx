@@ -4630,37 +4630,83 @@ describe("an answer no whole read can receive", () => {
     view.unmount();
   });
 
-  it("sends no stamp from an answer cached before it, until a snapshot dispatched after it is applied", async () => {
-    const first = await sendStampedReadAnsweredWithAPage();
-    first.unmount();
-    // The late tab's own read is held, so the answer cached before the `page`
-    // is applied while the next read is still to leave.
-    const snapshot = (): ChatListResponse => ({
+  it("sends no stamp from an answer cached before it, applied by a tab that opens while the read is retrying", async () => {
+    // A retry waits for a delay no test outlasts, so the list still reports
+    // success, with the answer cached before the `page`, while the late tab
+    // opens.
+    const defaults = fixture.queryClient.getDefaultOptions();
+    fixture.queryClient.setDefaultOptions({
+      ...defaults,
+      queries: { ...defaults.queries, retryDelay: 600_000 },
+    });
+    fixture.chatHandler.impl = () => ({
       kind: "snapshot",
       publicationRedirectRevision: null,
-      listStamp: nextStamp,
+      listStamp: heldStamp,
       chats: [chatRow({ chatId: "chat-a" })],
     });
+    const first = renderHook(useBothRecordSyncHooks, {
+      wrapper: fixture.Wrapper,
+    });
+    await waitForRecordEvent(() => {
+      expect(fixture.handle.store.getState().chats.allIds).toEqual(["chat-a"]);
+    });
+    fixture.chatHandler.impl = () => ({
+      kind: "page",
+      chats: [archivedRow],
+      next: null,
+    });
+    repollChatRecords(fixture.queryClient);
+    const listQuery = (): { failures: number; status: string } => {
+      const query = fixture.queryClient.getQueryCache().find({
+        queryKey: hostQueryKeys.methodScope(HOST_ID, "epic.listChatRecords"),
+        exact: false,
+      });
+      return {
+        failures: query?.state.fetchFailureCount ?? 0,
+        status: query?.state.status ?? "none",
+      };
+    };
+    await waitForRecordEvent(() => {
+      expect(chatCalls(fixture.messenger)).toHaveLength(2);
+      expect(listQuery()).toEqual({ failures: 1, status: "success" });
+    });
+
+    // A new observer releases the retry's delay, so the retry is held in the
+    // host instead: the list keeps reporting success while the late tab
+    // applies the answer cached before the `page`.
     fixture.chatHandler.impl = () => new Promise<ChatListResponse>(() => {});
     const late = renderHook(useBothRecordSyncHooks, {
       wrapper: fixture.Wrapper,
     });
     await waitForRecordEvent(() => {
-      expect(chatCalls(fixture.messenger)).toHaveLength(5);
+      expect(chatCalls(fixture.messenger)).toHaveLength(3);
     });
-    fixture.chatHandler.impl = snapshot;
+    await fixture.handle.flush();
+    expect(listQuery().status).toBe("success");
+    expect(chatCalls(fixture.messenger)[2]?.knownRevision).toBeNull();
+
+    // Alone, the late tab sends the next read, and recovery answers it.
+    first.unmount();
+    fixture.chatHandler.impl = () => ({
+      kind: "snapshot",
+      publicationRedirectRevision: null,
+      listStamp: nextStamp,
+      chats: [chatRow({ chatId: "chat-a" })],
+    });
     repollChatRecords(fixture.queryClient);
     await waitForRecordEvent(() => {
-      expect(chatCalls(fixture.messenger)).toHaveLength(6);
-      expect(fixture.handle.store.getState().chatRecordListFailed).toBe(false);
+      expect(chatCalls(fixture.messenger)).toHaveLength(4);
+      expect(fixture.queryClient.isFetching()).toBe(0);
     });
-    expect(chatCalls(fixture.messenger)[5]?.knownRevision).toBeNull();
+    await fixture.handle.flush();
+    expect(chatCalls(fixture.messenger)[3]?.knownRevision).toBeNull();
 
     repollChatRecords(fixture.queryClient);
     await waitForRecordEvent(() => {
-      expect(chatCalls(fixture.messenger)).toHaveLength(7);
+      expect(chatCalls(fixture.messenger)).toHaveLength(5);
     });
-    expect(chatCalls(fixture.messenger)[6]?.knownRevision).toEqual(nextStamp);
+    expect(chatCalls(fixture.messenger)[4]?.knownRevision).toEqual(nextStamp);
 
     late.unmount();
   });
@@ -4723,6 +4769,7 @@ describe("an answer no whole read can receive", () => {
   /** A tab holds a whole answer's stamp, and its next read fails the way a host error does. */
   async function holdStampThenFailTheReadWithAHostError(): Promise<{
     unmount: () => void;
+    rerender: () => void;
   }> {
     fixture.chatHandler.impl = () => ({
       kind: "snapshot",
@@ -4778,6 +4825,9 @@ describe("an answer no whole read can receive", () => {
     ).toEqual([null, null, null]);
     second.unmount();
 
+    // Rendering sets the query's options, and the next fetch runs the
+    // options set last, so this read is built by the first tab.
+    first.rerender();
     fixture.chatHandler.impl = () => ({
       kind: "snapshot",
       publicationRedirectRevision: null,
@@ -4791,6 +4841,7 @@ describe("an answer no whole read can receive", () => {
     });
     expect(chatCalls(fixture.messenger)[7]?.knownRevision).toBeNull();
 
+    first.rerender();
     fixture.chatHandler.impl = () => ({
       kind: "page",
       chats: [archivedRow],
