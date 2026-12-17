@@ -7,12 +7,18 @@ import { ComposerContentRenderer } from "@/components/chat/composer/content-rend
 import { imageAttachmentLabelsForDoc } from "@/components/chat/composer/editor/extensions/image-attachment-extension";
 import { buildComposerExtensions } from "@/components/chat/composer/editor/editor-config";
 import { createComposerPickerStore } from "@/components/chat/composer/picker/composer-picker-store";
+import type { ComposerPickerStore } from "@/components/chat/composer/picker/composer-picker-store";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { composerClipboardTextSerializer } from "@/lib/composer/composer-clipboard";
+import { mentionAttrsFromAttachment } from "@/lib/composer/tiptap-json-content";
+import { chatMention } from "./chat-mention-fixture";
 
 const TINY_PNG =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
 const FILE_HASH = "ab".repeat(32);
+const OWN_CHAT_ID = "release-thread-one";
+const OTHER_CHAT_ID = "build-runner";
+const COMPOSER_CLIPBOARD_MIME = "application/x-traycer-composer+json";
 
 const editors: Editor[] = [];
 
@@ -94,6 +100,80 @@ describe("sent chip clipboard twins", () => {
     expect(markedText(doc, "code")).toContain("snippet");
     expect(textsOf(doc, "listItem")).toEqual(["item notes.pdf"]);
   });
+
+  it("pastes a self chat chip as marked text from composer JSON and keeps other mentions", () => {
+    const store = makePickerStoreWithOwnChat(OWN_CHAT_ID);
+    const editor = makeEditor(store);
+    fireEvent.paste(editor.view.dom, {
+      clipboardData: clipboardData({
+        [COMPOSER_CLIPBOARD_MIME]: composerClipboardPayload(CHAT_MENTIONS),
+        "text/plain": "start @Release helper between @Build runner end",
+      }),
+    });
+
+    expect(inlineSummary(editor.getJSON())).toEqual([
+      { type: "text", text: "start ", marks: [] },
+      { type: "text", text: "@Release helper", marks: ["bold"] },
+      { type: "text", text: " between ", marks: [] },
+      {
+        type: "mention",
+        chatId: OTHER_CHAT_ID,
+        label: "Build runner",
+      },
+      { type: "text", text: " end", marks: [] },
+    ]);
+  });
+
+  it("pastes a self chat chip as marked text from the editor's HTML", () => {
+    const source = makeEditor();
+    source.commands.setContent(CHAT_MENTIONS);
+    const html = source.getHTML();
+    const editor = makeEditor(makePickerStoreWithOwnChat(OWN_CHAT_ID));
+    fireEvent.paste(editor.view.dom, {
+      clipboardData: clipboardData({
+        "text/html": html,
+        "text/plain": "start @Release helper between @Build runner end",
+      }),
+    });
+
+    expect(inlineSummary(editor.getJSON())).toEqual([
+      { type: "text", text: "start ", marks: [] },
+      { type: "text", text: "@Release helper", marks: ["bold"] },
+      { type: "text", text: " between ", marks: [] },
+      {
+        type: "mention",
+        chatId: OTHER_CHAT_ID,
+        label: "Build runner",
+      },
+      { type: "text", text: " end", marks: [] },
+    ]);
+  });
+
+  it("keeps both chat chips when there is no current chat", () => {
+    const editor = makeEditor();
+    fireEvent.paste(editor.view.dom, {
+      clipboardData: clipboardData({
+        [COMPOSER_CLIPBOARD_MIME]: composerClipboardPayload(CHAT_MENTIONS),
+        "text/plain": "start @Release helper between @Build runner end",
+      }),
+    });
+
+    expect(inlineSummary(editor.getJSON())).toEqual([
+      { type: "text", text: "start ", marks: [] },
+      {
+        type: "mention",
+        chatId: OWN_CHAT_ID,
+        label: "Release helper",
+      },
+      { type: "text", text: " between ", marks: [] },
+      {
+        type: "mention",
+        chatId: OTHER_CHAT_ID,
+        label: "Build runner",
+      },
+      { type: "text", text: " end", marks: [] },
+    ]);
+  });
 });
 
 describe("composerClipboardTextSerializer image numbers", () => {
@@ -173,6 +253,29 @@ const TWIN_MESSAGE: JsonContent = {
   ],
 };
 
+const CHAT_MENTIONS: JsonContent = {
+  type: "doc",
+  content: [
+    {
+      type: "paragraph",
+      content: [
+        { type: "text", text: "start " },
+        {
+          type: "mention",
+          attrs: mentionAttrs("release-thread-one", "Release helper"),
+          marks: [{ type: "bold" }],
+        },
+        { type: "text", text: " between " },
+        {
+          type: "mention",
+          attrs: mentionAttrs("build-runner", "Build runner"),
+        },
+        { type: "text", text: " end" },
+      ],
+    },
+  ],
+};
+
 function renderMessage(content: JsonContent) {
   return render(
     <TooltipProvider>
@@ -220,13 +323,15 @@ function imageNode(
   };
 }
 
-function makeEditor(): Editor {
+function makeEditor(
+  pickerStore: ComposerPickerStore = createComposerPickerStore(),
+): Editor {
   const element = document.createElement("div");
   document.body.appendChild(element);
   const editor = new Editor({
     element,
     extensions: buildComposerExtensions({
-      pickerStore: createComposerPickerStore(),
+      pickerStore,
       getPlaceholder: () => "test",
       onSubmit: { current: () => undefined },
       slashProviderId: "claude",
@@ -237,6 +342,60 @@ function makeEditor(): Editor {
   });
   editors.push(editor);
   return editor;
+}
+
+function mentionAttrs(chatId: string, label: string): Record<string, unknown> {
+  return mentionAttrsFromAttachment({ ...chatMention(chatId), label });
+}
+
+function makePickerStoreWithOwnChat(chatId: string): ComposerPickerStore {
+  const store = createComposerPickerStore();
+  store.setState((state) => ({ ...state, ["ownChatId"]: chatId }));
+  return store;
+}
+
+function composerClipboardPayload(content: JsonContent): string {
+  return JSON.stringify({
+    schema: "traycer.composer-content",
+    version: 1,
+    content,
+  });
+}
+
+function clipboardData(entries: Readonly<Record<string, string>>) {
+  return {
+    types: Object.keys(entries),
+    files: [] as File[],
+    items: [],
+    getData: (type: string) => entries[type] ?? "",
+  };
+}
+
+function inlineSummary(content: JsonContent): ReadonlyArray<
+  | { readonly type: "text"; readonly text: string; readonly marks: string[] }
+  | {
+      readonly type: "mention";
+      readonly chatId: string | undefined;
+      readonly label: string | undefined;
+    }
+> {
+  const paragraph = content.content?.[0];
+  return (paragraph?.content ?? []).map((node) => {
+    if (node.type === "text") {
+      return {
+        type: "text",
+        text: node.text ?? "",
+        marks: (node.marks ?? []).map((mark) => mark.type),
+      };
+    }
+    return {
+      type: "mention",
+      chatId:
+        typeof node.attrs?.chatId === "string" ? node.attrs.chatId : undefined,
+      label:
+        typeof node.attrs?.label === "string" ? node.attrs.label : undefined,
+    };
+  });
 }
 
 function attrsOf(node: JsonContent, type: string): Record<string, unknown> {

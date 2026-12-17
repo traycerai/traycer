@@ -76,3 +76,44 @@ test("a thread's @ menu lists its parent bot in Bots", async () => {
     page.getByRole("option", { name: /^Release helper/ }),
   ).toBeVisible();
 });
+
+test("pasting a bot chip into its own box keeps the label as text", async () => {
+  const page = getPage();
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.evaluate((chatId) => window.__atMenuProbe?.select(chatId), THREAD);
+  await page.evaluate(() => window.__atMenuProbe?.reset());
+  await page.keyboard.press("Escape");
+
+  const threadField = page.locator(
+    `[data-bot-composer="${THREAD}"] [data-composer-editor]`,
+  );
+  await expect(threadField).toBeVisible();
+  await threadField.click();
+  await page.keyboard.type("@Release h");
+  await expect(
+    page.getByRole("option", { name: /^Release helper/ }),
+  ).toBeVisible();
+  await page.keyboard.press("Enter");
+  await expect
+    .poll(() => page.evaluate(() => window.__atMenuProbe?.mentions()))
+    .toEqual([RELEASE_BOT]);
+  await page.keyboard.press("Control+A");
+  await page.keyboard.press("Control+C");
+
+  await page.evaluate(
+    (chatId) => window.__atMenuProbe?.select(chatId),
+    RELEASE_BOT,
+  );
+  await page.evaluate(() => window.__atMenuProbe?.reset());
+  const botField = page.locator(
+    `[data-bot-composer="${RELEASE_BOT}"] [data-composer-editor]`,
+  );
+  await expect(botField).toBeVisible();
+  await botField.click();
+  await page.keyboard.press("Control+V");
+
+  await expect
+    .poll(() => page.evaluate(() => window.__atMenuProbe?.mentions()))
+    .toEqual([]);
+  await expect(botField).toContainText("@Release helper");
+});
