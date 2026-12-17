@@ -249,6 +249,7 @@ describe("the agents list across an in-place session swap", () => {
           originHostId: pending("chat-new").hostId,
           createdAt: PENDING_AT,
           updatedAt: PENDING_AT,
+          runSettingsSummary: null,
         },
       ],
       null,

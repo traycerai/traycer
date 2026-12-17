@@ -483,6 +483,7 @@ describe("a pending chat row across an in-place session swap", () => {
             originHostId: OLD_HOST,
             createdAt,
             updatedAt: createdAt,
+            runSettingsSummary: null,
           },
         ],
         null,
