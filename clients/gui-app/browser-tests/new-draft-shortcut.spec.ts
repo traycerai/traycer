@@ -18,7 +18,6 @@ declare global {
       readonly activeSurface: () => string | null;
       readonly activeDraftIntro: () => string | null;
       readonly introOf: (surface: string) => string | null;
-      readonly activeDraftEnvironmentId: () => string | null;
       readonly editorText: (surface: string) => string | null;
       readonly storedText: (surface: string) => string | null;
       readonly closedHere: (surface: string) => boolean;

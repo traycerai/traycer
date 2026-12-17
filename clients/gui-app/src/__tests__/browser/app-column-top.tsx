@@ -278,12 +278,6 @@ window.__appColumnTopProbe = {
       .createDraftWithId("fixture-new-task", null);
     useLandingDraftStore.getState().setDraftIntro(draftId, {
       kind: "task",
-      environment: {
-        id: "personal",
-        bucket: "personal",
-        ownerId: "fixture-user",
-        hostId: null,
-      },
       badgeColor: null,
       openedAt: 1,
       accountId: "fixture-user",
