@@ -8,9 +8,9 @@ import {
 export type BellMark = "needsYou" | "attention" | "unknown" | "quietDot" | null;
 
 /**
- * The amber count of tasks and actionable notices; else the red count
- * of what needs attention, failures among it; else the hollow `unknown` dot;
- * else the quiet dot for anything unread.
+ * The amber count of tasks, skill decisions and changed-without-approval
+ * lines; else the red count of what needs attention, failures among it; else
+ * the hollow `unknown` dot; else the quiet dot for anything unread.
  */
 export function bellMarkOf(
   state: NotificationBellState,
