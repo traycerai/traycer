@@ -216,7 +216,7 @@ export function EnvironmentProviderSource(): ReactNode {
   const [preferredTab, setPreferredTab] = useState<ProviderTabKey | null>(null);
   const {
     canEditSignIns,
-    personalLoginHostId,
+    openPersonalProfileSignIn,
     signInRequest,
     setSignInRequest,
     personalLogin,
@@ -360,12 +360,7 @@ export function EnvironmentProviderSource(): ReactNode {
         personal &&
         canEditSignIns &&
         providerSupportsManagedProfiles(providerId)
-          ? (profileId) =>
-              setPersonalLogin({
-                providerId,
-                profileId,
-                hostId: personalLoginHostId,
-              })
+          ? (profileId) => openPersonalProfileSignIn(providerId, profileId)
           : undefined
       }
       onOutcome={onOutcome}
@@ -509,7 +504,10 @@ export function EnvironmentProviderSource(): ReactNode {
 
 interface SignInRequests {
   readonly canEditSignIns: boolean;
-  readonly personalLoginHostId: string | null;
+  readonly openPersonalProfileSignIn: (
+    providerId: ProviderId,
+    profileId: string | null,
+  ) => void;
   readonly signInRequest: TeamSignInRequest | null;
   readonly setSignInRequest: (request: TeamSignInRequest | null) => void;
   readonly personalLogin: PersonalProfileLoginRequest | null;
@@ -526,8 +524,8 @@ function useSignInRequests(
   // window read-only (Personal on a team computer) does not withhold it.
   const canEditSignIns =
     source.kind === "pool" && mayChangeConfiguration(source.effectiveRole);
-  const personalLoginHostId =
-    useEffectiveHostId() ?? viewingHost?.hostId ?? null;
+  const servingHostId = useEffectiveHostId();
+  const viewingHostId = viewingHost?.hostId ?? null;
   const [signInRequest, setSignInRequest] = useState<TeamSignInRequest | null>(
     null,
   );
@@ -541,7 +539,13 @@ function useSignInRequests(
   }
   return {
     canEditSignIns,
-    personalLoginHostId,
+    openPersonalProfileSignIn: (providerId, profileId) => {
+      const hostId =
+        profileId === null
+          ? (servingHostId ?? viewingHostId)
+          : (viewingHostId ?? servingHostId);
+      setPersonalLogin({ providerId, profileId, hostId });
+    },
     signInRequest,
     setSignInRequest,
     personalLogin,

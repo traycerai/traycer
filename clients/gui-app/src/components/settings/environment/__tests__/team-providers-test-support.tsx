@@ -379,6 +379,44 @@ export function providerComputer(
 }
 
 /**
+ * What a host that runs Claude answers `providers.list`: a login that can
+ * start, and the "Work" account only when this host reports it.
+ */
+export function personalClaudeProvidersList(
+  reportsWorkProfile: boolean,
+): ProvidersListResponse {
+  return {
+    native: null,
+    offersSignIns: true,
+    providers: [
+      {
+        ...claudeLoginProviderRow(),
+        cliBinaryResolved: true,
+        loginCapability: {
+          oauthArgs: ["login"],
+          token: null,
+          codePaste: null,
+          terminalLogin: null,
+          remoteSafe: {},
+          selfOpensBrowser: null,
+        },
+        profiles: reportsWorkProfile
+          ? [
+              teamProviderProfile({
+                profileId: "prof-1",
+                label: "Work",
+                authStatus: "authenticated",
+                personNotice: null,
+                apiKeyConfigured: false,
+              }),
+            ]
+          : [],
+      },
+    ],
+  };
+}
+
+/**
  * A Personal Providers page whose Claude login can start on each host named.
  * Every host also gets the handshake that admits the sign-in methods, since a
  * host answers only what it negotiated.
@@ -399,33 +437,7 @@ export function personalClaudeSignInHandlers(
     "environment.host.list": () => ({
       hosts: hosts.map((host) => ({ ...reachableHost, ...host })),
     }),
-    "providers.list": () => ({
-      native: null,
-      offersSignIns: true,
-      providers: [
-        {
-          ...claudeLoginProviderRow(),
-          cliBinaryResolved: true,
-          loginCapability: {
-            oauthArgs: ["login"],
-            token: null,
-            codePaste: null,
-            terminalLogin: null,
-            remoteSafe: {},
-            selfOpensBrowser: null,
-          },
-          profiles: [
-            teamProviderProfile({
-              profileId: "prof-1",
-              label: "Work",
-              authStatus: "authenticated",
-              personNotice: null,
-              apiKeyConfigured: false,
-            }),
-          ],
-        },
-      ],
-    }),
+    "providers.list": () => personalClaudeProvidersList(true),
     ...login,
   };
 }

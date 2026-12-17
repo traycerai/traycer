@@ -56,6 +56,7 @@ import {
   openProfileEditor,
   handlers,
   claudeLoginProviderRow,
+  personalClaudeProvidersList,
   personalClaudeSignInHandlers,
 } from "./team-providers-test-support";
 
@@ -530,6 +531,33 @@ describe("EnvironmentProviderSource profiles", () => {
     await waitFor(() => {
       expect(hostIdsOf(harness, "providers.startLogin")).toEqual([
         DESKTOP_HOST.hostId,
+      ]);
+    });
+  });
+
+  it("signs an existing Personal profile in again on the computer the page reads when a different computer serves the app", async () => {
+    const mounted: { harness: TeamPageHarness | null } = { harness: null };
+    const callingHostId = (): string | undefined =>
+      mounted.harness?.messenger.calls.at(-1)?.authority.endpoint.hostId;
+    const harness = mountPersonalProvidersThroughBoundary(
+      personalClaudeSignInHandlers([DESKTOP_HOST, STUDIO_HOST], {
+        // Only the computer the page reads reports the account.
+        "providers.list": () =>
+          personalClaudeProvidersList(callingHostId() === STUDIO_HOST.hostId),
+        "providers.startLogin": () => teamLoginStartedAnswer(),
+      }),
+    );
+    mounted.harness = harness;
+    serveAppFromComputer(DESKTOP_HOST.hostId);
+
+    await renderPersonalProvidersReadingStudio(harness);
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Sign in again" }),
+    );
+
+    await waitFor(() => {
+      expect(hostIdsOf(harness, "providers.startLogin")).toEqual([
+        STUDIO_HOST.hostId,
       ]);
     });
   });
