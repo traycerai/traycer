@@ -4,13 +4,19 @@ import {
   threadParentId,
 } from "@/components/task-bots/chat-rows";
 import {
+  chatWorkerRows,
+  taskChatRowOf,
+} from "@/components/task-bots/task-panel/task-bots-model";
+import {
   classifiableChat,
   settledTaskChatRole,
+  taskArtifactIds,
   type TaskChatCensus,
 } from "@/lib/bots-in-tasks";
 import { chatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
 import {
   taskChatCensus,
+  uncheckedTaskChatIds,
   type TaskChatCensusState,
 } from "@/lib/bots-in-tasks/task-chat-census";
 import { threadDisplayTitle } from "@/lib/bots-in-tasks/start-thread";
@@ -28,6 +34,11 @@ export interface TaskBotMentionEntries {
    */
   readonly threads: ReadonlyArray<EpicChatMentionEntry>;
   /**
+   * The Threads category's rows: in a bot's or a thread's box, that bot's
+   * `threads`; in a box with no bot, all of them.
+   */
+  readonly botThreads: ReadonlyArray<EpicChatMentionEntry>;
+  /**
    * Every other chat the box may mention: the task's workers, and any bot or
    * thread the two lists above leave out (an archived one, a thread not yet
    * written in). Root search finds these by name, so no chat is offered twice
@@ -35,8 +46,10 @@ export interface TaskBotMentionEntries {
    */
   readonly unlisted: ReadonlyArray<EpicChatMentionEntry>;
   /**
-   * The `unlisted` chats that are workers as the palette's Workers page reads
-   * them: neither a bot nor a thread.
+   * The Workers category's rows. In a bot's or a thread's box, the workers
+   * its lists above the box count: live ones, started by that chat (and, for
+   * a bot, by its threads). In a box with no bot, every `unlisted` chat that
+   * is neither a bot nor a thread, as the palette's Workers page reads them.
    */
   readonly workers: ReadonlyArray<EpicChatMentionEntry>;
 }
@@ -44,6 +57,7 @@ export interface TaskBotMentionEntries {
 export const NO_TASK_BOT_MENTION_ENTRIES: TaskBotMentionEntries = {
   bots: [],
   threads: [],
+  botThreads: [],
   unlisted: [],
   workers: [],
 };
@@ -65,13 +79,23 @@ export function taskBotMentionEntries(input: {
 }): TaskBotMentionEntries {
   const { state, epicId, epicTitle, currentChatId } = input;
   if (state.chats.allIds.length === 0) return NO_TASK_BOT_MENTION_ENTRIES;
+  const census = taskChatCensus(state);
+  const boxBotId =
+    currentChatId === null
+      ? null
+      : owningBotId(state.chats.byId, currentChatId, census);
   const bots: EpicChatMentionEntry[] = [];
   const threads: EpicChatMentionEntry[] = [];
+  const botThreads: EpicChatMentionEntry[] = [];
   // Each thread follows its bot in the list, and names it as its description
   // even where the box may not mention the bot itself.
+  let botId = "";
   let botTitle = "";
   for (const { chat, kind, title } of taskPanelBotsAndThreads(state)) {
-    if (kind === "bot") botTitle = title;
+    if (kind === "bot") {
+      botId = chat.id;
+      botTitle = title;
+    }
     if (!chatMentionableInBox(chat.id, currentChatId)) continue;
     const entry = chatMentionEntry(chat, {
       epicId,
@@ -79,10 +103,13 @@ export function taskBotMentionEntries(input: {
       label: title,
       description: kind === "bot" ? epicTitle : botTitle,
     });
-    if (kind === "bot") bots.push(entry);
-    else threads.push(entry);
+    if (kind === "bot") {
+      bots.push(entry);
+      continue;
+    }
+    threads.push(entry);
+    if (boxBotId === null || botId === boxBotId) botThreads.push(entry);
   }
-  const census = taskChatCensus(state);
   const listed = new Set([...bots, ...threads].map((entry) => entry.chatId));
   const unlisted = state.chats.allIds.flatMap((id) => {
     const chat = chatRow(state.chats.byId, id);
@@ -102,14 +129,39 @@ export function taskBotMentionEntries(input: {
     });
     return [{ kind, entry }];
   });
+  const boxWorkerIds =
+    boxBotId === null || currentChatId === null
+      ? null
+      : new Set(boxWorkerChatIds(state, currentChatId));
   return {
     bots,
     threads,
+    botThreads,
     unlisted: unlisted.map(({ entry }) => entry),
     workers: unlisted
-      .filter(({ kind }) => kind !== "bot" && kind !== "thread")
+      .filter(({ kind, entry }) =>
+        boxWorkerIds === null
+          ? kind !== "bot" && kind !== "thread"
+          : boxWorkerIds.has(entry.chatId),
+      )
       .map(({ entry }) => entry),
   };
+}
+
+/** The workers the lists above `chatId`'s box count (`chatWorkerRows`). */
+function boxWorkerChatIds(
+  state: TaskChatCensusState,
+  chatId: string,
+): ReadonlyArray<string> {
+  return chatWorkerRows({
+    chatId,
+    chats: state.chats.allIds.flatMap((id) => {
+      const chat = chatRow(state.chats.byId, id);
+      return chat === null ? [] : [taskChatRowOf(chat, {})];
+    }),
+    artifactIds: taskArtifactIds(state),
+    uncheckedChatIds: uncheckedTaskChatIds(state),
+  }).map((chat) => chat.id);
 }
 
 /**

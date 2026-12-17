@@ -284,16 +284,25 @@ export interface ComposerMentionProviderContext {
   readonly botEntries: ReadonlyArray<EpicChatMentionEntry>;
   /**
    * The open Task's threads as its Bots tab lists them, less the composer's
-   * own chat.
+   * own chat. Root search finds them all.
    */
   readonly threadEntries: ReadonlyArray<EpicChatMentionEntry>;
+  /**
+   * The `threadEntries` the Threads category lists: the threads of the bot
+   * the composer's chat belongs to, or all of them where it has no bot.
+   */
+  readonly botThreadEntries: ReadonlyArray<EpicChatMentionEntry>;
   /**
    * Every other chat of the open Task the composer may mention: its workers,
    * and any bot or thread `botEntries` and `threadEntries` leave out (an
    * archived one, a thread not yet written in). Found by root search only.
    */
   readonly unlistedChatEntries: ReadonlyArray<EpicChatMentionEntry>;
-  /** The `unlistedChatEntries` that are neither a bot nor a thread. */
+  /**
+   * The Workers category's rows: the live workers of the composer's bot or
+   * thread chat, as its lists above the box count them; where it has no bot,
+   * the `unlistedChatEntries` that are neither a bot nor a thread.
+   */
   readonly workerEntries: ReadonlyArray<EpicChatMentionEntry>;
   /** Every plain terminal the open Task's Terminals panel lists. */
   readonly terminalEntries: ReadonlyArray<EpicTerminalMentionEntry>;
@@ -907,10 +916,11 @@ class TaskBotMentionProvider extends ComposerMentionProvider {
 }
 
 /**
- * The **Threads** category: the open Task's threads, grouped under their bot
- * and newest first as its Bots tab lists them, the composer's own chat
- * left out. A thread is a chat of the Task, so a row inserts the same chat
- * mention a Workers row does.
+ * The **Threads** category: the threads of the bot the composer's chat
+ * belongs to (every bot's, grouped under their bot, where it has none),
+ * newest first as its Bots tab lists them, the composer's own chat left out.
+ * Root search finds every bot's. A thread is a chat of the Task, so a row
+ * inserts the same chat mention a Workers row does.
  */
 class TaskThreadMentionProvider extends ComposerMentionProvider {
   readonly id = "threads" as const;
@@ -919,7 +929,10 @@ class TaskThreadMentionProvider extends ComposerMentionProvider {
   protected readonly description = "Task threads";
 
   rootEntry(context: ComposerMentionProviderContext): MentionMenuEntry | null {
-    if (context.currentEpicId === null || context.threadEntries.length === 0)
+    if (
+      context.currentEpicId === null ||
+      context.botThreadEntries.length === 0
+    )
       return null;
     return providerEntry({
       id: "provider:threads",
@@ -942,7 +955,7 @@ class TaskThreadMentionProvider extends ComposerMentionProvider {
   ): ReadonlyArray<MentionMenuEntry> {
     return [
       backEntry("Mentions"),
-      ...listedSuggestionEntries(context.threadEntries, context),
+      ...listedSuggestionEntries(context.botThreadEntries, context),
     ];
   }
 
@@ -952,10 +965,12 @@ class TaskThreadMentionProvider extends ComposerMentionProvider {
 }
 
 /**
- * The **Workers** category: the open Task's workers. Root search also finds,
- * through this provider, the bots and threads no category lists (an archived
- * one, a thread not yet written in), so they stay mentionable by name without
- * being called workers. No category while there is no worker to offer.
+ * The **Workers** category: the live workers of the composer's bot or thread
+ * chat (the open Task's workers where it has no bot). Root search finds every
+ * worker of the Task through this provider, and the bots and threads no
+ * category lists (an archived one, a thread not yet written in), so they stay
+ * mentionable by name without being called workers. No category while there
+ * is no worker to offer.
  */
 class WorkerMentionProvider extends ComposerMentionProvider {
   readonly id = "workers" as const;
