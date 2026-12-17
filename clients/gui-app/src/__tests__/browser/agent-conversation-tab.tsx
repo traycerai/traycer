@@ -1,0 +1,242 @@
+import type { ReactNode } from "react";
+import { QueryClient } from "@tanstack/react-query";
+import * as Y from "yjs";
+import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
+import { agentConversation } from "@/components/agent-conversation/agent-conversation-rows";
+import { AgentConversationView } from "@/components/agent-conversation/agent-conversation-tile";
+import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
+import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
+import { TileMinimapScope } from "@/components/epic-canvas/tile-minimap/tile-minimap-scope";
+import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
+import {
+  EpicSessionContext,
+  handleHostIds,
+} from "@/lib/registries/epic-session-registry";
+import { makeAgentConversationTileRef } from "@/stores/epics/canvas/tile-schema/agent-conversation-tile";
+import { useSettingsStore } from "@/stores/settings/settings-store";
+import { FixtureProviders } from "./chat-tree-fixture-providers";
+import {
+  createFixtureMessengerFactory,
+  createFixtureRunnerHost,
+  mountFixturePage,
+  openFixtureSession,
+} from "./chat-tree-fixture-session";
+import "@/lib/theme-applier";
+import "@/index.css";
+import "@/components/layout/shell/mobile-shell-touch-targets.css";
+
+/**
+ * THE TAB OF A CONVERSATION BETWEEN TWO BOTS, in real Chrome: the real
+ * `AgentConversationView` over messages two bots of an open task sent each
+ * other, as the task's communication log holds them, yesterday and today, one
+ * with a code block and one from a thread of the other bot. `?theme=light` or
+ * `dark`; `?loading` while the log's history is still arriving.
+ */
+
+const EPIC_ID = "agent-conversation-epic";
+const HOST_ID = "agent-conversation-host";
+const VIEW_TAB_ID = "agent-conversation-tab";
+const PARAMS = new URLSearchParams(window.location.search);
+
+const LEAD_ID = "conversation-lead";
+const CHANGELOG_ID = "conversation-changelog";
+const CHANGELOG_THREAD_ID = "conversation-changelog-thread";
+
+const TODAY = new Date().setHours(10, 0, 0, 0);
+const YESTERDAY = TODAY - 24 * 60 * 60_000;
+const MINUTE = 60_000;
+
+let nextEventId = 1;
+
+function message(
+  from: string,
+  to: string,
+  at: number,
+  text: string,
+): CommGraphEvent {
+  const id = nextEventId;
+  nextEventId += 1;
+  return {
+    hostId: HOST_ID,
+    id,
+    kind: "a2a_message",
+    timestamp: at,
+    senderAgentId: from,
+    receiverAgentId: to,
+    responseId: null,
+    inReplyTo: null,
+    expectReply: false,
+    messageText: text,
+    noticeReason: null,
+    originKind: "gui_message",
+    originChatId: to,
+    originRefId: `received-${String(id)}`,
+    peerEpicId: null,
+  };
+}
+
+const EVENTS: ReadonlyArray<CommGraphEvent> = [
+  message(
+    LEAD_ID,
+    CHANGELOG_ID,
+    YESTERDAY + 12 * 60 * MINUTE,
+    "Please collect every change merged since the last release, grouped by package, and leave out the ones that only touch tests.",
+  ),
+  message(
+    CHANGELOG_ID,
+    LEAD_ID,
+    YESTERDAY + 12 * 60 * MINUTE + 4 * MINUTE,
+    "Done. Twelve changes across three packages; two only touch tests.",
+  ),
+  message(
+    LEAD_ID,
+    CHANGELOG_ID,
+    TODAY,
+    "Mark these entries as breaking:\n\n```\napi 2.0.0\ncli 1.4.0\n```\n\nKeep the others as they are.",
+  ),
+  message(
+    CHANGELOG_THREAD_ID,
+    LEAD_ID,
+    TODAY + 3 * MINUTE,
+    "Marked. The notes say what changes for each.",
+  ),
+];
+
+function encodeBase64(bytes: Uint8Array): string {
+  return btoa(String.fromCharCode(...bytes));
+}
+
+function makeMeta(): SnapshotMetaEpic {
+  return {
+    schemaVersion: "1.0",
+    epicLight: {
+      id: EPIC_ID,
+      title: "Task",
+      initialUserPrompt: "",
+      ticketCount: 0,
+      specCount: 0,
+      storyCount: 0,
+      reviewCount: 0,
+      status: "open",
+      createdAt: 0,
+      updatedAt: 0,
+      createdBy: "u",
+      version: "1",
+    },
+    permissionRole: "editor",
+    repos: [],
+    workspaces: [],
+    repoMapping: [],
+    workspaceFolders: [],
+    unresolvedRepos: [],
+    hostStateVectorBase64: encodeBase64(Y.encodeStateVector(new Y.Doc())),
+  };
+}
+
+const SESSION = openFixtureSession({
+  epicId: EPIC_ID,
+  userId: null,
+  meta: makeMeta(),
+  seedDoc: Y.encodeStateAsUpdate(new Y.Doc()),
+});
+handleHostIds.set(SESSION, HOST_ID);
+
+const CHATS = [
+  chatProjection(LEAD_ID, {
+    title: "Launch lead",
+    hostId: HOST_ID,
+    chatKind: "bot",
+    createdAt: 1,
+    updatedAt: 1,
+  }),
+  chatProjection(CHANGELOG_ID, {
+    title: "Changelog bot",
+    hostId: HOST_ID,
+    chatKind: "bot",
+    createdAt: 1,
+    updatedAt: 1,
+  }),
+  chatProjection(CHANGELOG_THREAD_ID, {
+    title: "Feed history",
+    hostId: HOST_ID,
+    chatKind: "thread",
+    threadOf: CHANGELOG_ID,
+    createdAt: 1,
+    updatedAt: 1,
+  }),
+];
+
+SESSION.store.setState({
+  chats: {
+    allIds: CHATS.map((chat) => chat.id),
+    byId: Object.fromEntries(CHATS.map((chat) => [chat.id, chat])),
+  },
+});
+
+useSettingsStore
+  .getState()
+  .setTheme(PARAMS.get("theme") === "light" ? "light" : "dark");
+
+const NODE = makeAgentConversationTileRef({
+  epicId: EPIC_ID,
+  fromChatId: LEAD_ID,
+  toChatId: CHANGELOG_ID,
+  name: "Launch lead ⇄ Changelog bot",
+});
+
+const CONVERSATION = agentConversation(
+  EVENTS,
+  {
+    a: new Set([LEAD_ID]),
+    b: new Set([CHANGELOG_ID, CHANGELOG_THREAD_ID]),
+  },
+  null,
+);
+
+const LANDING = {
+  request: null,
+  settled: () => undefined,
+  readerMoved: () => undefined,
+};
+
+const queryClient = new QueryClient({
+  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+});
+const runnerHost = createFixtureRunnerHost();
+const messengerFactory = createFixtureMessengerFactory({
+  requestIdPrefix: "agent-conversation-tab",
+  extra: {},
+});
+
+export function AgentConversationTabFixture(): ReactNode {
+  return (
+    <FixtureProviders
+      queryClient={queryClient}
+      runnerHost={runnerHost}
+      messengerFactory={messengerFactory}
+    >
+      <EpicSessionContext value={SESSION}>
+        <EpicViewTabContext value={VIEW_TAB_ID}>
+          <TabHostContext value={HOST_ID}>
+            <div className="flex h-safe-dvh w-full flex-col">
+              <TileMinimapScope tileInstanceId={NODE.instanceId}>
+                <AgentConversationView
+                  node={NODE}
+                  tileId={NODE.instanceId}
+                  active
+                  visible
+                  conversation={CONVERSATION}
+                  historyComplete={!PARAMS.has("loading")}
+                  landing={LANDING}
+                />
+              </TileMinimapScope>
+            </div>
+          </TabHostContext>
+        </EpicViewTabContext>
+      </EpicSessionContext>
+    </FixtureProviders>
+  );
+}
+
+mountFixturePage(() => <AgentConversationTabFixture />);

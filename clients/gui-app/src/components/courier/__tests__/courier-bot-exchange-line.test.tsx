@@ -1,5 +1,6 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import userEvent from "@testing-library/user-event";
 import {
   chatProjection,
   coolAllEpics,
@@ -14,8 +15,13 @@ import {
 } from "@/lib/registries/epic-session-registry";
 import { openTaskChat } from "@/components/task-bots/task-panel/task-panel-open";
 
+const openConversation = vi.hoisted(() => vi.fn());
+
 vi.mock("@/components/task-bots/task-panel/task-panel-open", () => ({
   openTaskChat: vi.fn(),
+}));
+vi.mock("@/components/agent-conversation/use-open-agent-conversation", () => ({
+  useOpenAgentConversation: () => openConversation,
 }));
 afterEach(() => {
   cleanup();
@@ -58,7 +64,9 @@ function mountWithTitles(
   return render(
     <EpicSessionContext value={handle}>
       <CourierChatScopeContext value={scope}>
-        <CourierBotExchangeLine exchange={{ direction, peers }} />
+        <CourierBotExchangeLine
+          exchange={{ direction, peers, messageId: "message-1" }}
+        />
       </CourierChatScopeContext>
     </EpicSessionContext>,
   );
@@ -83,6 +91,46 @@ describe("CourierBotExchangeLine", () => {
     mount(["peer-thread"], "sent");
     fireEvent.click(screen.getByRole("button", { name: /Peer 1/ }));
     expect(openTaskChat).toHaveBeenCalledWith(TASK, "peer-thread", null);
+    expect(openConversation).not.toHaveBeenCalled();
+  });
+
+  it("opens the conversation from the line's own button, by pointer or key", async () => {
+    mount(["peer-1"], "sent");
+    fireEvent.click(
+      screen.getByRole("button", { name: "Read these messages" }),
+    );
+    expect(openConversation).toHaveBeenCalledWith({
+      epicId: TASK,
+      from: "own",
+      to: "peer-1",
+      messageId: "message-1",
+    });
+    cleanup();
+    vi.clearAllMocks();
+    mount(["peer-1"], "sent");
+    const chevron = screen.getByRole("button", { name: "Read these messages" });
+    const user = userEvent.setup();
+    chevron.focus();
+    await user.keyboard("{Enter}");
+    expect(openConversation).toHaveBeenCalledWith({
+      epicId: TASK,
+      from: "own",
+      to: "peer-1",
+      messageId: "message-1",
+    });
+  });
+
+  it("does not open a conversation from a line with multiple peers", () => {
+    mount(["peer-1", "peer-2"], "sent");
+    expect(
+      screen.queryByRole("button", { name: "Read these messages" }),
+    ).toBeNull();
+    const line = screen
+      .getByText("Messaged")
+      .closest("[data-courier-exchange-line]");
+    if (line === null) throw new Error("exchange line missing");
+    fireEvent.click(line);
+    expect(openConversation).not.toHaveBeenCalled();
   });
   it("reads received peers as Heard from names", () => {
     mount(["peer-1", "peer-2"], "received");
@@ -126,5 +174,12 @@ describe("CourierBotExchangeLine", () => {
     fireEvent.mouseDown(button, { clientX: 10, clientY: 10 });
     fireEvent.click(button, { clientX: 15, clientY: 10, detail: 1 });
     expect(openTaskChat).not.toHaveBeenCalled();
+  });
+
+  it("labels received conversation lines as heard from their peer", () => {
+    mount(["peer-1"], "received");
+    expect(screen.getByText("Heard from").parentElement?.textContent).toContain(
+      "Peer 1",
+    );
   });
 });
