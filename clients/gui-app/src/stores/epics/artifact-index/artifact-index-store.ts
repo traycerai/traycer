@@ -30,9 +30,16 @@ import type { StreamConnectionStatus } from "@traycer-clients/shared/host-transp
 export interface HeldIndexRange {
   readonly start: number;
   readonly count: number;
-  /** The revision these rows were read at, declared when the range is covered again. */
+  /** The revision these rows were read at. */
   readonly revision: EpicIndexRevision;
   readonly rows: readonly EpicIndexLevelRow[];
+  /**
+   * Whether these are the rows read for exactly this `start` and `count`,
+   * kept whole since. Only such a range's revision is declared when it is
+   * covered again; a range cut from another, by a read or an eviction, is
+   * drawn but claims no revision on the wire.
+   */
+  readonly readWhole: boolean;
   /** When this range was last read, for evicting cached ranges. */
   readonly readAt: number;
 }
@@ -273,9 +280,30 @@ export interface IndexRangeRead {
   readonly readAt: number;
 }
 
+/** What of a held range lies outside `[start, end)`: none, one or two ranges at its revision. */
+function heldOutside(
+  range: HeldIndexRange,
+  start: number,
+  end: number,
+): HeldIndexRange[] {
+  const rangeEnd = range.start + range.count;
+  if (rangeEnd <= start || range.start >= end) return [range];
+  const part = (from: number, to: number): HeldIndexRange[] => {
+    const rows = range.rows.slice(from - range.start, to - range.start);
+    return rows.length === 0
+      ? []
+      : [{ ...range, start: from, count: to - from, rows, readWhole: false }];
+  };
+  return [
+    ...(range.start < start ? part(range.start, start) : []),
+    ...(rangeEnd > end ? part(end, rangeEnd) : []),
+  ];
+}
+
 /**
  * A range read: its rows replace whatever the level held over the same
- * offsets, and the level takes the revision and total it was read at.
+ * offsets, and the level takes the revision and total it was read at. Rows a
+ * held range has outside the read stay, at their own revision.
  */
 export function applyIndexRange(
   state: ArtifactIndexState,
@@ -285,8 +313,8 @@ export function applyIndexRange(
   const level = indexLevelOf(state, canonicalKey);
   if (level === null) return state;
   const end = read.start + read.count;
-  const kept = level.ranges.filter(
-    (range) => range.start + range.count <= read.start || range.start >= end,
+  const kept = level.ranges.flatMap((range) =>
+    heldOutside(range, read.start, end),
   );
   const ranges = [
     ...kept,
@@ -296,6 +324,7 @@ export function applyIndexRange(
       revision: read.revision,
       rows: read.rows,
       readAt: read.readAt,
+      readWhole: true,
     },
   ].sort((a, b) => a.start - b.start);
   return withLevel(state, canonicalKey, {
@@ -349,9 +378,10 @@ export function applyIndexLevelChanged(
 }
 
 /**
- * The revision the rows held for exactly this `start` and `count` were read
- * at, whether or not it is the level's latest: declared with the range, it
- * lets the lane answer `rangeUnchanged` when they still are the rows there.
+ * The revision the rows read for exactly this `start` and `count`, and kept
+ * whole since, were read at, whether or not it is the level's latest:
+ * declared with the range, it lets the lane answer `rangeUnchanged` when they
+ * still are the rows there. A range cut from another declares none.
  */
 export function heldRangeRevision(
   level: IndexLevel,
@@ -359,13 +389,18 @@ export function heldRangeRevision(
 ): EpicIndexRevision | null {
   const held = level.ranges.find(
     (candidate) =>
-      candidate.start === range.start && candidate.count === range.count,
+      candidate.readWhole &&
+      candidate.start === range.start &&
+      candidate.count === range.count,
   );
   return held?.revision ?? null;
 }
 
 /** Whether a held range is read at the revision the lane last confirmed. */
-function isHeldRangeCurrent(level: IndexLevel, range: HeldIndexRange): boolean {
+export function isHeldRangeCurrent(
+  level: IndexLevel,
+  range: HeldIndexRange,
+): boolean {
   return range.revision === level.revision;
 }
 
@@ -474,12 +509,22 @@ export interface IndexSpan {
   readonly end: number;
 }
 
-/**
- * For every level a reader holds, the spans whose rows the cache bound never
- * evicts: the ranges the lane covers on it now and the windows its readers
- * draw. A level with no entry is held by no reader.
- */
-export type IndexCacheProtection = ReadonlyMap<string, readonly IndexSpan[]>;
+/** What the cache bound keeps of one level a reader holds. */
+export interface IndexLevelProtection {
+  /**
+   * Spans whose ranges are kept whole: the ranges the lane covers on the
+   * level now and the windows its readers draw.
+   */
+  readonly spans: readonly IndexSpan[];
+  /**
+   * Offsets whose rows are kept alone, ascending: rows a reader places other
+   * levels under. The range holding one can go; the row stays.
+   */
+  readonly anchors: readonly number[];
+}
+
+/** For every level a reader holds, what the cache bound keeps. A level with no entry is held by no reader. */
+export type IndexCacheProtection = ReadonlyMap<string, IndexLevelProtection>;
 
 export interface BoundedIndexState {
   readonly state: ArtifactIndexState;
@@ -487,29 +532,106 @@ export interface BoundedIndexState {
   readonly cachedRows: number;
 }
 
-/** Whether the cache bound keeps `range` whatever the count: it overlaps `spans`. */
-export function isIndexRangeProtected(
+/** Whether a range overlaps a protected span, which keeps it whole. */
+function overlapsProtectedSpan(
   range: HeldIndexRange,
-  spans: readonly IndexSpan[] | undefined,
+  protection: IndexLevelProtection | undefined,
 ): boolean {
   return (
-    spans?.some(
+    protection?.spans.some(
       (span) =>
         range.start < span.end && span.start < range.start + range.count,
     ) === true
   );
 }
 
-/** Rows `level` holds outside `spans`. */
+const NO_ANCHORS: readonly number[] = [];
+
+/** The first index of ascending `sorted` holding `value` or more. */
+function lowerBound(sorted: readonly number[], value: number): number {
+  let low = 0;
+  let high = sorted.length;
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2);
+    if (sorted[middle] < value) low = middle + 1;
+    else high = middle;
+  }
+  return low;
+}
+
+/** The anchors among a range's rows, ascending. */
+function anchorsIn(
+  range: HeldIndexRange,
+  protection: IndexLevelProtection | undefined,
+): readonly number[] {
+  const anchors = protection?.anchors ?? NO_ANCHORS;
+  if (anchors.length === 0) return NO_ANCHORS;
+  const first = lowerBound(anchors, range.start);
+  const last = lowerBound(anchors, range.start + range.rows.length);
+  return first === last ? NO_ANCHORS : anchors.slice(first, last);
+}
+
+/** What evicting `range` frees while `anchors` of its rows stay, each as a range of one row. */
+export type IndexRangeEvictedBytes = (
+  range: HeldIndexRange,
+  anchors: readonly number[],
+) => number;
+
+/** What of a held range the cache bound may evict. */
+export interface IndexRangeCache {
+  /** Its rows less its anchors. */
+  readonly rows: number;
+  /** The offsets of its anchors, which stay as ranges of one row each. */
+  readonly anchors: readonly number[];
+  /** What evicting it frees. */
+  readonly bytes: number;
+}
+
+/**
+ * What the cache bound may evict of `range`, `null` where it keeps the range
+ * whole: a range that overlaps a protected span, or one whose anchors, each
+ * kept as a range of its own, would hold as much as the range does.
+ */
+export function indexRangeCache(
+  range: HeldIndexRange,
+  protection: IndexLevelProtection | undefined,
+  evictedBytes: IndexRangeEvictedBytes,
+): IndexRangeCache | null {
+  if (range.rows.length === 0 || overlapsProtectedSpan(range, protection)) {
+    return null;
+  }
+  const anchors = anchorsIn(range, protection);
+  if (anchors.length === range.rows.length) return null;
+  const bytes = evictedBytes(range, anchors);
+  if (bytes <= 0) return null;
+  return { rows: range.rows.length - anchors.length, anchors, bytes };
+}
+
+/** Rows `level` holds outside `protection`. */
 export function indexLevelCachedRows(
   level: IndexLevel | null,
-  spans: readonly IndexSpan[] | undefined,
+  protection: IndexLevelProtection | undefined,
+  evictedBytes: IndexRangeEvictedBytes,
 ): number {
   let rows = 0;
   for (const range of level?.ranges ?? []) {
-    if (!isIndexRangeProtected(range, spans)) rows += range.rows.length;
+    rows += indexRangeCache(range, protection, evictedBytes)?.rows ?? 0;
   }
   return rows;
+}
+
+/** What is left of an evicted range: a one-row range for each of its anchors. */
+function anchorRanges(
+  range: HeldIndexRange,
+  anchors: readonly number[],
+): HeldIndexRange[] {
+  return anchors.map((offset) => ({
+    ...range,
+    start: offset,
+    count: 1,
+    rows: [range.rows[offset - range.start]],
+    readWhole: false,
+  }));
 }
 
 /**
@@ -518,9 +640,9 @@ export function indexLevelCachedRows(
  */
 function cacheRecency(
   level: IndexLevel,
-  spans: readonly IndexSpan[] | undefined,
+  protection: IndexLevelProtection | undefined,
 ): number {
-  return spans === undefined ? level.usedAt : Number.POSITIVE_INFINITY;
+  return protection === undefined ? level.usedAt : Number.POSITIVE_INFINITY;
 }
 
 /**
@@ -533,11 +655,10 @@ function holdsEmptyCache(
   protection: IndexCacheProtection,
 ): boolean {
   return Object.entries(state.levels).some(([canonicalKey, level]) => {
-    const spans = protection.get(canonicalKey);
-    if (spans === undefined && level.ranges.length === 0) return true;
+    const kept = protection.get(canonicalKey);
+    if (kept === undefined && level.ranges.length === 0) return true;
     return level.ranges.some(
-      (range) =>
-        range.rows.length === 0 && !isIndexRangeProtected(range, spans),
+      (range) => range.rows.length === 0 && !overlapsProtectedSpan(range, kept),
     );
   });
 }
@@ -546,24 +667,23 @@ function holdsEmptyCache(
 export interface IndexCacheTarget {
   /** The most rows of cache the store keeps. */
   readonly maxCachedRows: number;
-  /**
-   * Bytes of cache to free beyond that, for memory pressure, each evicted
-   * range counted at `rangeBytes`; 0 for none.
-   */
+  /** Bytes of cache to free beyond that, for memory pressure; 0 for none. */
   readonly shedBytes: number;
-  readonly rangeBytes: (range: HeldIndexRange) => number;
+  /** What evicting a range frees: the measure of what is cache at all. */
+  readonly evictedBytes: IndexRangeEvictedBytes;
 }
 
 /**
  * Bound the rows the store holds as a cache to `target.maxCachedRows`, and
  * free `target.shedBytes` of cache beyond it.
  *
- * Rows in a range that overlaps a protected span are never evicted here;
- * every other row is cache. Past the bound, the ranges of the level used
- * least recently go first, the range read least recently first within it, a
- * whole range at a time. A level a reader holds is in use, so its cached
- * ranges go last. A range with no rows outside the protection goes whatever
- * the count, and so does a level no reader holds once it has no rows.
+ * What a range holds is cache as {@link indexRangeCache} says. Past the
+ * bound, the ranges of the level used least recently go first, the range read
+ * least recently first within it, a whole range at a time but for its
+ * anchors, which stay as ranges of one row. A level a reader holds is in use,
+ * so its cached ranges go last. A range with no rows outside the protection
+ * goes whatever the count, and so does a level no reader holds once it has no
+ * rows.
  */
 export function boundIndexCache(
   state: ArtifactIndexState,
@@ -572,37 +692,42 @@ export function boundIndexCache(
 ): BoundedIndexState {
   let cachedRows = 0;
   for (const [canonicalKey, level] of Object.entries(state.levels)) {
-    cachedRows += indexLevelCachedRows(level, protection.get(canonicalKey));
+    cachedRows += indexLevelCachedRows(
+      level,
+      protection.get(canonicalKey),
+      target.evictedBytes,
+    );
   }
   let bytesToShed = target.shedBytes;
   const overBound = cachedRows > target.maxCachedRows || bytesToShed > 0;
   if (!overBound && !holdsEmptyCache(state, protection)) {
     return { state, cachedRows };
   }
-  const evicted = new Set<HeldIndexRange>();
+  const evicted = new Map<HeldIndexRange, readonly number[]>();
   if (overBound) {
-    for (const range of evictionOrder(state, protection)) {
+    const order = evictionOrder(state, protection, target.evictedBytes);
+    for (const { range, cache } of order) {
       if (cachedRows <= target.maxCachedRows && bytesToShed <= 0) break;
-      evicted.add(range);
-      cachedRows -= range.rows.length;
-      if (bytesToShed > 0) bytesToShed -= target.rangeBytes(range);
+      evicted.set(range, cache.anchors);
+      cachedRows -= cache.rows;
+      bytesToShed -= cache.bytes;
     }
   }
   const levels = Object.entries(state.levels).flatMap(
     ([canonicalKey, level]): [string, IndexLevel][] => {
-      const spans = protection.get(canonicalKey);
-      const ranges = level.ranges.filter(
-        (range) =>
-          !evicted.has(range) &&
-          (range.rows.length > 0 || isIndexRangeProtected(range, spans)),
-      );
-      if (ranges.length === 0 && spans === undefined) return [];
-      return [
-        [
-          canonicalKey,
-          ranges.length === level.ranges.length ? level : { ...level, ranges },
-        ],
-      ];
+      const kept = protection.get(canonicalKey);
+      const ranges = level.ranges.flatMap((range) => {
+        const anchors = evicted.get(range);
+        if (anchors !== undefined) return anchorRanges(range, anchors);
+        return range.rows.length > 0 || overlapsProtectedSpan(range, kept)
+          ? [range]
+          : [];
+      });
+      if (ranges.length === 0 && kept === undefined) return [];
+      const unchanged =
+        ranges.length === level.ranges.length &&
+        ranges.every((range, index) => range === level.ranges[index]);
+      return [[canonicalKey, unchanged ? level : { ...level, ranges }]];
     },
   );
   return {
@@ -611,24 +736,23 @@ export function boundIndexCache(
   };
 }
 
-/** The cached ranges that hold rows, in the order the bound evicts them. */
+/** The cached ranges, with what of each the bound may evict, in the order it evicts them. */
 function evictionOrder(
   state: ArtifactIndexState,
   protection: IndexCacheProtection,
-): HeldIndexRange[] {
+  evictedBytes: IndexRangeEvictedBytes,
+): { readonly range: HeldIndexRange; readonly cache: IndexRangeCache }[] {
   return Object.entries(state.levels)
     .flatMap(([canonicalKey, level]) => {
-      const spans = protection.get(canonicalKey);
-      const recency = cacheRecency(level, spans);
-      return level.ranges
-        .filter(
-          (range) =>
-            range.rows.length > 0 && !isIndexRangeProtected(range, spans),
-        )
-        .map((range) => ({ range, recency }));
+      const kept = protection.get(canonicalKey);
+      const recency = cacheRecency(level, kept);
+      return level.ranges.flatMap((range) => {
+        const cache = indexRangeCache(range, kept, evictedBytes);
+        return cache === null ? [] : [{ range, cache, recency }];
+      });
     })
     .sort((a, b) => a.recency - b.recency || a.range.readAt - b.range.readAt)
-    .map(({ range }) => range);
+    .map(({ range, cache }) => ({ range, cache }));
 }
 
 /** The level's last reader let it go: its rows are cache from now. */

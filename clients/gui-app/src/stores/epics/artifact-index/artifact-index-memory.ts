@@ -3,9 +3,10 @@
  * charges it: estimated heap (`retained-value-size.ts`), for the store and the
  * released pin answers its session keeps.
  *
- * The store never mutates a level, a range, its rows, a pin or an answer; it
+ * The store never mutates a level, a range, a row, a pin or an answer; it
  * replaces them. So each is sized once, by identity, and a measure adds up
- * sizes already known: rows sized once are never walked again.
+ * sizes already known: a row sized once is never walked again, in the range
+ * it came in or in any range cut from it.
  */
 import {
   estimatedArrayShellBytes,
@@ -15,7 +16,7 @@ import {
 } from "@/stores/replica-memory/retained-value-size";
 import {
   indexPinOf,
-  isIndexRangeProtected,
+  indexRangeCache,
   type ArtifactIndexState,
   type ArtifactPinAnswer,
   type HeldIndexRange,
@@ -29,7 +30,8 @@ export interface ArtifactIndexMemory {
   readonly heapBytes: number;
   /**
    * Of it, what the budget may take back: the ranges no covered range and no
-   * reader's window overlaps, and the released answers no pin holds.
+   * reader's window overlaps, but for the rows readers anchor, and the
+   * released answers no pin holds.
    */
   readonly cacheBytes: number;
   /** Of it, the pins. */
@@ -44,6 +46,8 @@ export interface IndexMemoryMeasure extends ArtifactIndexMemory {
 export interface IndexMemorySizer {
   /** A held range's bytes: its own fields and its rows. */
   rangeBytes(range: HeldIndexRange): number;
+  /** What evicting `range` frees while `anchors` of its rows stay, each as a range of one row. */
+  evictedBytes(range: HeldIndexRange, anchors: readonly number[]): number;
   measure(
     state: ArtifactIndexState,
     releasedAnswers: ReadonlyMap<string, ArtifactPinAnswer>,
@@ -128,11 +132,29 @@ export function createIndexMemorySizer(): IndexMemorySizer {
 
   /** With its slot in its level's list, so evicting it frees exactly this. */
   const rangeBytes = (range: HeldIndexRange): number =>
-    cachedSize(
-      ranges,
-      range,
-      (held) => ARRAY_SLOT_BYTES + shellBytes(held) + heapOf(held.rows),
-    );
+    cachedSize(ranges, range, (held) => {
+      let bytes =
+        ARRAY_SLOT_BYTES +
+        shellBytes(held) +
+        estimatedArrayShellBytes(held.rows.length);
+      for (const row of held.rows) bytes += heapOf(row);
+      return bytes;
+    });
+
+  /** The range, less the one-row ranges its anchors stay as, from sizes already known. */
+  const evictedBytes = (
+    range: HeldIndexRange,
+    anchors: readonly number[],
+  ): number => {
+    let bytes = rangeBytes(range);
+    if (anchors.length === 0) return bytes;
+    const anchorRange =
+      ARRAY_SLOT_BYTES + shellBytes(range) + estimatedArrayShellBytes(1);
+    for (const offset of anchors) {
+      bytes -= anchorRange + heapOf(range.rows[offset - range.start]);
+    }
+    return bytes;
+  };
 
   const levelBytes = (level: IndexLevel): number =>
     cachedSize(levels, level, (held) => {
@@ -208,6 +230,7 @@ export function createIndexMemorySizer(): IndexMemorySizer {
 
   return {
     rangeBytes,
+    evictedBytes,
     measure(state, releasedAnswers, protection) {
       const pinTotal = recordBytes(state.pins, pinBytes);
       let releasedTotal = estimatedMapShellBytes(0);
@@ -217,12 +240,12 @@ export function createIndexMemorySizer(): IndexMemorySizer {
       let cacheRows = 0;
       let cacheRowBytes = 0;
       for (const [canonicalKey, level] of Object.entries(state.levels)) {
-        const spans = protection.get(canonicalKey);
+        const kept = protection.get(canonicalKey);
         for (const range of level.ranges) {
-          if (range.rows.length === 0) continue;
-          if (isIndexRangeProtected(range, spans)) continue;
-          cacheRows += range.rows.length;
-          cacheRowBytes += rangeBytes(range);
+          const cache = indexRangeCache(range, kept, evictedBytes);
+          if (cache === null) continue;
+          cacheRows += cache.rows;
+          cacheRowBytes += cache.bytes;
         }
       }
       return {

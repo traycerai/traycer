@@ -1262,7 +1262,7 @@ describe("artifact index session: coverage", () => {
       const drawn = keys[CACHE_BOUND / 400];
       const other = keys[CACHE_BOUND / 400 + 1];
       const r = openRig(
-        Array.from({ length: 500 }, (_, index) =>
+        Array.from({ length: 700 }, (_, index) =>
           entryOf(`h${String(index).padStart(3, "0")}`, {}),
         ),
       );
@@ -1274,12 +1274,13 @@ describe("artifact index session: coverage", () => {
         r.settle();
       }
       // Page 0 is read, then two windows leave it out of the wire's four pages
-      // while the first still draws it.
+      // (1, 2, 3 and 5, nearest the windows' centres) while the first still
+      // draws it.
       const first = r.session.holdLevel(drawn);
       first.setWindow({ start: 0, end: 100 });
       r.settle();
-      first.setWindow({ start: 0, end: 400 });
-      r.session.holdLevel(drawn).setWindow({ start: 400, end: 500 });
+      first.setWindow({ start: 0, end: 500 });
+      r.session.holdLevel(drawn).setWindow({ start: 500, end: 600 });
       r.settle();
 
       // The rows no window draws and the wire does not cover: the fillers' and

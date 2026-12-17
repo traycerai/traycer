@@ -136,6 +136,17 @@ export type EpicIndexLaneEvent =
    * confirmed any more; the next one declares the coverage again.
    */
   | { readonly kind: "subscription-ended" }
+  /**
+   * A watch of these levels is going to the server now. The next answer
+   * accepted for each of them answers this frame or a later one: the
+   * generation fence drops an older frame's answers. `redeclared` when it
+   * re-sends the coverage held to a new subscription, not a consumer's change.
+   */
+  | {
+      readonly kind: "watch-sent";
+      readonly levelIds: readonly string[];
+      readonly redeclared: boolean;
+    }
   | { readonly kind: "deletions-changed"; readonly revision: string }
   | {
       readonly kind: "range";
@@ -420,14 +431,25 @@ export function createEpicIndexLaneAdapter(
     return lastGeneration;
   }
 
-  function sendWatch(levelIds: readonly string[]): void {
+  function sendWatch(levelIds: readonly string[], redeclared: boolean): void {
     if (levelIds.length === 0 || client === null) return;
-    const generation = nextGeneration();
-    const wireLevels = levelIds.map((levelId) => {
+    const sender = client;
+    const ownCycle = cycle;
+    // Told before the frame goes, since an answer can arrive while it is
+    // sent. A consumer may change the lane while it is told: the frame is
+    // built afterwards, from the coverage then held, under a generation after
+    // any frame sent meanwhile, and only by the client and the subscription
+    // that were to send it. A subscription begun meanwhile, on this client or
+    // another, declares its own coverage.
+    emit({ kind: "watch-sent", levelIds, redeclared });
+    if (client !== sender || !stillCurrent(ownCycle) || !canSend()) return;
+    const covered = levelIds.flatMap((levelId) => {
       const level = levels.get(levelId);
-      if (level === undefined) {
-        throw new Error(`Index level ${levelId} is not covered.`);
-      }
+      return level === undefined ? [] : [{ levelId, level }];
+    });
+    if (covered.length === 0) return;
+    const generation = nextGeneration();
+    const wireLevels = covered.map(({ levelId, level }) => {
       level.generation = generation;
       return {
         levelId,
@@ -439,8 +461,11 @@ export function createEpicIndexLaneAdapter(
         })),
       };
     });
-    sentCoverage.set(generation, { names: "levels", levelIds });
-    client.send({ kind: "watch", generation, levels: wireLevels });
+    sentCoverage.set(generation, {
+      names: "levels",
+      levelIds: covered.map(({ levelId }) => levelId),
+    });
+    sender.send({ kind: "watch", generation, levels: wireLevels });
     pruneSentCoverage();
   }
 
@@ -466,7 +491,7 @@ export function createEpicIndexLaneAdapter(
    */
   function redeclare(ownCycle: number): boolean {
     sentCoverage.clear();
-    sendWatch([...levels.keys()]);
+    sendWatch([...levels.keys()], true);
     if (!stillCurrent(ownCycle)) return false;
     sendPin([...pins.keys()]);
     if (!stillCurrent(ownCycle)) return false;
@@ -757,7 +782,12 @@ export function createEpicIndexLaneAdapter(
           generation: lastGeneration,
         });
       }
-      if (canSend()) sendWatch(requested.map((level) => level.levelId));
+      if (canSend()) {
+        sendWatch(
+          requested.map((level) => level.levelId),
+          false,
+        );
+      }
       return { kind: "accepted" };
     },
 

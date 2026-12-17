@@ -6,23 +6,27 @@
  * client schema before it is answered, and every frame it answers with is
  * parsed by the real client against the server schema. It keeps a whole index
  * and serves it by the contract's rules: levels by range under the fixed
- * order, folder rows from `relativePath`, filters with the ancestors that
- * reach a match, `childCount` per row, pins at two grades with their ancestor
- * chains and content coverage (`local` only while it plays a computer serving
- * the task), `locate`, budgets and their refusals, generations, and a new
+ * order, each row placed by its effective parent ({@link effectiveParents}),
+ * folder rows from `relativePath`, filters with the ancestors that reach a
+ * match, `childCount` per row, pins at two grades with their ancestor chains
+ * and content coverage (`local` only while it plays a computer serving the
+ * task), `locate`, budgets and their refusals, generations, and a new
  * authority epoch.
  *
  * Revisions are a hash of what a level would serve to that connection (its
  * rows, total and the epoch), so two equal revisions
  * name the same content and a held range declared again is answered
- * `rangeUnchanged`.
+ * `rangeUnchanged`. A row that moves to another effective parent therefore
+ * changes the revision of the level it left and of the level it joined.
  *
- * Timing. In `"sync"` mode a client frame is answered inside `send`, which is
- * also how a test proves the code under test copes with an answer that
- * arrives before its own call returns. In `"queued"` mode client frames wait
- * until {@link FakeEpicIndexLane.flush}, so a test can put a newer coverage
- * frame in front of an older one's answer. Index changes the test makes are
- * published at once in both modes.
+ * Timing ({@link FakeEpicIndexLaneMode}). In `"sync"` mode a client frame is
+ * answered inside `send`, which is also how a test proves the code under test
+ * copes with an answer that arrives before its own call returns. In
+ * `"queued"` mode client frames wait until {@link FakeEpicIndexLane.flush}, so
+ * a test can put a newer coverage frame in front of an older one's answer. In
+ * `"delayed"` mode each client frame is answered on a timer, the caller's
+ * `ms` after it reaches the fake, in the order sent. Index changes the test
+ * makes are published at once in every mode.
  */
 import {
   compareEpicIndexArtifacts,
@@ -85,8 +89,54 @@ function folderPathOf(artifact: EpicIndexArtifact): string {
   return segments.slice(0, -1).join("/");
 }
 
-function parentSlot(artifact: EpicIndexArtifact): string {
-  return artifact.parentId ?? "";
+/**
+ * Each live artifact's EFFECTIVE parent, by id, `null` for the task root, as
+ * the doc comment on `epicIndexLevelKeySchema` states it:
+ *
+ * - its `parentId` when that names a live artifact the index holds (an entry
+ *   of `entries`: `remove` takes a deleted artifact out of them), else the
+ *   task root, so a row whose parent is a chat, a deleted artifact or an id
+ *   the index does not hold is a root row;
+ * - in a loop of live artifacts through `parentId`, the member with the
+ *   smallest id has the task root, and every other member its `parentId`.
+ *   Ascending id order is the code-unit order (`<` on strings) that breaks
+ *   artifact-row ties in `index-order.ts`.
+ *
+ * Every loop is broken at one member, so effective parents form a forest:
+ * whatever follows them from any artifact reaches the root.
+ */
+function effectiveParents(
+  entries: ReadonlyMap<string, FakeIndexEntry>,
+): ReadonlyMap<string, string | null> {
+  const parents = new Map<string, string | null>();
+  for (const [id, entry] of entries) {
+    const parentId = entry.artifact.parentId;
+    parents.set(
+      id,
+      parentId !== null && entries.has(parentId) ? parentId : null,
+    );
+  }
+  // Follow each chain until the root, a chain already walked, or a member of
+  // this walk, which closes a loop.
+  const walked = new Map<string, "onThisWalk" | "done">();
+  for (const start of parents.keys()) {
+    const path: string[] = [];
+    let at: string | null = start;
+    while (at !== null && !walked.has(at)) {
+      walked.set(at, "onThisWalk");
+      path.push(at);
+      at = parents.get(at) ?? null;
+    }
+    if (at !== null && walked.get(at) === "onThisWalk") {
+      let smallest = at;
+      for (const member of path.slice(path.indexOf(at))) {
+        if (member < smallest) smallest = member;
+      }
+      parents.set(smallest, null);
+    }
+    for (const member of path) walked.set(member, "done");
+  }
+  return parents;
 }
 
 function hashString(text: string): string {
@@ -124,21 +174,31 @@ interface ServedPin {
 
 /**
  * The index as one connection reads it. Rebuilt per question; the fake favours being obviously
- * right over being fast.
+ * right over being fast. Every walk of the tree here follows effective
+ * parents, which form a forest, so each one ends.
  */
 class IndexView {
+  private readonly parents: ReadonlyMap<string, string | null>;
+  /** Children by effective parent id, the task root under `""`. */
   private readonly childrenBySlot = new Map<string, FakeIndexEntry[]>();
   private readonly matchMemo = new Map<string, boolean>();
 
   constructor(readonly entries: ReadonlyMap<string, FakeIndexEntry>) {
+    this.parents = effectiveParents(entries);
     for (const entry of entries.values()) {
-      const slot = parentSlot(entry.artifact);
+      const slot = this.parentOf(entry) ?? "";
       const list = this.childrenBySlot.get(slot);
       if (list === undefined) this.childrenBySlot.set(slot, [entry]);
       else list.push(entry);
     }
   }
 
+  /** The effective parent of a live artifact, `null` for the task root. */
+  parentOf(entry: FakeIndexEntry): string | null {
+    return this.parents.get(entry.artifact.id) ?? null;
+  }
+
+  /** The artifacts whose effective parent is `parentId` (`null`: the root). */
   children(parentId: string | null): readonly FakeIndexEntry[] {
     return this.childrenBySlot.get(parentId ?? "") ?? [];
   }
@@ -172,8 +232,9 @@ class IndexView {
   }
 
   /**
-   * The rows of the level at `parentId`, inside the folder at `folder` (`""`
-   * for the parent itself), under `filter` and `sort`.
+   * The rows of the level at `parentId` (`null`: the task root, which lists
+   * every artifact whose effective parent it is), inside the folder at
+   * `folder` (`""` for the parent itself), under `filter` and `sort`.
    */
   levelRows(
     parentId: string | null,
@@ -224,36 +285,46 @@ class IndexView {
     return rows;
   }
 
-  /** The chain above `entry`, outermost first, ending at its direct parent. */
+  /**
+   * The chain above `entry` by effective parents, outermost first, ending at
+   * its direct parent: each artifact on the way down, then the folders the
+   * next one sits in under it.
+   */
   ancestors(entry: FakeIndexEntry): EpicIndexAncestor[] {
-    const chain: EpicIndexAncestor[] = [];
-    const parentId = entry.artifact.parentId;
-    if (parentId !== null) {
-      const parent = this.entries.get(parentId);
-      if (parent !== undefined) {
-        chain.push(...this.ancestors(parent));
-        chain.push({
-          step: "artifact",
-          id: parent.artifact.id,
-          kind: parent.artifact.kind,
-          title: parent.artifact.title,
-          folderName: parent.artifact.folderName,
-        });
-      }
-    }
-    const folder = folderPathOf(entry.artifact);
-    if (folder !== "") {
-      const segments = folder.split("/");
-      segments.forEach((name, index) => {
-        chain.push({
-          step: "folder",
-          path: segments.slice(0, index + 1).join("/"),
-          name,
-        });
+    const chain = folderSteps(entry.artifact);
+    for (
+      let parent = this.parentEntryOf(entry);
+      parent !== undefined;
+      parent = this.parentEntryOf(parent)
+    ) {
+      chain.unshift(...folderSteps(parent.artifact), {
+        step: "artifact",
+        id: parent.artifact.id,
+        kind: parent.artifact.kind,
+        title: parent.artifact.title,
+        folderName: parent.artifact.folderName,
       });
     }
     return chain;
   }
+
+  /** The live artifact that is `entry`'s effective parent; none at the root. */
+  parentEntryOf(entry: FakeIndexEntry): FakeIndexEntry | undefined {
+    const parentId = this.parentOf(entry);
+    return parentId === null ? undefined : this.entries.get(parentId);
+  }
+}
+
+/** The folder steps an artifact sits in under its effective parent. */
+function folderSteps(artifact: EpicIndexArtifact): EpicIndexAncestor[] {
+  const folder = folderPathOf(artifact);
+  if (folder === "") return [];
+  const segments = folder.split("/");
+  return segments.map((name, index): EpicIndexAncestor => ({
+    step: "folder",
+    path: segments.slice(0, index + 1).join("/"),
+    name,
+  }));
 }
 
 /** A server frame and the subscription it was sent on. */
@@ -262,6 +333,15 @@ interface OutboundFrame {
   readonly connection: ServedConnection;
   /** Recorded in `deliveredFrames` already: buffered in a held outage. */
   readonly recorded: boolean;
+}
+
+/** A client frame waiting out the reply delay of `"delayed"` mode. */
+interface DelayedFrame {
+  readonly frame: ClientFrame;
+  readonly connection: ServedConnection;
+  /** Whether its delay has run out. */
+  due: boolean;
+  readonly cancel: () => void;
 }
 
 /** One subscription, as the serving side holds it. */
@@ -296,6 +376,8 @@ export class FakeEpicIndexLaneSession implements IStreamSession {
   connection: ServedConnection | null = null;
   /** Client frames waiting for the server: `"queued"` mode, or a held outage. */
   readonly queued: ClientFrame[] = [];
+  /** Client frames the server holds in `"delayed"` mode, in the order sent. */
+  private readonly delayed: DelayedFrame[] = [];
   /** Server frames produced during a held outage, delivered on resume. */
   private readonly outbound: OutboundFrame[] = [];
   /**
@@ -319,11 +401,57 @@ export class FakeEpicIndexLaneSession implements IStreamSession {
     if (this.status !== "open" && !this.held) return;
     const frame = epicIndexSubscribeClientFrameSchemaV10.parse(envelope);
     this.sentFrames.push(frame);
-    if (this.held || this.lane.mode === "queued") {
+    const mode = this.lane.mode;
+    if (this.held || mode === "queued") {
       this.queued.push(frame);
       return;
     }
-    this.lane.answer(this, frame);
+    if (mode === "sync") {
+      this.lane.answer(this, frame);
+      return;
+    }
+    this.answerAfter(frame, mode.ms);
+  }
+
+  /**
+   * Answer `frame` `ms` from now, on the subscription it reached. Frames are
+   * answered in the order they reached the server, each once its own delay
+   * has run out; a subscription replaced meanwhile never answers them.
+   */
+  private answerAfter(frame: ClientFrame, ms: number): void {
+    const connection = this.connection;
+    // As `answer` drops a frame that reaches no subscription.
+    if (connection === null) return;
+    const handle = setTimeout(() => {
+      entry.due = true;
+      this.answerDue();
+    }, ms);
+    const entry: DelayedFrame = {
+      frame,
+      connection,
+      due: false,
+      cancel: () => {
+        clearTimeout(handle);
+      },
+    };
+    this.delayed.push(entry);
+  }
+
+  private answerDue(): void {
+    for (
+      let head = this.delayed.at(0);
+      head !== undefined && head.due;
+      head = this.delayed.at(0)
+    ) {
+      this.delayed.shift();
+      if (this.closed || this.connection !== head.connection) continue;
+      this.lane.answer(this, head.frame);
+    }
+  }
+
+  /** The server forgets the frames it was holding for the reply delay. */
+  private forgetDelayed(): void {
+    for (const entry of this.delayed.splice(0)) entry.cancel();
   }
 
   onServerFrame(handler: ServerFrameHandler): void {
@@ -358,6 +486,7 @@ export class FakeEpicIndexLaneSession implements IStreamSession {
     this.closed = true;
     this.connection = null;
     this.queued.length = 0;
+    this.forgetDelayed();
     this.outbound.length = 0;
     this.status = "closed";
     this.statusHandler?.("closed", { kind: "caller" }, null, null);
@@ -366,6 +495,7 @@ export class FakeEpicIndexLaneSession implements IStreamSession {
   /** Open a fresh subscription: the server reads the open request and leads with `standing`. */
   connect(): void {
     if (this.closed) return;
+    this.forgetDelayed();
     this.status = "open";
     this.held = false;
     this.openRequestSent = true;
@@ -381,6 +511,7 @@ export class FakeEpicIndexLaneSession implements IStreamSession {
     if (this.closed) return;
     this.connection = null;
     this.queued.length = 0;
+    this.forgetDelayed();
     this.outbound.length = 0;
     this.status = "reconnecting";
     this.held = false;
@@ -392,6 +523,7 @@ export class FakeEpicIndexLaneSession implements IStreamSession {
     if (this.closed) return;
     this.connection = null;
     this.queued.length = 0;
+    this.forgetDelayed();
     this.outbound.length = 0;
     this.status = "closed";
     this.statusHandler?.(
@@ -428,7 +560,15 @@ export class FakeEpicIndexLaneSession implements IStreamSession {
     this.inbox.push(...this.outbound.splice(0));
     this.statusHandler?.("open", null, null, "continued");
     this.drain();
-    if (this.lane.mode === "sync") this.lane.flushSession(this);
+    const mode = this.lane.mode;
+    if (mode === "sync") {
+      this.lane.flushSession(this);
+    } else if (mode !== "queued") {
+      // Frames sent during the outage reach the server now.
+      for (const frame of this.queued.splice(0)) {
+        this.answerAfter(frame, mode.ms);
+      }
+    }
   }
 
   isOpen(): boolean {
@@ -520,10 +660,21 @@ export class FakeEpicIndexLaneSession implements IStreamSession {
   }
 }
 
+/**
+ * When the fake answers a client frame: `"sync"` inside `send`, `"queued"` at
+ * {@link FakeEpicIndexLane.flush}, and `"delayed"` on a timer `ms` after the
+ * frame reaches it, without a `flush`. A held outage queues frames in every
+ * mode; on `resume`, `"delayed"` starts their delay.
+ */
+export type FakeEpicIndexLaneMode =
+  | "sync"
+  | "queued"
+  | { readonly kind: "delayed"; readonly ms: number };
+
 export interface FakeEpicIndexLaneOptions {
   /** Whether a subscription opens as soon as its stream client is wired. */
   readonly autoConnect: boolean;
-  readonly mode: "sync" | "queued";
+  readonly mode: FakeEpicIndexLaneMode;
 }
 
 type RefusalTarget = Extract<
@@ -556,7 +707,8 @@ export class FakeEpicIndexLane implements IStreamClient<HostStreamRpcRegistry> {
   readonly instanceId = "fake-epic-index-lane";
   readonly sessions: FakeEpicIndexLaneSession[] = [];
   readonly autoConnect: boolean;
-  mode: "sync" | "queued";
+  /** Read at each client frame, so a test can change it between them. */
+  mode: FakeEpicIndexLaneMode;
   authorityEpoch = "epoch-1";
   /** Whether the index is held as confirmed, as every `standing` says. */
   private indexConfirmed = true;
@@ -1054,19 +1206,23 @@ export class FakeEpicIndexLane implements IStreamClient<HostStreamRpcRegistry> {
         ? { result: "deleted" }
         : { result: "unknownId" };
     }
-    if (!this.viewFor().listed(entry, filter)) {
+    const view = this.viewFor();
+    if (!view.listed(entry, filter)) {
       return { result: "filteredOut" };
     }
-    // The artifacts from the outermost one down to the target.
+    // The artifacts from the outermost one down to the target, by effective
+    // parents.
     const chain: FakeIndexEntry[] = [];
-    for (let at: FakeIndexEntry | undefined = entry; at !== undefined;) {
+    for (
+      let at: FakeIndexEntry | undefined = entry;
+      at !== undefined;
+      at = view.parentEntryOf(at)
+    ) {
       chain.unshift(at);
-      const parentId: string | null = at.artifact.parentId;
-      at = parentId === null ? undefined : this.entries.get(parentId);
     }
     const steps: LocatedStep[] = [];
     for (const link of chain) {
-      const parentId = link.artifact.parentId;
+      const parentId = view.parentOf(link);
       const owner: Extract<EpicIndexPosition, { kind: "folder" }>["parent"] =
         parentId === null
           ? { kind: "root" }

@@ -6,15 +6,24 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { FakeEpicIndexLane } from "@traycer-clients/shared/epic-lanes/__testing__/fake-epic-index-lane";
 import {
   ROOT_LEVEL,
+  entryOf,
   indexStreamClientFactory,
   rootEntries,
 } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
 import { createArtifactIndexSession } from "../artifact-index-session";
 import { createIndexMemorySizer } from "../artifact-index-memory";
+import type { EpicIndexLevelRow } from "@traycer/protocol/host/epic/index-subscribe";
 import {
+  INITIAL_ARTIFACT_INDEX_STATE,
+  applyIndexRange,
+  boundIndexCache,
+  canonicalIndexLevelKey,
+  ensureIndexLevel,
+  indexLevelOf,
   indexPinOf,
   withoutAnswerContent,
   type ArtifactIndexState,
+  type IndexCacheProtection,
 } from "../artifact-index-store";
 import { estimatedHeapBytes } from "@/stores/replica-memory/retained-value-size";
 
@@ -190,5 +199,103 @@ describe("the index memory sizer", () => {
     );
 
     expect(alone - shared).toBe(estimatedHeapBytes(released.row));
+  });
+
+  describe("rows the store keeps by identity", () => {
+    const KEY = canonicalIndexLevelKey(ROOT_LEVEL);
+
+    function rowsAt(start: number, count: number): EpicIndexLevelRow[] {
+      return Array.from({ length: count }, (_, index) => ({
+        row: "artifact",
+        artifact: entryOf(`a${String(start + index).padStart(4, "0")}`, {})
+          .artifact,
+        childCount: 0,
+      }));
+    }
+
+    function readRange(
+      state: ArtifactIndexState,
+      start: number,
+      count: number,
+      revision: string,
+    ): ArtifactIndexState {
+      return applyIndexRange(state, KEY, {
+        start,
+        count,
+        revision,
+        total: 1_000,
+        rows: rowsAt(start, count),
+        readAt: 1,
+      });
+    }
+
+    function heldPage(): ArtifactIndexState {
+      return readRange(
+        ensureIndexLevel(INITIAL_ARTIFACT_INDEX_STATE, ROOT_LEVEL, 0),
+        0,
+        200,
+        "r1",
+      );
+    }
+
+    function measureAfter(
+      change: (state: ArtifactIndexState) => ArtifactIndexState,
+      protection: IndexCacheProtection,
+    ): { walkedBytes: number; rowBytes: number } {
+      const sizer = createIndexMemorySizer();
+      const before = heldPage();
+      sizer.measure(before, NO_RELEASED_ANSWERS, protection);
+      sized.values.length = 0;
+
+      sizer.measure(change(before), NO_RELEASED_ANSWERS, protection);
+
+      // What the sizer handed to the walker, taken as the walk's own size.
+      const walked = [...sized.values];
+      const walkedBytes = walked.reduce(
+        (bytes, value) => bytes + estimatedHeapBytes(value),
+        0,
+      );
+      const firstRow = indexLevelOf(before, KEY)?.ranges[0].rows[0];
+      return { walkedBytes, rowBytes: estimatedHeapBytes(firstRow) };
+    }
+
+    it("walks no row again once a bound leaves one-row ranges for 150 anchors", () => {
+      const protection: IndexCacheProtection = new Map([
+        [
+          KEY,
+          {
+            spans: [],
+            anchors: Array.from({ length: 150 }, (_, offset) => offset),
+          },
+        ],
+      ]);
+
+      const { walkedBytes, rowBytes } = measureAfter(
+        (state) =>
+          boundIndexCache(state, protection, {
+            maxCachedRows: 0,
+            shedBytes: 0,
+            evictedBytes: () => 1,
+          }).state,
+        protection,
+      );
+
+      // 10 rows are new; walking a tenth of the 190 held again would show here.
+      expect(walkedBytes).toBeLessThan(rowBytes * 20);
+    });
+
+    it("walks no row again once a read cuts a range into fragments", () => {
+      const protection: IndexCacheProtection = new Map([
+        [KEY, { spans: [], anchors: [10, 150] }],
+      ]);
+
+      const { walkedBytes, rowBytes } = measureAfter(
+        (state) => readRange(state, 50, 10, "r2"),
+        protection,
+      );
+
+      // 10 rows are new; walking a tenth of the 190 held again would show here.
+      expect(walkedBytes).toBeLessThan(rowBytes * 20);
+    });
   });
 });
