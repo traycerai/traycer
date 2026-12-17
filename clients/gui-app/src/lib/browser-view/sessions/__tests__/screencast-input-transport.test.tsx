@@ -188,6 +188,23 @@ function frameSeq(frame: BrowserScreencastClientFrame): number {
   throw new Error(`${frame.kind} has no input seq`);
 }
 
+function nextAnimationFrame(): Promise<void> {
+  return new Promise((resolve) => {
+    window.requestAnimationFrame(() => resolve());
+  });
+}
+
+/** The vertical distance of every wheel among the frames. */
+function wheelTravel(frames: readonly BrowserScreencastClientFrame[]): number {
+  let total = 0;
+  for (const frame of frames) {
+    if (frame.kind === "pointer" && frame.type === "wheel") {
+      total += frame.deltaY;
+    }
+  }
+  return total;
+}
+
 function keyboardMarks(
   frames: readonly BrowserScreencastClientFrame[],
 ): string[] {
@@ -606,7 +623,7 @@ describe("screencast input transport", () => {
     expect(mounted.sent[2]).toEqual(channels.sends[1]?.frame);
   });
 
-  it("keeps the scroll behind a tap ordered when the wheel beats the tap's mux copy", () => {
+  it("keeps the scroll behind a tap ordered, and every wheel after the tap's ack reliable with its mux copy", () => {
     const { controller, sent, overlay, channels } = armedOnChannels();
 
     touchTap(overlay, 200, 300);
@@ -648,26 +665,28 @@ describe("screencast input transport", () => {
 
     controller.noteInputAck(1, upSeq);
     const before = channels.sends.length;
+    const muxBefore = sent.length;
     touchScroll(overlay, 240, 360, 40);
     const next = channels.sends.slice(before);
-    expect(next.map((send) => send.label)).toEqual(["input-lossy"]);
+    expect(next.map((send) => send.label)).toEqual(["input-reliable"]);
     expect(kinds(next.map((send) => send.frame))).toEqual(["pointer:wheel"]);
+    expect(sent.slice(muxBefore)).toEqual(next.map((send) => send.frame));
   });
 
-  it("sends a wheel and a move on the lossy channel alone when nothing is pending", () => {
+  it("sends a move on the lossy channel alone and a wheel on the reliable channel with its mux copy when nothing is pending", () => {
     const { controller, sent, overlay, channels } = armedOnChannels();
 
     pointerMove(overlay, 120);
     touchScroll(overlay, 200, 300, 40);
     expect(channels.sends.map((send) => send.label)).toEqual([
       "input-lossy",
-      "input-lossy",
+      "input-reliable",
     ]);
     expect(kinds(channels.sends.map((send) => send.frame))).toEqual([
       "pointer:move",
       "pointer:wheel",
     ]);
-    expect(sent).toEqual([]);
+    expect(sent).toEqual([channels.sends[1].frame]);
 
     touchTap(overlay, 200, 300);
     const up = channels.sends.at(-1)?.frame;
@@ -680,38 +699,13 @@ describe("screencast input transport", () => {
     const afterAck = channels.sends.slice(channelBefore);
     expect(afterAck.map((send) => send.label)).toEqual([
       "input-lossy",
-      "input-lossy",
+      "input-reliable",
     ]);
     expect(kinds(afterAck.map((send) => send.frame))).toEqual([
       "pointer:move",
       "pointer:wheel",
     ]);
-    expect(sent.slice(muxBefore)).toEqual([]);
-  });
-
-  it("returns the next wheel to the lossy channel when the tap is acked mid-scroll", () => {
-    const { controller, sent, overlay, channels } = armedOnChannels();
-
-    touchTap(overlay, 200, 300);
-    const up = channels.sends.at(-1)?.frame;
-    if (up === undefined) throw new Error("tap produced no up");
-    const upSeq = frameSeq(up);
-    touchScroll(overlay, 200, 300, 40);
-    touchScroll(overlay, 200, 360, 40);
-    const wheels = channels.sends.slice(2);
-    expect(wheels.map((send) => send.label)).toEqual([
-      "input-reliable",
-      "input-reliable",
-    ]);
-    expect(wheels.every((send) => frameSeq(send.frame) > upSeq)).toBe(true);
-    expect(sent.slice(2)).toEqual(wheels.map((send) => send.frame));
-
-    controller.noteInputAck(1, upSeq);
-    const before = channels.sends.length;
-    touchScroll(overlay, 200, 420, 40);
-    const next = channels.sends.slice(before);
-    expect(next.map((send) => send.label)).toEqual(["input-lossy"]);
-    expect(kinds(next.map((send) => send.frame))).toEqual(["pointer:wheel"]);
+    expect(sent.slice(muxBefore)).toEqual([afterAck[1].frame]);
   });
 
   it("holds the tap after a Back on the mux until that Back is acked", () => {
@@ -769,7 +763,7 @@ describe("screencast input transport", () => {
     expect(copied.map(frameSeq)).toEqual([0, 1, 2, 3]);
   });
 
-  it("replays a held scroll reliably, and the rest of it on the lossy channel once acked", () => {
+  it("replays a held scroll reliably, and keeps the rest of it reliable once acked", () => {
     const { controller, sent, overlay, channels } = videoChannels();
     touchScroll(overlay, 200, 300, 40);
 
@@ -785,6 +779,70 @@ describe("screencast input transport", () => {
 
     expect(channels.sends.map((send) => send.label)).toEqual([
       "input-reliable",
+      "input-reliable",
+    ]);
+  });
+
+  it("dispatches the whole travel of a slow swipe when the link loses every lossy frame", () => {
+    const { sent, overlay, channels } = armedOnChannels();
+
+    touchAt(overlay, "pointerDown", { clientX: 200, clientY: 300, buttons: 1 });
+    for (let step = 1; step <= 6; step += 1) {
+      touchAt(overlay, "pointerMove", {
+        clientX: 200,
+        clientY: 300 + 15 * step,
+        buttons: 1,
+      });
+    }
+    touchAt(overlay, "pointerUp", { clientX: 200, clientY: 390, buttons: 0 });
+
+    // Only the reliable channel and the mux reach the host; the copy on the
+    // mux and the one on the channel share a seq, so one of them dispatches.
+    const host = createFakeHost();
+    for (const send of channels.sends) {
+      if (send.label === "input-reliable") host.accept(send.frame);
+    }
+    for (const frame of sent) {
+      if (frame.kind === "pointer") host.accept(frame);
+    }
+    expect(wheelTravel(host.dispatched)).toBe(-90);
+  });
+
+  it("sends a mouse wheel on the reliable channel with its mux copy", async () => {
+    const { controller, sent, overlay, channels } = armedOnChannels();
+
+    controller.handleWheel(
+      new WheelEvent("wheel", { ...CLICK_POINT, deltaY: 40 }),
+      overlay,
+    );
+    await nextAnimationFrame();
+
+    expect(channels.sends.map((send) => send.label)).toEqual([
+      "input-reliable",
+    ]);
+    expect(kinds(channels.sends.map((send) => send.frame))).toEqual([
+      "pointer:wheel",
+    ]);
+    expect(sent).toEqual(channels.sends.map((send) => send.frame));
+  });
+
+  it("sends a move reliably while a wheel is unacked, and on the lossy channel once it is acked", async () => {
+    const { controller, overlay, channels } = armedOnChannels();
+
+    touchScroll(overlay, 200, 300, 40);
+    const wheel = channels.sends[0].frame;
+    expect(kinds([wheel])).toEqual(["pointer:wheel"]);
+
+    pointerMove(overlay, 120);
+    await nextAnimationFrame();
+    expect(channels.sends.slice(1).map((send) => send.label)).toEqual([
+      "input-reliable",
+    ]);
+
+    controller.noteInputAck(1, frameSeq(channels.sends[1].frame));
+    pointerMove(overlay, 80);
+    await nextAnimationFrame();
+    expect(channels.sends.slice(2).map((send) => send.label)).toEqual([
       "input-lossy",
     ]);
   });
