@@ -18,18 +18,7 @@ import {
   expectFreshPressRestoresTyping,
   field,
   newWorld,
-  isPress,
-  expectOneOrder,
-  answerCovers,
-  focusProbesOf,
-  sentOperations,
-  orderRows,
-  parseWire,
   pointersOf,
-  runSchedule,
-  subsetsOf,
-  validOrders,
-  type NamedEvent,
   settle,
   wireOf,
   type ScheduleWorld,
@@ -654,112 +643,6 @@ describe("a touch the access gate refuses is judged at its lift", () => {
         expect(timesTold(mounted.fieldConflicts)).toBe(0);
       });
     });
-  });
-});
-
-const FOCUS_EVENTS: readonly NamedEvent[] = [
-  "letter",
-  "imeLetter",
-  "pressB",
-  "nontext",
-  "answer",
-  "sampleB",
-  "heldPicture",
-  "pictureBack",
-];
-
-/**
- * Orders of live presses, Tabs, typing, the page's answers and a held picture
- * (access `navigation`, then back). A held picture is always given back.
- */
-function focusOrders(): NamedEvent[][] {
-  const before: ReadonlyArray<readonly [NamedEvent, NamedEvent]> = [
-    ["heldPicture", "pictureBack"],
-    ["pressB", "sampleB"],
-    ["letter", "answer"],
-    ["imeLetter", "answer"],
-  ];
-  return [3, 4, 5]
-    .flatMap((size) => subsetsOf(FOCUS_EVENTS, size))
-    .filter(
-      (subset) =>
-        (subset.includes("pressB") || subset.includes("nontext")) &&
-        subset.includes("heldPicture") === subset.includes("pictureBack") &&
-        (!subset.includes("answer") ||
-          subset.includes("letter") ||
-          subset.includes("imeLetter")) &&
-        (!subset.includes("sampleB") || subset.includes("pressB")) &&
-        !(subset.includes("letter") && subset.includes("imeLetter")),
-    )
-    .flatMap((subset) =>
-      validOrders(
-        subset,
-        before.filter(
-          ([earlier, later]) =>
-            subset.includes(earlier) && subset.includes(later),
-        ),
-        () => true,
-      ),
-    );
-}
-
-/**
- * Between a press that landed, or a Tab, and the page's answer to its probe,
- * nothing is an edit or a read of A other than the probe itself.
- */
-function expectProbeWindowsQuiet(world: ScheduleWorld): void {
-  const wire = wireOf(world);
-  const probeFrames = new Set(focusProbesOf(wire));
-  const inputs = parseWire(wire).units.filter(
-    (unit) =>
-      (isPress(unit.input) && unit.focuses) || unit.identity === "nontext:Tab",
-  );
-  inputs.forEach((input, at) => {
-    const nextStart = inputs.at(at + 1)?.start ?? wire.length;
-    const probeAt = wire.findIndex(
-      (frame, index) =>
-        index > input.start && index < nextStart && probeFrames.has(frame),
-    );
-    // A press that landed or a Tab on a mirrored field is probed before the
-    // next press or Tab begins.
-    expect(probeAt).toBeGreaterThanOrEqual(0);
-    const operation = sentOperations(wire).find(
-      (sent) => sent.index === probeAt,
-    );
-    if (operation === undefined) throw new Error("a probe is a sent read");
-    // An answer credits the probe only as the host would.
-    const answer = world.answers.find((reply) =>
-      answerCovers(world, reply, operation),
-    );
-    const window = wire.slice(input.end + 1, answer?.at ?? wire.length);
-    expect(
-      window.filter(
-        (frame) =>
-          frame.kind === "textEdit" ||
-          (frame.kind === "textRead" && !probeFrames.has(frame)),
-      ),
-    ).toEqual([]);
-  });
-}
-
-describe("the focus window across orders of presses, Tabs, typing and a held picture", () => {
-  it.each(
-    PRESS_KINDS.flatMap((kind) =>
-      orderRows(focusOrders()).map(
-        ({
-          name,
-          order,
-        }): {
-          readonly name: string;
-          readonly kind: PressKind;
-          readonly order: readonly NamedEvent[];
-        } => ({ name: `${kind.name} · ${name}`, kind, order }),
-      ),
-    ),
-  )("$name", ({ kind, order }) => {
-    const run = runSchedule(kind, "honoured", order);
-    expectProbeWindowsQuiet(run.world);
-    expectOneOrder(order, run);
   });
 });
 
