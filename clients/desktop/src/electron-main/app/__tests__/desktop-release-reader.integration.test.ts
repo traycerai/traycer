@@ -107,38 +107,43 @@ const originalStagingToken = process.env.TRAYCER_STAGING_RELEASE_TOKEN;
 const originalFetch = globalThis.fetch;
 let fixtureServer: Server | null = null;
 let fixtureDirectory: string | null = null;
-// The running case's fixture and updater, for its failure report. Cleared as
-// the next case starts, since Vitest reports a failure after `afterEach`.
+// The running case's start, fixture and updater, for its failure report.
 let caseStartedAtMs = 0;
 let caseFixture: FixtureState | null = null;
 let caseUpdater: typeof import("../updater") | null = null;
 
-// A timeout alone does not say where a case was. A failed case prints how far
-// the updater got and each request the fixture answered, with when it arrived,
-// which tells a case stuck on one step from a case slow throughout. `status` is
-// null until the updater has loaded, and `requests` until the fixture server
-// has started. A passing case prints nothing.
-beforeEach(({ onTestFailed }) => {
+/**
+ * A timeout alone does not say where a case was. A failed case prints how far
+ * the updater got and each request the fixture received, with when it arrived,
+ * which tells a case stuck on one step from a case slow throughout. `status` is
+ * null until the updater has loaded, and `requests` until the fixture server
+ * has started. A passing case prints nothing.
+ */
+function reportFailedCase(): void {
+  console.error(
+    "desktop release reader: the failed case's updater and requests",
+    JSON.stringify({
+      afterMs: Math.round(performance.now() - caseStartedAtMs),
+      status: caseUpdater?.getAppUpdateSnapshot().status ?? null,
+      requests:
+        caseFixture?.requests.map(
+          (request) =>
+            `+${request.atMs}ms ${request.origin}${request.path}${request.query}${request.range === null ? "" : ` ${request.range}`}`,
+        ) ?? null,
+    }),
+  );
+}
+
+beforeEach(() => {
   caseStartedAtMs = performance.now();
-  caseFixture = null;
-  caseUpdater = null;
-  onTestFailed(() => {
-    console.error(
-      "desktop release reader: the failed case's updater and requests",
-      JSON.stringify({
-        afterMs: Math.round(performance.now() - caseStartedAtMs),
-        status: caseUpdater?.getAppUpdateSnapshot().status ?? null,
-        requests:
-          caseFixture?.requests.map(
-            (request) =>
-              `+${request.atMs}ms ${request.origin}${request.path}${request.query}${request.range === null ? "" : ` ${request.range}`}`,
-          ) ?? null,
-      }),
-    );
-  });
 });
 
-afterEach(async () => {
+afterEach(async ({ task }) => {
+  // Read before the teardown below closes the fixture's connections, which can
+  // move a stuck updater on to "error".
+  if (task.result?.state === "fail") reportFailedCase();
+  caseFixture = null;
+  caseUpdater = null;
   fixtureServer?.closeAllConnections();
   await new Promise<void>(
     (resolve) => fixtureServer?.close(() => resolve()) ?? resolve(),
@@ -1243,6 +1248,7 @@ async function loadRealUpdater(
   credentialCalls: () => number;
   logger: { readonly warn: Mock };
 }> {
+  caseUpdater = null;
   vi.resetModules();
   Object.defineProperty(process, "platform", {
     configurable: true,
