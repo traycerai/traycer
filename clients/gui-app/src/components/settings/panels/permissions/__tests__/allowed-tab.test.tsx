@@ -568,6 +568,27 @@ describe("<AllowedTab />", () => {
         present: ["In /tmp/scratch"],
         absent: [],
       },
+      {
+        name: "a synced rule, by its whole repository name",
+        allow: rule({ repo: "traycerai/traycer", synced: true }),
+        present: [
+          "Every conversation in traycerai/traycer",
+          "On all your computers",
+        ],
+        absent: ["This computer only"],
+      },
+      {
+        name: "a rule kept on this computer only",
+        allow: rule({ synced: false }),
+        present: ["Every conversation in traycer", "This computer only"],
+        absent: ["On all your computers", "/Users/me"],
+      },
+      {
+        name: "a rule from a host that cannot say where it applies",
+        allow: rule({}),
+        present: ["Every conversation in traycer"],
+        absent: ["On all your computers", "This computer only"],
+      },
     ])("renders $name", async ({ allow: row, present, absent }) => {
       taskTitles.current = new Map([["task-known", "Release train"]]);
       renderWith([row], true, neverRemoved);
@@ -758,6 +779,33 @@ describe("<AllowedTab />", () => {
       expect(page.removes).toEqual([]);
       expect(screen.queryByText("bun run lint")).toBeNull();
       expect(screen.getByText("git push origin main")).toBeTruthy();
+    });
+
+    it("removes a synced rule by its id", async () => {
+      const page = renderPage({
+        negotiated: BOTH_METHODS,
+        list: () =>
+          Promise.resolve(
+            answer(
+              [
+                rule({
+                  ruleId: "rule-synced",
+                  repo: "traycerai/traycer",
+                  synced: true,
+                }),
+              ],
+              true,
+            ),
+          ),
+        remove: () => Promise.resolve({ removed: true }),
+      });
+
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Remove: bun run lint" }),
+      );
+
+      expect(await screen.findByText(REMOVED_LINE)).toBeTruthy();
+      expect(page.ruleRemoves).toEqual([{ ruleId: "rule-synced" }]);
     });
 
     it("hides Remove on a rule row when the host cannot remove rules", async () => {

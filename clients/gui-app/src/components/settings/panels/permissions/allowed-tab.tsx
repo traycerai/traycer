@@ -464,6 +464,8 @@ function RuleAllowRow(props: {
   const { allow, onNote } = props;
   const remove = usePermissionAllowRemoveRuleMutation();
   const place = placeLine(allow.place, "Anywhere in this repo");
+  // A synced rule's repo is `owner/name`, shown whole; an older host sends no
+  // `synced` and gets no scope note, since it cannot say.
   return (
     <AllowedRowShell
       subject={allow.subject}
@@ -471,9 +473,17 @@ function RuleAllowRow(props: {
       notes={place === null ? [] : [place]}
       allowedAt={allow.allowedAt}
       conversation={
-        <span className="truncate text-ui-sm text-foreground">
-          Every conversation in {basenameOfPath(allow.repo)}
-        </span>
+        <>
+          <span className="truncate text-ui-sm text-foreground">
+            Every conversation in{" "}
+            {allow.synced === true ? allow.repo : basenameOfPath(allow.repo)}
+          </span>
+          {allow.synced === undefined ? null : (
+            <div className="truncate text-ui-xs text-muted-foreground">
+              {allow.synced ? "On all your computers" : "This computer only"}
+            </div>
+          )}
+        </>
       }
       remove={
         props.canRemove ? (
