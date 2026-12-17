@@ -583,6 +583,7 @@ interface LandingDraftStoreState {
 
 export const LANDING_DRAFT_PERSIST_KEY = persistKey(STORE_KEYS.landingDraft);
 let browserOwner = useAuthStore.getState().contextMetadata?.userId ?? null;
+let failedWriteOwner: string | null = null;
 const MAX_DRAFT_WORKSPACE_FOLDERS = 50;
 
 let projectedLandingLineage: LandingDraftLineage = {};
@@ -926,7 +927,8 @@ function adoptSharedLandingDrafts(name: string): void {
   const merged = joinDeviceOnlyDrafts(view.value, JSON.stringify(fresh));
   if ((fresh.length > 0 || view.carried) && merged !== null)
     landingDraftStorage.setItem(name, merged);
-  const left = rows.filter((row) => !taken.includes(row));
+  const takenRows = new Set(taken);
+  const left = rows.filter((row) => !takenRows.has(row));
   const rest = joinDeviceOnlyDrafts(null, JSON.stringify(left));
   if (left.length > 0 && rest !== null)
     window.localStorage.setItem(shared, rest);
@@ -960,13 +962,19 @@ const landingDraftStorage: StateStorage = {
   setItem: (name, value) => {
     if (!ownsBrowserBucket(name)) return;
     const { shared, deviceOnly } = splitDeviceOnlyDrafts(value);
-    if (deviceOnly !== null) {
-      window.localStorage.setItem(deviceOnlyDraftsKey(name), deviceOnly);
-      window.localStorage.setItem(name, shared);
-      return;
+    try {
+      if (deviceOnly !== null) {
+        window.localStorage.setItem(deviceOnlyDraftsKey(name), deviceOnly);
+        window.localStorage.setItem(name, shared);
+      } else {
+        window.localStorage.setItem(name, shared);
+        window.localStorage.removeItem(deviceOnlyDraftsKey(name));
+      }
+      if (failedWriteOwner === browserOwner) failedWriteOwner = null;
+    } catch (error) {
+      failedWriteOwner = browserOwner;
+      throw error;
     }
-    window.localStorage.setItem(name, shared);
-    window.localStorage.removeItem(deviceOnlyDraftsKey(name));
   },
   removeItem: (name) => {
     if (!ownsBrowserBucket(name)) return;
@@ -3540,8 +3548,13 @@ useAuthStore.subscribe((auth) => {
       error: describeLogError(error),
     });
   }
-  if (browserOwner !== null && !savedForAccount(browserOwner))
+  if (
+    browserOwner !== null &&
+    failedWriteOwner === browserOwner &&
+    !savedForAccount(browserOwner)
+  )
     unsavedByAccount.set(browserOwner, landingDraftView());
+  failedWriteOwner = null;
   resetLandingDraftsForAccountChange();
   browserOwner = next;
   useLandingDraftStore.persist.setOptions({ name: landingDraftKey(next) });
@@ -3599,6 +3612,8 @@ subscribeDraftsClear((revision) => {
 /** A fresh window's drafts and clear fence, for a test that shares this module. */
 export function resetLandingDraftsForTests(): void {
   landingClearFence = 0;
+  failedWriteOwner = null;
+  unsavedByAccount.clear();
   useLandingDraftStore.setState(useLandingDraftStore.getInitialState(), true);
 }
 

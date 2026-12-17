@@ -1295,7 +1295,14 @@ describe("R5F2: the four-state x cap matrix (each state protects the session, an
 });
 
 describe("a disposed chat's prompt whose draft the browser refuses to save", () => {
-  beforeEach(() => installBrowserDraftOwner(OWNER_ID));
+  beforeEach(() => {
+    window.localStorage.clear();
+    installBrowserDraftOwner(OWNER_ID);
+  });
+  afterEach(() => {
+    resetHandedOffDrafts();
+    window.localStorage.clear();
+  });
   it("stays readable in Drafts for the session: the chat held the last copy", async () => {
     const text = "unrecorded message whose chat is disposed";
     harness = createHarness();
@@ -1341,6 +1348,8 @@ describe("a disposed chat's prompt whose draft the browser refuses to save", () 
     afterEach(() => {
       landingWriteRefusal?.mockRestore();
       landingWriteRefusal = null;
+      resetHandedOffDrafts();
+      window.localStorage.clear();
       resetLandingDraftRetirementsForTests();
       pinnedV4Ids.length = 0;
     });
