@@ -1,3 +1,4 @@
+import { createElement } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -10,14 +11,20 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import type { HostCommunicationGraphCloudFeedEvent } from "@traycer/protocol/host/epic/communication-graph";
+import type { HostCommunicationGraphCloudFeedCursor } from "@traycer/protocol/host/epic/communication-graph";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { AgentConversationTile } from "@/components/agent-conversation/agent-conversation-tile";
+import { useAgentConversationFocus } from "@/components/agent-conversation/agent-conversation-focus";
 import { makeAgentConversationTileRef } from "@/stores/epics/canvas/tile-schema/agent-conversation-tile";
 import { __setCommGraphCloudSubscriptionOpenerForTests } from "@/lib/comm-graph/comm-graph-opener-override";
 import { __resetCommGraphCloudRegistryForTests } from "@/lib/comm-graph/comm-graph-cloud-registry";
 import type { CommGraphCloudSubscriptionRequest } from "@/lib/comm-graph/comm-graph-cloud-subscription";
 import { commGraphDataCommitWindowMs } from "@/lib/comm-graph/comm-graph-data-commit-window";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  evictChatTabState,
+  saveChatTabState,
+} from "@/stores/chats/chat-tab-state-cache";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { openFixtureSession } from "@/__tests__/browser/chat-tree-fixture-session";
 import {
@@ -43,6 +50,20 @@ const AUTH_CONTEXT = { userId: "viewer", username: "Viewer" };
 const EPIC_ID = "conversation-history-states";
 const CHAT_A = "launch";
 const CHAT_B = "changelog";
+const NODE = makeAgentConversationTileRef({
+  epicId: EPIC_ID,
+  fromChatId: CHAT_A,
+  toChatId: CHAT_B,
+  name: "Launch ⇄ Changelog",
+});
+const SAVED_POSITION_IDENTITY = {
+  tileInstanceId: `courier:${NODE.instanceId}`,
+  epicId: EPIC_ID,
+  chatId: `courier:${NODE.id}`,
+  hostId: null,
+} as const;
+const EMPTY_ARM_EVENTS: ReadonlyArray<HostCommunicationGraphCloudFeedEvent> =
+  [];
 const feedConfiguration = vi.hoisted(
   (): {
     hostIds: ReadonlyArray<string>;
@@ -59,6 +80,74 @@ const feedConfiguration = vi.hoisted(
 const openerCalls = vi.hoisted(
   (): { calls: CommGraphCloudSubscriptionRequest[] } => ({ calls: [] }),
 );
+const chatMessagesFixture = vi.hoisted(
+  (): {
+    captureCallbacks: boolean;
+    readerMoved: (() => void) | null;
+    onListStartVisibleChange: ((startVisible: boolean) => void) | null;
+  } => ({
+    captureCallbacks: false,
+    readerMoved: null,
+    onListStartVisibleChange: null,
+  }),
+);
+interface PairReadPageFixture {
+  readonly result: "page";
+  readonly events: ReadonlyArray<HostCommunicationGraphCloudFeedEvent>;
+  readonly before: HostCommunicationGraphCloudFeedCursor | null;
+  readonly resumeCursor: HostCommunicationGraphCloudFeedCursor | null;
+}
+interface PairReadRequestFixture {
+  readonly before: HostCommunicationGraphCloudFeedCursor | null;
+}
+const pairReadFixture = vi.hoisted(() => {
+  const fixture: {
+    pages: Array<PairReadPageFixture | Promise<PairReadPageFixture>>;
+    requests: PairReadRequestFixture[];
+    clientAvailable: boolean;
+    client: {
+      requestWithSignal: (
+        method: string,
+        params: PairReadRequestFixture,
+      ) => Promise<PairReadPageFixture>;
+    };
+  } = {
+    pages: [],
+    requests: [],
+    clientAvailable: true,
+    client: {
+      requestWithSignal: (_method, params) => {
+        fixture.requests.push(params);
+        const response = fixture.pages.shift();
+        return response === undefined
+          ? Promise.reject(new Error("pair read unavailable"))
+          : Promise.resolve(response);
+      },
+    },
+  };
+  return fixture;
+});
+
+vi.mock("@/lib/sandbox/sandbox-document", () => ({
+  buildDocument: () => "",
+}));
+
+vi.mock("@/components/chat/chat-messages", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/components/chat/chat-messages")>();
+  return {
+    ...actual,
+    ChatMessages: (props: Parameters<typeof actual.ChatMessages>[0]) => {
+      chatMessagesFixture.readerMoved = props.onReaderMoved;
+      chatMessagesFixture.onListStartVisibleChange =
+        props.onListStartVisibleChange ?? null;
+      if (chatMessagesFixture.captureCallbacks) {
+        return createElement("div", { "data-testid": "captured-chat-list" });
+      }
+      return createElement(actual.ChatMessages, props);
+    },
+  };
+});
 
 vi.mock("@/lib/host/use-durable-stream-transport", () => ({
   useDurableStreamTransportFactory: () => vi.fn(),
@@ -75,7 +164,10 @@ vi.mock("@/hooks/host/use-remote-sessions-poll-readiness", () => ({
   useRemoteSessionsPollReadiness: () => () => false,
 }));
 vi.mock("@/hooks/environment/use-environment-arms", () => ({
-  useEnvironmentArmGraphEvents: () => ({ events: [], historySettled: true }),
+  useEnvironmentArmGraphEvents: () => ({
+    events: EMPTY_ARM_EVENTS,
+    historySettled: true,
+  }),
   useEnvironmentArmChats: () => [],
 }));
 vi.mock("@/components/epic-canvas/comm-graph/use-comm-graph-agents", () => ({
@@ -87,6 +179,10 @@ vi.mock("@/components/epic-canvas/comm-graph/use-comm-graph-agents", () => ({
 }));
 vi.mock("@/hooks/epic/use-epic-session-host-id", () => ({
   useEpicSessionHostId: () => feedConfiguration.tabHostId,
+}));
+vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
+  useHostClientForHostId: () =>
+    pairReadFixture.clientAvailable ? pairReadFixture.client : null,
 }));
 
 function meta(): EarlyMetaEpic {
@@ -140,6 +236,53 @@ function feedEvent(
     historicalUpload: false,
   };
 }
+function pairCursor(id: number): HostCommunicationGraphCloudFeedCursor {
+  return {
+    ingestVersion: id,
+    eventId: `018f2e34-1234-7abc-8def-${id.toString(16).padStart(12, "0")}`,
+  };
+}
+function deferred<T>(): {
+  readonly promise: Promise<T>;
+  readonly resolve: (value: T) => void;
+} {
+  let resolvePromise: (value: T) => void = () => {
+    throw new Error("deferred response is not initialized");
+  };
+  const promise = new Promise<T>((resolve) => {
+    resolvePromise = resolve;
+  });
+  return { promise, resolve: resolvePromise };
+}
+function pairEvent(input: {
+  readonly id: number;
+  readonly from: string;
+  readonly to: string;
+  readonly messageText: string;
+  readonly originRefId: string;
+}): HostCommunicationGraphCloudFeedEvent {
+  const { id, from, to, messageText, originRefId } = input;
+  return {
+    eventId: pairCursor(id).eventId,
+    originHostId: "host-a",
+    originSequence: id,
+    ingestVersion: id,
+    kind: "a2a_message",
+    capturedAt: id * 1000,
+    senderAgentId: from,
+    receiverAgentId: to,
+    responseId: null,
+    inReplyTo: null,
+    expectReply: false,
+    messageText,
+    noticeReason: null,
+    originKind: "gui_message",
+    originChatId: to,
+    originRefId,
+    peerEpicId: null,
+    historicalUpload: false,
+  };
+}
 function configureFeed(
   hostIds: ReadonlyArray<string>,
   directoryHosts: ReadonlyArray<string> | undefined,
@@ -152,12 +295,6 @@ function configureFeed(
   feedConfiguration.openerThrows = openerThrows;
 }
 function tile(handle: OpenEpicStoreHandle) {
-  const node = makeAgentConversationTileRef({
-    epicId: EPIC_ID,
-    fromChatId: CHAT_A,
-    toChatId: CHAT_B,
-    name: "Launch ⇄ Changelog",
-  });
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
@@ -165,7 +302,7 @@ function tile(handle: OpenEpicStoreHandle) {
     <QueryClientProvider client={client}>
       <EpicSessionContext value={handle}>
         <AgentConversationTile
-          node={node}
+          node={NODE}
           viewTabId="conversation-tab"
           paneId="conversation-pane"
           isActive
@@ -237,7 +374,15 @@ function expectBubble(text: string): void {
 }
 
 beforeEach(() => {
+  evictChatTabState([SAVED_POSITION_IDENTITY.tileInstanceId]);
   openerCalls.calls = [];
+  pairReadFixture.pages = [];
+  pairReadFixture.requests = [];
+  pairReadFixture.clientAvailable = true;
+  chatMessagesFixture.captureCallbacks = false;
+  chatMessagesFixture.readerMoved = null;
+  chatMessagesFixture.onListStartVisibleChange = null;
+  useAgentConversationFocus.getState().focus(NODE.id, null);
   configureFeed(["host-a"], ["host-a"], "host-a", false);
   useAuthStore.getState().setSignedIn(PROFILE, AUTH_CONTEXT, []);
   __resetCommGraphCloudRegistryForTests();
@@ -256,9 +401,442 @@ afterEach(() => {
   __resetCommGraphCloudRegistryForTests();
   useAuthStore.getState().setSignedOut();
   __getOpenEpicRegistryForTests().disposeAll();
+  useAgentConversationFocus.getState().focus(NODE.id, null);
+  evictChatTabState([SAVED_POSITION_IDENTITY.tileInstanceId]);
+  chatMessagesFixture.captureCallbacks = false;
+  chatMessagesFixture.readerMoved = null;
+  chatMessagesFixture.onListStartVisibleChange = null;
 });
 
 describe("agent conversation history states", () => {
+  it("draws the pair page without leaving the whole-task loading notice", async () => {
+    pairReadFixture.pages = [
+      {
+        result: "page",
+        events: [
+          pairEvent({
+            id: 101,
+            from: CHAT_A,
+            to: CHAT_B,
+            messageText: "Pair page row",
+            originRefId: "receipt-pair",
+          }),
+        ],
+        before: null,
+        resumeCursor: pairCursor(101),
+      },
+    ];
+    setup(true, true);
+
+    await waitFor(() => expectBubble("Pair page row"));
+    expectNotice("");
+    expect(screen.queryByText("Loading this task's messages…")).toBeNull();
+  });
+
+  it("keeps the feed body's loading, unavailable and empty notices after pair fallback", async () => {
+    setup(true, true);
+    const req = await request();
+    expectNotice("Loading this task's messages…");
+    deliver(req, [], true);
+    await publishWindow();
+    expectNotice("No messages between them yet.");
+    act(() => req.handlers.onStatus("reconnecting"));
+    expectNotice("Messages can't be loaded right now.");
+  });
+
+  it("reads older pages until a pending landing target arrives", async () => {
+    useAgentConversationFocus.getState().focus(NODE.id, "receipt-target");
+    pairReadFixture.pages = [
+      {
+        result: "page",
+        events: [
+          pairEvent({
+            id: 104,
+            from: CHAT_A,
+            to: CHAT_B,
+            messageText: "Newest pair row",
+            originRefId: "receipt-newest",
+          }),
+        ],
+        before: pairCursor(100),
+        resumeCursor: pairCursor(104),
+      },
+      {
+        result: "page",
+        events: [
+          pairEvent({
+            id: 99,
+            from: CHAT_B,
+            to: CHAT_A,
+            messageText: "Older landing target",
+            originRefId: "receipt-target",
+          }),
+        ],
+        before: null,
+        resumeCursor: null,
+      },
+    ];
+    setup(true, true);
+
+    await waitFor(() => expect(pairReadFixture.requests).toHaveLength(2));
+    await waitFor(() =>
+      expect(screen.getByText("Older landing target")).toBeTruthy(),
+    );
+    expect(pairReadFixture.requests.map((request) => request.before)).toEqual([
+      null,
+      pairCursor(100),
+    ]);
+  });
+
+  it("reads older pages until a saved free-scrolling anchor arrives", async () => {
+    const rowKey = "agent-conversation:host-a:99";
+    saveChatTabState({
+      identity: SAVED_POSITION_IDENTITY,
+      mode: "free-scrolling",
+      anchorMessageId: rowKey,
+      anchorRowKey: rowKey,
+      anchorIndex: 49,
+      offset: -12,
+    });
+    pairReadFixture.pages = [
+      {
+        result: "page",
+        events: [
+          pairEvent({
+            id: 104,
+            from: CHAT_A,
+            to: CHAT_B,
+            messageText: "Newest saved-position row",
+            originRefId: "receipt-newest-saved",
+          }),
+        ],
+        before: pairCursor(100),
+        resumeCursor: pairCursor(104),
+      },
+      {
+        result: "page",
+        events: Array.from({ length: 50 }, (_, index) => {
+          const id = 51 + index;
+          return pairEvent({
+            id,
+            from: id === 99 ? CHAT_B : CHAT_A,
+            to: id === 99 ? CHAT_A : CHAT_B,
+            messageText:
+              id === 99 ? "Saved position row" : `Older row ${String(id)}`,
+            originRefId:
+              id === 99 ? "receipt-saved-target" : `receipt-${String(id)}`,
+          });
+        }),
+        before: pairCursor(50),
+        resumeCursor: null,
+      },
+    ];
+    setup(true, true);
+
+    await waitFor(() =>
+      expect(screen.getByText("Saved position row")).toBeTruthy(),
+    );
+    expect(pairReadFixture.requests.map((request) => request.before)).toEqual([
+      null,
+      pairCursor(100),
+    ]);
+    expect(pairReadFixture.requests).toHaveLength(2);
+  });
+
+  it("does not page backward for a saved following-end position", async () => {
+    saveChatTabState({
+      identity: SAVED_POSITION_IDENTITY,
+      mode: "following-end",
+      anchorMessageId: null,
+      anchorRowKey: null,
+      anchorIndex: null,
+      offset: 0,
+    });
+    pairReadFixture.pages = [
+      {
+        result: "page",
+        events: [
+          pairEvent({
+            id: 104,
+            from: CHAT_A,
+            to: CHAT_B,
+            messageText: "Following-end newest row",
+            originRefId: "receipt-following-newest",
+          }),
+        ],
+        before: pairCursor(100),
+        resumeCursor: pairCursor(104),
+      },
+    ];
+    setup(true, true);
+
+    await waitFor(() =>
+      expect(screen.getByText("Following-end newest row")).toBeTruthy(),
+    );
+    expect(pairReadFixture.requests).toHaveLength(1);
+    expect(pairReadFixture.requests[0]?.before).toBeNull();
+  });
+
+  it("keeps the whole-feed fallback after a started pair read loses its relay", async () => {
+    pairReadFixture.pages = [
+      {
+        result: "page",
+        events: [
+          pairEvent({
+            id: 101,
+            from: CHAT_A,
+            to: CHAT_B,
+            messageText: "Pair-only first page",
+            originRefId: "receipt-pair-first",
+          }),
+        ],
+        before: null,
+        resumeCursor: pairCursor(101),
+      },
+    ];
+    const { handle, view } = setup(true, true);
+    await waitFor(() => expectBubble("Pair-only first page"));
+    expect(pairReadFixture.requests).toHaveLength(1);
+
+    configureFeed([], [], "host-a", false);
+    view.rerender(tile(handle));
+    await waitFor(() => expectNotice("Messages can't be loaded right now."));
+    expect(screen.queryByText("Pair-only first page")).toBeNull();
+
+    configureFeed(["host-a"], ["host-a"], "host-a", false);
+    view.rerender(tile(handle));
+    await waitFor(() => expect(openerCalls.calls.length).toBeGreaterThan(1));
+
+    expect(pairReadFixture.requests).toHaveLength(1);
+    expect(screen.queryByText("Pair-only first page")).toBeNull();
+  });
+
+  it("starts the pair read when authorization arrives before the first page", async () => {
+    pairReadFixture.pages = [
+      {
+        result: "page",
+        events: [
+          pairEvent({
+            id: 101,
+            from: CHAT_A,
+            to: CHAT_B,
+            messageText: "Authorized pair page",
+            originRefId: "receipt-authorized-pair",
+          }),
+        ],
+        before: null,
+        resumeCursor: pairCursor(101),
+      },
+    ];
+    setup(true, false);
+    expect(pairReadFixture.requests).toHaveLength(0);
+
+    act(() => useAuthStore.getState().setSignedIn(PROFILE, AUTH_CONTEXT, []));
+
+    await waitFor(() => expect(pairReadFixture.requests).toHaveLength(1));
+    await waitFor(() => expectBubble("Authorized pair page"));
+  });
+
+  it("stops saved-anchor paging after the reader moves during an older read", async () => {
+    const savedRowKey = "agent-conversation:host-a:49";
+    saveChatTabState({
+      identity: SAVED_POSITION_IDENTITY,
+      mode: "free-scrolling",
+      anchorMessageId: savedRowKey,
+      anchorRowKey: savedRowKey,
+      anchorIndex: 49,
+      offset: -12,
+    });
+    const olderPage = deferred<PairReadPageFixture>();
+    pairReadFixture.pages = [
+      {
+        result: "page",
+        events: [
+          pairEvent({
+            id: 104,
+            from: CHAT_A,
+            to: CHAT_B,
+            messageText: "Newest before saved anchor",
+            originRefId: "receipt-saved-move-newest",
+          }),
+        ],
+        before: pairCursor(100),
+        resumeCursor: pairCursor(104),
+      },
+      olderPage.promise,
+      {
+        result: "page",
+        events: [
+          pairEvent({
+            id: 49,
+            from: CHAT_B,
+            to: CHAT_A,
+            messageText: "Page three saved anchor",
+            originRefId: "receipt-saved-page-three",
+          }),
+        ],
+        before: null,
+        resumeCursor: null,
+      },
+    ];
+    chatMessagesFixture.captureCallbacks = true;
+    setup(true, true);
+    await waitFor(() => expect(pairReadFixture.requests).toHaveLength(2));
+    const readerMoved = chatMessagesFixture.readerMoved;
+    if (readerMoved === null)
+      throw new Error("reader movement callback missing");
+
+    act(() => readerMoved());
+    await act(async () => {
+      olderPage.resolve({
+        result: "page",
+        events: Array.from({ length: 50 }, (_, index) => {
+          const id = 51 + index;
+          return pairEvent({
+            id,
+            from: CHAT_A,
+            to: CHAT_B,
+            messageText: `Page two row ${String(id)}`,
+            originRefId: `receipt-page-two-${String(id)}`,
+          });
+        }),
+        before: pairCursor(50),
+        resumeCursor: null,
+      });
+      await olderPage.promise;
+    });
+
+    expect(pairReadFixture.requests).toHaveLength(2);
+    expect(pairReadFixture.requests[1]?.before).toEqual(pairCursor(100));
+  });
+
+  it("requests older history when the top stays visible until the relay client returns", async () => {
+    pairReadFixture.pages = [
+      {
+        result: "page",
+        events: [
+          pairEvent({
+            id: 104,
+            from: CHAT_A,
+            to: CHAT_B,
+            messageText: "Top-visible newest row",
+            originRefId: "receipt-top-visible-newest",
+          }),
+        ],
+        before: pairCursor(100),
+        resumeCursor: pairCursor(104),
+      },
+      {
+        result: "page",
+        events: [
+          pairEvent({
+            id: 99,
+            from: CHAT_B,
+            to: CHAT_A,
+            messageText: "Top-visible older row",
+            originRefId: "receipt-top-visible-older",
+          }),
+        ],
+        before: null,
+        resumeCursor: null,
+      },
+    ];
+    chatMessagesFixture.captureCallbacks = true;
+    const { handle, view } = setup(true, true);
+    await waitFor(() => expect(pairReadFixture.requests).toHaveLength(1));
+    pairReadFixture.clientAvailable = false;
+    view.rerender(tile(handle));
+    const onStartVisibleChange = chatMessagesFixture.onListStartVisibleChange;
+    if (onStartVisibleChange === null)
+      throw new Error("list-start callback missing");
+
+    act(() => onStartVisibleChange(true));
+    expect(pairReadFixture.requests).toHaveLength(1);
+
+    pairReadFixture.clientAvailable = true;
+    view.rerender(tile(handle));
+    await waitFor(() => expect(pairReadFixture.requests).toHaveLength(2));
+    expect(pairReadFixture.requests[1]?.before).toEqual(pairCursor(100));
+  });
+
+  it("retries a pending landing when its relay returns after the directory was pending", async () => {
+    useAgentConversationFocus.getState().focus(NODE.id, null);
+    const intermediatePage = deferred<PairReadPageFixture>();
+    pairReadFixture.pages = [
+      {
+        result: "page",
+        events: Array.from({ length: 50 }, (_, index) => {
+          const id = 51 + index;
+          return pairEvent({
+            id,
+            from: CHAT_A,
+            to: CHAT_B,
+            messageText: `Recent row ${String(id)}`,
+            originRefId: `receipt-${String(id)}`,
+          });
+        }),
+        before: pairCursor(50),
+        resumeCursor: pairCursor(100),
+      },
+      intermediatePage.promise,
+      {
+        result: "page",
+        events: [
+          pairEvent({
+            id: 49,
+            from: CHAT_B,
+            to: CHAT_A,
+            messageText: "Older pending landing",
+            originRefId: "receipt-pending-target",
+          }),
+        ],
+        before: null,
+        resumeCursor: null,
+      },
+    ];
+    chatMessagesFixture.captureCallbacks = true;
+    const { handle, view } = setup(true, true);
+    await waitFor(() => expect(pairReadFixture.requests).toHaveLength(2));
+
+    configureFeed([], undefined, "host-a", false);
+    pairReadFixture.clientAvailable = false;
+    view.rerender(tile(handle));
+    useAgentConversationFocus
+      .getState()
+      .focus(NODE.id, "receipt-pending-target");
+    await act(async () => {
+      intermediatePage.resolve({
+        result: "page",
+        events: [
+          pairEvent({
+            id: 30,
+            from: CHAT_A,
+            to: CHAT_B,
+            messageText: "Intermediate pending row",
+            originRefId: "receipt-intermediate-pending",
+          }),
+        ],
+        before: pairCursor(25),
+        resumeCursor: null,
+      });
+      await intermediatePage.promise;
+    });
+    await waitFor(() =>
+      expect(screen.queryByTestId("agent-conversation-older")).toBeNull(),
+    );
+    expect(pairReadFixture.requests).toHaveLength(2);
+
+    configureFeed(["host-a"], ["host-a"], "host-a", false);
+    pairReadFixture.clientAvailable = true;
+    view.rerender(tile(handle));
+
+    await waitFor(() => expect(pairReadFixture.requests).toHaveLength(3));
+    expect(pairReadFixture.requests[2]?.before).toEqual(pairCursor(25));
+    await waitFor(() =>
+      expect(screen.queryByTestId("agent-conversation-older")).toBeNull(),
+    );
+  });
+
   it("rejects a pool-only relay, then recovers when a computer relay appears", async () => {
     configureFeed([], [], POOL_HOST_ID, false);
     const { handle, view } = setup(true, true);
@@ -283,10 +861,10 @@ describe("agent conversation history states", () => {
     expectBubble("Recovered row");
   });
 
-  it("shows unavailable when opening the relay throws", () => {
+  it("shows unavailable when opening the relay throws", async () => {
     configureFeed([], [], POOL_HOST_ID, true);
     setup(true, true);
-    expectNotice("Messages can't be loaded right now.");
+    await waitFor(() => expectNotice("Messages can't be loaded right now."));
   });
 
   it("keeps history loading while the host directory is pending", () => {
