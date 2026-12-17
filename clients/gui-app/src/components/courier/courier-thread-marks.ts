@@ -511,6 +511,13 @@ export function courierThreadMarks(
       walkTurn(walk, row.key, message, marks);
       continue;
     }
+    // A line naming the chats that wrote to the bot stands between runs as a
+    // day does: no time, no face, no bubble.
+    if (courierExchangeOf(message) !== null) {
+      closeRun(walk.run, marks);
+      walk.run = null;
+      continue;
+    }
     const at = rowTime(message);
     walk.floor = later(at, walk.floor);
     if (message.role !== "user") {
