@@ -325,6 +325,13 @@ function EpicCanvasNodeDragOverlay(props: {
       </m.div>
     );
   }
+  if (props.node.type === "chat-draft") {
+    return (
+      <m.div {...CHIP_MOTION} className={cn(CHIP_CLASS)}>
+        {props.node.name}
+      </m.div>
+    );
+  }
   if (isAgentConversationTileRef(props.node)) {
     return (
       <m.div {...CHIP_MOTION} className={cn(CHIP_CLASS)}>

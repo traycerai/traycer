@@ -317,7 +317,16 @@ export interface ScreencastSessionRefs {
   /** The video plane's paint surface; null on a tile that never negotiated. */
   readonly videoRef: RefObject<HTMLVideoElement | null>;
   readonly imeInputRef: RefObject<ScreencastTextControl | null>;
+  /** Set by the tile's frame, which owns the box a phone keyboard covers. */
+  readonly keyboardPanRef: RefObject<KeyboardBandPan | null>;
 }
+
+/**
+ * Pans the tile's box by `deltaY` over the band a phone keyboard covers
+ * (positive shows more of what is below) and answers the part it could not
+ * take, which the page scrolls instead.
+ */
+export type KeyboardBandPan = (deltaY: number) => number;
 
 export interface ScreencastOverlayHandlers {
   readonly onFocus: (event: ReactFocusEvent<HTMLButtonElement>) => void;
@@ -371,7 +380,7 @@ export type ScreencastInputAccess = "all" | "navigation" | "none";
 export interface ScreencastControllerListeners {
   /** `editConflict`: typing that could not reach the page, told once. */
   readonly onTextFieldChange: (
-    field: Pick<TextField, "rect" | "caret" | "mode"> | null,
+    field: Pick<TextField, "rect" | "caret" | "mode" | "targetToken"> | null,
     editConflict: boolean,
   ) => void;
   readonly onFieldInputChange: (state: ScreencastFieldInput) => void;
@@ -1208,10 +1217,10 @@ export function createScreencastController(options: {
    */
   let lastMuxInputSeq: number | null = null;
   /**
-   * The newest tap, key or text frame sent on the reliable channel that no
-   * `inputAck` has yet covered. Moves and wheels ride the reliable channel
-   * until one does. Bounded by the ack itself: only these frames set it, so
-   * continuous scrolling behind a tap does not hold it open.
+   * The newest tap, key, text or wheel frame sent on the reliable channel
+   * that no `inputAck` has yet covered. Moves ride the reliable channel until
+   * one does. Bounded by the ack itself: only these frames set it, so it stays
+   * open while a scroll goes on and closes at the first ack after it.
    */
   let unconsumedReliableSeq: number | null = null;
   /** Whether the arm request in flight is a speculative (hover) one. */
@@ -1605,10 +1614,10 @@ export function createScreencastController(options: {
     const transport = inputTransport;
     const preferred =
       transport === null || captureMode !== "video" ? null : channel;
-    // A move or wheel sent on the lossy channel while a reliable frame is
-    // still unconsumed can overtake it, and the host's one sequence would then
-    // reject the tap or key as stale. Behind it, on the ordered reliable
-    // channel, it cannot.
+    // A move sent on the lossy channel while a reliable frame is still
+    // unconsumed can overtake it, and the host's one sequence would then
+    // reject the tap, key or wheel as stale. Behind it, on the ordered
+    // reliable channel, it cannot.
     const label =
       preferred === "input-lossy" && unconsumedReliableSeq !== null
         ? "input-reliable"
@@ -1689,26 +1698,16 @@ export function createScreencastController(options: {
       sendWireInput(frame, "input-lossy");
     },
   );
-  const sendWheel = (
-    frame: ScreencastPointerInput,
-    channel: BrowserInputChannelLabel,
-  ): void => {
-    moveInput.flush();
-    sendWireInput(frame, channel);
-  };
   /**
-   * A wheel of a viewer that holds the claim. One more tick of a scroll is
-   * droppable; an unaimed wheel scrolls nothing and is sent only to take
-   * control, so losing it would leave the tab with whoever was driving.
+   * A wheel is a step from the one before it, so one the lossy channel drops
+   * or reorders is distance the page never scrolls: every wheel takes the
+   * ordered reliable channel. A move carries its whole position and may drop.
    * A swipe that takes Fit also needs the mux copy for its acknowledgement.
    */
-  const sendLiveWheel = (frame: ScreencastPointerInput): void =>
-    sendWheel(
-      frame,
-      namesNoSurface(frame) || pressWaiters.length > 0
-        ? "input-reliable"
-        : "input-lossy",
-    );
+  const sendWheel = (frame: ScreencastPointerInput): void => {
+    moveInput.flush();
+    sendWireInput(frame, "input-reliable");
+  };
   const wheelInput = rafCoalescer(
     // An unaimed wheel only takes control, which the aimed one does too.
     (pending, next) =>
@@ -1719,7 +1718,7 @@ export function createScreencastController(options: {
             deltaX: pending.deltaX + next.deltaX,
             deltaY: pending.deltaY + next.deltaY,
           },
-    sendLiveWheel,
+    sendWheel,
   );
 
   const releaseWaitsForDown = (input: ControllerInput): boolean => {
@@ -1734,9 +1733,8 @@ export function createScreencastController(options: {
     );
   };
 
-  // A pending wheel and the discrete input that follows it have to take the
-  // same ordered paths. Once a wheel's own animation frame sends it, that
-  // continuous input remains droppable.
+  // A wheel still waiting for its animation frame goes ahead of the discrete
+  // input that follows it, on the same ordered paths.
   const sendInput = (input: ControllerInput): void => {
     if (!inputEnabled) return;
     // A keyup can arrive outside the textarea after focus moved.
@@ -2750,6 +2748,7 @@ export function createScreencastController(options: {
             rect: textField.rect,
             caret: textField.caret,
             mode: textField.mode,
+            targetToken: textField.targetToken,
           },
       conflict,
     );
@@ -3709,7 +3708,7 @@ export function createScreencastController(options: {
     entry: Extract<PendingInput, { kind: "wheel" }>,
   ): void => {
     const wheel = mapReplayWheel(entry);
-    if (wheel !== null) sendWheel(wheel, "input-reliable");
+    if (wheel !== null) sendWheel(wheel);
     const current = fling?.contact === entry.contact ? fling : null;
     if (wheel !== null && !entry.navigated && !namesNoSurface(wheel)) {
       if (current !== null && current.startedAt === null) runFling(current);
@@ -3742,8 +3741,7 @@ export function createScreencastController(options: {
         noteLostPress();
         break;
       case "claim":
-        if (readHostJudgesStalePress())
-          sendWheel(UNAIMED_WHEEL, "input-reliable");
+        if (readHostJudgesStalePress()) sendWheel(UNAIMED_WHEEL);
         break;
       case "text":
         if (typingTargetLost()) tellTypingDropped();
@@ -3866,7 +3864,7 @@ export function createScreencastController(options: {
   const claimControl = (): void => {
     if (streamOpen && !readHostJudgesStalePress()) return;
     if (activeArmEpoch !== null) {
-      sendWheel(UNAIMED_WHEEL, "input-reliable");
+      sendWheel(UNAIMED_WHEEL);
       return;
     }
     if (pendingInput.some((entry) => entry.kind === "claim")) return;
@@ -5402,23 +5400,25 @@ export function createScreencastController(options: {
     const decay = Math.exp(-(now - current.startedAt) / FLING_DECAY_MS);
     const reachX = current.perMsX * FLING_DECAY_MS * (1 - decay);
     const reachY = current.perMsY * FLING_DECAY_MS * (1 - decay);
-    const frame = buildWheelFrame(
-      {
-        pointer: current.pointer,
-        // The page follows the finger, so it moves against the wheel.
-        deltaX: current.sentX - reachX,
-        deltaY: current.sentY - reachY,
-      },
-      true,
-    );
-    if (frame === null) {
-      endMomentum();
-      return;
+    // The page follows the finger, so it moves against the wheel, after the
+    // tile has panned what it can over a keyboard's band, as a drag does.
+    const deltaX = current.sentX - reachX;
+    const wheelY = current.sentY - reachY;
+    const deltaY = refs.keyboardPanRef.current?.(wheelY) ?? wheelY;
+    if (deltaX !== 0 || deltaY !== 0) {
+      const frame = buildWheelFrame(
+        { pointer: current.pointer, deltaX, deltaY },
+        true,
+      );
+      if (frame === null) {
+        endMomentum();
+        return;
+      }
+      sendWheel(frame);
     }
     current.sentAt = now;
     current.sentX = reachX;
     current.sentY = reachY;
-    sendWheel(frame, "input-reliable");
     const speed = Math.hypot(current.perMsX, current.perMsY) * decay;
     if (speed * FLING_FRAME_MS < 1) endMomentum();
     else current.frame = requestAnimationFrame(flingTick);
@@ -5484,6 +5484,14 @@ export function createScreencastController(options: {
     deltaY: number,
   ): void => {
     if (deltaX === 0 && deltaY === 0) return;
+    // Not `-deltaY` (nor `-deltaX` below), whose negative zero a JSON frame
+    // turns into zero.
+    const wheelY = 0 - deltaY;
+    // While a keyboard covers part of the tile, the drag first pans the tile
+    // over that band, as a phone's browser pans over the page under its
+    // keyboard; only what is left scrolls the page.
+    const pageY = refs.keyboardPanRef.current?.(wheelY) ?? wheelY;
+    if (deltaX === 0 && pageY === 0) return;
     const travel: WheelTravel = {
       pointer: {
         ...touchPointerLike(event, 0),
@@ -5491,9 +5499,8 @@ export function createScreencastController(options: {
         clientX: touch.startX,
         clientY: touch.startY,
       },
-      // Not `-deltaX`, whose negative zero a JSON frame turns into zero.
       deltaX: 0 - deltaX,
-      deltaY: 0 - deltaY,
+      deltaY: pageY,
     };
     if (activeArmEpoch === null) {
       holdWheel(travel, touch.contact);
@@ -5511,7 +5518,7 @@ export function createScreencastController(options: {
       );
     if (frame === null) return;
     wheelInput.flush();
-    sendLiveWheel(frame);
+    sendWheel(frame);
   };
 
   /** Whether the finger has travelled far enough to mean a scroll. */
@@ -6793,7 +6800,7 @@ export function createScreencastController(options: {
     afterPressReachesHost: (run) => {
       // A first wheel must leave against the pictured layout before Fit.
       const wheel = wheelInput.take();
-      if (wheel !== null) sendWheel(wheel, "input-reliable");
+      if (wheel !== null) sendWheel(wheel);
       pressWaiters.push(run);
       settlePressWaiters();
     },
@@ -7416,10 +7423,11 @@ function rafCoalescer(
 }
 
 /**
- * Which channel a frame belongs on, or `null` for the mux. Moves and wheels
- * are droppable, so they take the unordered lossy channel; everything a page
- * would mis-handle out of order or missing takes the reliable one. Nav frames
- * ride `sendInput` too and are control - they stay on the mux.
+ * Which channel a frame belongs on, or `null` for the mux. A move carries its
+ * whole position, so it is droppable and takes the unordered lossy channel;
+ * everything a page would mis-handle out of order or missing takes the
+ * reliable one, a wheel included, which is a step from the one before it. Nav
+ * frames ride `sendInput` too and are control - they stay on the mux.
  */
 function inputTransportLabel(
   frame: ScreencastInputFrame,
@@ -7432,9 +7440,7 @@ function inputTransportLabel(
   }
   if (frame.kind !== "pointer") return null;
   if (frame.type.startsWith("touch")) return null;
-  return frame.type === "move" || frame.type === "wheel"
-    ? "input-lossy"
-    : "input-reliable";
+  return frame.type === "move" ? "input-lossy" : "input-reliable";
 }
 
 function focusScreencastAddressBar(tile: HTMLElement): void {

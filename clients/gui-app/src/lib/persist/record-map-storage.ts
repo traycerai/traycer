@@ -44,8 +44,14 @@ export function parseRecordMapSnapshot(
  * Persist a map by record, writing only this window's changes. Replacing a
  * whole map from a stale window must not erase another window's new records.
  * Tombstones fence late writes and simultaneous legacy-snapshot migrations.
+ * Only records `owns` names belong to the map: `getItem` and `setItem`
+ * ignore any other record in its namespace, which its own owner writes.
+ * `removeItem` still clears the whole namespace.
  */
-export function createRecordMapStorage(field: string): RecordMapStorage {
+export function createRecordMapStorage(
+  field: string,
+  owns: (id: string) => boolean,
+): RecordMapStorage {
   let observed = new Map<string, string>();
   return {
     getItem: (name) => {
@@ -80,8 +86,8 @@ export function createRecordMapStorage(field: string): RecordMapStorage {
         const key = localStorage.key(index);
         if (key === null || !key.startsWith(prefix)) continue;
         const record = localStorage.getItem(key);
-        if (record === null || record === "null") continue;
         const id = decodeURIComponent(key.slice(prefix.length));
+        if (record === null || record === "null" || !owns(id)) continue;
         records[id] = JSON.parse(record);
         observed.set(id, record);
       }
@@ -93,11 +99,13 @@ export function createRecordMapStorage(field: string): RecordMapStorage {
     setItem: (name, value) => {
       const snapshot = parseRecordMapSnapshot(value, field);
       const next = new Map(
-        Object.entries(snapshot.records).map(([id, record]) => [
-          id,
-          JSON.stringify(record),
-        ]),
+        Object.entries(snapshot.records)
+          .filter(([id]) => owns(id))
+          .map(([id, record]) => [id, JSON.stringify(record)]),
       );
+      // What storage holds after this write. A write it dropped is not
+      // remembered as made, so the next save makes it again.
+      const held = new Map(next);
       for (const [id, record] of next) {
         if (observed.get(id) === record) continue;
         const key = recordMapStorageKey(name, id);
@@ -106,14 +114,19 @@ export function createRecordMapStorage(field: string): RecordMapStorage {
         if (current === "null" || (observed.has(id) && current === null))
           continue;
         localStorage.setItem(key, record);
+        const stored = localStorage.getItem(key);
+        if (stored === null || stored === "null") held.delete(id);
+        else held.set(id, stored);
       }
       for (const id of observed.keys()) {
         const key = recordMapStorageKey(name, id);
         if (!next.has(id) && localStorage.getItem(key) !== null) {
           localStorage.setItem(key, "null");
+          const stored = localStorage.getItem(key);
+          if (stored !== null && stored !== "null") held.set(id, stored);
         }
       }
-      observed = next;
+      observed = held;
       localStorage.setItem(
         name,
         JSON.stringify({

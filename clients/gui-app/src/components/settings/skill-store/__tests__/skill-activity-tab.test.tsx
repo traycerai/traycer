@@ -411,7 +411,7 @@ describe("the Activity tab", () => {
     expect(dialog.textContent).not.toMatch(/Moves it from/);
   });
 
-  it("reads Removed for a skill created and then removed, with no name link and nothing to compare in View", async () => {
+  it("names a creation and the removal that followed it, with no name link and nothing to compare in View", async () => {
     const shell = new SkillStoreShell();
     const { readAt, at } = clock();
     answerPeriod(shell, readAt, null, [
@@ -434,7 +434,7 @@ describe("the Activity tab", () => {
 
     await user.click(await screen.findByRole("tab", { name: /^Activity/ }));
     expect(
-      await screen.findByText("Removed · Integration head · 2m"),
+      await screen.findByText("Created · Removed · Integration head · 2m"),
     ).toBeTruthy();
     expect(screen.queryByRole("button", { name: "migrations" })).toBeNull();
     expect(screen.getByText("migrations")).toBeTruthy();
@@ -442,12 +442,138 @@ describe("the Activity tab", () => {
     await user.click(screen.getByRole("button", { name: "View" }));
     const dialog = await screen.findByRole("dialog");
     expect(
-      within(dialog).getByText("Removed · Integration head · 2m"),
+      within(dialog).getByText("Created · Removed · Integration head · 2m"),
     ).toBeTruthy();
     expect(within(dialog).queryByText("No changes.")).toBeNull();
     expect(
       within(dialog).queryByRole("button", { name: "Open skill" }),
     ).toBeNull();
+  });
+
+  it("names a creation, a removal and a restore, with the latest author and the other", async () => {
+    const shell = new SkillStoreShell();
+    const { readAt, at } = clock();
+    answerPeriod(shell, readAt, null, [
+      activitySkill({
+        skillId: "checks",
+        changes: [
+          activityChange({
+            at: at(2),
+            kind: "restored",
+            before: "gone",
+            by: byPerson("Ada"),
+          }),
+          activityChange({
+            at: at(8),
+            kind: "removed",
+            before: "lived",
+            by: byBot("Release bot"),
+          }),
+          activityChange({
+            at: at(20),
+            kind: "created",
+            before: null,
+            by: byPerson("Ada"),
+          }),
+        ],
+      }),
+    ]);
+    mountSkillsPageForPick(
+      shell,
+      TEAM_PICK,
+      "admin",
+      shippedSkillsHandlers([]),
+    );
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByRole("tab", { name: /^Activity/ }));
+    expect(
+      await screen.findByText("Created · Removed · Restored · Ada +1 · 2m"),
+    ).toBeTruthy();
+  });
+
+  it("names an edit, a change of where it applies, and a later edit, in that order", async () => {
+    const shell = new SkillStoreShell();
+    const { readAt, at } = clock();
+    answerPeriod(shell, readAt, null, [
+      activitySkill({
+        skillId: "handbook",
+        changes: [
+          activityChange({ at: at(4) }),
+          activityChange({
+            at: at(9),
+            before: "wide",
+            text: false,
+            places: true,
+          }),
+          activityChange({ at: at(15), before: "start" }),
+        ],
+      }),
+    ]);
+    mountSkillsPageForPick(
+      shell,
+      TEAM_PICK,
+      "admin",
+      shippedSkillsHandlers([]),
+    );
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByRole("tab", { name: /^Activity/ }));
+    expect(
+      await screen.findByText(
+        "Edited · Applies to changed · Edited · Integration head · 4m",
+      ),
+    ).toBeTruthy();
+  });
+
+  it("folds edits after a creation, and moves in a row, each into one step", async () => {
+    const shell = new SkillStoreShell();
+    const { readAt, at } = clock();
+    answerPeriod(shell, readAt, readAt, [
+      activitySkill({
+        skillId: "notes",
+        changes: [
+          activityChange({ at: at(2) }),
+          activityChange({ at: at(6) }),
+          activityChange({ at: at(20), kind: "created", before: null }),
+        ],
+      }),
+      activitySkill({
+        skillId: "deploys",
+        changes: [
+          activityChange({
+            at: at(5),
+            before: "moved",
+            text: false,
+            places: true,
+          }),
+          activityChange({
+            at: at(9),
+            before: "made",
+            text: true,
+            places: true,
+          }),
+          activityChange({ at: at(18), kind: "created", before: null }),
+        ],
+      }),
+    ]);
+    mountSkillsPageForPick(
+      shell,
+      TEAM_PICK,
+      "admin",
+      shippedSkillsHandlers([]),
+    );
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByRole("tab", { name: /^Activity/ }));
+    const rows = rowText(await findActivityList());
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toContain(
+      "notesCreated and edited · Integration head · 2m",
+    );
+    expect(rows[1]).toContain(
+      "deploysCreated and edited · Applies to changed · Integration head · 5m",
+    );
   });
 
   it("does not link a removed skill that an older Skills listing still holds", async () => {
@@ -560,8 +686,6 @@ describe("the Activity tab", () => {
     const user = userEvent.setup();
 
     await user.click(await screen.findByRole("tab", { name: /^Activity/ }));
-    // A removal that put nothing in use would be the whole line. This one did
-    // not last, and the row still names it rather than starting at the dot.
     expect(
       await screen.findByText("Removed · Integration head · 3m"),
     ).toBeTruthy();

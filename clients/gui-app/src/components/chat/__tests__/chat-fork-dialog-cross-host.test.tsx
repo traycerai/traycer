@@ -162,7 +162,7 @@ const dialogMocks = vi.hoisted(() => ({
 
 vi.mock("@/lib/bots-in-tasks/start-thread", async (importActual) => ({
   ...(await importActual<typeof import("@/lib/bots-in-tasks/start-thread")>()),
-  sideConversationOf: dialogMocks.sideConversation,
+  forkDestinationOf: dialogMocks.sideConversation,
   openForkedThread: dialogMocks.openForkedThread,
 }));
 vi.mock("sonner", () => ({ toast: { error: dialogMocks.toastError } }));

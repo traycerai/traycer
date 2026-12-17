@@ -14,6 +14,8 @@ import {
   stageProviderForShape,
 } from "@/lib/sandboxes/sandbox-stage-model";
 import { wakeString } from "@/lib/sandboxes/sandbox-strings";
+import { readTerminalRequest } from "@/lib/sandboxes/pending-stage-storage";
+import { signedInUserId } from "@/lib/sandboxes/sandbox-account-fence";
 import { stagedSandboxName } from "@/lib/sandboxes/staged-sandbox-name";
 import {
   readStagedSandbox,
@@ -154,6 +156,14 @@ export function usePoolSandboxDefault(input: {
     if (!hasDraft || surfaceKey === null) return;
     const stage = readStagedSandbox(surfaceKey);
     if (stage === null || !suggestionIsEditable(stage)) return;
+    // The draft's saved terminal request is staged again in its place.
+    if (
+      claimDraftId !== null &&
+      readTerminalRequest(signedInUserId(), claimDraftId) !== null
+    ) {
+      useStagedSandboxStore.getState().clear(surfaceKey);
+      return;
+    }
     const claimKey = suggestionKey(surfaceKey, claimDraftId);
     if (claimKey !== surfaceKey) {
       if (readStagedSandbox(claimKey) !== null) return;

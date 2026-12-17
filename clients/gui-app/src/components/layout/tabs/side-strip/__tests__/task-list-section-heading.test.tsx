@@ -229,4 +229,18 @@ describe("TaskListSectionHeading", () => {
 
     expect(word()).toBeNull();
   });
+
+  it("reads the Pinned heading count without 'open'", () => {
+    render(
+      <TaskListSectionHeading
+        heading={{ title: "Pinned", kind: "pinned", hostId: null }}
+        count={4}
+      />,
+    );
+
+    expect(screen.getByText("Pinned")).toBeTruthy();
+    expect(screen.getByText("4")).toBeTruthy();
+    expect(screen.getByText("Pinned, 4")).toBeTruthy();
+    expect(screen.queryByText("Pinned, 4 open")).toBeNull();
+  });
 });

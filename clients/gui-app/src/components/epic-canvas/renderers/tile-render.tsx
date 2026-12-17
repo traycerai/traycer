@@ -38,6 +38,7 @@ import { ManagedCommandOutputTile } from "./managed-command-output-tile";
 import { CommGraphTile } from "./comm-graph-tile";
 import { DeletedArtifactsTile } from "./deleted-artifacts-tile";
 import { AgentConversationTile } from "@/components/agent-conversation/agent-conversation-tile";
+import { ChatDraftTile } from "./chat-draft-tile";
 import { PublishedChatTile } from "./published-chat-tile";
 import { PrDetailTile } from "./pr-detail-tile";
 import { PrDiffTile } from "./pr-diff-tile";
@@ -162,6 +163,9 @@ const TILE_RENDERERS: TileRendererRegistry = {
   "deleted-artifacts": ({ node }) => <DeletedArtifactsTile node={node} />,
   // Epic-scoped like the communication graph, whose log it reads: the
   // surrounding `TabHostProvider` carries the ref's inert placeholder.
+  "chat-draft": ({ node, epicId, isActive }) => (
+    <ChatDraftTile node={node} epicId={epicId} isActive={isActive} />
+  ),
   "agent-conversation": ({ node, viewTabId, tileId, isActive }) => (
     <AgentConversationTile
       node={node}

@@ -954,9 +954,7 @@ import {
   epicListChatRecordsUpgradeV18ToV19,
   epicListChatRecordsUpgradeV17ToV18,
   epicHydrateChatV10,
-  epicFetchArtifactAttachmentV10,
   epicFetchArtifactAttachmentV11,
-  epicFetchArtifactAttachmentUpgradeV10ToV11,
   epicListChatRecordsUpgradeV19ToV110,
   epicListChatRecordsV110,
   epicListChatRecordsUpgradeV110ToV111,
@@ -981,13 +979,7 @@ import {
   epicGetChatRunSettingsBatchUpgradeV10ToV20,
   epicListChatPublicationTargetsV10,
   epicListCloudChatPayloadsV10,
-  epicListCloudChatsV10,
-  epicListCloudChatsV11,
-  epicListCloudChatsV12,
-  epicListCloudChatsUpgradeV11ToV12,
   epicListCloudChatsV13,
-  epicListCloudChatsUpgradeV12ToV13,
-  epicListCloudChatsUpgradeV10ToV11,
   epicListCollaboratorsV10,
   epicListTaskHostsV10,
   epicListCollaboratorsV11,
@@ -1005,11 +997,7 @@ import {
   epicReadChatFileV10,
   epicReadCloudChatPartV10,
   epicReadCloudChatPayloadV10,
-  epicResolveCloudChatHeadV10,
-  epicResolveCloudChatHeadV11,
   epicResolveCloudChatHeadV12,
-  epicResolveCloudChatHeadUpgradeV11ToV12,
-  epicResolveCloudChatHeadUpgradeV10ToV11,
   epicGetChatTitleV10,
   epicListTasksV10,
   epicListTasksV11,
@@ -1072,12 +1060,12 @@ import {
   epicSetChatArchivedV11,
   epicSetChatArchivedUpgradeV10ToV11,
   epicSetChatSharingDefaultV10,
-  epicSetCloudChatVisibilityV10,
   epicSetCloudChatVisibilityV11,
-  epicSetCloudChatVisibilityUpgradeV10ToV11,
   epicSetCommentThreadResolvedV10,
   epicSetCommentThreadResolvedV11,
   epicSetCommentThreadResolvedUpgradeV10ToV11,
+  epicListPinnedV10,
+  epicReorderPinnedV10,
   epicSetPinnedUpgradeV10ToV11,
   epicSetPinnedV10,
   epicSetPinnedV11,
@@ -9587,6 +9575,26 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
       downgradePathsFromLatest: {},
     },
   },
+  "epic.listPinned": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: { contract: epicListPinnedV10, upgradeFromPreviousVersion: null },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "epic.reorderPinned": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: { contract: epicReorderPinnedV10, upgradeFromPreviousVersion: null },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
   "epic.setPinned": {
     1: {
       // `@1.1`'s `home` is an ADDED OPTIONAL KEY, not value growth over a
@@ -11157,21 +11165,9 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
     1: {
       latestMinor: 3,
       versions: {
-        0: {
-          contract: epicListCloudChatsV10,
-          upgradeFromPreviousVersion: null,
-        },
-        1: {
-          contract: epicListCloudChatsV11,
-          upgradeFromPreviousVersion: epicListCloudChatsUpgradeV10ToV11,
-        },
-        2: {
-          contract: epicListCloudChatsV12,
-          upgradeFromPreviousVersion: epicListCloudChatsUpgradeV11ToV12,
-        },
         3: {
           contract: epicListCloudChatsV13,
-          upgradeFromPreviousVersion: epicListCloudChatsUpgradeV12ToV13,
+          upgradeFromPreviousVersion: null,
         },
       },
       downgradePathsFromLatest: {},
@@ -11213,17 +11209,9 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
     1: {
       latestMinor: 2,
       versions: {
-        0: {
-          contract: epicResolveCloudChatHeadV10,
-          upgradeFromPreviousVersion: null,
-        },
-        1: {
-          contract: epicResolveCloudChatHeadV11,
-          upgradeFromPreviousVersion: epicResolveCloudChatHeadUpgradeV10ToV11,
-        },
         2: {
           contract: epicResolveCloudChatHeadV12,
-          upgradeFromPreviousVersion: epicResolveCloudChatHeadUpgradeV11ToV12,
+          upgradeFromPreviousVersion: null,
         },
       },
       downgradePathsFromLatest: {},
@@ -11290,13 +11278,9 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
     1: {
       latestMinor: 1,
       versions: {
-        0: {
-          contract: epicSetCloudChatVisibilityV10,
-          upgradeFromPreviousVersion: null,
-        },
         1: {
           contract: epicSetCloudChatVisibilityV11,
-          upgradeFromPreviousVersion: epicSetCloudChatVisibilityUpgradeV10ToV11,
+          upgradeFromPreviousVersion: null,
         },
       },
       downgradePathsFromLatest: {},
@@ -11715,19 +11699,9 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
     1: {
       latestMinor: 1,
       versions: {
-        0: {
-          contract: epicFetchArtifactAttachmentV10,
-          upgradeFromPreviousVersion: null,
-        },
         1: {
           contract: epicFetchArtifactAttachmentV11,
-          upgradeFromPreviousVersion:
-            epicFetchArtifactAttachmentUpgradeV10ToV11,
-          // The `downloading` answer is a new union arm, emission-gated: host
-          // dispatch serves a 1.0 caller
-          // `projectEpicFetchArtifactAttachmentResponseToV10`, which reads it
-          // as `missing`.
-          responseGrowthProjectionGated: true,
+          upgradeFromPreviousVersion: null,
         },
       },
       downgradePathsFromLatest: {},

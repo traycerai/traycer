@@ -125,11 +125,7 @@ function sectionKeysOfOpenTask(
     groupBy: "none",
   });
   return model.environmentSections
-    .filter((section) =>
-      [...section.factories, ...section.tasks].some(
-        (row) => row.id === TASK_ID,
-      ),
-    )
+    .filter((section) => section.rows.some((row) => row.id === TASK_ID))
     .map((section) => section.key);
 }
 

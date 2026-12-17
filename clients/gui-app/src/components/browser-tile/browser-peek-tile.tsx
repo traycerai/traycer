@@ -772,9 +772,11 @@ function BrowserPeekViewer(props: BrowserPeekViewerProps) {
         notice={props.notice}
         viewport={frameViewport(visibleViewport, session.presentation, crashed)}
         surfaceRef={null}
+        focusTarget={session.textFieldTarget}
         focusRect={session.textFieldRect}
         caretRect={session.textFieldCaret}
         keyboardInputRef={session.refs.imeInputRef}
+        keyboardPanRef={session.refs.keyboardPanRef}
         pinnedKeyboardInput={keyboard.pinned}
         onPinchStart={session.cancelTouchForPinch}
       >

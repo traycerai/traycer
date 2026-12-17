@@ -11,6 +11,7 @@ import { defineConfig, type Connect, type Plugin, type UserConfig } from "vite";
 import { asciiOnlyOutput } from "../gui-app/vite/ascii-only-output";
 import { pdfjsAssets } from "../gui-app/vite/pdfjs-assets";
 import { sandboxAssets } from "../gui-app/vite/sandbox-assets";
+import { unicodeLicense } from "../gui-app/vite/unicode-license";
 import { sanitizeDevDesktopSlot } from "../shared/platform/dev-desktop-slot";
 import {
   DEV_ALLOW_LAN_BACKEND_ENV,
@@ -422,6 +423,7 @@ export default defineConfig(async (): Promise<UserConfig> => {
       tailwindcss(),
       pdfjsAssets(),
       sandboxAssets(),
+      unicodeLicense(),
       // Emitted JS as pure ASCII: one character above U+00FF makes the engine
       // keep a whole chunk's source as UTF-16 (see the plugin).
       asciiOnlyOutput(),

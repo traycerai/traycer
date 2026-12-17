@@ -465,6 +465,29 @@ const censusRows: ReadonlyArray<{
       },
     ],
   },
+  {
+    firstId: 43,
+    route: "pinned-list-peer",
+    sites: [
+      {
+        name: "Side strip closed pinned row Unpin",
+        source: "src/components/layout/tabs/side-strip/task-list.tsx",
+        evidence: "setEpicPinned(variables,",
+      },
+    ],
+  },
+  {
+    firstId: 44,
+    route: "original-pin-requester",
+    exceptionReason: "Undo keeps the peer of the original Pin write.",
+    sites: [
+      {
+        name: "Side strip closed pinned row Unpin Undo",
+        source: "src/components/layout/tabs/side-strip/task-list.tsx",
+        evidence: "setEpicPinned(undo)",
+      },
+    ],
+  },
 ];
 
 const dispatchSites: readonly DispatchSite[] = censusRows.flatMap((row) =>
@@ -1003,7 +1026,7 @@ describe("T7 task-write dispatch census", () => {
   it("generates one source-checkable entry for each audited send marker", () => {
     // 3 was the old start page's Current tasks pin, removed with that page.
     expect(dispatchSites.map((site) => site.id)).toEqual(
-      Array.from({ length: 42 }, (_, index) => index + 1).filter(
+      Array.from({ length: 44 }, (_, index) => index + 1).filter(
         (id) => id !== 3,
       ),
     );
@@ -1239,6 +1262,7 @@ describe("T7 task-write dispatch census", () => {
     expect(routes).toEqual(
       new Set([
         "history-row-peer",
+        "pinned-list-peer",
         "accepted-history-rows",
         "computer-worktree-census-and-cleanup",
         "named-creation-host",

@@ -151,8 +151,7 @@ export interface TaskBotSummary {
   readonly archivedThreadIds: ReadonlyArray<string>;
   /**
    * The hosts of the bot's own chat, its threads and its workers that show
-   * the failure behind `state.failed`, read over every thread it counts,
-   * before the threads nobody has written in are left out of `threads`. A
+   * the failure behind `state.failed`. A
    * surface bound to one host shows Failed only for a failure under that
    * host.
    */
@@ -339,21 +338,6 @@ export function summarizeTaskBots(input: {
     });
   }
   return summaries;
-}
-
-/**
- * `bots` with each bot's threads cut to those someone has written in
- * (`writtenIds`, by `threadWritten`). Its agents have already counted toward
- * its bot's state.
- */
-export function writtenThreadsOnly(
-  bots: ReadonlyArray<TaskBotSummary>,
-  writtenIds: ReadonlySet<string>,
-): ReadonlyArray<TaskBotSummary> {
-  return bots.map((bot) => ({
-    ...bot,
-    threads: bot.threads.filter((thread) => writtenIds.has(thread.chat.id)),
-  }));
 }
 
 /** One of a bot's agents, as the Agents tab lists it. */
@@ -564,19 +548,7 @@ export interface ArchivedTaskBot {
   readonly agents: ReadonlyArray<BotGroupMember>;
 }
 
-/**
- * Whether anyone wrote in an archived chat. A bot added to a task or a thread
- * is made untitled and its first message titles it, so one with no title was
- * never used and is not offered for restore.
- */
-function restorable(chat: TaskChatRow): boolean {
-  return chat.title.length > 0;
-}
-
-/**
- * The task's archived bots that were used, or that have an archived thread
- * listed under them, most recently archived first.
- */
+/** The task's archived bots, most recently archived first. */
 export function archivedTaskBots(input: {
   readonly chats: ReadonlyArray<TaskChatRow>;
   /** `null` for a task whose artifacts are not known. */
@@ -592,7 +564,6 @@ export function archivedTaskBots(input: {
   const archived: { readonly chat: TaskChatRow; readonly at: number }[] = [];
   for (const chat of input.chats) {
     if (chat.archivedAt === null) continue;
-    if (!restorable(chat) && !threadsByBot.has(chat.id)) continue;
     // A terminal agent the host is still converting is no bot yet, archived
     // or not; its id stays in the census above, for its children.
     if (chat.pendingMove || roleOf(chat, census) !== "bot") continue;

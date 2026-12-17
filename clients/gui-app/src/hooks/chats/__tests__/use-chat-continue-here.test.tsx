@@ -31,10 +31,8 @@ import {
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { HostRpcError } from "@traycer/protocol/host-transport/remote/rpc-types";
 import type { ChatContinueHereResponse } from "@traycer/protocol/host/chat-serving/index";
-import type {
-  CloudChatSummary,
-  ListCloudChatsResponse,
-} from "@traycer/protocol/host/epic/cloud-chat";
+import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
+import type { ListCloudChatsResponseV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import type { EnvironmentListResponse } from "@traycer/protocol/host/environment/contracts";
 import type { HostRpcRegistry } from "@/lib/host";
 import type { TileOpenIntent } from "@/lib/canvas/tile-open/intent";
@@ -711,12 +709,14 @@ describe("useChatContinueHere list refresh", () => {
   }
 
   it("ends with the target as the chat's owner when the first list read, still pending, answers with the source host after the move", async () => {
-    let releaseFirstRead: (answer: ListCloudChatsResponse) => void = () => {};
-    const firstRead = new Promise<ListCloudChatsResponse>((resolve) => {
+    let releaseFirstRead: (
+      answer: ListCloudChatsResponseV13,
+    ) => void = () => {};
+    const firstRead = new Promise<ListCloudChatsResponseV13>((resolve) => {
       releaseFirstRead = resolve;
     });
     let reads = 0;
-    const observer = new QueryObserver<ListCloudChatsResponse>(queryClient, {
+    const observer = new QueryObserver<ListCloudChatsResponseV13>(queryClient, {
       queryKey: cloudChatsKey("epic-1"),
       queryFn: () => {
         reads += 1;

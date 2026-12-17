@@ -854,6 +854,10 @@ export const HOST_UNARY_RPC_ROUTES = {
   // local-homed rows, preserved orphans and tombstones - comes from that
   // host's own `epic.localHistory.read`, and the app composes the two.
   "epic.listTasks": "account-wide",
+  // Pinned tasks and their saved order: account-wide so the serving computer
+  // appends its local-homed pins and the pool covers hosts without the method.
+  "epic.listPinned": "account-wide",
+  "epic.reorderPinned": "account-wide",
   // The host's local History contribution, from the host that holds it.
   "epic.localHistory.read": "target-host",
   "epic.mentionArtifacts": "target-host",

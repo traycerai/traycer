@@ -45,6 +45,26 @@ vi.mock("@/hooks/epics/use-cloud-epic-tasks-query", () => ({
     hostId: null,
   }),
 }));
+vi.mock("@/hooks/epic/use-epic-list-pinned-query", () => ({
+  useEpicListPinned: () => ({ data: undefined }),
+  useEpicListPinnedPeerId: () => null,
+}));
+vi.mock("@/hooks/epic/use-epic-reorder-pinned-mutation", () => ({
+  useEpicReorderPinned: () => ({ mutate: vi.fn(), isPending: false }),
+}));
+vi.mock(
+  "@/hooks/epic/use-epic-set-pinned-mutation",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/hooks/epic/use-epic-set-pinned-mutation")
+    >()),
+    useEpicSetPinned: () => ({ mutate: vi.fn() }),
+  }),
+);
+vi.mock("@/lib/host", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/host")>()),
+  useHostClient: () => ({ getActiveHostId: () => null }),
+}));
 vi.mock("@/stores/tabs/use-header-tabs", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("@/stores/tabs/use-header-tabs")>();
@@ -126,7 +146,7 @@ describe("the flat list", () => {
     ]);
   });
 
-  it("lists factories before tasks, each kind in strip order and in a lane of its own", async () => {
+  it("keeps factories in strip order among tasks in a single lane", async () => {
     openTabs(
       [epicTab("t1"), epicTab("f1"), epicTab("t2"), epicTab("f2")],
       [mine("t1"), mineFactory("f1"), mine("t2"), mineFactory("f2")],
@@ -135,14 +155,13 @@ describe("the flat list", () => {
     await renderList();
 
     expect(rowsOf("all")).toEqual([
-      ["all:factory", "tab-epic-f1"],
-      ["all:factory", "tab-epic-f2"],
-      ["all:task", "tab-epic-t1"],
-      ["all:task", "tab-epic-t2"],
+      ["all", "tab-epic-t1"],
+      ["all", "tab-epic-f1"],
+      ["all", "tab-epic-t2"],
+      ["all", "tab-epic-f2"],
     ]);
     const lanes = document.querySelectorAll("[data-strip-section]");
     expect(Array.from(lanes).map((lane) => lane.className)).toEqual([
-      TASK_LIST_SECTION_ROWS_CLASS,
       TASK_LIST_SECTION_ROWS_CLASS,
     ]);
   });
@@ -198,9 +217,9 @@ describe("grouped by ownership", () => {
 describe("the order the tab shortcuts follow", () => {
   // Strip order is m1, t1, s1, m2, f1: each grouping draws it differently.
   it.each([
-    { grouping: "none", drawn: ["f1", "m1", "t1", "s1", "m2"] },
-    { grouping: "environment", drawn: ["f1", "m1", "m2", "t1", "s1"] },
-    { grouping: "ownership", drawn: ["f1", "m1", "t1", "m2", "s1"] },
+    { grouping: "none", drawn: ["m1", "t1", "s1", "m2", "f1"] },
+    { grouping: "environment", drawn: ["m1", "m2", "f1", "t1", "s1"] },
+    { grouping: "ownership", drawn: ["m1", "t1", "m2", "f1", "s1"] },
   ] as const)(
     "numbers the Alt-digit and next-tab order by what is drawn when grouped by $grouping",
     async ({ grouping, drawn }) => {

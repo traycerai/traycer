@@ -1509,7 +1509,6 @@ function CourierUserMessageLine(props: UserMessageCourierInput): ReactNode {
           <CourierThreadChip
             scope={scope}
             anchorId={props.messageId}
-            anchorText={props.copyText}
             align={otherPerson ? "start" : "end"}
           />
         </div>

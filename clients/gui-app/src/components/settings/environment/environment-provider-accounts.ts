@@ -85,6 +85,19 @@ export function environmentProviderAccounts(
   };
 }
 
+export function matchedHostProfileForRow(
+  state: ComputerProviderState | undefined,
+  rowKey: string,
+  rows: ReadonlyMap<string, string>,
+): ProviderProfile | null {
+  if (state === undefined) return null;
+  for (const profile of state.profiles) {
+    if (profile.kind !== "managed") continue;
+    if (foldedRowId(profile, rows) === rowKey) return profile;
+  }
+  return null;
+}
+
 function foldedRowId(
   profile: ProviderProfile,
   rows: ReadonlyMap<string, string>,

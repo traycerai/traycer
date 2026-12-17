@@ -12,6 +12,7 @@ import {
 import { asciiOnlyOutput } from "../gui-app/vite/ascii-only-output";
 import { pdfjsAssets } from "../gui-app/vite/pdfjs-assets";
 import { sandboxAssets } from "../gui-app/vite/sandbox-assets";
+import { unicodeLicense } from "../gui-app/vite/unicode-license";
 import { reactCompilerPlugin } from "./scripts/react-compiler-plugin";
 import { CONTENT_SECURITY_POLICY } from "./src/shared/content-security-policy";
 
@@ -140,6 +141,7 @@ export default defineConfig((): UserConfig => {
       tailwindcss(),
       pdfjsAssets(),
       sandboxAssets(),
+      unicodeLicense(),
       // Emitted JS as pure ASCII: one character above U+00FF makes the engine
       // keep a whole chunk's source as UTF-16 (see the plugin).
       asciiOnlyOutput(),

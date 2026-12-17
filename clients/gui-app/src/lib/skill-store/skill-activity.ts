@@ -40,36 +40,70 @@ export function endsRemoved(skill: ActivitySkill): boolean {
   return skill.changes[0].change.kind === "removed" && skill.now === null;
 }
 
-/**
- * What happened to a skill over the period, one sum however many times it
- * changed: a removal it is still under, else a creation, else its edits, a
- * change of where it applies, a removal that did not last and a restore.
- */
-export function activitySummary(skill: ActivitySkill): string {
-  const { changes } = skill;
-  if (endsRemoved(skill)) return "Removed";
-  const happened = (kind: ActivityChange["change"]["kind"]): boolean =>
-    changes.some((entry) => entry.change.kind === kind);
-  const edits = changes.filter(
-    (entry) => entry.change.kind === "changed" && entry.change.text,
-  ).length;
-  if (happened("created"))
-    return edits === 0 ? "Created" : "Created and edited";
-  const moved = changes.some(
-    (entry) => entry.change.kind === "changed" && entry.change.places,
-  );
-  return [
-    edits === 0 ? null : editWords(edits),
-    moved ? "Applies to changed" : null,
-    happened("removed") ? "Removed" : null,
-    happened("restored") ? "Restored" : null,
-  ]
-    .filter((words) => words !== null)
-    .join(" · ");
+type ActivityStep = "created" | "edited" | "moved" | "removed" | "restored";
+
+/** The steps one change took: an edit that also moved the skill took both. */
+function stepsOf(change: ActivityChange["change"]): ActivityStep[] {
+  switch (change.kind) {
+    case "created":
+    case "removed":
+    case "restored":
+      return [change.kind];
+    case "changed":
+      return [
+        ...(change.text ? (["edited"] as const) : []),
+        ...(change.places ? (["moved"] as const) : []),
+      ];
+  }
 }
 
-function editWords(edits: number): string {
-  return edits === 1 ? "Edited" : `Edited ${String(edits)} times`;
+/** One step, or a creation and the edits right after it, with how many times in a row. */
+interface ActivityRun {
+  step: ActivityStep | "created and edited";
+  times: number;
+}
+
+/**
+ * What happened to a skill over the period, in the order it happened, joined
+ * by " · ". A step repeated in a row is said once, and only edits say how many
+ * ("Edited 2 times"); a creation with the edits right after it reads "Created
+ * and edited". So a skill created, removed and restored reads "Created ·
+ * Removed · Restored".
+ */
+export function activitySummary(skill: ActivitySkill): string {
+  const runs: ActivityRun[] = [];
+  for (const entry of [...skill.changes].reverse()) {
+    for (const step of stepsOf(entry.change)) {
+      const last = runs.at(-1);
+      if (last?.step === "created" && step === "edited")
+        last.step = "created and edited";
+      else if (
+        last !== undefined &&
+        (last.step === step ||
+          (last.step === "created and edited" && step === "edited"))
+      )
+        last.times += 1;
+      else runs.push({ step, times: 1 });
+    }
+  }
+  return runs.map(runWords).join(" · ");
+}
+
+function runWords({ step, times }: ActivityRun): string {
+  switch (step) {
+    case "created":
+      return "Created";
+    case "created and edited":
+      return "Created and edited";
+    case "edited":
+      return times === 1 ? "Edited" : `Edited ${String(times)} times`;
+    case "moved":
+      return "Applies to changed";
+    case "removed":
+      return "Removed";
+    case "restored":
+      return "Restored";
+  }
 }
 
 /** Who made the latest change, with "+N" for the others who changed it over the period. */
