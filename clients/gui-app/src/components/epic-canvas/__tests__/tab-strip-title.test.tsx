@@ -266,7 +266,7 @@ function markChatWorking(): void {
   ]);
 }
 
-/** Lists a newer row for the tab's chat, as the record list does after an edit. */
+/** Lists the tab's chat again with `edit`. A document-resident row changes at its own revision 0. */
 function listChatRowEdit(
   edit: Pick<
     ChatRecordSummaryV17,
@@ -278,9 +278,7 @@ function listChatRowEdit(
   listChatRecords(
     handle,
     CHAT_ROWS.map((row) =>
-      row.chatId === CHAT_ID
-        ? { ...row, ...edit, revision: row.revision + 1 }
-        : row,
+      row.chatId === CHAT_ID ? { ...row, ...edit } : row,
     ),
   );
 }

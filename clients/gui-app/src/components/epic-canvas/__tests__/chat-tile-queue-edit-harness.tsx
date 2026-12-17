@@ -162,6 +162,11 @@ export function editingPillQueueItemId(): string | null {
 }
 
 const epicHarness = createEpicSessionTestHarness(EPIC_ID);
+
+/** Holds the task's chat record list back, for a case whose subject is the chat's record not having landed. */
+export function holdChatRecordList(): () => void {
+  return epicHarness.holdRecordList();
+}
 export const chatHarness = createChatHarness();
 
 const SEED: EpicHarnessSeed = {

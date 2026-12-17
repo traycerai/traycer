@@ -178,6 +178,8 @@ import {
   type EpicHarnessSeed,
 } from "@/components/epic-canvas/__tests__/test-epic-session-harness";
 import { listedChatRecord } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
+import { openLoadedEpicSessionAtHost } from "@/lib/registries/test-support/epic-session-swap-test-support";
 import { TileFindContext } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
 import type { TileFindAdapter } from "@/stores/tile-find";
 import { useSettingsStore } from "@/stores/settings/settings-store";
@@ -608,6 +610,44 @@ async function renderOfficeTile(): Promise<void> {
   });
 }
 
+/**
+ * Hands the mounted session chats the way a computer-to-pool swap does: the
+ * predecessor showed them with a host, and the successor carries them
+ * re-listed with `hostId: null`. They stand in only until the successor's
+ * first list answer, so a caller holds the record list.
+ */
+async function carryHostlessChats(
+  chats: readonly { readonly chatId: string; readonly title: string }[],
+): Promise<void> {
+  const predecessor = openLoadedEpicSessionAtHost(EPIC_ID, HOST_A);
+  predecessor.store.getState().applyChatRecords(
+    chats.map((chat) =>
+      listedChatRecord({
+        chatId: chat.chatId,
+        title: chat.title,
+        parentChatId: null,
+        ownerUserId: PROFILE.userId,
+        originHostId: HOST_A,
+        docResident: true,
+      }),
+    ),
+    null,
+  );
+  await predecessor.flush();
+  await waitFor(() => {
+    expect(__getOpenEpicRegistryForTests().peek(EPIC_ID)).not.toBeNull();
+  });
+  const successor = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+  if (successor === null) throw new Error("the session did not open");
+  const shown = predecessor.store.getState();
+  await act(async () => {
+    successor.store
+      .getState()
+      .carryProvisionalRecords(shown.chats, shown.recordStandIns);
+    await Promise.resolve();
+  });
+}
+
 beforeEach(() => {
   // Frames publish as they are applied: these cases read the snapshot in the
   // tick they push in.
@@ -1023,6 +1063,38 @@ describe("CommGraphTile", () => {
     expect(archived.className).toContain("opacity-50");
   });
 
+  it("keeps a legacy chat's host unresolved and captions the node as such", async () => {
+    harness.teardown();
+    harness.install(EMPTY_SEED, "owner");
+    harness.holdRecordList();
+    await renderTile();
+    await carryHostlessChats([{ chatId: LEGACY_CHAT_ID, title: "Legacy" }]);
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId(`comm-graph-node-${LEGACY_CHAT_ID}`),
+      ).toBeDefined();
+    });
+    // Assigning the serving computer would reset the node's subscription,
+    // events and cursor whenever the app connects to another computer.
+    // `host-unknown` is a property of the agent's OWN record (a chat a swap
+    // carried with no host), never a subscription status, so it can never
+    // reach `snapshot.hosts` and the header's feed-health dot has no way to
+    // roll it up - the node is the only place this can ever be surfaced, and
+    // it stays captioned here even though the transport statuses do not.
+    expect(
+      screen
+        .getByTestId(`comm-graph-node-${LEGACY_CHAT_ID}`)
+        .getAttribute("data-host-status"),
+    ).toBe("host-unknown");
+    const notice = screen.getByTestId(
+      `comm-graph-node-notice-${LEGACY_CHAT_ID}`,
+    );
+    expect(notice.textContent).toBe("Host unknown");
+    // No subscription: an unresolved host is not a host to dial.
+    expect(Array.from(openedByHost.keys())).toEqual([]);
+  });
+
   // ONE relay serves every origin host now, so a degraded transport status
   // is never independent per host - the manager stamps it onto every origin
   // host's snapshot uniformly (`CommGraphCloudSubscriptionManager.publish`).
@@ -1115,6 +1187,33 @@ describe("CommGraphTile", () => {
       await waitFor(() => {
         expect(screen.getByTestId("comm-graph-office-canvas")).toBeDefined();
       });
+      expect(
+        screen.getByTestId("comm-graph-office-view-picker").textContent,
+      ).toBe("Floor");
+    });
+
+    it("resolves a hostless epic the same way - there is no host-emptiness special case left to prove (Finding 38, superseded)", async () => {
+      // The old `isFeedSettled` short-circuit that treated an empty host set
+      // as pre-settled existed only to unblock Auto's measurement gate on a
+      // fully hostless epic. That gate is gone, so a hostless epic needs no
+      // special case at all: it resolves and draws exactly like any other.
+      harness.teardown();
+      harness.install(EMPTY_SEED, "owner");
+      harness.holdRecordList();
+
+      await renderOfficeTile();
+      await carryHostlessChats([
+        { chatId: CHAT_ID, title: "Orchestrator" },
+        { chatId: TUI_ID, title: "Reviewer" },
+      ]);
+      await waitFor(() => {
+        expect(screen.getByTestId("comm-graph-office-canvas")).toBeDefined();
+      });
+      expect(Array.from(openedByHost.keys())).toEqual([]);
+
+      setIntersecting(true);
+      setOfficeCanvasSize(OFFICE_CANVAS);
+
       expect(
         screen.getByTestId("comm-graph-office-view-picker").textContent,
       ).toBe("Floor");

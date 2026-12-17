@@ -12,9 +12,13 @@ import {
   createLaneSessionDriver,
   emptyWorkspaceContext,
   laneTask,
-  listChatRecords,
   type LaneSessionDriver,
 } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import {
+  clearHarnessRecordLists,
+  holdHarnessRecordList,
+  installHarnessRecordList,
+} from "./test-epic-session-record-list";
 import type { RuntimeWorkerLike } from "@/stores/epics/open-epic/runtime/worker/spawn-epic-runtime-worker";
 
 /** What the harness's host serves for the task. */
@@ -29,12 +33,18 @@ export interface TestEpicHarness {
   /**
    * `seed` is what the host serves; `null` serves an empty task named
    * `Epic <epicId>` whose record list answers with no chats. A `null` role
-   * serves a task whose role is not known.
+   * serves a task whose role is not known. The record list is answered into
+   * the session a `TestEpicSessionWrapper` surface reads.
    */
   readonly install: (
     seed: EpicHarnessSeed | null,
     permissionRole: WirePermissionRole | null,
   ) => void;
+  /**
+   * Holds back the record list until the returned release is called, as a
+   * slow host would. Call it after `install` and before the session opens.
+   */
+  readonly holdRecordList: () => () => void;
   readonly teardown: () => void;
 }
 
@@ -76,9 +86,8 @@ export function createEpicSessionTestHarness(epicId: string): TestEpicHarness {
             ...(permissionRole === null ? { epicLight: null } : {}),
           }),
           // Served on the next macrotask so the per-Epic store's `create()`
-          // has fully returned and the provider has registered the handle the
-          // record list answers into. Tests await one act() tick after render
-          // to flush this.
+          // has fully returned. Tests await one act() tick after render to
+          // flush this.
           onLanesOpened: () => {
             setTimeout(() => {
               driver.serve(
@@ -88,10 +97,6 @@ export function createEpicSessionTestHarness(epicId: string): TestEpicHarness {
                   artifactRecords: seed === null ? [] : seed.artifactRecords,
                 }),
               );
-              const handle = __getOpenEpicRegistryForTests().peek(epicId);
-              if (handle !== null) {
-                listChatRecords(handle, seed === null ? [] : seed.chats);
-              }
             }, 0);
           },
         });
@@ -100,7 +105,9 @@ export function createEpicSessionTestHarness(epicId: string): TestEpicHarness {
         ).createWorker();
       };
       __setEpicRuntimeWorkerFactoryForTests(buildWorker);
+      installHarnessRecordList(epicId, seed === null ? [] : seed.chats);
     },
+    holdRecordList: () => holdHarnessRecordList(epicId),
     teardown: () => {
       // RESTORED to whatever was installed before, which for every jsdom suite
       // is the setup file's coreless worker. `null` would mean "use the
@@ -109,6 +116,7 @@ export function createEpicSessionTestHarness(epicId: string): TestEpicHarness {
       // than reset it.
       __setEpicRuntimeWorkerFactoryForTests(previousWorkerFactory);
       previousWorkerFactory = null;
+      clearHarnessRecordLists();
       __getOpenEpicRegistryForTests().disposeAll();
     },
   };

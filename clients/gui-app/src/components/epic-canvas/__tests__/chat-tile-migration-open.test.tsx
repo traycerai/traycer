@@ -17,6 +17,7 @@ import {
   emitChatSnapshot,
   EPIC_ID,
   hostState,
+  holdChatRecordList,
   renderChatTile,
   resetQueueEditTileTest,
 } from "./chat-tile-queue-edit-harness";
@@ -114,7 +115,9 @@ function migrationSlice(result: Partial<ChatMigrationResult>) {
 }
 
 /** The task's session is open, and the tile holds no chat session yet. */
-async function renderToSession(): Promise<void> {
+/** Returns the release of the held record list: until then the tile's record has not landed. */
+async function renderToSession(): Promise<() => void> {
+  const releaseRecordList = holdChatRecordList();
   renderChatTile();
   // Microtasks only: the session's first snapshot waits on the tile's clock.
   for (let turn = 0; turn < 20; turn += 1) {
@@ -125,6 +128,7 @@ async function renderToSession(): Promise<void> {
   }
   expect(document.querySelector('[data-has-handle="false"]')).not.toBeNull();
   expect(streams.opened).toBe(0);
+  return releaseRecordList;
 }
 
 /**
@@ -184,7 +188,8 @@ describe("a tile mounted on a chat whose reason is already known", () => {
   it("opens a chat made while the task's chats are held, before its record lands and once it has", async () => {
     // Made in another window: the lane's exemption opens it here.
     forgetChatCreatedHere(CHAT_ARTIFACT.id);
-    await renderToSession();
+    const releaseRecordList = await renderToSession();
+    releaseRecordList();
     await transcriptShown();
     // The lane's exemption, as the host announces it once the chat is made.
     act(() => {

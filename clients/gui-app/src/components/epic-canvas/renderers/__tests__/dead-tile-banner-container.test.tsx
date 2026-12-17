@@ -367,17 +367,26 @@ function seedChatOwnedBy(ownerUserId: string): EpicHarnessSeed {
     title: "Ownership epic",
     artifactRecords: [],
     chats: [
-      {
-        ...listedChatRecord({
-          chatId: CHAT_ID,
-          title: "Owned chat",
-          parentChatId: null,
-          ownerUserId,
-          originHostId: "owner-host-1",
-          docResident: true,
-        }),
-        origin: ownerUserId === VIEWER_USER_ID ? "own" : "foreign",
-      },
+      ownerUserId === VIEWER_USER_ID
+        ? listedChatRecord({
+            chatId: CHAT_ID,
+            title: "Owned chat",
+            parentChatId: null,
+            ownerUserId,
+            originHostId: "owner-host-1",
+            docResident: true,
+          })
+        : {
+            ...listedChatRecord({
+              chatId: CHAT_ID,
+              title: "Owned chat",
+              parentChatId: null,
+              ownerUserId,
+              originHostId: "owner-host-1",
+              docResident: false,
+            }),
+            origin: "foreign",
+          },
     ],
   };
 }

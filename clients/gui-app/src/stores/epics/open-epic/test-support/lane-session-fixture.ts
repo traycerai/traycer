@@ -202,7 +202,9 @@ export function laneStateSnapshot(input: {
     artifactRecords: input.artifactRecords,
     deletedArtifacts: input.deletedArtifacts,
     commentThreads: input.commentThreads,
-    epicMeta: { revision: 1, meta: { title: input.title, updatedAt: 1000 } },
+    // Revision 0: a new host journal starts each entity there, so the first
+    // commit that changes the title arrives at revision 1.
+    epicMeta: { revision: 0, meta: { title: input.title, updatedAt: 1000 } },
   });
   if (parsed.kind !== "snapshot") {
     throw new Error(`expected a state snapshot, got ${parsed.kind}`);
@@ -216,13 +218,28 @@ export interface ListedChatSpec {
   readonly parentChatId: string | null;
   readonly ownerUserId: string;
   readonly originHostId: string;
-  /** Whether the chat's transcript lives in the task document. */
+  /**
+   * Whether the chat lives in the task document rather than the chat store: a
+   * chat from a task the VS Code extension created, which the host lists from
+   * the document remainder.
+   */
   readonly docResident: boolean;
 }
 
-/** A chat row as `epic.listChatRecords` lists it. */
-export function listedChatRecord(spec: ListedChatSpec): ChatRecordSummaryV17 {
-  return {
+/**
+ * A chat row as `epic.listChatRecords` lists it at the current minor.
+ *
+ * A store row is at revision 1; a later change lists it again at a higher
+ * revision. A document-resident row is shaped as the host builds the document
+ * remainder: revision 0 on every read (a document entry has no registry seq, so
+ * the app accepts a later answer for it at that same revision), owned by the
+ * viewer (`origin: "own"`), private, its owner as the starter, and an explicit
+ * `publicId: null`. A list negotiated at `@1.7` carries no `publicId` key.
+ */
+export function listedChatRecord(
+  spec: ListedChatSpec,
+): CompatibleChatRecordSummary {
+  const row: ChatRecordSummaryV17 = {
     chatId: spec.chatId,
     ownerUserId: spec.ownerUserId,
     originHostId: spec.originHostId,
@@ -234,7 +251,7 @@ export function listedChatRecord(spec: ListedChatSpec): ChatRecordSummaryV17 {
     archived: false,
     archivedAt: null,
     runSettingsSummary: null,
-    revision: 1,
+    revision: spec.docResident ? 0 : 1,
     visibility: "private",
     origin: "own",
     docResident: spec.docResident,
@@ -242,11 +259,27 @@ export function listedChatRecord(spec: ListedChatSpec): ChatRecordSummaryV17 {
     pendingMove: false,
     head: null,
   };
+  if (!spec.docResident) return row;
+  return {
+    ...row,
+    // The host's rule for a chat with no creator fact: the owner started it,
+    // or the host did when no owner is named.
+    starterUserId: spec.ownerUserId.length > 0 ? spec.ownerUserId : "system",
+    publicId: null,
+  };
 }
 
 /**
- * Lists `rows` to the session, through the store entry an `epic.listChatRecords`
- * answer reaches, and marks the list authoritative.
+ * Lists `rows` to the session through the store entry an `epic.listChatRecords`
+ * snapshot reaches (`applyChatRecords`), and marks the list authoritative.
+ *
+ * It is not the record-list reader, and skips everything that reader does
+ * around that entry: it issues no request and so captures no dispatch fence
+ * (`issuedAtSeq` is `null`), checks neither the viewer the list was asked for
+ * nor the session's reference generation, and ingests no public references
+ * (`applyChatRecordRefs`), evictions (`applyChatRecordEvictions`), recency
+ * touches or publication redirect revision. A suite whose subject is one of
+ * those drives the reader (`useEpicSyncChatRecords`) instead.
  */
 export function listChatRecords(
   handle: OpenEpicStoreHandle,
@@ -333,7 +366,9 @@ export interface LaneSessionDriver {
   readonly factories: EpicRuntimeStreamFactories;
   /**
    * Opens the status and records sockets and serves `task` on both: the status
-   * snapshot, then a cold records snapshot at position 0.
+   * snapshot, then a cold records snapshot at position 0. It models a fresh
+   * task, every call: a later call restarts the records lane at position 0
+   * rather than replaying a journal from where a re-dial left off.
    */
   serve(task: LaneTask): void;
   /** One commit on the records lane, at the next position. */
