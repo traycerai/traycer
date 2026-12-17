@@ -43,7 +43,6 @@ import {
   descriptionForSuggestion,
   detailForSuggestion,
   epicIcon,
-  agentCategoryIcon,
   botCategoryIcon,
   folderIcon,
   gitIcon,
@@ -53,6 +52,7 @@ import {
   previewForSuggestion,
   terminalCategoryIcon,
   threadCategoryIcon,
+  workerCategoryIcon,
   worktreeIcon,
 } from "./mention-entry-display";
 import {
@@ -83,7 +83,7 @@ export type MentionProviderId =
   | "epic"
   | "bots"
   | "threads"
-  | "chat"
+  | "workers"
   | "browser-tab"
   | "terminals"
   | "artifacts";
@@ -277,18 +277,24 @@ export interface ComposerMentionProviderContext {
   readonly workspaceEntries: ReadonlyArray<WorkspaceEntry>;
   readonly epicEntries: ReadonlyArray<EpicMentionEntry>;
   readonly currentEpicId: string | null;
-  /** Every referenceable Agent in the open Task. */
-  readonly agentEntries: ReadonlyArray<EpicChatMentionEntry>;
   /**
    * The open Task's bots as its Bots tab lists them, less the composer's own
-   * bot. Each is one of `agentEntries` under its bot name.
+   * bot.
    */
   readonly botEntries: ReadonlyArray<EpicChatMentionEntry>;
   /**
    * The open Task's threads as its Bots tab lists them, less the composer's
-   * own chat. Each is one of `agentEntries` under its thread name.
+   * own chat.
    */
   readonly threadEntries: ReadonlyArray<EpicChatMentionEntry>;
+  /**
+   * Every other chat of the open Task the composer may mention: its workers,
+   * and any bot or thread `botEntries` and `threadEntries` leave out (an
+   * archived one, a thread not yet written in). Found by root search only.
+   */
+  readonly unlistedChatEntries: ReadonlyArray<EpicChatMentionEntry>;
+  /** The `unlistedChatEntries` that are neither a bot nor a thread. */
+  readonly workerEntries: ReadonlyArray<EpicChatMentionEntry>;
   /** Every plain terminal the open Task's Terminals panel lists. */
   readonly terminalEntries: ReadonlyArray<EpicTerminalMentionEntry>;
   /**
@@ -868,7 +874,7 @@ class EpicMentionProvider extends ComposerMentionProvider {
 /**
  * The **Bots** category: the open Task's bots, named and ordered as its Bots
  * tab lists them, the composer's own bot left out. A bot is a chat of the
- * Task, so a row inserts the same chat mention an Agents row does. No
+ * Task, so a row inserts the same chat mention a Workers row does. No
  * category while there is no bot to offer.
  */
 class TaskBotMentionProvider extends ComposerMentionProvider {
@@ -914,7 +920,7 @@ class TaskBotMentionProvider extends ComposerMentionProvider {
  * The **Threads** category: the open Task's threads, grouped under their bot
  * and newest first as its Bots tab lists them, the composer's own chat
  * left out. A thread is a chat of the Task, so a row inserts the same chat
- * mention an Agents row does.
+ * mention a Workers row does.
  */
 class TaskThreadMentionProvider extends ComposerMentionProvider {
   readonly id = "threads" as const;
@@ -956,23 +962,24 @@ class TaskThreadMentionProvider extends ComposerMentionProvider {
 }
 
 /**
- * The one Agent category. Lists every Agent the current Task can reference.
- * The provider id stays `"chat"`: it is an internal step/registry identifier
- * on the compatibility boundary, not product copy.
+ * The **Workers** category: the open Task's workers. Root search also finds,
+ * through this provider, the bots and threads no category lists (an archived
+ * one, a thread not yet written in), so they stay mentionable by name without
+ * being called workers. No category while there is no worker to offer.
  */
-class AgentMentionProvider extends ComposerMentionProvider {
-  readonly id = "chat" as const;
+class WorkerMentionProvider extends ComposerMentionProvider {
+  readonly id = "workers" as const;
   readonly rootOrder = 45;
-  protected readonly label = "Agents";
-  protected readonly description = "Task agents";
+  protected readonly label = "Workers";
+  protected readonly description = "Task workers";
 
   rootEntry(context: ComposerMentionProviderContext): MentionMenuEntry | null {
-    if (context.currentEpicId === null) return null;
+    if (context.workerEntries.length === 0) return null;
     return providerEntry({
-      id: "provider:chat",
+      id: "provider:workers",
       label: this.label,
       description: this.description,
-      icon: agentCategoryIcon(),
+      icon: workerCategoryIcon(),
       step: this.providerStep("root", null),
     });
   }
@@ -980,33 +987,21 @@ class AgentMentionProvider extends ComposerMentionProvider {
   rootSearchEntries(
     context: ComposerMentionProviderContext,
   ): ReadonlyArray<MentionMenuEntry> {
-    if (context.currentEpicId === null) return EMPTY_MENU_ENTRIES;
-    // A bot or thread the Bots and Threads categories already offer is found
-    // there by the root search, under its own name; listing it again here
-    // would put the same mention in the results twice. The Agents step itself
-    // still lists every chat the box may mention (`chatMentionableInBox`).
-    const offeredElsewhere = new Set(
-      [...context.botEntries, ...context.threadEntries].map(
-        (entry) => entry.chatId,
-      ),
-    );
-    return agentSuggestionEntries({
-      ...context,
-      agentEntries: context.agentEntries.filter(
-        (entry) => !offeredElsewhere.has(entry.chatId),
-      ),
-    });
+    return rankedChatSuggestionEntries(context.unlistedChatEntries, context);
   }
 
   stepEntries(
     _step: MentionFlowStep,
     context: ComposerMentionProviderContext,
   ): ReadonlyArray<MentionMenuEntry> {
-    return [backEntry("Mentions"), ...agentSuggestionEntries(context)];
+    return [
+      backEntry("Mentions"),
+      ...rankedChatSuggestionEntries(context.workerEntries, context),
+    ];
   }
 
   menuCopy(_step: MentionFlowStep): MentionMenuCopy {
-    return { header: "Agents", empty: "No agents available" };
+    return { header: "Workers", empty: "No workers available" };
   }
 }
 
@@ -1054,9 +1049,9 @@ class BrowserTabMentionProvider extends ComposerMentionProvider {
 
 /**
  * Plain interactive terminals in the open Task - the shells themselves, not
- * Agents reached through one. A separate category from **Agents** because the
- * two are not interchangeable: an Agent can be messaged, a terminal can only be
- * read, so collapsing them would imply an inbox that does not exist.
+ * Agents reached through one. A category of their own because a chat can be
+ * messaged and a terminal can only be read, so listing them among the chats
+ * would imply an inbox that does not exist.
  *
  * Its rows mirror the Task's Terminals panel one-to-one (same host rows, same
  * visibility rule), so a terminal is mentionable exactly while it is listed.
@@ -1568,7 +1563,7 @@ export const mentionProviderRegistry = new MentionProviderRegistry([
   new EpicMentionProvider(),
   new TaskBotMentionProvider(),
   new TaskThreadMentionProvider(),
-  new AgentMentionProvider(),
+  new WorkerMentionProvider(),
   new BrowserTabMentionProvider(),
   new TerminalMentionProvider(),
   new ArtifactMentionProvider(),
@@ -1688,14 +1683,13 @@ function suggestionAction(
   return mention === null ? null : { kind: "complete", mention };
 }
 
-function agentSuggestionEntries(
+function rankedChatSuggestionEntries(
+  entries: ReadonlyArray<EpicChatMentionEntry>,
   context: ComposerMentionProviderContext,
 ): ReadonlyArray<MentionMenuEntry> {
-  return rankAgentEntries(
-    context.agentEntries,
-    context.query,
-    context.limit,
-  ).flatMap((entry) => suggestionEntry(entry));
+  return rankAgentEntries(entries, context.query, context.limit).flatMap(
+    (entry) => suggestionEntry(entry),
+  );
 }
 
 /**

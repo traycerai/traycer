@@ -336,6 +336,8 @@ export interface ReleaseRig {
     /** How many of the window's batches the pool takes first; all by default. */
     take: number | undefined,
   ) => Promise<void>;
+  /** Acknowledge each real pool write until this window has nothing owed. */
+  readonly poolAnswersUntilSettled: () => Promise<void>;
   /** What the window's session for the pool says about the document's delivery. */
   readonly poolDelivery: () => BodyDeliveryReading;
   readonly poolUndeliveredBodyIds: () => readonly string[];
@@ -1041,6 +1043,40 @@ export async function openReleaseRig(
     carrySources: registry.bodyCarrySources(epicId).length,
   });
 
+  const poolDelivery = () =>
+    bodyDeliverySchema.parse(
+      callHandle(pool().handle, "readBodyDelivery", [artifactId]),
+    );
+  const answerAvailablePoolWrites = async (
+    position: number | undefined,
+    take: number | undefined,
+  ): Promise<void> => {
+    const writes = pool().lane.updates.slice(
+      poolTaken,
+      take === undefined ? undefined : poolTaken + take,
+    );
+    poolTaken += writes.length;
+    for (const { update } of writes) Y.applyUpdate(poolDoc, update);
+    await act(async () => {
+      sendAck(pool().lane, pool().guid, poolDoc, position);
+      await pool().worker.flush();
+    });
+    await flushAll();
+  };
+  const answerOwedPoolWrites = async (): Promise<void> => {
+    do {
+      await spy.waitForBodyUpdates(
+        startsOnPool ? 0 : 1,
+        artifactId,
+        poolTaken + 1,
+      );
+      // The transport sees the update before the worker finishes recording
+      // its send. Let the worker finish before delivering the acknowledgement.
+      await pool().worker.flush();
+      await answerAvailablePoolWrites(undefined, undefined);
+    } while (poolDelivery().owed);
+  };
+
   return {
     transportSpy: spy,
     artifactId,
@@ -1228,22 +1264,10 @@ export async function openReleaseRig(
       await waitFor(() =>
         expect(pool().lane.updates.length).toBeGreaterThan(poolTaken),
       );
-      const writes = pool().lane.updates.slice(
-        poolTaken,
-        take === undefined ? undefined : poolTaken + take,
-      );
-      poolTaken += writes.length;
-      for (const { update } of writes) Y.applyUpdate(poolDoc, update);
-      await act(async () => {
-        sendAck(pool().lane, pool().guid, poolDoc, position);
-        await pool().worker.flush();
-      });
-      await flushAll();
+      await answerAvailablePoolWrites(position, take);
     },
-    poolDelivery: () =>
-      bodyDeliverySchema.parse(
-        callHandle(pool().handle, "readBodyDelivery", [artifactId]),
-      ),
+    poolAnswersUntilSettled: answerOwedPoolWrites,
+    poolDelivery,
     poolUndeliveredBodyIds: () =>
       z
         .array(z.string())

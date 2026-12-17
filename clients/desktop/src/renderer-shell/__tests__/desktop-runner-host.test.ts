@@ -1003,18 +1003,6 @@ function buildFakeBridge(
         outcome: { kind: "ok", value: null },
       }),
       cliManifest: async () => null,
-      maintenanceUpdateCheck: async () => {
-        throw new Error("maintenanceUpdateCheck not used in test");
-      },
-      maintenanceDoctor: async () => {
-        throw new Error("maintenanceDoctor not used in test");
-      },
-      maintenanceInstallationInfo: async () => {
-        throw new Error("maintenanceInstallationInfo not used in test");
-      },
-      maintenanceInstallVersion: async () => {
-        throw new Error("maintenanceInstallVersion not used in test");
-      },
       restartHostIfIdle: async () => {
         throw new Error("restartHostIfIdle not used in test");
       },
@@ -1257,6 +1245,59 @@ describe("DesktopRunnerHost.runSandboxVerb", () => {
       "start",
       "send",
       87_000,
+    );
+  });
+});
+
+describe("DesktopRunnerHost capacity wait compatibility", () => {
+  it("keeps the old run bridge call shape when a legacy host cannot cancel", async () => {
+    const runSandboxVerb = vi.fn<DesktopPreloadBridge["runSandboxVerb"]>(
+      async () => ({ kind: "ok", settled: false, state: "starting" }),
+    );
+    const host = new DesktopRunnerHost({
+      bridge: { ...buildFakeBridge(null).bridge, runSandboxVerb },
+      signInUrl: "https://auth.example.invalid/sign-in",
+    });
+
+    expect(host.supportsCapacityWait()).toBe(false);
+    const args = ["bearer-1", "sbx_1", "start", "send", 87_000] as const;
+    await host.runSandboxVerb(...args, true);
+
+    expect(runSandboxVerb.mock.calls).toEqual([args]);
+  });
+
+  it("forwards the opt-in and cancellation on a capable bridge", async () => {
+    const runSandboxVerb = vi.fn<DesktopPreloadBridge["runSandboxVerb"]>(
+      async () => ({ kind: "ok", settled: false, state: "starting" }),
+    );
+    const cancelSandboxWake = vi.fn<
+      NonNullable<DesktopPreloadBridge["cancelSandboxWake"]>
+    >(async () => ({ kind: "ok" }));
+    const host = new DesktopRunnerHost({
+      bridge: {
+        ...buildFakeBridge(null).bridge,
+        runSandboxVerb,
+        cancelSandboxWake,
+      },
+      signInUrl: "https://auth.example.invalid/sign-in",
+    });
+
+    expect(host.supportsCapacityWait()).toBe(true);
+    const args = ["bearer-1", "sbx_1", "start", "send", 87_000, true] as const;
+    await host.runSandboxVerb(...args);
+    expect(runSandboxVerb.mock.calls).toEqual([args]);
+
+    await expect(
+      host.cancelSandboxWake(
+        "bearer-1",
+        "sbx_1",
+        "550e8400-e29b-41d4-a716-446655440000",
+      ),
+    ).resolves.toEqual({ kind: "ok" });
+    expect(cancelSandboxWake).toHaveBeenCalledWith(
+      "bearer-1",
+      "sbx_1",
+      "550e8400-e29b-41d4-a716-446655440000",
     );
   });
 });

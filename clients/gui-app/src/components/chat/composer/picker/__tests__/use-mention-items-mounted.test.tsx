@@ -2,14 +2,17 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { StrictMode, type ReactNode } from "react";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { chatProjection } from "@/components/chat/__tests__/agent-reference-chip-support";
 import type { WorkspaceEntry } from "@/lib/composer/types";
 import { createAppQueryClient } from "@/lib/query-client";
 import type { MentionFlowStep } from "@/lib/composer/mentions";
 import type { UseEpicMentionEntriesParams } from "@/hooks/composer/use-epic-mention-entries";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import { EMPTY_CHAT_MIGRATION_SLICE } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 import {
-  EMPTY_CHATS_SLICE,
+  EMPTY_PROJECTED_SLICES,
   type ArtifactProjection,
+  type ChatProjection,
 } from "@/stores/epics/open-epic/types";
 import {
   createComposerPickerStore,
@@ -232,6 +235,13 @@ const MARKDOWN_ARTIFACT_METHODS = [
   "epic.mentionReviews",
 ];
 
+const WORKERS_STEP: MentionFlowStep = {
+  kind: "provider",
+  providerId: "workers",
+  stepId: "root",
+  workspacePath: null,
+};
+
 const FILE_STEP: MentionFlowStep = {
   kind: "provider",
   providerId: "files",
@@ -285,17 +295,31 @@ function localArtifact(
   };
 }
 
-function openEpicHandleHoldingArtifacts(
+function localChat(
+  id: string,
+  title: string,
+  overrides: Partial<ChatProjection>,
+): ChatProjection {
+  return { ...chatProjection(id, title), ...overrides };
+}
+
+function openEpicHandleHolding(
+  chats: ReadonlyArray<ChatProjection>,
   artifacts: ReadonlyArray<ArtifactProjection>,
 ): OpenEpicStoreOnlyHandle {
   const state = {
-    chats: EMPTY_CHATS_SLICE,
+    chats: {
+      byId: Object.fromEntries(chats.map((chat) => [chat.id, chat])),
+      allIds: chats.map((chat) => chat.id),
+    },
     artifacts: {
       byId: Object.fromEntries(
         artifacts.map((artifact) => [artifact.id, artifact]),
       ),
       allIds: artifacts.map((artifact) => artifact.id),
     },
+    deletedArtifacts: EMPTY_PROJECTED_SLICES.deletedArtifacts,
+    chatMigration: EMPTY_CHAT_MIGRATION_SLICE,
     epic: { title: "Epic" },
   };
   // Same shape `tab-strip.test.tsx` gives its handle stores: the slice of the
@@ -543,10 +567,10 @@ describe("useMentionItems mounted publication", () => {
   it("offers the current epic's html, canvas and file artifacts only when the host advertises epic.mentionArtifacts", async () => {
     stableMocks.authState.status = "signed-in";
     const epicId = "epic-1";
-    epicHandleMock.handle = openEpicHandleHoldingArtifacts([
-      localArtifact("spec-1", "spec"),
-      localArtifact("canvas-1", "canvas"),
-    ]);
+    epicHandleMock.handle = openEpicHandleHolding(
+      [],
+      [localArtifact("spec-1", "spec"), localArtifact("canvas-1", "canvas")],
+    );
 
     async function offeredArtifactIds(
       supportsArtifactIndex: boolean,
@@ -572,5 +596,53 @@ describe("useMentionItems mounted publication", () => {
       "spec:epic-1:spec-1",
       "canvas:epic-1:canvas-1",
     ]);
+  });
+
+  describe("a task's bots and workers", () => {
+    const TASK_CHATS = [
+      localChat("bot-a", "Build bot", { chatKind: "bot", createdAt: 1 }),
+      localChat("bot-z", "Zeta bot", {
+        chatKind: "bot",
+        createdAt: 2,
+        archivedAt: 50,
+      }),
+      localChat("worker-1", "Review worker", {
+        chatKind: "agent",
+        parentId: "bot-a",
+        createdAt: 3,
+      }),
+    ];
+
+    it("offers the task's workers as a group, without its bots", async () => {
+      epicHandleMock.handle = openEpicHandleHolding(TASK_CHATS, []);
+      const pickerStore = createComposerPickerStore();
+      openMention(pickerStore, 1, "");
+      renderMentionItems(pickerStore, "epic-1");
+      await waitFor(() => {
+        expect(pickerStore.getState().items.map((item) => item.id)).toContain(
+          "provider:workers",
+        );
+      });
+
+      act(() => pickerStore.getState().setStep(WORKERS_STEP));
+      await waitFor(() => {
+        expect(pickerStore.getState().items.map((item) => item.id)).toEqual([
+          "mention-back",
+          "chat:epic-1:worker-1",
+        ]);
+      });
+    });
+
+    it("finds an archived bot by its name at the root", async () => {
+      epicHandleMock.handle = openEpicHandleHolding(TASK_CHATS, []);
+      const pickerStore = createComposerPickerStore();
+      openMention(pickerStore, 1, "zeta");
+      renderMentionItems(pickerStore, "epic-1");
+      await waitFor(() => {
+        expect(pickerStore.getState().items.map((item) => item.id)).toEqual([
+          "chat:epic-1:bot-z",
+        ]);
+      });
+    });
   });
 });

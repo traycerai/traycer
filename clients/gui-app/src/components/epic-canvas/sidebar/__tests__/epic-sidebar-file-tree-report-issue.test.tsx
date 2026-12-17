@@ -419,13 +419,14 @@ vi.mock("@/hooks/worktree/use-worktree-list-bindings-for-epic-query", () => ({
   useWorktreeListBindingsForEpicForClient: () => fileTreeBindingsResult(),
 }));
 
-vi.mock("@/hooks/workspace/use-list-file-tree-query", () => ({
-  useWorkspaceListFileTree: () => ({
-    data: undefined,
-    error: new Error("secret-token-should-never-render /Users/hostile/path"),
-    isLoading: false,
-  }),
-}));
+// The panel's "Unable to load files." state is what a host that does not serve
+// `workspace.subscribeFileList` produces: the real panel, hooks and body run,
+// and only the handshake's verdict on that method is fixed.
+vi.mock("@/lib/host/stream-runtime-context", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/lib/host/stream-runtime-context")>();
+  return { ...actual, useStreamMethodSupport: () => "unsupported" };
+});
 
 // The path-search hook is replaced with a real, permanently-disabled TanStack
 // query: this panel test only exercises the browse/error state, and standing up
@@ -544,7 +545,7 @@ describe("epic sidebar file-tree load failure report action", () => {
     expect(screen.queryByRole("button", { name: "Report issue" })).toBeNull();
   });
 
-  it("reports only fixed generic context, never the raw file-tree host error", () => {
+  it("reports only fixed generic context", () => {
     render(
       <QueryClientProvider client={new QueryClient()}>
         <TooltipProvider>
@@ -567,9 +568,6 @@ describe("epic sidebar file-tree load failure report action", () => {
         source: "File tree",
       },
     });
-    const context = useDesktopDialogStore.getState().reportIssueContext;
-    expect(JSON.stringify(context)).not.toContain("secret-token");
-    expect(JSON.stringify(context)).not.toContain("/Users/hostile/path");
   });
 });
 

@@ -186,6 +186,7 @@ vi.mock("@/components/epic-canvas/git-diff/git-diff-panel-body-live", () => ({
 vi.mock("@/components/epic-canvas/sidebar/epic-sidebar-artifact-tree", () => ({
   ArtifactReadLifecycleBridge: () => null,
   ArtifactTreePanelBody: () => null,
+  EmptyArtifacts: () => null,
 }));
 
 vi.mock("@/lib/epic-selectors", () => ({

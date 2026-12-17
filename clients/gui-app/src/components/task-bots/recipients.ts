@@ -1,0 +1,160 @@
+import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
+import {
+  chatRow,
+  taskPanelBotsAndThreads,
+  taskPanelChatList,
+  threadParentId,
+  threadWritten,
+} from "@/components/task-bots/chat-rows";
+import { taskChatOpensPublishedCopy } from "@/lib/bots-in-tasks/open-task-pane";
+import {
+  chatPowersIn,
+  readChatPowersFacts,
+} from "@/lib/bots-in-tasks/use-chat-powers";
+import type { OpenEpicState } from "@/stores/epics/open-epic/store";
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
+
+/**
+ * A chat a person can send something to: a bot the task panel lists, or a
+ * thread it lists under one, whose message box is the person's to write in.
+ * A worker's chat has no message box, so it is never one; nor is an archived
+ * chat, one the panel lists nowhere, or a teammate's.
+ */
+export interface Recipient {
+  readonly chatId: string;
+  readonly kind: "bot" | "thread";
+  /** As the task panel names it. */
+  readonly title: string;
+  /** A bot's saved look for its mascot; `null` for a thread. */
+  readonly appearance: ChatAppearance | null;
+  /**
+   * False for a chat on another computer than the source: its agent cannot
+   * read the source there, so it is shown but never sent to.
+   */
+  readonly canReceive: boolean;
+}
+
+/** The open task's state its recipients are read from. */
+export type RecipientsState = Pick<
+  OpenEpicState,
+  "epicId" | "chats" | "chatMigration"
+>;
+
+/**
+ * The task's recipients in the task panel's order: each bot in the order it
+ * was added, followed by its threads, newest first.
+ *
+ * `sessionHostId` is the computer serving the task's session; with none, no
+ * message box can be written in. `sourceHostId` is the computer the content
+ * lives on, or `null` when it lives on none in particular (an artifact is on
+ * every computer serving the task). A chat bound to another computer cannot
+ * receive it; one with no recorded computer adopts the tab's when opened, so
+ * it can. A bot that cannot receive is listed alone, without its threads,
+ * and a thread that cannot receive is left out.
+ */
+export function taskRecipients(
+  state: RecipientsState,
+  sessionHostId: string | null,
+  sourceHostId: string | null,
+): ReadonlyArray<Recipient> {
+  if (sessionHostId === null) return [];
+  const recipients: Recipient[] = [];
+  // Whether the bot last listed can receive, so its threads may follow it.
+  let botReceives = false;
+  for (const { chat, kind, title } of taskPanelBotsAndThreads(state)) {
+    const writable = personCanWriteIn(state, chat, sessionHostId);
+    const canReceive =
+      sourceHostId === null ||
+      chat.hostId === null ||
+      chat.hostId === sourceHostId;
+    if (kind === "bot") {
+      botReceives = writable && canReceive;
+      if (!writable) continue;
+    } else if (!botReceives || !writable || !canReceive) {
+      continue;
+    }
+    recipients.push({
+      chatId: chat.id,
+      kind,
+      title,
+      appearance: kind === "bot" ? (chat.appearance ?? null) : null,
+      canReceive,
+    });
+  }
+  return recipients;
+}
+
+/**
+ * Whether the person can write in a chat's message box: it is their own, it
+ * does not open as a published copy, and its computer has checked it.
+ */
+export function personCanWriteIn(
+  state: Pick<OpenEpicState, "epicId" | "chats" | "chatMigration">,
+  chat: Pick<ChatProjection, "id" | "hostId" | "userId" | "ownedByViewer">,
+  sessionHostId: string,
+): boolean {
+  if (
+    !chat.ownedByViewer ||
+    taskChatOpensPublishedCopy({
+      taskId: state.epicId,
+      chatId: chat.id,
+      ownerHostId: chat.hostId,
+      ownerUserId: chat.userId,
+      sessionHostId,
+    })
+  ) {
+    return false;
+  }
+  const hostId = chat.hostId ?? sessionHostId;
+  return (
+    chatPowersIn(
+      state,
+      { chatId: chat.id, hostId },
+      sessionHostId,
+      readChatPowersFacts(chat.id, hostId, sessionHostId),
+    ) !== "unchecked"
+  );
+}
+
+/**
+ * The bot behind a chat: the nearest chat above it in its parent chain that
+ * the task panel lists as a bot or a thread, a worker's bot or thread, a
+ * thread's bot. `null` when there is none.
+ */
+export function botBehindChat(
+  state: Pick<OpenEpicState, "chats" | "chatMigration">,
+  chatId: string,
+): string | null {
+  const seen = new Set<string>([chatId]);
+  let chat = chatRow(state.chats.byId, chatId);
+  while (chat !== null) {
+    const aboveId = threadParentId(chat) ?? chat.parentId;
+    if (aboveId === null || seen.has(aboveId)) return null;
+    seen.add(aboveId);
+    chat = chatRow(state.chats.byId, aboveId);
+    if (chat === null) return null;
+    const list = taskPanelChatList(state, aboveId);
+    if (list === "bots" || (list === "threads" && threadWritten(chat))) {
+      return aboveId;
+    }
+  }
+  return null;
+}
+
+/**
+ * The first of `preferredChatIds` that can receive, else the first recipient
+ * that can, which is always a bot. `null` when none can receive.
+ */
+export function preferredRecipient(
+  recipients: ReadonlyArray<Recipient>,
+  preferredChatIds: ReadonlyArray<string | null>,
+): Recipient | null {
+  const receiving = recipients.filter((recipient) => recipient.canReceive);
+  for (const chatId of preferredChatIds) {
+    const preferred = receiving.find(
+      (recipient) => recipient.chatId === chatId,
+    );
+    if (preferred !== undefined) return preferred;
+  }
+  return receiving.at(0) ?? null;
+}

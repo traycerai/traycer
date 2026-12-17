@@ -121,6 +121,7 @@ function watchedEditor(): {
       removeImageAttachmentById: () => undefined,
       rewriteImageAttachmentHashById: () => false,
       insertDictatedText: () => undefined,
+      insertPlainText: () => undefined,
       draftGeneration: () => 0,
       dismissActiveSuggestion: () => false,
     },
@@ -189,6 +190,8 @@ function mountComposer(
       useChatComposerSubmit({
         taskId: "chat-account",
         draftAddress: epic1Chat("chat-account"),
+        draftStored: true,
+        textOnly: false,
         editorRef: { current: editor },
         pickerStore,
         toolbarStore,

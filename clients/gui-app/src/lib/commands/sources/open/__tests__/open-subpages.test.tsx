@@ -977,6 +977,27 @@ function setColdPool(): void {
 }
 
 describe("rendered Open palette on a cold pool", () => {
+  it("renders the Threads opener category with the thread spool glyph", () => {
+    useCommandPaletteStore.setState({
+      open: true,
+      query: "",
+      pinnedIds: [],
+      recentIds: [],
+    });
+    render(
+      createElement(
+        TooltipProvider,
+        null,
+        createElement(CommandPaletteShell, {
+          ctx: CTX,
+          RootList: OpenRootList,
+        }),
+      ),
+    );
+    const threads = screen.getByRole("option", { name: "Threads" });
+    expect(threads.querySelector(".lucide-thread-spool")).not.toBeNull();
+  });
+
   it("ignores click and Enter on Create new terminal with no ready or wakeable owner", () => {
     extraHostsMock.options = [];
     setColdPool();

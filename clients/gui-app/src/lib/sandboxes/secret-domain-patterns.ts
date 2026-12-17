@@ -1,21 +1,20 @@
 /**
  * Domain pattern syntax for a key's domain limits: parsing, normalization,
- * the Include subdomains checkbox and each row's preview.
+ * the Include subdomains checkbox and each row's problem.
  */
 
 export const MAX_SECRET_DOMAIN_PATTERNS = 16;
 
 export const INVALID_DOMAIN_PATTERN_MESSAGE =
   "Use a domain like api.example.com or *.example.com.";
-export const DUPLICATE_DOMAIN_PATTERN_MESSAGE =
-  "This domain is already listed.";
+const DUPLICATE_DOMAIN_PATTERN_MESSAGE = "This domain is already listed.";
 
 const DNS_LABEL_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const HAS_ASCII_LETTER = /[a-z]/;
 const DOTTED_IPV4 = /^\d{1,3}(?:\.\d{1,3}){3}$/;
 const NUMERIC_OR_HEX_LABEL = /^(?:0x[0-9a-f]+|\d+)$/;
 
-export interface ParsedSecretDomainPattern {
+interface ParsedSecretDomainPattern {
   readonly canonical: string;
   readonly baseDomain: string;
   readonly includeSubdomains: boolean;
@@ -26,20 +25,18 @@ export type SecretDomainPatternValidation =
       readonly kind: "empty";
       readonly includeSubdomains: boolean;
       readonly canToggleSubdomains: boolean;
-      readonly previewText: "";
     }
   | {
       readonly kind: "valid";
       readonly parsed: ParsedSecretDomainPattern;
       readonly includeSubdomains: boolean;
       readonly canToggleSubdomains: true;
-      readonly previewText: string;
     }
   | {
       readonly kind: "invalid";
       readonly includeSubdomains: boolean;
       readonly canToggleSubdomains: boolean;
-      readonly previewText: string;
+      readonly message: string;
     };
 
 export interface EvaluatedSecretDomainPatternList {
@@ -71,13 +68,7 @@ function isValidDnsHostname(domain: string): boolean {
   return labels.every((label) => DNS_LABEL_PATTERN.test(label));
 }
 
-function secretDomainPatternPreview(parsed: ParsedSecretDomainPattern): string {
-  return parsed.includeSubdomains
-    ? `Matches ${parsed.baseDomain} and all its subdomains.`
-    : `Matches only ${parsed.baseDomain}.`;
-}
-
-export function validateSingleSecretDomainPattern(
+function validateSingleSecretDomainPattern(
   rawInput: string,
 ): SecretDomainPatternValidation {
   const trimmed = rawInput.trim().toLowerCase();
@@ -86,7 +77,6 @@ export function validateSingleSecretDomainPattern(
       kind: "empty",
       includeSubdomains: false,
       canToggleSubdomains: false,
-      previewText: "",
     };
   }
   const includeSubdomains = trimmed.startsWith("*.");
@@ -98,7 +88,7 @@ export function validateSingleSecretDomainPattern(
       kind: "invalid",
       includeSubdomains,
       canToggleSubdomains: includeSubdomains,
-      previewText: INVALID_DOMAIN_PATTERN_MESSAGE,
+      message: INVALID_DOMAIN_PATTERN_MESSAGE,
     };
   }
   const parsed: ParsedSecretDomainPattern = {
@@ -111,7 +101,6 @@ export function validateSingleSecretDomainPattern(
     parsed,
     includeSubdomains,
     canToggleSubdomains: true,
-    previewText: secretDomainPatternPreview(parsed),
   };
 }
 
@@ -154,7 +143,7 @@ export function evaluateSecretDomainPatterns(
         kind: "invalid",
         includeSubdomains: parsed.includeSubdomains,
         canToggleSubdomains: true,
-        previewText: DUPLICATE_DOMAIN_PATTERN_MESSAGE,
+        message: DUPLICATE_DOMAIN_PATTERN_MESSAGE,
       });
       continue;
     }

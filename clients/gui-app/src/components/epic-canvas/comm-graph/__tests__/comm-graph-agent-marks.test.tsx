@@ -1,7 +1,8 @@
 /**
  * The chat marks on the communication graph: a chat agent's node and its
  * detail panel header wear the bot's saved mascot, the thread mark or the
- * worker mark, and a peer-task stand-in keeps its caption. The task, its stores and the mark deciders are the real
+ * worker mark, and a peer-task stand-in keeps its caption. The detail panel's
+ * words name the chat by its kind. The task, its stores and the mark deciders are the real
  * ones; only the hover card (which reads sandbox and host queries) and the
  * host reachability probe are stubbed.
  */
@@ -17,7 +18,7 @@ vi.mock("@/hooks/agent/use-host-reachability", async (importOriginal) => ({
 }));
 
 import type { ReactElement, ReactNode } from "react";
-import { cleanup, render } from "@testing-library/react";
+import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ReactFlowProvider, type NodeProps } from "@xyflow/react";
 import {
@@ -45,6 +46,7 @@ import {
 import { MarkTask } from "@/components/task-bots/__tests__/mark-task";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { WithTestQueryClient } from "@/__tests__/with-test-query-client";
+import { tooltipTextNear } from "@/components/ui/__tests__/tooltip-probe";
 import type { CommGraphAgentNode } from "@/lib/comm-graph/comm-graph-model";
 
 const EPIC_ID = "epic-graph-marks";
@@ -201,5 +203,22 @@ describe("the detail panel header of a chat agent", () => {
 
   it("wears the worker mark for a worker at rest", () => {
     expect(markCounts(renderPanel(agent(WORKER_ID)))).toEqual(WORKER_MARK);
+  });
+});
+
+describe("the detail panel's words name the chat by its kind", () => {
+  it.each([
+    [BOT_ID, "bot"],
+    [THREAD_ID, "thread"],
+    [WORKER_ID, "worker"],
+    ["chat-the-task-does-not-hold", "agent"],
+  ])("for %s: a %s", (chatId, noun) => {
+    renderPanel(agent(chatId));
+
+    const open = screen.getByRole("button", { name: `Open ${noun}` });
+    expect(tooltipTextNear(open)).toBe(`Open ${noun}`);
+    expect(screen.getByTestId("comm-graph-agent-panel-empty").textContent).toBe(
+      `No captured activity for this ${noun} yet. The graph records messages between agents and broker notices.`,
+    );
   });
 });

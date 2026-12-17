@@ -96,7 +96,7 @@ const censusRows: ReadonlyArray<{
       {
         name: "Post-delete worktree cleanup",
         source: "src/lib/epics/run-worktree-cleanup.ts",
-        evidence: "export async function runWorktreeCleanup(",
+        evidence: "export function runWorktreeCleanup(",
       },
     ],
   },

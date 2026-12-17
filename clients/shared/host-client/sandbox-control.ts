@@ -1,5 +1,6 @@
 import type { HostSandboxState } from "@traycer/protocol/host/host-status";
 import {
+  SANDBOX_CAPACITY_WAIT_CANCELLED,
   SANDBOX_REFUSAL_CODE_FROZEN,
   SANDBOX_REFUSAL_CODE_INSUFFICIENT_CREDIT,
   SANDBOX_REFUSAL_CODE_NOT_FOUND,
@@ -12,6 +13,8 @@ import {
   SANDBOX_REFUSAL_CODE_VERB_NOT_AVAILABLE,
   sandboxAutomationOpenResponseSchema,
   sandboxAutomationResponseSchema,
+  sandboxCancelWakeRequestSchema,
+  sandboxCancelWakeResponseSchema,
   sandboxCatalogueSchema,
   sandboxCreateAcceptedSchema,
   sandboxCostSchema,
@@ -185,6 +188,10 @@ export type SandboxVerbFetchResult =
   | { readonly kind: "ok"; readonly settled: boolean }
   | SandboxControlFailure;
 
+export type SandboxCancelWakeFetchResult =
+  | { readonly kind: "ok" }
+  | SandboxControlFailure;
+
 /**
  * A lifecycle verb's answer: {@link SandboxVerbFetchResult}, plus the state
  * the server's row reached, which need not be the verb's own (a suspend whose
@@ -196,6 +203,7 @@ export type SandboxLifecycleVerbFetchResult =
       readonly kind: "ok";
       readonly settled: boolean;
       readonly state: HostSandboxState | null;
+      readonly wakeOperationId?: string;
     }
   | SandboxControlFailure;
 
@@ -215,7 +223,7 @@ export type SandboxWakeVerb = Extract<SandboxLifecycleVerb, "resume" | "start">;
  * `..` with `/resume` would `POST /api/resume` under the user's bearer and an
  * empty id on destroy would `DELETE` the collection.
  */
-const SANDBOX_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
+export const SANDBOX_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 
 const INVALID_SANDBOX_ID: SandboxControlFailure = {
   kind: "network-error",
@@ -238,6 +246,7 @@ type RawCall =
   | { readonly kind: "network-error"; readonly detail: string };
 
 interface CallInit {
+  readonly candidateProof?: string | null;
   readonly method: string;
   readonly body: string | null;
   readonly timeoutMs: number;
@@ -291,6 +300,8 @@ function requestHeaders(
     proxyToken === null
       ? {}
       : { "Proxy-Authorization": `Bearer ${proxyToken}` };
+  if (init.candidateProof != null)
+    headers["x-traycer-sandbox-candidate-proof"] = init.candidateProof;
   headers.Authorization = `Bearer ${bearerToken}`;
   headers.Accept = "application/json";
   if (init.body !== null) headers["Content-Type"] = "application/json";
@@ -338,7 +349,9 @@ async function callWithSignal(
   return { kind: "response", status: response.status, body };
 }
 
-function neverCompleted(error: unknown): RawCall {
+function neverCompleted(
+  error: unknown,
+): Extract<RawCall, { kind: "network-error" }> {
   return {
     kind: "network-error",
     detail:
@@ -659,7 +672,7 @@ export async function fetchSandboxViaHttp(
   if (!isSuccess(raw.status)) return failureOf(raw.status, raw.body);
   // The verbs answer the same `{ sandbox }` body.
   const parsed = sandboxLifecycleVerbResponseSchema.safeParse(raw.body);
-  if (!parsed.success) {
+  if (!parsed.success || parsed.data.sandbox.id !== sandboxId) {
     return {
       kind: "network-error",
       detail: "the sandbox did not match the contract",
@@ -795,16 +808,79 @@ export async function createSandboxViaHttp(
   proxyToken: string | null,
   request: SandboxCreateRequest,
 ): Promise<SandboxCreateFetchResult> {
-  const raw = await call(
+  return parseCreate(
+    await sendCreate(serverBaseUrl, bearerToken, proxyToken, request, null),
+  );
+}
+
+// A separate entry point so an empty approval can never become an ordinary
+// create. The proof is scoped to this POST, never to the shared auth headers.
+export async function createStagingLinuxCandidateViaHttp(
+  serverBaseUrl: string,
+  bearerToken: string,
+  proxyToken: string,
+  request: SandboxCreateRequest,
+  proof: string,
+): Promise<SandboxCreateFetchResult | { readonly kind: "replayed" }> {
+  if (
+    serverBaseUrl !== "https://server.dev.traycer.ai" ||
+    !proxyToken ||
+    !bearerToken ||
+    request.os !== "linux" ||
+    !request.burst ||
+    !request.environmentId ||
+    !request.clientRequestId ||
+    !request.createdByTaskId ||
+    request.createdByAgentId !== null ||
+    request.createdByHostId !== null ||
+    request.idleMinutes !== null ||
+    request.destroyAfterRestingMinutes !== null ||
+    typeof proof !== "string" ||
+    !/^[A-Za-z0-9_-]{1,1960}\.[A-Za-z0-9_-]{86}\.[A-Za-z0-9_-]{4412}$/.test(
+      proof,
+    )
+  ) {
+    return {
+      kind: "network-error",
+      detail: "invalid staging candidate request",
+    };
+  }
+  const raw = await sendCreate(
+    serverBaseUrl,
+    bearerToken,
+    proxyToken,
+    request,
+    proof,
+  );
+  if (raw.kind === "response" && isSuccess(raw.status) && raw.status !== 202) {
+    // A replay refers to an existing guest. Never take ownership of it.
+    if (raw.status === 200) return { kind: "replayed" };
+    return { kind: "network-error", detail: "no new candidate confirmed" };
+  }
+  return parseCreate(raw);
+}
+
+async function sendCreate(
+  serverBaseUrl: string,
+  bearerToken: string,
+  proxyToken: string | null,
+  request: SandboxCreateRequest,
+  candidateProof: string | null,
+): Promise<RawCall> {
+  return call(
     sandboxesUrl(serverBaseUrl, ""),
     {
       method: "POST",
+      candidateProof,
       body: JSON.stringify(request),
       timeoutMs: SANDBOX_CREATE_FETCH_TIMEOUT_MS,
     },
     bearerToken,
     proxyToken,
   );
+}
+
+function parseCreate(raw: RawCall): SandboxCreateFetchResult {
   if (raw.kind === "network-error") return raw;
   if (!isSuccess(raw.status)) {
     const failure = failureOf(raw.status, raw.body);
@@ -980,7 +1056,8 @@ export async function keepSandboxViaHttp(
  *
  * `gesture` is what the verb came from when it was not its own menu item
  * (Open terminal, Send, Open files), recorded on the operation it starts;
- * `null` names none.
+ * `null` names none. The trailing flag accepts void for legacy callers.
+ * Only an explicit true on Start or Resume requests a cancellable wait.
  */
 export async function runSandboxVerbViaHttp(
   serverBaseUrl: string,
@@ -990,6 +1067,7 @@ export async function runSandboxVerbViaHttp(
   verb: SandboxLifecycleVerb,
   gesture: SandboxVerbGesture | null,
   timeoutMs: number,
+  waitForCapacity: boolean | void,
 ): Promise<SandboxLifecycleVerbFetchResult> {
   return runSandboxVerbViaHttpWithSignal(
     serverBaseUrl,
@@ -1000,6 +1078,7 @@ export async function runSandboxVerbViaHttp(
     gesture,
     timeoutMs,
     null,
+    waitForCapacity,
   );
 }
 
@@ -1012,13 +1091,19 @@ export async function runSandboxVerbViaHttpWithSignal(
   gesture: SandboxVerbGesture | null,
   timeoutMs: number,
   signal: AbortSignal | null,
+  waitForCapacity: boolean | void,
 ): Promise<SandboxLifecycleVerbFetchResult> {
   if (!SANDBOX_ID_PATTERN.test(sandboxId)) return INVALID_SANDBOX_ID;
   const raw = await call(
     sandboxesUrl(serverBaseUrl, `/${sandboxId}/${verb}`),
     {
       method: "POST",
-      body: gesture === null ? null : JSON.stringify({ gesture }),
+      body: JSON.stringify({
+        ...(gesture === null ? {} : { gesture }),
+        ...(waitForCapacity === true && (verb === "start" || verb === "resume")
+          ? { waitForCapacity: true }
+          : {}),
+      }),
       signal,
       timeoutMs: Math.min(
         Math.max(timeoutMs, 0),
@@ -1031,11 +1116,55 @@ export async function runSandboxVerbViaHttpWithSignal(
   if (raw.kind === "network-error") return raw;
   if (!isSuccess(raw.status)) return failureOf(raw.status, raw.body);
   const parsed = sandboxLifecycleVerbResponseSchema.safeParse(raw.body);
+  const sandbox =
+    parsed.success && parsed.data.sandbox.id === sandboxId
+      ? parsed.data.sandbox
+      : null;
   return {
     kind: "ok",
     settled: raw.status !== 202,
-    state: parsed.success ? parsed.data.sandbox.state : null,
+    state: sandbox?.state ?? null,
+    ...(sandbox?.wakeOperationId === undefined
+      ? {}
+      : { wakeOperationId: sandbox.wakeOperationId }),
   };
+}
+
+/** Cancel only the queued operation the person saw, never a replacement. */
+export async function cancelSandboxWakeViaHttp(
+  serverBaseUrl: string,
+  bearerToken: string,
+  proxyToken: string | null,
+  sandboxId: string,
+  operationId: string,
+  signal: AbortSignal | null,
+): Promise<SandboxCancelWakeFetchResult> {
+  if (!SANDBOX_ID_PATTERN.test(sandboxId)) return INVALID_SANDBOX_ID;
+  const request = sandboxCancelWakeRequestSchema.safeParse({ operationId });
+  if (!request.success) {
+    return { kind: "network-error", detail: "invalid wake operation id" };
+  }
+  if (signal?.aborted) return neverCompleted(signal.reason);
+  const raw = await call(
+    sandboxesUrl(serverBaseUrl, `/${sandboxId}/cancel-wake`),
+    {
+      method: "POST",
+      body: JSON.stringify(request.data),
+      signal,
+      timeoutMs: SANDBOX_CONTROL_FETCH_TIMEOUT_MS,
+    },
+    bearerToken,
+    proxyToken,
+  );
+  if (raw.kind === "network-error") return raw;
+  if (!isSuccess(raw.status)) return failureOf(raw.status, raw.body);
+  if (
+    raw.status !== 200 ||
+    !sandboxCancelWakeResponseSchema.safeParse(raw.body).success
+  ) {
+    return { kind: "network-error", detail: "unconfirmed wake cancellation" };
+  }
+  return { kind: "ok" };
 }
 
 // -----------------------------------------------------------------------------
@@ -1076,8 +1205,75 @@ export function isSandboxFrozenInEffect(
 /** What the sandbox list says about one sandbox right now. */
 export type SandboxDialFacts = Pick<
   SandboxSummary,
-  "id" | "state" | "frozen" | "failureCode" | "lastTransitionAt" | "operation"
+  | "id"
+  | "state"
+  | "frozen"
+  | "failureCode"
+  | "lastTransitionAt"
+  | "operation"
+  | "wakeBudgetMs"
+  | "capacityWaitSupported"
+  | "capacityWait"
+  | "wakeOperationId"
 >;
+
+/** A cancel action can only target the wake that still owns this queue. */
+export function sandboxCapacityWait(
+  facts: Pick<SandboxDialFacts, "state" | "wakeOperationId" | "capacityWait">,
+): NonNullable<SandboxDialFacts["capacityWait"]> | null {
+  return (facts.state === "starting" || facts.state === "resuming") &&
+    facts.capacityWait !== undefined &&
+    facts.capacityWait.operationId === facts.wakeOperationId
+    ? facts.capacityWait
+    : null;
+}
+
+/**
+ * One observer of one wake. On an active row only an opted-in reservation
+ * advertises support. A claim after a visible queue starts one launch budget.
+ * If that launch could not boot, the same queue can return at the claim's
+ * transition time. A replay of the earlier queue cannot extend the launch.
+ */
+export function sandboxWakeRenewal(): (
+  row: SandboxDialFacts | null | undefined,
+) => boolean {
+  let operationId: string | undefined;
+  let since: number | undefined;
+  let queuedAt: number | undefined;
+  let claimed = false;
+  let latest = -Infinity;
+  return (row) => {
+    if (row === undefined || row === null) return false;
+    if (
+      (row.state !== "starting" && row.state !== "resuming") ||
+      row.wakeOperationId === undefined ||
+      row.lastTransitionAt < latest
+    )
+      return false;
+    operationId ??= row.wakeOperationId;
+    if (row.wakeOperationId !== operationId) return false;
+    latest = row.lastTransitionAt;
+    const supported = row.capacityWaitSupported === true;
+    if (row.capacityWait === undefined) {
+      if (
+        !supported ||
+        claimed ||
+        (queuedAt !== undefined && latest <= queuedAt)
+      )
+        return false;
+      claimed = true;
+      return true;
+    }
+    const queue = sandboxCapacityWait(row);
+    if (!supported || queue === null) return false;
+    if (since !== undefined && since !== queue.since) return false;
+    if (claimed && queuedAt !== undefined && latest <= queuedAt) return false;
+    since = queue.since;
+    queuedAt = latest;
+    claimed = false;
+    return true;
+  };
+}
 
 /**
  * The outcome of {@link ensureSandboxAwake}:
@@ -1092,7 +1288,8 @@ export type SandboxDialFacts = Pick<
  *  - `not-wakeable`       — the sandbox is destroyed or failed.
  *  - `failed`             — anything else, with a stable `detail` and the
  *                           failure code when one was given.
- *  - `stopped`            — the person stopped a wait with no time limit.
+ *  - `stopped`            — observation ended locally, or the operation
+ *                           landed at rest with a confirmed cancellation.
  */
 export type SandboxWakeOutcome =
   | { readonly kind: "awake" }
@@ -1114,16 +1311,20 @@ export type SandboxWakeOutcome =
       readonly detail: string;
       readonly failureCode?: string;
     }
-  | { readonly kind: "stopped" };
+  | {
+      readonly kind: "stopped";
+      readonly detail?: typeof SANDBOX_CAPACITY_WAIT_CANCELLED;
+    };
 
 /**
- * What ends a wake that has not settled: its budget running out, or, with no
- * time limit, only the person stopping it.
+ * The app supplies a launch budget. The CLI uses the row's wake allowance
+ * and can stop observing at any time. Create keeps its own waiting policy.
  */
 export type SandboxWakeLimit =
   | {
       readonly kind: "budget";
-      /** The WHOLE wake, the lifecycle verb included. */
+      readonly signal?: AbortSignal;
+      /** Includes the lifecycle verb. */
       readonly timeoutMs: number;
       readonly now: () => number;
       /** Starts the wake's budget clock; see {@link SandboxWakeBudget}. */
@@ -1131,9 +1332,14 @@ export type SandboxWakeLimit =
     }
   | { readonly kind: "until-stopped"; readonly signal: AbortSignal };
 
+type WakeReply = SandboxVerbFetchResult &
+  Pick<SandboxDialFacts, "wakeOperationId">;
+
 export interface EnsureSandboxAwakeDeps {
   /** The facts the caller dialed from (its host list row joined to the sandbox id). */
   readonly initial: SandboxDialFacts;
+  readonly supportsCapacityWait?: boolean;
+  readonly onCapacityWait?: (sandboxId: string, operationId: string) => void;
   /**
    * Calls the wake verb; the runner host's `runSandboxVerb`. `timeoutMs` is
    * what is left of the wake's budget (the verb's own limit with none), and
@@ -1143,7 +1349,8 @@ export interface EnsureSandboxAwakeDeps {
     sandboxId: string,
     verb: SandboxWakeVerb,
     timeoutMs: number,
-  ) => Promise<SandboxVerbFetchResult>;
+    waitForCapacity: boolean,
+  ) => Promise<WakeReply>;
   /** A fresh list read. `null` when the row is gone, `undefined` if the read failed. */
   readonly readFacts: () => Promise<SandboxDialFacts | null | undefined>;
   readonly sleep: (ms: number) => Promise<void>;
@@ -1153,9 +1360,8 @@ export interface EnsureSandboxAwakeDeps {
 }
 
 /**
- * The wake's one budget, started before the lifecycle verb is sent.
- * `elapsed` settles once the budget is spent and every await of the wake
- * races it; `cancel` stops the clock once the wake has its answer.
+ * The clock starts before the lifecycle verb. Only a confirmed, cancellable
+ * queue can renew it. Every other await must fit in the remaining budget.
  */
 export interface SandboxWakeBudget {
   readonly elapsed: Promise<void>;
@@ -1166,32 +1372,54 @@ interface WakeWait {
   readonly signal: AbortSignal;
   readonly endedOutcome: SandboxWakeOutcome;
   requestMs(): number;
+  renew(): void;
   close(): void;
 }
 
-function startWakeWait(limit: SandboxWakeLimit): WakeWait {
-  if (limit.kind === "budget") {
-    // One budget for the whole wake, taken BEFORE the verb: the lifecycle verb
-    // alone can hold its request for minutes, and a budget that started after
-    // it let one wake pend for over six minutes with every retry joining it.
-    const deadline = limit.now() + limit.timeoutMs;
-    const budget = limit.startBudget(limit.timeoutMs);
-    // untilAborted removes each poll's listener as it settles. Racing every
-    // poll against one promise would retain all of them for the whole wait.
-    const controller = new AbortController();
-    void budget.elapsed.then(() => controller.abort());
-    return {
-      signal: controller.signal,
-      endedOutcome: WAKE_TIMED_OUT,
-      requestMs: () => deadline - limit.now(),
-      close: () => budget.cancel(),
-    };
+function startWakeWait({ initial, limit }: EnsureSandboxAwakeDeps): WakeWait {
+  const controller = new AbortController();
+  const stop = (): void => controller.abort();
+  limit.signal?.addEventListener("abort", stop, { once: true });
+
+  let cancel = (): void => undefined;
+  let deadline = Infinity;
+  function renew(): void {
+    cancel();
+    if (limit.kind === "budget") {
+      deadline = limit.now() + limit.timeoutMs;
+      const budget = limit.startBudget(limit.timeoutMs);
+      let current = true;
+      void budget.elapsed.then(() => {
+        if (current) stop();
+      });
+      cancel = () => {
+        current = false;
+        budget.cancel();
+      };
+    } else if (initial.state !== "creating") {
+      const timer = setTimeout(
+        stop,
+        Math.max(initial.wakeBudgetMs ?? 0, SANDBOX_VERB_FETCH_TIMEOUT_MS),
+      );
+      cancel = () => clearTimeout(timer);
+    }
   }
+  renew();
   return {
-    signal: limit.signal,
-    endedOutcome: WAKE_STOPPED,
-    requestMs: () => SANDBOX_VERB_FETCH_TIMEOUT_MS,
-    close: () => undefined,
+    signal: controller.signal,
+    get endedOutcome() {
+      return limit.signal?.aborted ? WAKE_STOPPED : WAKE_TIMED_OUT;
+    },
+    requestMs: () =>
+      limit.kind === "budget"
+        ? deadline - limit.now()
+        : SANDBOX_VERB_FETCH_TIMEOUT_MS,
+    renew,
+    close: () => {
+      cancel();
+      limit.signal?.removeEventListener("abort", stop);
+      stop();
+    },
   };
 }
 
@@ -1230,79 +1458,188 @@ export function sandboxWakeCapacityRefusalMessage(
 export async function ensureSandboxAwake(
   deps: EnsureSandboxAwakeDeps,
 ): Promise<SandboxWakeOutcome> {
-  const settled = settledOutcome(deps.initial);
+  const { initial } = deps;
+  const settled = settledOutcome(initial);
   if (settled !== null) return settled;
+  if (deps.limit.signal?.aborted) return WAKE_STOPPED;
 
-  const wait = startWakeWait(deps.limit);
-  try {
-    let verb = wakeVerbFor(deps.initial.state);
-    let latestTransition = deps.initial.lastTransitionAt;
-    while (!wait.signal.aborted) {
-      if (verb !== null) {
-        const result = await untilAborted(
-          deps.wake(deps.initial.id, verb, wait.requestMs()),
-          wait.signal,
-        );
-        if (result.kind !== "ok") {
-          // A lost reply or an already moving sandbox leaves the outcome
-          // unknown. The CLI can still learn it from the list.
-          const pending =
-            result.kind === "network-error" ||
-            (result.kind === "refused" &&
-              result.status === 409 &&
-              result.code === SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT);
-          if (deps.limit.kind === "budget" || !pending) {
-            return outcomeOfWakeFailure(result);
-          }
-        }
-        verb = null;
-      }
-      if (wait.requestMs() <= 0) return wait.endedOutcome;
-      await untilAborted(deps.sleep(deps.pollIntervalMs), wait.signal);
-      const facts = await untilAborted(deps.readFacts(), wait.signal);
-      // A failed read cannot prove a rollback or justify another wake.
-      if (facts === undefined) continue;
-      if (facts === null) {
-        return { kind: "not-wakeable", state: null };
-      }
+  const verb = wakeVerbFor(initial.state);
+  const waitForCapacity =
+    deps.supportsCapacityWait === true &&
+    initial.capacityWaitSupported === true &&
+    initial.state !== "creating";
+  // A resting row can still carry the id and outcome of its previous wake.
+  // Only the POST or a fresh transition can identify the new operation.
+  let operationId = verb === null ? initial.wakeOperationId : undefined;
+  const wait = startWakeWait(deps);
+
+  async function request(
+    action: SandboxWakeVerb,
+  ): Promise<SandboxWakeOutcome | null> {
+    const timeoutMs = Math.min(wait.requestMs(), SANDBOX_VERB_FETCH_TIMEOUT_MS);
+    if (timeoutMs <= 0) return WAKE_TIMED_OUT;
+    // Renewing observation must never extend the request itself, even if
+    // the transport ignores its deadline. Its loss leaves the list authoritative.
+    const post = composeRequestAbort(wait.signal, timeoutMs);
+    let result: WakeReply;
+    try {
+      result = await untilAborted(
+        deps.wake(initial.id, action, timeoutMs, waitForCapacity),
+        post.signal,
+      );
+    } catch (error) {
+      if (wait.signal.aborted) return wait.endedOutcome;
+      if (post.signal.aborted) return waitForCapacity ? null : WAKE_TIMED_OUT;
+      throw error;
+    } finally {
+      post.clear();
+    }
+    if (result.kind === "ok") {
       if (
-        deps.limit.kind === "until-stopped" &&
+        result.wakeOperationId !== undefined &&
+        result.wakeOperationId !== initial.wakeOperationId
+      ) {
+        if (operationId !== undefined && operationId !== result.wakeOperationId)
+          return WAKE_REPLACED;
+        operationId = result.wakeOperationId;
+      }
+      return null;
+    }
+    // A lost answer or a concurrent wake can still be resolved by the list.
+    if (
+      (result.kind === "network-error" &&
+        (waitForCapacity || deps.limit.kind === "until-stopped")) ||
+      (result.kind === "refused" &&
+        result.status === 409 &&
+        result.code === SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT)
+    ) {
+      return null;
+    }
+    return outcomeOfWakeFailure(result);
+  }
+
+  async function observe(): Promise<SandboxWakeOutcome> {
+    let latestTransition = initial.lastTransitionAt;
+    const renew = sandboxWakeRenewal();
+    let reported = false;
+    function observeActive(row: SandboxDialFacts): boolean {
+      if (!waitForCapacity || !renew(row)) return false;
+      const queue = sandboxCapacityWait(row);
+      if (!reported && queue !== null) {
+        deps.onCapacityWait?.(row.id, queue.operationId);
+        reported = true;
+      }
+      return true;
+    }
+    observeActive(initial);
+    while (!wait.signal.aborted && wait.requestMs() > 0) {
+      await untilAborted(deps.sleep(deps.pollIntervalMs), wait.signal);
+      if (wait.signal.aborted) break;
+      const facts = await readWakeFacts(deps, wait);
+      if (wait.signal.aborted || wait.requestMs() <= 0) break;
+      if (facts === null) return { kind: "not-wakeable", state: null };
+      if (
+        facts === undefined ||
+        facts.id !== initial.id ||
         facts.lastTransitionAt < latestTransition
       )
         continue;
-      const outcome = settledOutcome(facts);
-      if (outcome !== null) return outcome;
-      // The list can repeat the row we woke, including a previous failure.
-      // Only a newer transition can prove a rollback or require another wake.
+
+      const atRest = isSandboxAtRest(facts.state);
+      const nextId = facts.wakeOperationId;
+      // A stale list can repeat the pre-request row even after the POST
+      // answered. It proves neither cancellation nor a failed attempt.
       if (
-        deps.limit.kind === "budget" ||
-        facts.lastTransitionAt === latestTransition
+        atRest &&
+        !facts.frozen &&
+        facts.lastTransitionAt === initial.lastTransitionAt &&
+        (nextId === undefined ||
+          (verb !== null && nextId === initial.wakeOperationId))
       )
         continue;
       latestTransition = facts.lastTransitionAt;
-      if (!isSandboxAtRest(facts.state)) continue;
-      const { operation } = facts;
-      const rolledBack =
-        operation?.state === facts.state &&
-        operation.outcomeCause === "failure";
-      if (rolledBack || (operation === null && facts.failureCode !== null)) {
-        const failureCode = operation?.outcomeDetail ?? facts.failureCode;
-        return {
-          kind: "failed",
-          detail: "the sandbox stopped before it was awake",
-          ...(failureCode === null ? {} : { failureCode }),
-        };
-      }
-      verb = wakeVerbFor(facts.state);
+      if (
+        nextId !== undefined &&
+        operationId !== undefined &&
+        nextId !== operationId
+      )
+        return atRest ? WAKE_ENDED_AT_REST : WAKE_REPLACED;
+
+      const outcome = settledOutcome(facts);
+      if (outcome !== null) return outcome;
+      if (atRest) return wakeAtRest(facts);
+
+      if (facts.state !== "starting" && facts.state !== "resuming") continue;
+      operationId ??= nextId;
+      if (observeActive(facts)) wait.renew();
     }
     return wait.endedOutcome;
+  }
+
+  try {
+    if (verb === null) return await observe();
+    const posted = request(verb);
+    if (!waitForCapacity) return (await posted) ?? (await observe());
+    // The server can hold the POST while the queue is already cancellable.
+    // Start one observer alongside it, and keep it across a late 202 or 409.
+    const observed = observe();
+    return (await Promise.race([posted, observed])) ?? (await observed);
   } catch (error) {
-    if (wait.signal.aborted && error === wait.signal.reason) {
+    if (wait.signal.aborted && error === wait.signal.reason)
       return wait.endedOutcome;
-    }
     throw error;
   } finally {
     wait.close();
+  }
+}
+
+const WAKE_REPLACED: SandboxWakeOutcome = {
+  kind: "failed",
+  detail: "another operation replaced the sandbox wake",
+};
+
+const WAKE_ENDED_AT_REST = {
+  kind: "failed",
+  detail: "the sandbox stopped before it was awake",
+} satisfies SandboxWakeOutcome;
+
+function wakeAtRest(facts: SandboxDialFacts): SandboxWakeOutcome {
+  const operation =
+    facts.operation?.state === facts.state ? facts.operation : null;
+  // Older views can omit operation enrichment but retain the row's code.
+  if (
+    facts.failureCode === SANDBOX_CAPACITY_WAIT_CANCELLED ||
+    operation?.outcomeDetail === SANDBOX_CAPACITY_WAIT_CANCELLED
+  )
+    return { kind: "stopped", detail: SANDBOX_CAPACITY_WAIT_CANCELLED };
+  const failureCode =
+    operation?.outcomeCause === "failure"
+      ? (operation.outcomeDetail ?? facts.failureCode)
+      : facts.failureCode;
+  return failureCode === null
+    ? WAKE_ENDED_AT_REST
+    : { ...WAKE_ENDED_AT_REST, failureCode };
+}
+
+async function readWakeFacts(
+  deps: EnsureSandboxAwakeDeps,
+  wait: WakeWait,
+): Promise<SandboxDialFacts | null | undefined> {
+  if (deps.initial.state === "creating") {
+    return untilAborted(deps.readFacts(), wait.signal);
+  }
+  const read = composeRequestAbort(
+    wait.signal,
+    SANDBOX_CONTROL_FETCH_TIMEOUT_MS,
+  );
+  try {
+    return await untilAborted(deps.readFacts(), read.signal);
+  } catch (error) {
+    if (wait.signal.aborted) throw wait.signal.reason;
+    if (error === read.signal.reason && read.signal.aborted) return undefined;
+    throw error;
+  } finally {
+    read.clear();
   }
 }
 

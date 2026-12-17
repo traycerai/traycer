@@ -537,7 +537,7 @@ function useCreateChatForClient<TVariables>(
         // reason as free text and deliberately mints no wire code for it
         // (`WORKTREE_CREATE_FAILED` is a chat-stream reject code only), so the
         // bare fallback is the whole of what the user gets - "Couldn't create
-        // agent.", with the actual cause reachable only by opening host.log.
+        // the bot.", with the actual cause reachable only by opening host.log.
         //
         // `toastFromHostErrorWithDetail` appends the host text ONLY when no
         // mapped copy claimed the error, so every branch above
@@ -545,7 +545,7 @@ function useCreateChatForClient<TVariables>(
         // written-for-a-person sentence and never gains a raw suffix.
         toastFromHostErrorWithDetail(
           error,
-          isThread ? "Couldn't create the thread." : "Couldn't create agent.",
+          isThread ? "Couldn't create the thread." : "Couldn't create the bot.",
         );
       },
     },

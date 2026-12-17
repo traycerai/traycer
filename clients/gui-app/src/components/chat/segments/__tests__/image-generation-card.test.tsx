@@ -379,6 +379,7 @@ describe("<ToolSegment /> image_generation promotion routing", () => {
           mcpApp={null}
           feedbackDraft={null}
           sandbox={null}
+          skillChange={null}
           variant="card"
         />
       </ChatExpansionTestProviders>,
@@ -421,6 +422,7 @@ describe("<ToolSegment /> image_generation promotion routing", () => {
           mcpApp={null}
           feedbackDraft={null}
           sandbox={null}
+          skillChange={null}
           variant="card"
         />
       </ChatExpansionTestProviders>,

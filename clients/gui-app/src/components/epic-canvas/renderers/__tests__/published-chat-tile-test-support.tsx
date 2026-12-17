@@ -574,9 +574,9 @@ vi.mock("@/hooks/sandboxes/use-sandbox-list-query", async (importOriginal) => {
     >();
   return {
     ...actual,
-    useSandboxList: () => {
+    useSandboxList: (...args: Parameters<typeof actual.useSandboxList>) => {
       const sources = sandboxSurface.sources;
-      if (sources === null) return actual.useSandboxList();
+      if (sources === null) return actual.useSandboxList(...args);
       return {
         data:
           sources.sandboxes === null
@@ -756,9 +756,9 @@ vi.mock("@/components/epic-canvas/renderers/chat-tile", async () => {
           cloneTargetLabel={cloneTargetLabel}
           environmentOwned={ownership.environmentOwned}
           showsPublishedCopy={props.showsPublishedCopy}
-          onClone={() => undefined}
+          onAction={() => undefined}
           continueTargetLabel={null}
-          cloning={false}
+          actionPending={false}
           className={undefined}
           testId={props.testId}
         />

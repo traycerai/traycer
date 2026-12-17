@@ -1,7 +1,4 @@
-import {
-  useHostMethodSupport,
-  useHostSupportsMethod,
-} from "@/hooks/host/use-host-supports-method";
+import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useRecordWriteServingHostId } from "@/hooks/epic/use-epic-record-mutation-client";
 
@@ -42,26 +39,4 @@ export function useBotArchiveSupported(hostId: string): boolean {
     "epic.setChatArchived",
   );
   return useHostSupportsMethod(servingHostId, SET_CHAT_ARCHIVED_METHOD);
-}
-
-/**
- * The tri-state behind {@link useChatArchiveSupported}, for the one decision
- * that must not collapse it: whether to HIDE archived rows.
- *
- * Hiding and revealing are gated differently, and deliberately so. Every
- * archive *affordance* is hidden unless support is positively known
- * (`useChatArchiveSupported`, fail-closed). But hiding rows on a host that is
- * KNOWN to lack the method would strand them: the archive visibility filter, the
- * Unarchive entry and the empty-state hint are all capability-gated, so a row
- * archived on a newer host and then seen from an older one would be invisible
- * with nothing left to bring it back. Archived records must never become
- * unreachable, so a known-absent host stops hiding.
- *
- * `null` (pre-handshake) keeps hiding rather than revealing: revealing on
- * unknown would flash archived rows on every cold start and then hide them a
- * moment later, which is worse than the toggle appearing late.
- */
-export function useChatArchiveSupportState(): boolean | null {
-  const epicHostId = useEpicSessionHostId();
-  return useHostMethodSupport(epicHostId, SET_CHAT_ARCHIVED_METHOD);
 }

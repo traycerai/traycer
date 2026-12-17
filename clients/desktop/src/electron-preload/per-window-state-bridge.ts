@@ -41,6 +41,10 @@ export interface PerWindowStateBridgeSurface {
   update(
     patch: PerWindowStatePatch,
   ): Promise<PerWindowStateUpdateAcknowledgement | void>;
+  project(
+    patch: PerWindowStatePatch,
+  ): Promise<PerWindowStateUpdateAcknowledgement | void>;
+  requestWrite(): Promise<void>;
   clear(): Promise<void>;
   onChange(handler: Listener<PerWindowSnapshot>): Disposable;
 }
@@ -59,6 +63,16 @@ export function buildPerWindowStateBridge(): PerWindowStateBridgeSurface {
       invokeRunnerHost(RunnerHostInvoke.perWindowStateUpdate, patch).then(
         rejectUnwritten,
       ) as Promise<PerWindowStateUpdateAcknowledgement | void>,
+    project: (patch) =>
+      invokeRunnerHost(
+        RunnerHostInvoke.perWindowStateUpdate,
+        patch,
+        "projection",
+      ).then(
+        rejectUnwritten,
+      ) as Promise<PerWindowStateUpdateAcknowledgement | void>,
+    requestWrite: () =>
+      invokeRunnerHost<void>(RunnerHostInvoke.perWindowStateRequestWrite),
     clear: () =>
       invokeRunnerHost(RunnerHostInvoke.perWindowStateClear)
         .then(rejectUnwritten)

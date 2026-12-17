@@ -64,8 +64,8 @@ export interface ArtifactQuoteActions {
 }
 
 /**
- * Sends a frozen artifact excerpt into a chat's composer draft and puts that
- * chat in front of the user. Never submits.
+ * Sends an artifact excerpt into a chat's composer draft and puts that chat
+ * in front of the user. Never submits.
  *
  * The artifact's title and status are read at send time, from its pin where
  * the task is read through the index lane, else from the open-epic

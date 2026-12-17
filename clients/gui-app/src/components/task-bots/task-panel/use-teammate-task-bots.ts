@@ -1,7 +1,8 @@
 import { createContext, useMemo } from "react";
 import { useCloudChatList } from "@/hooks/chats/use-cloud-chat-queries";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
-import { useEpicStore } from "@/hooks/use-epic-store";
+import { EMPTY_PROJECTED_SLICES } from "@/stores/epics/open-epic/types";
+import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { useCloudChatRowsStateKinds } from "@/lib/bots-in-tasks/unlabelled-cloud-chat";
 import { heldParentKindIn } from "./cloud-chat-roles";
 import { teammateTaskBots, type TeammateTaskBot } from "./teammate-task-chats";
@@ -29,7 +30,10 @@ export function useTeammateTaskBots(
     hasData: rows !== undefined,
     refetch: list.refetch,
   });
-  const chats = useEpicStore((state) => state.chats);
+  const chats = useMaybeEpicStore(
+    (state) => state.chats,
+    EMPTY_PROJECTED_SLICES.chats,
+  );
   return useMemo(
     () =>
       rows === undefined

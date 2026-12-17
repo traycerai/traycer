@@ -27,6 +27,7 @@ declare global {
         outcome: "personal" | "network-error",
       ) => void;
       readonly createRequests: () => number;
+      readonly createdMessages: () => ReadonlyArray<string | null>;
     };
   }
 }

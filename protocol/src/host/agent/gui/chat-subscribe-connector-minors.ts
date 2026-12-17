@@ -7,3 +7,9 @@ export const CHAT_SUBSCRIBE_CONNECTOR_PROPOSAL_MINOR = 58;
  * deletes the key below it.
  */
 export const CHAT_SUBSCRIBE_REPLY_NEXT_STEPS_MINOR = 59;
+/**
+ * A card the host writes for a skill an agent changed carries the change
+ * (`tool_call.skillChange`), on rows and on `tool_call.completed`. A line
+ * below it is sent no such card at all.
+ */
+export const CHAT_SUBSCRIBE_SKILL_CHANGE_MINOR = 61;

@@ -18,20 +18,19 @@ import {
   environmentConfigurationPolicyPutV10,
   environmentConfigurationA2aScreeningPolicyGetV10,
   environmentConfigurationA2aScreeningPolicyPutV10,
-  environmentConfigurationSkillsImportV10,
-  environmentConfigurationSkillsSearchV10,
   environmentConfigurationSkillsListUpgradeV10ToV11,
   environmentConfigurationSkillsListV10,
   environmentConfigurationSkillsListV11,
   environmentConfigurationSkillsRemoveV10,
-  environmentConfigurationSkillsRestoreBundledV10,
   environmentConfigurationSkillsSetPolicyV10,
   environmentConfigurationSkillsSetProvidersV10,
-  environmentConfigurationSkillsStateV10,
-  environmentConfigurationSkillsUpdateV10,
   environmentConfigurationSkillsUploadV10,
   environmentBuiltInSkillsListV10,
+  environmentBuiltInSkillsListV11,
+  environmentBuiltInSkillsListUpgradeV10ToV11,
   environmentBuiltInSkillsReadV10,
+  environmentBuiltInSkillsReadV11,
+  environmentBuiltInSkillsReadUpgradeV10ToV11,
   environmentHistoryV10,
   environmentPlansListV10,
   environmentPlansListV11,
@@ -350,9 +349,10 @@ export const ENVIRONMENT_REDESIGN_RPC_METHODS = {
       downgradePathsFromLatest: {},
     },
   },
-  // The ten `environment.configuration.skills.*` methods through `.search` are
-  // retired with the computer's old skills system: no current computer serves
-  // them, and they stay registered only because released peers carry them.
+  // The five `environment.configuration.skills.*` methods from `.upload`
+  // through `.setPolicy` are retired with the computer's old skills system: no
+  // current computer serves them, and they stay registered only because
+  // released peers carry them.
   "environment.configuration.skills.upload": {
     degrade: { kind: "unsupported" },
     1: {
@@ -423,79 +423,19 @@ export const ENVIRONMENT_REDESIGN_RPC_METHODS = {
       downgradePathsFromLatest: {},
     },
   },
-  "environment.configuration.skills.update": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: environmentConfigurationSkillsUpdateV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "environment.configuration.skills.restoreBundled": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: environmentConfigurationSkillsRestoreBundledV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "environment.configuration.skills.state": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: environmentConfigurationSkillsStateV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "environment.configuration.skills.import": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: environmentConfigurationSkillsImportV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "environment.configuration.skills.search": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: environmentConfigurationSkillsSearchV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
   "environment.builtInSkills.list": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: environmentBuiltInSkillsListV10,
           upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: environmentBuiltInSkillsListV11,
+          upgradeFromPreviousVersion:
+            environmentBuiltInSkillsListUpgradeV10ToV11,
         },
       },
       downgradePathsFromLatest: {},
@@ -504,11 +444,16 @@ export const ENVIRONMENT_REDESIGN_RPC_METHODS = {
   "environment.builtInSkills.read": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: environmentBuiltInSkillsReadV10,
           upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: environmentBuiltInSkillsReadV11,
+          upgradeFromPreviousVersion:
+            environmentBuiltInSkillsReadUpgradeV10ToV11,
         },
       },
       downgradePathsFromLatest: {},

@@ -20,10 +20,7 @@ import {
   type World,
 } from "./expired-host-token-harness";
 import { hostTokenFailureCliError } from "../../internal/host-door-words";
-import {
-  WORKTREE_DELETE_BATCH,
-  WORKTREE_DELETE_LEGACY,
-} from "./expired-host-token-members";
+import { WORKTREE_DELETE_BATCH } from "./expired-host-token-members";
 
 /**
  * A one-shot local stream renews the host-only token it presents BEFORE it
@@ -76,7 +73,7 @@ vi.mock(
     (await import("./expired-host-token-seams")).streamFactoryModule(),
 );
 
-const ALL: readonly Member[] = [WORKTREE_DELETE_BATCH, WORKTREE_DELETE_LEGACY];
+const ALL: readonly Member[] = [WORKTREE_DELETE_BATCH];
 
 let world: World;
 
@@ -105,15 +102,6 @@ const TIMEOUT = 20_000;
 
 // ---- T4: the outcomes of the mint ----------------------------------------- //
 
-/**
- * The opens each command makes when no open is refused: the legacy delete asks
- * for the batch method the host lacks, then for its own.
- */
-const OPENS_WHEN_ADMITTED: ReadonlyMap<Member, number> = new Map([
-  [WORKTREE_DELETE_BATCH, 1],
-  [WORKTREE_DELETE_LEGACY, 2],
-]);
-
 describe.each(ALL)("$title: the mint answers ok", (member) => {
   useWorld(null);
 
@@ -127,12 +115,9 @@ describe.each(ALL)("$title: the mint answers ok", (member) => {
       world.mint.respond("ok");
       const outcome = await run;
       member.expectNormalResult(outcome);
-      expect(world.host.opens.map((open) => open.token)).toEqual(
-        Array.from(
-          { length: OPENS_WHEN_ADMITTED.get(member) ?? 0 },
-          () => FRESH_HOST_TOKEN,
-        ),
-      );
+      expect(world.host.opens.map((open) => open.token)).toEqual([
+        FRESH_HOST_TOKEN,
+      ]);
       expect(world.mint.requests).toHaveLength(1);
       expect(whatThePersonRead(world, outcome)).not.toContain("traycer login");
     },
@@ -295,12 +280,6 @@ const DELETE_CASES = [
     member: WORKTREE_DELETE_BATCH,
     method: "worktree.deleteBatchByPath",
     dials: 1,
-  },
-  {
-    title: WORKTREE_DELETE_LEGACY.title,
-    member: WORKTREE_DELETE_LEGACY,
-    method: "worktree.deleteByPath",
-    dials: 2,
   },
 ];
 

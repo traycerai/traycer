@@ -14,12 +14,6 @@ import {
 import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import { chatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
-import {
-  censusOf,
-  type TaskChatCensus,
-} from "@/lib/bots-in-tasks/classify-task-chat";
-
 import { useEpicMentionEntries } from "@/hooks/composer/use-epic-mention-entries";
 import {
   authorizesCloudCapability,
@@ -51,7 +45,6 @@ import type { EpicArtifactKind } from "@traycer/protocol/common/registry";
 import type {
   ArtifactProjection,
   ArtifactsSlice,
-  ChatProjection,
 } from "@/stores/epics/open-epic/types";
 import { isSubsequence } from "@traycer/protocol/utils/text/fuzzy";
 import type { EpicMentionArtifactSuggestion } from "@traycer/protocol/host/epic/unary-schemas";
@@ -101,11 +94,8 @@ import {
 import { useTaskHomeDirectory } from "@/hooks/terminal/use-task-home-directory";
 import {
   NO_TASK_BOT_MENTION_ENTRIES,
-  chatMentionEntry,
-  chatMentionableInBox,
   taskBotMentionEntries,
   type TaskBotMentionEntries,
-  type TaskChatsState,
 } from "./task-bot-mention-entries";
 import type { CanonicalTerminalSessionInfo } from "@traycer/protocol/host/terminal/unary-schemas";
 
@@ -130,6 +120,7 @@ const EMPTY_STEP_ENTRIES: MentionStepEntries = {
 const EMPTY_RECENT_PICKS: ReadonlyMap<string, number> = new Map();
 
 export interface UseMentionItemsParams {
+  readonly sandboxPending?: boolean;
   readonly pickerStore: ComposerPickerStore;
   readonly hostClient: HostClient<HostRpcRegistry> | null;
   readonly mentionRoots: ReadonlyArray<string>;
@@ -183,14 +174,6 @@ export function useMentionItems(params: UseMentionItemsParams): void {
   const { active, sessionId, query, step, hasPublishedItems } = slice;
   const debouncedQuery = useDebouncedValue(query, MENTION_QUERY_DEBOUNCE_MS);
 
-  // The @-mention Agent list is the ONLY consumer of the open-epic chat
-  // records, and only while the picker is open. Source it HERE, gated
-  // on `active`, rather than threading it as an eager prop from the chat tile: a
-  // record's `updatedAt` bumps on every streaming-throttle tick (~80ms), which
-  // re-identified the records array and re-rendered the whole composer + its
-  // Radix chrome. Reading live via `getState` at query time keeps the recency
-  // sort accurate without subscribing the composer to that churn.
-  // `handle === null` is the landing composer (no open epic).
   // The Epic's attached roots (binding running dirs + workspace paths on this
   // host) drive which mention roots are eligible for the scoped
   // `workspace.searchPaths`; anything not in this set (global folders, or every
@@ -208,25 +191,16 @@ export function useMentionItems(params: UseMentionItemsParams): void {
     if (rows.length === 0) return EMPTY_ATTACHED_ROOTS;
     return new Set(rows.flatMap((row) => [row.runningDir, row.workspacePath]));
   }, [bindingsQuery.data?.rows]);
+  // The menu is the ONLY consumer of the open-epic chat records, and only while
+  // the picker is open. Source them HERE, gated on `active`, rather than
+  // threading them as an eager prop from the chat tile: a record's `updatedAt`
+  // bumps on every streaming-throttle tick (~80ms), which re-identified the
+  // records array and re-rendered the whole composer + its Radix chrome.
+  // Snapshot them when the picker opens (`active` flips): the query filters
+  // the lists downstream, and a chat added or removed while the picker is open
+  // shows on the next open. `handle === null` is the landing composer (no open
+  // epic).
   const handle = useMaybeOpenEpicHandle();
-  const epicAgentEntries = useMemo<ReadonlyArray<EpicChatMentionEntry>>(() => {
-    if (!active || handle === null || currentEpicId === null) {
-      return EMPTY_AGENT_ENTRIES;
-    }
-    const state = handle.store.getState();
-    return epicAgentMentionEntriesFromEpic(
-      state,
-      currentEpicId,
-      state.epic.title,
-      currentChatId,
-    );
-    // Snapshot the Agent list when the picker opens (`active` flips). The query
-    // filters this list downstream, so it does not need to re-pull per keystroke;
-    // the list only changes if an Agent is added/removed while the picker is
-    // open, which re-snapshots on the next open.
-  }, [active, handle, currentEpicId, currentChatId]);
-  // The task's bots and threads, named and ordered as the task panel lists
-  // them, snapshot on open like the Agent list above.
   const taskBotEntries = useMemo<TaskBotMentionEntries>(() => {
     if (!active || handle === null || currentEpicId === null) {
       return NO_TASK_BOT_MENTION_ENTRIES;
@@ -241,7 +215,7 @@ export function useMentionItems(params: UseMentionItemsParams): void {
   }, [active, handle, currentEpicId, currentChatId]);
 
   // Plain terminals are the one Task entity that never reaches the Y.Doc - the
-  // host's `terminal.list` is their source of truth - so unlike the Agent and
+  // host's `terminal.list` is their source of truth - so unlike the chat and
   // artifact lists above this one cannot be read off the open-epic store. It
   // goes through the SAME query the Terminals panel uses, which means the two
   // surfaces share one cache entry and can never disagree about what exists.
@@ -456,9 +430,10 @@ export function useMentionItems(params: UseMentionItemsParams): void {
       workspaceEntries: EMPTY_WORKSPACE_ENTRIES,
       epicEntries: EMPTY_EPIC_ENTRIES,
       currentEpicId,
-      agentEntries: EMPTY_AGENT_ENTRIES,
-      botEntries: EMPTY_AGENT_ENTRIES,
-      threadEntries: EMPTY_AGENT_ENTRIES,
+      botEntries: EMPTY_CHAT_ENTRIES,
+      threadEntries: EMPTY_CHAT_ENTRIES,
+      unlistedChatEntries: EMPTY_CHAT_ENTRIES,
+      workerEntries: EMPTY_CHAT_ENTRIES,
       terminalEntries: EMPTY_TERMINAL_ENTRIES,
       browserTabEntries: EMPTY_BROWSER_TAB_ENTRIES,
       epicAttachedRoots,
@@ -478,9 +453,10 @@ export function useMentionItems(params: UseMentionItemsParams): void {
       workspaceEntries: EMPTY_WORKSPACE_ENTRIES,
       epicEntries: EMPTY_EPIC_ENTRIES,
       currentEpicId,
-      agentEntries: EMPTY_AGENT_ENTRIES,
-      botEntries: EMPTY_AGENT_ENTRIES,
-      threadEntries: EMPTY_AGENT_ENTRIES,
+      botEntries: EMPTY_CHAT_ENTRIES,
+      threadEntries: EMPTY_CHAT_ENTRIES,
+      unlistedChatEntries: EMPTY_CHAT_ENTRIES,
+      workerEntries: EMPTY_CHAT_ENTRIES,
       terminalEntries: EMPTY_TERMINAL_ENTRIES,
       browserTabEntries: EMPTY_BROWSER_TAB_ENTRIES,
       epicAttachedRoots,
@@ -641,9 +617,10 @@ export function useMentionItems(params: UseMentionItemsParams): void {
           : EMPTY_WORKSPACE_ENTRIES,
       epicEntries: epicRequests.length > 0 ? epicEntries : EMPTY_EPIC_ENTRIES,
       currentEpicId,
-      agentEntries: epicAgentEntries,
       botEntries: taskBotEntries.bots,
       threadEntries: taskBotEntries.threads,
+      unlistedChatEntries: taskBotEntries.unlisted,
+      workerEntries: taskBotEntries.workers,
       terminalEntries: epicTerminalEntries,
       browserTabEntries,
       epicAttachedRoots,
@@ -658,7 +635,6 @@ export function useMentionItems(params: UseMentionItemsParams): void {
     }),
     [
       currentEpicId,
-      epicAgentEntries,
       taskBotEntries,
       epicTerminalEntries,
       epicAttachedRoots,
@@ -711,9 +687,12 @@ export function useMentionItems(params: UseMentionItemsParams): void {
 
   // A source counts only when it was actually asked for rows: an idle query's
   // flags say nothing about a step that never requested it.
+  // Keep the live query while the sandbox connects. Cached matches can
+  // already be shown, but an empty result isn't final yet.
   const loading =
     active &&
     anySourcePending({
+      sandboxPending: Boolean(params.sandboxPending),
       workspaceRequested: workspaceRequests.length > 0,
       workspacePending: workspaceLoading,
       epicRequested: epicRequests.length > 0,
@@ -729,6 +708,7 @@ export function useMentionItems(params: UseMentionItemsParams): void {
   const fetching =
     active &&
     anySourcePending({
+      sandboxPending: false,
       workspaceRequested: workspaceRequests.length > 0,
       workspacePending: workspaceFetching,
       epicRequested: epicRequests.length > 0,
@@ -866,6 +846,7 @@ export function useMentionItems(params: UseMentionItemsParams): void {
 }
 
 interface SourcePendingInput {
+  readonly sandboxPending: boolean;
   readonly workspaceRequested: boolean;
   readonly workspacePending: boolean;
   readonly epicRequested: boolean;
@@ -877,6 +858,7 @@ interface SourcePendingInput {
 
 function anySourcePending(input: SourcePendingInput): boolean {
   return (
+    input.sandboxPending ||
     (input.workspaceRequested && input.workspacePending) ||
     (input.epicRequested && (input.epicPending || input.indexPending)) ||
     input.githubPending
@@ -1200,7 +1182,7 @@ export function mentionNoMatchDismissVerdict(
   );
 }
 
-const EMPTY_AGENT_ENTRIES: ReadonlyArray<EpicChatMentionEntry> = [];
+const EMPTY_CHAT_ENTRIES: ReadonlyArray<EpicChatMentionEntry> = [];
 const EMPTY_TERMINAL_ENTRIES: ReadonlyArray<EpicTerminalMentionEntry> = [];
 const EMPTY_BROWSER_TAB_ENTRIES: ReadonlyArray<BrowserTabMentionEntry> = [];
 const EMPTY_BROWSER_TAB_SOURCES: ReadonlyArray<BrowserTabMentionSource> = [];
@@ -1214,54 +1196,6 @@ const TITLE_SEARCH_FAILED_STATUS: MentionStepChromeStatus = {
   busy: false,
 };
 const EMPTY_TITLE_MAP: ReadonlyMap<string, string> = new Map();
-
-function buildChatMentionEntry(
-  chat: ChatProjection,
-  epicId: string,
-  epicTitle: string,
-  census: TaskChatCensus,
-): EpicChatMentionEntry {
-  return chatMentionEntry(chat, {
-    epicId,
-    epicTitle,
-    // An untitled record falls back to its kind's name ("New bot", "New
-    // thread", "Untitled worker"). A record whose stored title literally reads
-    // "Untitled chat" keeps that text - it is data, not a fallback, and is
-    // indistinguishable from a title the user chose.
-    label: displayTitle(chat.title, chatTitleKind(chat, census)),
-    description: epicTitle,
-  });
-}
-
-/**
- * Pure projection of the open-epic Agent records into the @-mention suggestion
- * list.
- * Extracted so the picker can source the list live at query time (see
- * `useMentionItems`) instead of having it threaded in as an eager prop - which
- * re-rendered the whole composer on every streaming `updatedAt` bump.
- * Every projected record is referenceable, but the box's own chat and its
- * own bot (`chatMentionableInBox`), as in every other category.
- */
-export function epicAgentMentionEntriesFromEpic(
-  state: TaskChatsState,
-  epicId: string,
-  rawEpicTitle: string,
-  currentChatId: string | null,
-): ReadonlyArray<EpicChatMentionEntry> {
-  const chats = state.chats;
-  if (chats.allIds.length === 0) return EMPTY_AGENT_ENTRIES;
-  const epicTitle = taskMentionTitle(rawEpicTitle);
-  const census = censusOf({
-    chatIds: chats.allIds,
-    uncheckedChatIds: [],
-  });
-  const entries = chats.allIds.flatMap((id) => {
-    if (!Object.hasOwn(chats.byId, id)) return [];
-    if (!chatMentionableInBox(state, id, currentChatId)) return [];
-    return [buildChatMentionEntry(chats.byId[id], epicId, epicTitle, census)];
-  });
-  return entries.length === 0 ? EMPTY_AGENT_ENTRIES : entries;
-}
 
 /**
  * Pure projection of the host's `terminal.list` rows into @-mention terminal

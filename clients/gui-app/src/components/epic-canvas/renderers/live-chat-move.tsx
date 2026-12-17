@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import {
@@ -8,7 +9,10 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { useLiveChatContinueHere } from "@/hooks/chats/use-chat-continue-here";
+import {
+  useOfflineMoveTargets,
+  useLiveChatContinueHere,
+} from "@/hooks/chats/use-chat-continue-here";
 
 interface MoveProps {
   readonly epicId: string;
@@ -34,7 +38,55 @@ export function LiveChatMove(
   );
 }
 
-function MoveDialog(props: MoveProps & { readonly targetHostId: string }) {
+export function OfflineChatMove(props: MoveProps) {
+  const [targetHostId, setTargetHostId] = useState<string | null>(null);
+  const { loading, targets } = useOfflineMoveTargets(props.sourceHostId);
+  let description = "Choose a computer to continue this chat.";
+  if (loading) description = "Looking for computers…";
+  else if (!targets.length)
+    description = "No other computers are available for this chat.";
+  if (targetHostId !== null)
+    return <MoveDialog {...props} offline targetHostId={targetHostId} />;
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open) props.onClose();
+      }}
+    >
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>Change host</DialogTitle>
+          <DialogDescription>{description}</DialogDescription>
+        </DialogHeader>
+        <div className="flex max-h-[50vh] flex-col gap-1 overflow-y-auto">
+          {targets.map((target) => (
+            <Button
+              key={target.hostId}
+              variant="outline"
+              className="shrink-0 justify-start"
+              onClick={() => setTargetHostId(target.hostId)}
+            >
+              <span className="truncate">{target.label}</span>
+            </Button>
+          ))}
+        </div>
+        <DialogFooter>
+          <Button variant="outline" onClick={props.onClose}>
+            Cancel
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function MoveDialog(
+  props: MoveProps & {
+    readonly targetHostId: string;
+    readonly offline?: boolean;
+  },
+) {
   const { targetHostId, targetLabel, continueHere, continuing } =
     useLiveChatContinueHere(props);
   return (

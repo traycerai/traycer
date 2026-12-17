@@ -18,7 +18,6 @@ import {
 import {
   SET_CHAT_ARCHIVED_METHOD,
   useChatArchiveSupported,
-  useChatArchiveSupportState,
 } from "@/hooks/epic/use-chat-archive-support";
 
 const SESSION_HOST_ID = "epic-session-host-test";
@@ -79,26 +78,5 @@ describe("chat archive capability routing", () => {
     });
 
     expect(result.current).toBe(true);
-  });
-
-  it("checks tri-state support against the Epic session host", () => {
-    recordNegotiatedHostMethods("unrelated-default-host", [
-      SET_CHAT_ARCHIVED_METHOD,
-    ]);
-    recordNegotiatedHostMethods(SESSION_HOST_ID, []);
-
-    const { result } = renderHook(() => useChatArchiveSupportState(), {
-      wrapper: SessionWrapper,
-    });
-
-    expect(result.current).toBe(false);
-  });
-
-  it("keeps tri-state support unknown until the session host negotiates", () => {
-    const { result } = renderHook(() => useChatArchiveSupportState(), {
-      wrapper: SessionWrapper,
-    });
-
-    expect(result.current).toBeNull();
   });
 });

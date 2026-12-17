@@ -1061,16 +1061,6 @@ describe("<MenuCommandListener />", () => {
         Promise.reject(new Error("not used")),
       ),
       cliManifest: vi.fn(() => Promise.resolve(null)),
-      maintenanceUpdateCheck: vi.fn(() =>
-        Promise.reject(new Error("not used")),
-      ),
-      maintenanceDoctor: vi.fn(() => Promise.reject(new Error("not used"))),
-      maintenanceInstallationInfo: vi.fn(() =>
-        Promise.reject(new Error("not used")),
-      ),
-      maintenanceInstallVersion: vi.fn(() =>
-        Promise.reject(new Error("not used")),
-      ),
       restartHostIfIdle: vi.fn(() => Promise.reject(new Error("not used"))),
       restartHostServiceIfHostIdle: vi.fn(() =>
         Promise.reject(new Error("not used")),

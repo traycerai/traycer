@@ -186,13 +186,13 @@ describe("useEpicCreateChatForHostClient error policy", () => {
       wrapper: makeWrapper(),
     });
     getCreateOnError()(makeError("RPC_ERROR", "test"), VARIABLES);
-    expect(toast.error).toHaveBeenCalledWith("Couldn't create agent. test");
+    expect(toast.error).toHaveBeenCalledWith("Couldn't create the bot. test");
   });
 
   // The staging finding: the 409 carried "…a branch named 'traycer/tidy-badger'
-  // already exists" and the user was shown "Couldn't create agent." alone, with
+  // already exists" and the user was shown "Couldn't create the bot." alone, with
   // the reason reachable only by opening host.log.
-  it("names the worktree failure the host reported, not just 'Couldn't create agent.'", () => {
+  it("names the worktree failure the host reported, not just 'Couldn't create the bot.'", () => {
     renderHook(() => useEpicCreateChatForHostClient(null), {
       wrapper: makeWrapper(),
     });
@@ -201,7 +201,7 @@ describe("useEpicCreateChatForHostClient error policy", () => {
       VARIABLES,
     );
     expect(toast.error).toHaveBeenCalledWith(
-      `Couldn't create agent. ${WORKTREE_CREATE_FAILED_MESSAGE}`,
+      `Couldn't create the bot. ${WORKTREE_CREATE_FAILED_MESSAGE}`,
     );
   });
 
@@ -252,7 +252,7 @@ describe("useEpicCreateChatForHostClient error policy", () => {
       VARIABLES,
     );
     expect(toast.error).toHaveBeenCalledWith(
-      "Couldn't create agent. no assistant checkpoint yet",
+      "Couldn't create the bot. no assistant checkpoint yet",
     );
   });
 
@@ -267,7 +267,7 @@ describe("useEpicCreateChatForHostClient error policy", () => {
       CLONE_VARIABLES,
     );
     expect(toast.error).toHaveBeenCalledWith(
-      `Couldn't create agent. ${WORKTREE_CREATE_FAILED_MESSAGE}`,
+      `Couldn't create the bot. ${WORKTREE_CREATE_FAILED_MESSAGE}`,
     );
   });
 
@@ -280,7 +280,7 @@ describe("useEpicCreateChatForHostClient error policy", () => {
       PLAIN_VARIABLES,
     );
     expect(toast.error).toHaveBeenCalledWith(
-      "Couldn't create agent. no assistant checkpoint yet",
+      "Couldn't create the bot. no assistant checkpoint yet",
     );
   });
 

@@ -3,15 +3,22 @@ import { Toaster } from "sonner";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ConfigurationSourceBoundary } from "@/components/settings/environment/configuration-source-boundary";
-import { teamEnvironments } from "@/components/settings/environment/__tests__/mcp-skills-test-support";
 import {
+  reachableHost,
+  teamEnvironments,
+} from "@/components/settings/environment/__tests__/mcp-skills-test-support";
+import {
+  requireViewingHostClient,
   mountTeamPage,
   poolSource,
 } from "@/components/settings/environment/__tests__/team-configuration-test-support";
 import { SkillsSettingsPage } from "@/components/settings/skill-store/skills-settings-page";
+import { environmentPick } from "@/lib/skill-store/skills-pick";
+import { useSkillsPickStore } from "@/stores/settings/skills-pick-store";
+import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
+  ACME_PLACE,
   ENVIRONMENT_ID,
   SIGNED_IN_USER,
   SkillStoreShell,
@@ -37,6 +44,11 @@ vi.mock("@/components/diff/diff-content-primitive", async () => {
     DiffContentPrimitive: DiffStandIn,
   };
 });
+
+vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
+  useHostClientForHostId: (hostId: string | null) =>
+    hostId === null ? null : requireViewingHostClient(),
+}));
 
 afterEach(unmountSkillsPage);
 
@@ -88,8 +100,8 @@ async function askToRemove(
   return screen.findByRole("dialog", { name: "Remove notes?" });
 }
 
-/** The Skills page under the skills-section boundary, whose list names `role`. */
-function mountThroughSkillsBoundary(
+/** The Skills page opened on Acme, whose environment list names `role`. */
+function mountSkillsPageAs(
   shell: SkillStoreShell,
   role: "viewer" | "editor",
   failed: { current: boolean },
@@ -104,6 +116,33 @@ function mountThroughSkillsBoundary(
         })),
       };
     },
+    "environment.host.list": () => ({
+      hosts: [{ ...reachableHost, hostId: "mock-remote" }],
+    }),
+    "environment.builtInSkills.list": () => ({
+      outcome: "listed",
+      release: "app-v1",
+      skills: [
+        {
+          id: "traycer-notes",
+          name: "traycer-notes",
+          description: "Shipped team instructions.",
+        },
+      ],
+    }),
+    "environment.builtInSkills.read": ({ name }) => ({
+      outcome: "read",
+      id: name,
+      release: "app-v1",
+      files: [
+        {
+          path: "SKILL.md",
+          content: btoa(
+            `---\nname: ${name}\ndescription: Shipped team instructions.\n---\nShipped instructions.\n`,
+          ),
+        },
+      ],
+    }),
   });
   vi.spyOn(harness.auth, "skillsRequest").mockImplementation(shell.request);
   useAuthStore.setState({
@@ -116,18 +155,40 @@ function mountThroughSkillsBoundary(
     contextMetadata: { userId: SIGNED_IN_USER, username: "me" },
   });
   shell.environmentId = ENVIRONMENT_ID;
+  useSkillsPickStore.setState({ pick: environmentPick(ACME_PLACE) });
   render(
     <harness.Wrapper>
-      <ConfigurationSourceBoundary
-        section="skills"
-        target={{ kind: "team", environmentId: ENVIRONMENT_ID }}
-      >
-        <SkillsSettingsPage environmentId={ENVIRONMENT_ID} />
-      </ConfigurationSourceBoundary>
-      <Toaster />
+      <RunnerHostProvider runnerHost={harness.runnerHost}>
+        <SkillsSettingsPage />
+        <Toaster />
+      </RunnerHostProvider>
     </harness.Wrapper>,
   );
   return harness;
+}
+
+function shellWithChangedBuiltIn(): SkillStoreShell {
+  const shell = new SkillStoreShell();
+  shell.reviewer = false;
+  shell.skills = [
+    listedSkill({
+      skillId: "copy-notes",
+      builtIn: { name: "traycer-notes", settled: "marker-v1" },
+      reviewer: false,
+      shared: "copy-v2",
+      frozen: false,
+      inUse: {
+        version: "copy-v2",
+        name: "traycer-notes",
+        description: "Changed team instructions.",
+        places: [{ kind: "environment" }],
+        changedAt: minutesAgo(10),
+        usedInstead: null,
+      },
+      waiting: [],
+    }),
+  ];
+  return shell;
 }
 
 describe("what Remove tells a member, and what the store's answer says afterwards", () => {
@@ -293,7 +354,7 @@ describe("a restore's notice follows the store, and a waiting one leaves no Rest
     };
     mountSkillsPage(shell, "team", "editor");
     const user = userEvent.setup();
-    await user.click(screen.getByRole("tab", { name: /^Deleted/ }));
+    await user.click(await screen.findByRole("tab", { name: /^Deleted/ }));
     await user.click(await screen.findByRole("button", { name: "Restore" }));
 
     await findNotice("Sent for approval");
@@ -401,35 +462,50 @@ describe("a restore's notice follows the store, and a waiting one leaves no Rest
   });
 });
 
-describe("the Skills page follows the configuration read boundary", () => {
-  it("shows a viewer Skills and Deleted without a Built-in tab or placed-role line", async () => {
-    const shell = new SkillStoreShell();
-    mountThroughSkillsBoundary(shell, "viewer", { current: false });
+describe("Built-in controls follow the store on the Skills page", () => {
+  it("shows a configuration viewer the real Built-in row and its store-offered actions", async () => {
+    const shell = shellWithChangedBuiltIn();
+    mountSkillsPageAs(shell, "viewer", { current: false });
     const user = userEvent.setup();
 
-    expect(await screen.findByText("No skills yet.")).toBeTruthy();
-    expect(screen.queryByRole("tab", { name: "Built-in" })).toBeNull();
+    await user.click(await screen.findByRole("tab", { name: "Built-in" }));
+    expect(
+      await screen.findByRole("button", { name: /^traycer-notes/ }),
+    ).toBeTruthy();
+    expect(screen.getByText("Changed team instructions.")).toBeTruthy();
     expect(screen.queryByText(SEE_LINE)).toBeNull();
 
-    await user.click(screen.getByRole("tab", { name: /^Deleted/ }));
-    expect(await screen.findByText("Nothing deleted.")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: /^traycer-notes/ }));
+    const dialog = await screen.findByRole("dialog", { name: "traycer-notes" });
+    await user.click(within(dialog).getByRole("button", { name: "More" }));
+    expect(
+      await screen.findByRole("menuitem", { name: "Remove" }),
+    ).toBeTruthy();
+  });
+
+  it("says nothing to an editor, who can change Built-in", async () => {
+    const shell = shellWithChangedBuiltIn();
+    mountSkillsPageAs(shell, "editor", { current: false });
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByRole("tab", { name: "Built-in" }));
+
+    expect(
+      await screen.findByRole("button", { name: /^traycer-notes/ }),
+    ).toBeTruthy();
+    expect(screen.getByText("Changed team instructions.")).toBeTruthy();
     expect(screen.queryByText(SEE_LINE)).toBeNull();
   });
 
-  it("shows an editor no Built-in tab or placed-role line", async () => {
-    const shell = new SkillStoreShell();
-    mountThroughSkillsBoundary(shell, "editor", { current: false });
-
-    expect(await screen.findByText("No skills yet.")).toBeTruthy();
-    expect(screen.queryByRole("tab", { name: "Built-in" })).toBeNull();
-    expect(screen.queryByText(SEE_LINE)).toBeNull();
-  });
-
-  it("keeps the role-read failure and Retry above Skills without a placed-role line", async () => {
+  it("says the team could not be read again, above the page, and not that the viewer can only see", async () => {
     const failed = { current: false };
-    const shell = new SkillStoreShell();
-    const harness = mountThroughSkillsBoundary(shell, "viewer", failed);
-    expect(await screen.findByText("No skills yet.")).toBeTruthy();
+    const shell = shellWithChangedBuiltIn();
+    const harness = mountSkillsPageAs(shell, "viewer", failed);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("tab", { name: "Built-in" }));
+    expect(
+      await screen.findByRole("button", { name: /^traycer-notes/ }),
+    ).toBeTruthy();
     expect(screen.queryByText(SEE_LINE)).toBeNull();
     const listQuery = harness.queryClient
       .getQueryCache()
@@ -450,8 +526,9 @@ describe("the Skills page follows the configuration read boundary", () => {
     ).toBeTruthy();
     expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
     expect(screen.queryByText(SEE_LINE)).toBeNull();
-    expect(screen.getByRole("tab", { name: /^Skills/ })).toBeTruthy();
-    expect(screen.getByText("No skills yet.")).toBeTruthy();
+    await user.click(screen.getByRole("tab", { name: /^Skills/ }));
+    expect(screen.getByText("Couldn't read these settings.")).toBeTruthy();
+    expect(screen.queryByText(SEE_LINE)).toBeNull();
   });
 });
 

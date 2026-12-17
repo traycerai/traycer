@@ -2,10 +2,10 @@ import { hostChoice, type HostChoice } from "./host-choice-model";
 import { sameChoice } from "./use-host-choice-gestures";
 import { hostChoiceConsequence } from "./host-choice-consequence";
 import {
-  groupComposerHostOptions,
   groupHostOptions,
   hostOptionPickerGroup,
   hostOptionStatusWord,
+  pickableHostOptions,
   hostRowSurfaceState,
   isHostOptionSelectable,
   isSleepingSandboxPick,
@@ -44,23 +44,10 @@ function offeredHosts(
   scope: SwitcherScope,
   keptId: string | null,
 ): readonly HostScopeOption[] {
-  const { composer } = scope;
-  if (composer !== null) {
-    const groups = groupComposerHostOptions(
-      scope.hosts,
-      { userId: composer.viewerUserId },
-      keptId,
-    );
-    return [
-      ...groups.yours,
-      ...groups.started,
-      ...groups.teams.flatMap((team) => team.computers),
-    ];
-  }
+  if (scope.composer !== null) return pickableHostOptions(scope.hosts, keptId);
   const groups = groupHostOptions(
     scope.hosts,
     scope.action?.kind === "add-host",
-    null,
     keptId,
   );
   return [
@@ -157,7 +144,7 @@ function taskRows(scope: SwitcherScope): Map<string, SwitcherRow> {
       host !== undefined &&
       !byId.has(host.hostId) &&
       host.sandbox?.summary !== null &&
-      hostOptionPickerGroup(host, true, null) !== "hidden"
+      hostOptionPickerGroup(host, true) !== "hidden"
     )
       byId.set(host.hostId, switcherRow(scope, host, true, false));
   }
@@ -175,7 +162,6 @@ function keptOnly(
     hostOptionPickerGroup(
       host,
       scope.composer === null && scope.action?.kind === "add-host",
-      scope.composer === null ? null : { userId: scope.composer.viewerUserId },
     ) === "hidden"
   );
 }

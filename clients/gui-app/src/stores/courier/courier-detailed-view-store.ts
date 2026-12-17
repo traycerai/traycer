@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
+import { useReservedChatDetailedView } from "@/stores/home/pending-task";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import {
   basePersistOptions,
@@ -360,7 +361,8 @@ export function useCourierDetailedView(chatId: string): boolean {
       chat.createdAt < botsSince
     );
   }, false);
-  return choice === null ? madeBefore : choice === "detailed";
+  const reserved = useReservedChatDetailedView(chatId);
+  return choice === null ? (reserved ?? madeBefore) : choice === "detailed";
 }
 
 export function setCourierDetailedView(

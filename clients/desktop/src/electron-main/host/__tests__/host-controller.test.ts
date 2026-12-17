@@ -6391,59 +6391,6 @@ describe("platform matrix", () => {
     );
   });
 
-  it("Settings fallback opts into replacing the exact park and retries the original argv only for an old CLI option parse", async () => {
-    const controller = newController("production");
-    writeInstallRecord("production", {
-      version: "1.7.0",
-      runtimeVersion: "1.7.0",
-    });
-    const unknownOption = Object.assign(
-      new TraycerCliError(
-        "E_INVALID_ARGUMENT",
-        "unknown option '--desktop-replace-park'",
-      ),
-      { details: { commanderCode: "commander.unknownOption" } },
-    );
-    vi.mocked(streamBundledTraycerCliJson).mockRejectedValueOnce(unknownOption);
-    vi.mocked(streamBundledTraycerCliJson).mockResolvedValueOnce({
-      data: { version: "1.8.0", runtimeVersion: "1.8.0" },
-    });
-
-    await expect(
-      controller.installVersionFromSettingsFallback("1.8.0", false),
-    ).resolves.toMatchObject({ kind: "ok" });
-
-    expect(streamBundledTraycerCliJson).toHaveBeenNthCalledWith(
-      1,
-      expect.objectContaining({
-        args: [
-          "host",
-          "install",
-          "--release",
-          "1.8.0",
-          "--if-idle",
-          "--desktop-replace-park",
-          "--lifecycle-origin",
-          "desktop",
-        ],
-      }),
-    );
-    expect(streamBundledTraycerCliJson).toHaveBeenNthCalledWith(
-      2,
-      expect.objectContaining({
-        args: [
-          "host",
-          "install",
-          "--release",
-          "1.8.0",
-          "--if-idle",
-          "--lifecycle-origin",
-          "desktop",
-        ],
-      }),
-    );
-  });
-
   it("applyStaged on packaged macOS records the update complete once its own restart brought the host up", async () => {
     vi.mocked(hostManagesHostLoginItem).mockResolvedValue(true);
     const controller = newController("production");
@@ -8112,48 +8059,6 @@ describe("platform matrix", () => {
           "--release",
           "1.8.0",
           "--no-service-register",
-          "--lifecycle-origin",
-          "desktop",
-        ],
-      }),
-    );
-    expect(registerHostLoginItem).toHaveBeenCalledTimes(1);
-    expect(outcome.kind).toBe("ok");
-  });
-
-  it("Settings fallback on packaged macOS sends the park option on its bytes-only install", async () => {
-    vi.mocked(hostManagesHostLoginItem).mockResolvedValue(true);
-    const controller = newController("production");
-    writeInstallRecord("production", {
-      version: "1.7.0",
-      runtimeVersion: "1.7.0",
-    });
-    writePidMetadata("production", { version: "1.7.0", pid: process.pid });
-    vi.mocked(streamBundledTraycerCliJson).mockResolvedValue({
-      data: { version: "1.8.0", installGeneration: null },
-    });
-    vi.mocked(waitForHostReady).mockResolvedValue({
-      ready: true,
-      version: "1.7.0",
-      pid: process.pid,
-      startedAt: "2026-01-01T00:00:00.000Z",
-      reason: "ready",
-    });
-
-    const outcome = await controller.installVersionFromSettingsFallback(
-      "1.8.0",
-      false,
-    );
-
-    expect(streamBundledTraycerCliJson).toHaveBeenCalledWith(
-      expect.objectContaining({
-        args: [
-          "host",
-          "install",
-          "--release",
-          "1.8.0",
-          "--no-service-register",
-          "--desktop-replace-park",
           "--lifecycle-origin",
           "desktop",
         ],

@@ -25,6 +25,7 @@ export interface EpicRouteSessionBodyProps {
 }
 
 export function EpicRouteSessionBody(props: EpicRouteSessionBodyProps) {
+  useInitialChatHandoff(props.epicId, props.tabId);
   // Closing an unavailable/revoked/deleted epic tab (and redirecting an active
   // tab to landing) is owned by the app-level `EpicAccessCoordinator`, which
   // observes every live session - not just the active route.
@@ -45,7 +46,6 @@ export function EpicRouteSessionBody(props: EpicRouteSessionBodyProps) {
 }
 
 function EpicRouteSessionEffects(props: EpicRouteSessionBodyProps) {
-  useInitialChatHandoff(props.epicId, props.tabId);
   // The PARKED gate, beside the deliberate placement outside `props.active`
   // below. The two are different questions and both
   // answers are load-bearing:

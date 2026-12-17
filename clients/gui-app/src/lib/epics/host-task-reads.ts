@@ -87,6 +87,16 @@ export function hostTaskReadsOf(
 }
 
 /**
+ * The task list keeps one answer per host and account. Remember the exact
+ * request on that answer, including IDs the host left undecided. A cancelled
+ * read can restore the previous answer with its own request.
+ */
+export const taskListRequestByAnswer = new WeakMap<
+  GetTaskContextsResponse,
+  string
+>();
+
+/**
  * The batches of one read as one answer. It marks home only when every batch
  * did: a batch without the marker says nothing about home, and one answer
  * cannot say that of only some of its ids.

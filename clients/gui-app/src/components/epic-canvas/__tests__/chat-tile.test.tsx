@@ -51,7 +51,7 @@ import {
   poolStatusLaneSnapshot,
   type PoolTaskTransportSpy,
 } from "@/lib/registries/test-support/epic-session-pool-test-support";
-import { Profiler, useState, type ComponentProps, type ReactNode } from "react";
+import { useState, type ComponentProps, type ReactNode } from "react";
 import { toolCallBlockSchema } from "@traycer/protocol/persistence/epic/content-blocks";
 import { sandboxQueryKeys } from "@/lib/query-keys/sandbox-query-keys";
 import type { AuthService } from "@/lib/auth/auth-service";
@@ -666,8 +666,8 @@ vi.mock("@/hooks/sandboxes/use-sandbox-list-query", async (importOriginal) => {
     >();
   return {
     ...actual,
-    useSandboxList: () => {
-      const real = actual.useSandboxList();
+    useSandboxList: (...args: Parameters<typeof actual.useSandboxList>) => {
+      const real = actual.useSandboxList(...args);
       const sandboxes = taskSandboxTestState.sandboxes;
       return sandboxes === null
         ? real
@@ -1364,7 +1364,6 @@ import {
 } from "@/components/epic-canvas/renderers/chat-tile";
 import { parseTileRef } from "@/stores/epics/canvas/tile-schema";
 import { PoolChatHandshakeChanged } from "@traycer-clients/shared/host-transport/chat-stream-client";
-import * as revealPaint from "@/components/epic-canvas/renderers/chat-tile-reveal-paint-hold";
 import * as sessionConnectivity from "@/lib/host/session-connectivity";
 import * as hostConnectionRegistry from "@traycer-clients/shared/host-client/host-connection-registry";
 import * as chatPrewarmHandoff from "@/components/epic-canvas/chat-prewarm-handoff";
@@ -1470,7 +1469,10 @@ import {
   getFocusedComposerControls,
   resetFocusedComposerControlsForTests,
 } from "@/lib/commands/composer-controls-registry";
-import { useInitialChatHandoffStore } from "@/stores/epics/initial-chat-handoff-store";
+import {
+  registerInitialChatHandoff,
+  useInitialChatHandoffStore,
+} from "@/stores/epics/initial-chat-handoff-store";
 import type { GuiHarnessCatalogEntry } from "@/hooks/harnesses/use-gui-harness-catalog";
 import { guiAgentModelOptionSchema } from "@traycer/protocol/host/agent/gui/unary-schemas";
 import {
@@ -11093,6 +11095,64 @@ describe("<ChatTile />", () => {
     expect(frame.turnId).toBe("turn-1");
   });
 
+  it("draws a new task's Stop live and inert until the chat's own snapshot is in, then stops through the chat", async () => {
+    registerInitialChatHandoff({
+      hostId: HOST_ID,
+      userId: "owner-1",
+      epicId: EPIC_ID,
+      chatId: CHAT_ARTIFACT.id,
+      content: INITIAL_HANDOFF_CONTENT,
+      settings: INITIAL_HANDOFF_SETTINGS,
+      worktreeIntent: null,
+      placement: null,
+      opensNewTask: true,
+      messageId: "msg-test",
+      clientActionId: "cai-test",
+      createdAt: 1,
+    });
+    renderChatTile();
+
+    const opening = await screen.findByTestId("chat-stop-button");
+    expect(opening.hasAttribute("disabled")).toBe(false);
+    expect(opening.closest("[inert]")).not.toBeNull();
+    fireEvent.click(opening);
+    expect(chatHarness.sent.filter((frame) => frame.kind === "stop")).toEqual(
+      [],
+    );
+
+    await waitForChatTileLoaded();
+    act(() => {
+      chatHarness.callbacks().onTurnStateChanged({
+        kind: "turnStateChanged",
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ARTIFACT.id,
+        runStatus: "running",
+        activeTurn: {
+          agentMode: "regular",
+          sameTurnSteeringSupported: false,
+          turnId: "turn-1",
+          status: "running",
+          harnessId: "claude",
+          model: "haiku",
+          profileId: null,
+          userMessageId: "message-1",
+          startedAt: 2,
+          updatedAt: 2,
+          reasoningEffort: null,
+          serviceTier: null,
+        },
+      });
+    });
+    const live = screen.getByTestId("chat-stop-button");
+    expect(live.closest("[inert]")).toBeNull();
+    fireEvent.click(live);
+
+    expect(
+      chatHarness.sent.filter((frame) => frame.kind === "stop"),
+    ).toHaveLength(1);
+  });
+
   it("names the step the running turn is in on a bot's working line, from the turn's own blocks", async () => {
     renderChatTile();
     await waitForChatTileLoaded();
@@ -12299,7 +12359,7 @@ describe("<ChatTile />", () => {
     await screen.findByText("Implementation is complete.");
     fireEvent.click(screen.getByTestId("assistant-fork-chat"));
 
-    const titleInput = await screen.findByLabelText("Fork agent title");
+    const titleInput = await screen.findByLabelText("Fork bot title");
     if (!(titleInput instanceof HTMLInputElement)) {
       throw new Error("expected fork title input");
     }
@@ -13224,7 +13284,7 @@ describe("<ChatTile />", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Cross Question" }));
 
-    const titleInput = await screen.findByLabelText("Fork agent title");
+    const titleInput = await screen.findByLabelText("Fork bot title");
     if (!(titleInput instanceof HTMLInputElement)) {
       throw new Error("expected fork title input");
     }
@@ -15301,7 +15361,7 @@ describe("<ChatTile />", () => {
     expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
     expect(screen.getByText("Read-only viewer.")).not.toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Clone" }));
-    expect(await screen.findByLabelText("Fork agent title")).not.toBeNull();
+    expect(await screen.findByLabelText("Fork bot title")).not.toBeNull();
     expect(chatHarness.sent).toHaveLength(0);
   });
 
@@ -15590,7 +15650,7 @@ describe("<ChatTile />", () => {
       ]) {
         expect(screen.getAllByRole("button", { name })).toHaveLength(1);
       }
-      expect(screen.getByTestId("pause-queue-button")).toBeTruthy();
+      expect(screen.queryByTestId("pause-queue-button")).toBeNull();
       expect(screen.queryAllByText(/Sending/)).toHaveLength(0);
     });
 
@@ -15649,12 +15709,113 @@ describe("<ChatTile />", () => {
       expect(screen.queryByTestId("queued-message-rows")).toBeNull();
     });
 
-    it("keeps a paused message in the queue, with Resume, and does not say Sending for it", async () => {
+    function expectHeldQueueRow(): void {
+      expect(
+        screen.getByTestId("queued-message-status-badge").textContent,
+      ).toBe("Paused");
+      expect(
+        screen.queryByRole("button", {
+          name: /^(Pause|Resume(?: queue)?|Keep paused)$/,
+        }),
+      ).toBeNull();
+    }
+
+    it("keeps a paused message in the queue and does not say Sending for it", async () => {
       await openWith([waitingPrompt("paused", { status: "paused" })]);
 
       expect(screen.getAllByTestId("queued-message-row")).toHaveLength(1);
-      expect(screen.getByRole("button", { name: /Resume/ })).toBeTruthy();
+      expectHeldQueueRow();
       expect(screen.queryAllByTestId("courier-sending-bar")).toHaveLength(0);
+    });
+
+    it("offers legacy Resume only when the complete transcript index excludes the queued prompt", async () => {
+      const messageId = "persisted-legacy-prompt";
+      const item = waitingPrompt("legacy", {
+        messageId,
+        delivery: "next_turn",
+        status: "paused",
+        targetTurnId: null,
+      });
+      await openWith([]);
+      const frame = poolWindowedSnapshot({ canAct: true });
+      act(() => {
+        chatHarness.callbacks().onWindowedSnapshot({
+          ...frame,
+          snapshot: {
+            ...frame.snapshot,
+            queue: { status: "paused", pausedReason: "user", items: [item] },
+          },
+        });
+      });
+
+      const handle = __getChatSessionRegistryForTests().peek(
+        EPIC_ID,
+        CHAT_ARTIFACT.id,
+        HOST_ID,
+      );
+      if (handle === null) throw new Error("expected the chat session handle");
+      expect(handle.store.getState().transcriptDerived).not.toBeNull();
+      const resumeButton = () =>
+        screen.queryByRole("button", { name: "Resume queue" });
+
+      const existingRow = {
+        ...skeletonEntry("pool-window-message"),
+        role: "user" as const,
+      };
+      act(() => {
+        handle.store.setState((session) => ({
+          transcriptWindow: {
+            ...session.transcriptWindow,
+            rowCount: 2,
+            skeleton: [existingRow, undefined],
+            skeletonComplete: false,
+            invalidated: false,
+          },
+        }));
+      });
+      expect(resumeButton()).toBeNull();
+
+      const otherRow = {
+        ...skeletonEntry("other-message"),
+        role: "user" as const,
+      };
+      act(() => {
+        handle.store.setState((session) => ({
+          transcriptWindow: {
+            ...session.transcriptWindow,
+            skeleton: [existingRow, otherRow],
+            skeletonComplete: true,
+            invalidated: true,
+          },
+        }));
+      });
+      expect(resumeButton()).toBeNull();
+
+      act(() => {
+        handle.store.setState((session) => ({
+          transcriptWindow: { ...session.transcriptWindow, invalidated: false },
+        }));
+      });
+      expect(resumeButton()).not.toBeNull();
+
+      act(() => {
+        handle.store.setState((session) => ({
+          transcriptWindow: {
+            ...session.transcriptWindow,
+            skeleton: [
+              existingRow,
+              { ...skeletonEntry(messageId), role: "user" },
+            ],
+          },
+        }));
+      });
+      expect(
+        handle.store
+          .getState()
+          .messages.some((message) => message.messageId === messageId),
+      ).toBe(false);
+      expect(screen.getByTestId("queued-message-row")).not.toBeNull();
+      expect(resumeButton()).toBeNull();
     });
 
     it("draws nothing of an agent's message waiting to run: no queue row, no queue section and no Sending", async () => {
@@ -15674,11 +15835,11 @@ describe("<ChatTile />", () => {
       expect(screen.queryAllByText(/Sending/)).toHaveLength(0);
     });
 
-    it("keeps an agent's paused message in the queue, with Resume, and does not say Sending for it", async () => {
+    it("keeps an agent's paused message in the queue and does not say Sending for it", async () => {
       await openWith([{ ...AGENT_PROMPT, status: "paused" }]);
 
       expect(screen.getAllByTestId("queued-message-row")).toHaveLength(1);
-      expect(screen.getByRole("button", { name: /Resume/ })).toBeTruthy();
+      expectHeldQueueRow();
       expect(screen.queryAllByTestId("courier-sending-bar")).toHaveLength(0);
     });
 
@@ -15692,12 +15853,12 @@ describe("<ChatTile />", () => {
       const rows = screen.getAllByTestId("queued-message-row");
       expect(rows).toHaveLength(1);
       // The one row is the person's paused message: it names no sender, as an
-      // agent's message does, and it is the one held with Resume.
+      // agent's message does.
       expect(
         within(rows[0]).queryByTestId("queued-message-sender-badge"),
       ).toBeNull();
       expect(within(rows[0]).queryByText("Reviewer")).toBeNull();
-      expect(screen.getByRole("button", { name: /Resume/ })).toBeTruthy();
+      expectHeldQueueRow();
       expect(waitingBars()).toHaveLength(2);
     });
 
@@ -15773,7 +15934,7 @@ describe("<ChatTile />", () => {
       }
     });
 
-    it("keeps shell output in a paused queue as a row with Resume", async () => {
+    it("keeps shell output in a paused queue as a paused row", async () => {
       await openWith([shellOutput("shell-a", {})]);
       act(() => {
         chatHarness.callbacks().onQueueChanged({
@@ -15795,7 +15956,7 @@ describe("<ChatTile />", () => {
       const rows = screen.getAllByTestId("queued-message-row");
       expect(rows).toHaveLength(1);
       expect(within(rows[0]).getByText("Shell output")).toBeTruthy();
-      expect(screen.getByRole("button", { name: /Resume/ })).toBeTruthy();
+      expectHeldQueueRow();
     });
 
     function emitQueue(
@@ -15898,7 +16059,7 @@ describe("<ChatTile />", () => {
       expect(screen.queryAllByText("Queued prompt").length).toBeGreaterThan(0);
     });
 
-    it("draws a paused person send as a row with Resume and lets go of it the moment the host pops it", async () => {
+    it("draws a paused person send as a row and lets go of it the moment the host pops it", async () => {
       await openWith([]);
       emitQueue({
         status: "paused",
@@ -15908,7 +16069,7 @@ describe("<ChatTile />", () => {
       await settleLegendList();
 
       expect(screen.getByTestId("queued-message-rows")).toBeTruthy();
-      expect(screen.getByRole("button", { name: /Resume/ })).toBeTruthy();
+      expectHeldQueueRow();
 
       emitQueue({ status: "idle", items: [] });
 
@@ -18932,33 +19093,6 @@ describe("<ChatTile />", () => {
       });
       return tile;
     }
-
-    it("runs the session view once before committing a hide or reveal", async () => {
-      const check = vi.spyOn(revealPaint, "useChatTileRevealPaintHold");
-      const queryClient = new QueryClient({
-        defaultOptions: { queries: { retry: false, gcTime: 0 } },
-      });
-      const tile = chatTileTestTree(queryClient, true, CHAT_ARTIFACT);
-      const onRender = vi.fn(() =>
-        check.mock.calls.map(([input]) => input.visible),
-      );
-      const tree = (visible: boolean) => (
-        <Profiler id="session" onRender={onRender}>
-          <PaneVisibilityContext value={visible}>{tile}</PaneVisibilityContext>
-        </Profiler>
-      );
-      const rendered = render(tree(true));
-      await waitForChatTileLoaded();
-
-      for (const visible of [false, true]) {
-        check.mockClear();
-        onRender.mockClear();
-        rendered.rerender(tree(visible));
-        // Later commits can follow changes to the live store.
-        expect(onRender.mock.results[0]?.value).toEqual([visible]);
-      }
-      expect(screen.getByText("Host chat content")).toBeTruthy();
-    });
 
     it("B1 - an approval answered elsewhere releases the fullscreen blocker while hidden", async () => {
       const tile = await mountHiddenStreamingTile();

@@ -20,10 +20,6 @@ import {
   hostStreamRpcRegistry,
   type HostStreamRpcRegistry,
 } from "@traycer/protocol/host/registry";
-import {
-  worktreeDeleteByPathServerFrameSchemaV13,
-  type WorktreeDeleteOutputChannel,
-} from "@traycer/protocol/host/worktree-delete-stream";
 import type { WorktreeBusyHolders } from "@traycer/protocol/framework/worktree-busy-holders";
 import type {
   WorktreeDeleteBatchOutputChannel,
@@ -39,10 +35,7 @@ import type { WsStreamClient } from "../../../shared/host-transport/ws-stream-cl
 import { WorktreeDeleteBatchStreamClient } from "../../../shared/host-transport/worktree-delete-batch-stream-client";
 import { createCliLocalStreamWebSocketFactory } from "../internal/cli-websocket";
 import { DEFAULT_DIAL_TIMEOUT_MS } from "../../../shared/host-transport/transport-config";
-import type {
-  StreamCloseReason,
-  StreamConnectionStatus,
-} from "../../../shared/host-transport/i-stream-session";
+import type { StreamConnectionStatus } from "../../../shared/host-transport/i-stream-session";
 import { createCliHostCredentialMintFlow } from "../auth/host-credential-mint";
 import { resolveHostAuth } from "../internal/host-auth";
 import { FRAME_TIMEOUT_MS, resolveEndpoint } from "../internal/host-rpc";
@@ -89,10 +82,9 @@ export interface WorktreeDeleteCommandOpts {
  * `deleted` flag, and a failure (busy path, unexpected host error) surfaces as
  * a clean non-zero CliError.
  *
- * On a host that has `worktree.deleteBatchByPath` this runs as a ONE-TARGET
- * command, so the CLI's delete queues on the same host-wide scheduler as every
- * other deletion and leaves the same completion notification behind. Older
- * hosts fall back to the released single-target stream.
+ * This runs as a ONE-TARGET `worktree.deleteBatchByPath` command, so the CLI's
+ * delete queues on the same host-wide scheduler as every other deletion and
+ * leaves the same completion notification behind.
  */
 export function buildWorktreeDeleteCommand(
   opts: WorktreeDeleteCommandOpts,
@@ -129,20 +121,6 @@ export function buildWorktreeDeleteCommand(
   };
 }
 
-/**
- * Attempt the command stream first; fall back to the released single-target
- * stream only when the host proves it has no such method.
- *
- * The fallback is safe for a DESTRUCTIVE operation precisely because that
- * proof arrives from the openAck compatibility check, which runs before the
- * subscribe frame is sent - the host was never asked to delete anything, so
- * re-issuing the work on the older method cannot double it. Any other failure
- * mode (a drop, a fatal close, a host-side rejection) is reported, never
- * retried on the other method.
- *
- * Both attempts share one `WsStreamClient`: each session dials its own socket,
- * and an unsupported method disposes only that session.
- */
 async function runWorktreeDelete(
   worktreePath: string,
   ctx: CommandContext,
@@ -270,7 +248,7 @@ function deleteOnStoredSignIn(
   }).finally(() => provisioning.abort());
 }
 
-/** The delete on one dial's client: the batch command, else the legacy stream. */
+/** The delete on one dial's client. */
 async function deleteOnClient(
   worktreePath: string,
   ctx: CommandContext,
@@ -344,37 +322,9 @@ async function deleteOnClient(
       client.close("worktree-delete-redial");
       return null;
     }
-    if (attempt.kind === "settled") {
-      client.close("worktree-delete-settled");
-      if (attempt.error !== null) throw attempt.error;
-      return { deleted: attempt.deleted, declined: attempt.declined };
-    }
-    // The batch probe's open was admitted, but that host has no batch method
-    // and ran nothing. The legacy stream dials its own open, and only that
-    // open's admission can have started its delete. On a second dial, a limit
-    // that has passed starts no delete; the first keeps its own timers.
-    admitted = false;
-    if (dial.redial && Date.now() >= dial.endsAt) {
-      client.close("worktree-delete-settled");
-      throw preOpenWaitExpiredCliError(null);
-    }
-    const deleted = await runLegacyDeleteStream(
-      worktreePath,
-      ctx,
-      client,
-      judgeClose,
-      fatalClose,
-      dial.redial ? dial.endsAt : null,
-    )
-      .catch((error: unknown) => {
-        throw ended.error ?? error;
-      })
-      .finally(() => {
-        client.close("worktree-delete-settled");
-      });
-    if (deleted === "redial") return null;
-    // The released single-target stream cannot say why.
-    return { deleted, declined: null };
+    client.close("worktree-delete-settled");
+    if (attempt.error !== null) throw attempt.error;
+    return { deleted: attempt.deleted, declined: attempt.declined };
   } finally {
     stopRefusals();
   }
@@ -456,8 +406,6 @@ type DeleteAttempt =
       readonly declined: WorktreeDeleteDeclinedKind | null;
       readonly error: CliError | null;
     }
-  /** This host has no `worktree.deleteBatchByPath`, and ran nothing. */
-  | { readonly kind: "unsupported" }
   /** A sign-in verdict withdrawn before any open was admitted: dial again. */
   | { readonly kind: "redial" };
 
@@ -564,7 +512,6 @@ function runDeleteCommand(
             declined: null,
             error: deleteFailedCliError(reason, null, undefined),
           }),
-        onUnsupported: () => finish({ kind: "unsupported" }),
         // Statuses decide; backoff adds nothing here.
         onBackoffEntered: () => {},
         onConnectionStatus: ({ status, reason, retryCause }) => {
@@ -630,137 +577,6 @@ function runDeleteCommand(
 }
 
 /**
- * Older-host path: the released single-target `worktree.deleteByPath@1.0`
- * stream, unchanged. Resolves with the final `deleted` flag on the terminal
- * `complete` frame; rejects with a CliError on a `failed` frame (the host's
- * reason is preserved) or a fatal stream close.
- */
-async function runLegacyDeleteStream(
-  worktreePath: string,
-  ctx: CommandContext,
-  client: WsStreamClient<HostStreamRpcRegistry>,
-  judgeClose: CloseVerdictJudge,
-  fatalClose: (details: FatalErrorDetails) => CliError,
-  endsAt: number | null,
-): Promise<boolean | "redial"> {
-  return new Promise<boolean | "redial">((resolve, reject) => {
-    let settled = false;
-    const session = client.subscribe("worktree.deleteByPath", {
-      worktreePath,
-      scripts: null,
-    });
-    // Tear the session down on any terminal outcome; the caller closes the
-    // client (an open socket keeps the event loop alive).
-    const finish = (act: () => void): void => {
-      if (settled) return;
-      settled = true;
-      preOpen.end();
-      session.close();
-      act();
-    };
-    const preOpen = preOpenCredentialWait(
-      (lastRetryCause) =>
-        finish(() => reject(preOpenWaitExpiredCliError(lastRetryCause))),
-      endsAt,
-    );
-    session.onServerFrame((envelope) => {
-      // The CANONICAL v1.3 frame, not a frozen earlier schema. v1.1 added
-      // `holders` to the `failed` arm; v1.2 added optional `code` and
-      // `holdersRevision`; v1.3 lets a chat-turn holder carry `chatTier`.
-      // Those fields are optional-with-catch so an older envelope still
-      // parses, and a stale earlier decode would silently drop the newer
-      // fields instead of failing.
-      const parsed =
-        worktreeDeleteByPathServerFrameSchemaV13.safeParse(envelope);
-      if (!parsed.success) return;
-      const frame = parsed.data;
-      switch (frame.kind) {
-        case "started":
-          relayStatus(
-            ctx,
-            frame.hasTeardown
-              ? "starting delete (running teardown script)"
-              : "starting delete",
-          );
-          return;
-        case "phase":
-          relayStatus(ctx, `phase: ${frame.phase}`);
-          return;
-        case "output":
-          relayOutput(ctx, frame.channel, frame.chunk);
-          return;
-        case "complete":
-          finish(() => resolve(frame.deleted));
-          return;
-        case "failed":
-          finish(() =>
-            reject(
-              deleteFailedCliError(
-                frame.reason,
-                frame.holders ?? null,
-                frame.code === "WORKTREE_BUSY" ? frame.code : undefined,
-              ),
-            ),
-          );
-          return;
-        case "pong":
-          return;
-      }
-    });
-    session.onStatusChange(
-      (
-        status: StreamConnectionStatus,
-        reason: StreamCloseReason | null,
-        retryCause: FatalErrorDetails | null,
-      ) => {
-        // The initial dial (`connecting`) and a healthy connection (`open`) are
-        // normal, and so is a `reconnecting` before the first `open`: nothing
-        // was sent yet (see `preOpenCredentialWait`). Everything else is a
-        // drop. For this one-shot DESTRUCTIVE command a drop before an
-        // application terminal frame (`complete` / `failed`) must be terminal:
-        // the shared client would otherwise reconnect and RE-SEND
-        // `worktree.deleteByPath`, re-entering the host's delete pipeline. So
-        // any other `reconnecting`/`closed` transition (before `finish` has
-        // run) fails the command with no resubscribe.
-        preOpen.saw(status);
-        if (status === "connecting" || status === "open") {
-          return;
-        }
-        if (preOpen.waits(status, retryCause)) return;
-        const admissionError = retryCause
-          ? localTeamAdmissionCliError(retryCause)
-          : null;
-        if (admissionError !== null) {
-          finish(() => reject(admissionError));
-          return;
-        }
-        if (
-          status === "closed" &&
-          reason !== null &&
-          reason.kind === "fatalError"
-        ) {
-          const verdict = reason.signInVerdict;
-          if (verdict !== null) {
-            void judgeClose(reason.details, verdict).then((answer) =>
-              finish(() =>
-                answer === "redial" ? resolve("redial") : reject(answer),
-              ),
-            );
-            return;
-          }
-          finish(() => reject(fatalClose(reason.details)));
-          return;
-        }
-        // `reconnecting`, or a non-fatal `closed` that isn't our own
-        // `finish()`-driven caller close (the latter is a no-op under the
-        // `settled` guard).
-        finish(() => reject(streamDroppedCliError()));
-      },
-    );
-  });
-}
-
-/**
  * Relay a lifecycle line (started / phase). In JSON mode it rides the NDJSON
  * `progress` channel so stdout stays parseable; in human mode it goes to
  * stderr, keeping stdout for the teardown output itself.
@@ -793,7 +609,7 @@ function relayStatus(ctx: CommandContext, message: string): void {
  */
 function relayOutput(
   ctx: CommandContext,
-  channel: WorktreeDeleteOutputChannel | WorktreeDeleteBatchOutputChannel,
+  channel: WorktreeDeleteBatchOutputChannel,
   chunk: string,
 ): void {
   if (ctx.runtime.json) {
@@ -870,9 +686,6 @@ function streamDroppedCliError(): CliError {
  * machine to be signed out, and no arm gives sign-in advice. Then, by code: a
  * credential rejected, a protocol skew (`HOST_INCOMPATIBLE`), and anything
  * else unexpected.
- *
- * A host that simply lacks the newer method never reaches here - that is an
- * `onUnsupported` hand-off to the released stream, not a failure.
  *
  * Exported for its own suite: the message this builds is the ONLY thing a CLI
  * user sees when a worktree-delete stream is fatally closed, and its epoch arm

@@ -147,6 +147,8 @@ function hasThreadParent(
 }
 
 export interface TaskBotSummary {
+  /** The first message is visible while its bot record is on its way. */
+  readonly opening?: true;
   readonly chat: TaskChatRow;
   readonly state: TaskBotState;
   /** Newest first. */
@@ -344,21 +346,17 @@ export function summarizeTaskBots(input: {
 }
 
 /**
- * `bots` with each bot's threads cut to those someone has written in. A thread
- * is made untitled and its first message titles it, so one with no title that
- * did not branch from a message (`anchoredIds`) has nothing in it yet. Its
- * agents have already counted toward its bot's state.
+ * `bots` with each bot's threads cut to those someone has written in
+ * (`writtenIds`, by `threadWritten`). Its agents have already counted toward
+ * its bot's state.
  */
 export function writtenThreadsOnly(
   bots: ReadonlyArray<TaskBotSummary>,
-  anchoredIds: ReadonlySet<string>,
+  writtenIds: ReadonlySet<string>,
 ): ReadonlyArray<TaskBotSummary> {
   return bots.map((bot) => ({
     ...bot,
-    threads: bot.threads.filter(
-      (thread) =>
-        thread.chat.title.length > 0 || anchoredIds.has(thread.chat.id),
-    ),
+    threads: bot.threads.filter((thread) => writtenIds.has(thread.chat.id)),
   }));
 }
 

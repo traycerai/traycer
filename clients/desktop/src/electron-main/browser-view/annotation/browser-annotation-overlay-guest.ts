@@ -6,7 +6,10 @@
  * `boot()` wires collaborators: the chrome (DOM + stylesheet), the mark store
  * (live marks and their nodes), and the draft stroke (freehand ink).
  */
-import type { BrowserAnnotationTheme } from "../../../ipc-contracts/browser-annotation-types";
+import type {
+  BrowserAnnotationTargetOption,
+  BrowserAnnotationTheme,
+} from "../../../ipc-contracts/browser-annotation-types";
 import {
   createMarkStore,
   type LiveMark,
@@ -57,7 +60,7 @@ interface GuestHooks {
   __traycerAnnotationPrepareAttach: () => Record<string, unknown> | null;
   __traycerAnnotationSetTheme: (theme: BrowserAnnotationTheme) => void;
   __traycerAnnotationSetTargetChatLabel: (
-    targets: readonly { readonly chatId: string; readonly label: string }[],
+    targets: readonly BrowserAnnotationTargetOption[],
     defaultChatId: string | null,
   ) => void;
 }
@@ -94,6 +97,7 @@ function boot(): boolean {
   });
   const {
     host,
+    shadow,
     layer,
     hover,
     hoverLabel,
@@ -227,22 +231,26 @@ function boot(): boolean {
     return false;
   }
 
+  function isInteractiveElement(node: EventTarget | null): boolean {
+    if (!(node instanceof HTMLElement)) return false;
+    const tag = node.tagName.toLowerCase();
+    return (
+      tag === "input" ||
+      tag === "textarea" ||
+      tag === "select" ||
+      tag === "button" ||
+      node.isContentEditable
+    );
+  }
+
   function isOverlayTextTarget(e: Event): boolean {
-    const path = typeof e.composedPath === "function" ? e.composedPath() : [];
-    for (const node of path) {
-      if (!(node instanceof HTMLElement)) continue;
-      const tag = node.tagName.toLowerCase();
-      if (
-        tag === "input" ||
-        tag === "textarea" ||
-        tag === "select" ||
-        tag === "button" ||
-        node.isContentEditable
-      ) {
-        return true;
-      }
+    // Window's composedPath stops at host for the closed shadow root, so read
+    // the shadow's focused element when the event came through the overlay.
+    if (eventTouchesOverlay(e) && isInteractiveElement(shadow.activeElement)) {
+      return true;
     }
-    return false;
+    const path = typeof e.composedPath === "function" ? e.composedPath() : [];
+    return path.some(isInteractiveElement);
   }
 
   function swallow(e: Event): void {
@@ -722,7 +730,7 @@ function boot(): boolean {
   }
 
   function setTargetChatLabel(
-    targets: readonly { readonly chatId: string; readonly label: string }[],
+    targets: readonly BrowserAnnotationTargetOption[],
     defaultChatId: string | null,
   ): void {
     targetPicker.setTargets(targets, defaultChatId);
@@ -920,25 +928,25 @@ function boot(): boolean {
       finishCancelled();
       return;
     }
-    const focusInOverlayText = isOverlayTextTarget(e);
-    if (focusInOverlayText) {
-      if (
-        e.composedPath().includes(comment) &&
-        e.key === "Enter" &&
-        !e.shiftKey &&
-        !e.altKey &&
-        !e.ctrlKey &&
-        !e.metaKey
-      ) {
-        swallow(e);
-        requestAttach(null);
-      }
-      return;
-    }
-    if (e.key === "Enter" && marks.entries.length > 0) {
+    if (e.key !== "Enter") return;
+    if (isOverlayTextTarget(e) || targetPicker.isOpen()) return;
+    if (marks.entries.length > 0) {
       swallow(e);
       requestAttach(null);
-      return;
+    }
+  }
+
+  function onCommentKey(e: KeyboardEvent): void {
+    if (
+      e.key === "Enter" &&
+      !e.isComposing &&
+      !e.shiftKey &&
+      !e.altKey &&
+      !e.ctrlKey &&
+      !e.metaKey
+    ) {
+      swallow(e);
+      requestAttach(null);
     }
   }
 
@@ -996,6 +1004,7 @@ function boot(): boolean {
   W.addEventListener("pointercancel", onPointerUp, listenPassiveFalse);
   W.addEventListener("scroll", onScroll, listen);
   W.addEventListener("keydown", onKey, listen);
+  comment.addEventListener("keydown", onCommentKey, listen);
   pill.addEventListener("click", onPillClick, listen);
   emitState();
   return true;

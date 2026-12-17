@@ -107,7 +107,7 @@ type StagedSandboxFailureDetail =
     }
   /** The budget ran out with the sandbox still on its way. */
   | { readonly kind: "timed-out"; readonly step: StagedSandboxStep }
-  /** A reload's run found the sandbox at rest: nobody asked it to wake. */
+  /** A cancelled wake or a return to rest ends the wait until the next gesture. */
   | { readonly kind: "rested" }
   /** The sandbox is up, and runs no agent the send can take. */
   | { readonly kind: "no-provider" }
@@ -157,6 +157,8 @@ export interface StagedChatLaunch {
 }
 
 export interface StagedSandbox {
+  /** Preparation before Send only places the draft and its workspace. */
+  readonly draftStart?: boolean;
   /** Account that owns a persisted pending-send stage. */
   readonly userId?: string | null;
   /** The original create bound and this driver's post-preflight clock; absent on legacy stages. */
@@ -166,6 +168,8 @@ export interface StagedSandbox {
   } | null;
   /** The create's latest quota wait, refreshed by accepted and polled rows. */
   readonly rateLimit?: SandboxRateLimit | null;
+  /** A reloaded send must not follow a replacement Start or Resume. */
+  readonly wakeOperationId?: string | null;
   /** A same-account window asks the exclusive owner to retry this stage. */
   readonly retryRequest?: PendingStageRetryRequest;
   /** Only the owner acknowledges a mailbox request after executing its retry. */
@@ -346,8 +350,10 @@ interface StagedSandboxStoreState {
         | "stepAt"
         | "failure"
         | "rateLimit"
+        | "wakeOperationId"
         | "chatLaunch"
         | "openTerminal"
+        | "draftStart"
         | "sendTaken"
         | "handedOffSandboxId"
         | "retryHandledId"
@@ -665,6 +671,9 @@ export const useStagedSandboxStore = create<StagedSandboxStoreState>()(
               createdHostId: fresh ? null : current.createdHostId,
               createAttempt: fresh ? null : (current.createAttempt ?? null),
               rateLimit: fresh ? null : (current.rateLimit ?? null),
+              wakeOperationId: resumed
+                ? (current.wakeOperationId ?? null)
+                : null,
               startedAt: resumed ? current.startedAt : now,
               step: resumed ? current.step : "creating",
               stepAt: resumed ? current.stepAt : now,
@@ -1166,6 +1175,12 @@ export function holdHandoffOwner(
     owner.stopWatching?.();
     owner.stopWatching = null;
     const stage = readStagedSandbox(surfaceKey);
+    if (stage !== null && stage.ownerId === ownerId && preparingDraft(stage)) {
+      if (stage.phase === "handoff")
+        useStagedSandboxStore.getState().clear(surfaceKey);
+      else if (stage.phase === "creating")
+        useStagedSandboxStore.getState().cancel(surfaceKey);
+    }
     if (stage !== null && stage.sendTaken && stage.ownerId === ownerId) {
       if (stage.phase === "creating" || stage.phase === "staged") {
         useStagedSandboxStore.getState().report(surfaceKey, {
@@ -1193,6 +1208,11 @@ export function holdHandoffOwner(
       }
     });
   };
+}
+
+/** A later explicit terminal or send takes over the existing create. */
+export function preparingDraft(stage: StagedSandbox): boolean {
+  return stage.draftStart === true && !stage.sendTaken && !stage.openTerminal;
 }
 
 /** The stage a surface holds, or `null`. */

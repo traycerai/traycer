@@ -590,6 +590,8 @@ export interface OpenEpicState {
    * older host's doc projection is its authoritative record table.
    */
   readonly chatRecordListAuthoritative: boolean;
+  /** Tabs reading this session's list, including answers awaiting projection. */
+  readonly chatRecordListReaders: number;
   /** The chat list exhausted its retries; cleared by its next settled answer. */
   readonly chatRecordListFailed: boolean;
   /** Opaque revision observed on this session host's latest record-list answer. */
@@ -6015,6 +6017,7 @@ export function createOpenEpicStore(
             EMPTY_CHAT_RECORD_INITIAL_PERMISSION_MODES,
           // List-only, like the head: restated by each snapshot.
           evictedChatIds: EMPTY_EVICTED_CHAT_IDS,
+          chatRecordListReaders: 0,
           chatRecordListFailed: false,
           chatPublicationRedirectRevision: null,
           chatPublicationRedirectRevisionSupported: null,

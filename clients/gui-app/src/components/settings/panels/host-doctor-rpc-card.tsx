@@ -40,7 +40,6 @@ import { useHostDoctorRun } from "@/components/settings/panels/host-overview-rpc
 import { useHostMutation } from "@/hooks/host/use-host-query";
 import { hostMaintenanceMutationKeys } from "@/lib/query-keys";
 import { toastFromHostError } from "@/lib/host-error-toast";
-import { toastFromRunnerError } from "@/lib/runner-error-toast";
 import { toastHostRestartRequested } from "@/lib/host-restart-toast";
 import { newTransitionId } from "@/components/settings/panels/host-overview-transition-id";
 import { cn } from "@/lib/utils";
@@ -97,17 +96,10 @@ export function HostDoctorRpcCard(props: {
   /** True while the page's restart write is in flight; disables the fix. */
   readonly bridgeRestartPending: boolean;
   /**
-   * Whether `diagnostics.logs.tail` is servable for this host. `false` reads
-   * the log over the local bridge instead — the same file, on this machine.
-   * Released hosts below the maintenance floor have no `diagnostics.*` family
-   * at all, and this fallback is what ENABLES their Doctor sheet, so the
-   * report would otherwise carry a Show logs button nothing can answer.
+   * Whether `diagnostics.logs.tail` is servable for this host. `false`
+   * withholds Show logs: nothing else here can answer for this host's log.
    */
   readonly rpcLogsSupported: boolean;
-  /** Reads the local host's log tail over the CLI bridge, newest last. */
-  readonly onBridgeLogs: () => Promise<readonly string[]>;
-  /** True while that bridge read is in flight. */
-  readonly bridgeLogsPending: boolean;
   /**
    * Runs the local-only repair actions on this computer. `onApplied` is
    * called once, and only when the repair was applied - never for one that
@@ -120,17 +112,6 @@ export function HostDoctorRpcCard(props: {
   readonly localFixPendingCode: string | null;
 }): ReactNode {
   const { client, hostName } = props;
-  // The bridge reads THIS computer's log, so it may stand in for
-  // `diagnostics.logs.tail` only when the host being shown IS this computer.
-  // Without the local check a remote host that advertises `host.doctor` but
-  // not the independently-optional logs method would render this machine's
-  // log under its name — the misattribution the whole route taxonomy exists
-  // to prevent (see `DoctorSheetSource`). A remote host with no logs method
-  // has no honest source, so the action is withheld rather than answered
-  // wrongly.
-  const logsViaBridge =
-    !props.rpcLogsSupported && props.isLocalMachine && props.hasLocalBridge;
-  const logsServable = props.rpcLogsSupported || logsViaBridge;
   // THIS machine's host started in a terminal: its restart fixes are
   // withheld with the reason (`doctorFixForegroundReason`). A remote host's
   // runs are not this machine's view to judge.
@@ -291,10 +272,8 @@ export function HostDoctorRpcCard(props: {
           restartPending={restartMutation.isPending}
           bridgeRestartPending={props.bridgeRestartPending}
           foregroundRun={foregroundRun}
-          logsServable={logsServable}
-          logsPending={
-            logsViaBridge ? props.bridgeLogsPending : logsMutation.isPending
-          }
+          logsServable={props.rpcLogsSupported}
+          logsPending={logsMutation.isPending}
           localFixPending={props.localFixPendingCode === issue.code}
           logTail={logTail}
           onRestart={() => {
@@ -329,17 +308,6 @@ export function HostDoctorRpcCard(props: {
             );
           }}
           onShowLogs={() => {
-            if (logsViaBridge) {
-              // No `diagnostics.*` on this host. The bridge reads the same
-              // file from this machine, so the button keeps its meaning
-              // rather than becoming a refusal.
-              void props.onBridgeLogs().then(
-                (lines) => setLogTail(lines),
-                (error: unknown) =>
-                  toastFromRunnerError(error, "Couldn't read this host's log."),
-              );
-              return;
-            }
             logsMutation.mutate(undefined, {
               onSuccess: (response) => {
                 setLogTail(

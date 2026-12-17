@@ -24,18 +24,13 @@ export function RemovedSecretRow(props: {
     readonly removal: EnvironmentSecretRemovalV12;
   };
   readonly client: HostClient<HostRpcRegistry>;
-  readonly hostId: string | null;
   readonly hostName: (hostId: string) => string;
-  readonly onChanged: () => void;
-  /** See `SecretRemovalStatus`: the environment page's removed list only. */
-  readonly automaticCleanup: boolean;
 }): ReactNode {
   const { removed } = props;
   const actions = useSecretRowActions({
     client: props.client,
     secret: { secretId: removed.id, currentVersionId: null },
     removing: true,
-    onChanged: props.onChanged,
   });
   const environmentId = useDetailsEnvironmentId();
   const retry = useSecretRemovalRetry();
@@ -74,7 +69,6 @@ export function RemovedSecretRow(props: {
         removal={removal}
         hostName={props.hostName}
         pending={retry.pending || environmentId === null}
-        automaticCleanup={props.automaticCleanup}
         onRetry={() => {
           if (environmentId === null) return;
           retry.onRetry({ environmentId, kind: "secret", key: removed.id });

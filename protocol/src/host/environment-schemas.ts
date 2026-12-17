@@ -661,24 +661,6 @@ export type EnvironmentReviewRecordResponse = z.infer<
   typeof environmentReviewRecordResponseSchema
 >;
 
-// ── host.status.refresh ─────────────────────────────────────────────────────
-
-/** `host.status.refresh@1.0` takes nothing; an unknown key is refused. */
-export const hostStatusRefreshRequestSchema = lazySchema(() =>
-  z.object({}).strict(),
-);
-export type HostStatusRefreshRequest = z.infer<
-  typeof hostStatusRefreshRequestSchema
->;
-
-/** Empty on purpose, and no result is ever added: the app reads `environment.status` afterwards. */
-export const hostStatusRefreshResponseSchema = lazySchema(() =>
-  z.object({}).strict(),
-);
-export type HostStatusRefreshResponse = z.infer<
-  typeof hostStatusRefreshResponseSchema
->;
-
 // ── environment.setup.* ─────────────────────────────────────────────────────
 
 /** A `setup_script` item, one per OS. */

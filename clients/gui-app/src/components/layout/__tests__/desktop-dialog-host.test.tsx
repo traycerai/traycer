@@ -571,6 +571,7 @@ function createDirtyEpicHandle(
     chatRecordInitialPermissionModes: {},
     evictedChatIds: new Set(),
     chatRecordListAuthoritative: true,
+    chatRecordListReaders: 0,
     chatRecordListFailed: false,
     chatPublicationRedirectRevision: null,
     chatPublicationRedirectRevisionSupported: false,

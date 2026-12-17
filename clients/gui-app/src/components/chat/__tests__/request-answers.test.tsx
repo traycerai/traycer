@@ -1,13 +1,6 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
-import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/system-sender";
-import type {
-  ChatRequestSettlement,
-  ChatRequestStamp,
-} from "@traycer/protocol/persistence/epic/content-blocks";
-import type { OpenMessage } from "@traycer/protocol/persistence/epic/open-harness-records";
-import { ChatAttachmentScopeContext } from "@/components/chat/chat-attachment-scope-context";
 import { UserMessageBody } from "@/components/chat/chat-message-user-body";
 import {
   RequestAnswerPlacementsContext,
@@ -17,14 +10,19 @@ import {
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
 import { CourierThreadContext } from "@/components/courier/courier-thread-context";
 import { courierClockLabel } from "@/components/courier/courier-time-label";
-import { TooltipProvider } from "@/components/ui/tooltip";
 import { projectCourierTranscript } from "@/components/courier/courier-transcript-projection";
 import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
 import {
   chatTranscriptJumpKey,
   useChatTranscriptJumpStore,
 } from "@/stores/chats/chat-transcript-jump-store";
-import type { ChatMessage } from "@/stores/composer/chat-store";
+import {
+  answerRow,
+  askingRow,
+  row,
+  seatAskingBlock,
+  withScope,
+} from "@/components/chat/__tests__/request-answer-fixtures";
 import {
   choiceField,
   OWNER_ACCESS,
@@ -39,9 +37,6 @@ import {
 } from "@/stores/chats/__tests__/request-test-support";
 
 const NOW = 1_700_000_000_000;
-const MODEL_FACING_TEXT =
-  "The person replied through Traycer: continue with option zebra-17.";
-
 const mockSession = vi.hoisted<{ handle: ChatSessionStoreHandle | null }>(
   () => ({ handle: null }),
 );
@@ -93,118 +88,10 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-function withScope(children: ReactNode): ReactNode {
-  return (
-    <TooltipProvider>
-      <ChatAttachmentScopeContext.Provider value={SCOPE}>
-        {children}
-      </ChatAttachmentScopeContext.Provider>
-    </TooltipProvider>
-  );
-}
-
-/** The assistant turn the session holds, with one approval block asking. */
-function seatAskingBlock(stamp: ChatRequestStamp, command: string | null) {
-  const message: OpenMessage = {
-    role: "assistant",
-    messageId: "turn-1",
-    sender: {
-      type: "agent",
-      harnessId: "claude",
-      agentId: "agent-1",
-      displayName: "Agent",
-      reply: { expectsReply: false },
-      inReplyTo: null,
-    },
-    blocks: [
-      {
-        type: "approval",
-        blockId: "ask-block",
-        status: "completed",
-        timestamp: NOW,
-        toolName: "bash",
-        description: null,
-        inputSummary: command,
-        inputDetail: command === null ? null : { kind: "command", command },
-        decision: null,
-        request: stamp,
-      },
-    ],
-    startedAt: NOW,
-    timestamp: NOW,
-    turnId: "turn-1",
-    usage: null,
-    reasoningEffort: null,
-    serviceTier: null,
-    envCredentialVar: null,
-    imageResolutions: [],
-  };
-  session.handle.store.setState({ messages: [message] });
-}
-
-function answerRow(requestId: string): ChatMessage {
-  return {
-    ...row(`request-answer:${requestId}`, "user", []),
-    content: MODEL_FACING_TEXT,
-    agentSenderInfo: {
-      agentId: TRAYCER_SYSTEM_SENDER_AGENT_ID,
-      senderTitle: null,
-      expectReply: false,
-      responseId: null,
-    },
-  };
-}
-
-function row(
-  id: string,
-  role: ChatMessage["role"],
-  segments: ChatMessage["segments"],
-): ChatMessage {
-  return {
-    id,
-    role,
-    content: "",
-    segments,
-    structuredContent: null,
-    attachments: [],
-    settings: null,
-    createdAt: 1,
-    completedAt: null,
-    stopped: null,
-    persistentMessageId: id,
-    senderLabel: null,
-    assistantMeta: null,
-    statusLabel: null,
-    agentSenderInfo: null,
-    agentMessage: null,
-    runState: null,
-    sessionAnchor: null,
-    steerBadge: null,
-  };
-}
-
-function askingRow(
-  id: string,
-  requestId: string,
-  settled: ChatRequestSettlement,
-) {
-  return row(id, "assistant", [
-    {
-      id: `${id}-segment`,
-      kind: "approval",
-      toolName: "bash",
-      description: null,
-      inputSummary: null,
-      inputDetail: null,
-      decision: null,
-      request: stampOf(requestId, null, settled),
-    },
-  ]);
-}
-
 describe("the answer message Traycer sends the agent", () => {
   it("draws a question's answer as a person bubble with the question then the answer, never the model-facing words", () => {
     seatAskingBlock(
+      session,
       stampOf(
         "q1",
         CURRENCY,
@@ -217,7 +104,10 @@ describe("the answer message Traycer sends the agent", () => {
       null,
     );
     render(
-      withScope(<UserMessageBody actions={null} message={answerRow("q1")} />),
+      withScope(
+        <UserMessageBody actions={null} message={answerRow("q1", null)} />,
+        { kind: "attachment", value: SCOPE },
+      ),
     );
 
     const bubble = document.querySelector("[data-request-answer]");
@@ -235,11 +125,15 @@ describe("the answer message Traycer sends the agent", () => {
     "draws a permission %s as the verdict, the command in a chip and any note",
     (outcome, note, verdict) => {
       seatAskingBlock(
+        session,
         stampOf("p1", null, settlement({ outcome, note })),
         "psql -f 0042.sql",
       );
       render(
-        withScope(<UserMessageBody actions={null} message={answerRow("p1")} />),
+        withScope(
+          <UserMessageBody actions={null} message={answerRow("p1", null)} />,
+          { kind: "attachment", value: SCOPE },
+        ),
       );
 
       const bubble = document.querySelector("[data-request-answer]");
@@ -253,6 +147,7 @@ describe("the answer message Traycer sends the agent", () => {
 
   it("draws a saved secret as 'Saved NAME' without any value", () => {
     seatAskingBlock(
+      session,
       {
         ...stampOf("s1", null, settlement({ outcome: "provided" })),
         secret: { name: "STRIPE_KEY", reason: "Charge the card" },
@@ -260,7 +155,10 @@ describe("the answer message Traycer sends the agent", () => {
       null,
     );
     render(
-      withScope(<UserMessageBody actions={null} message={answerRow("s1")} />),
+      withScope(
+        <UserMessageBody actions={null} message={answerRow("s1", null)} />,
+        { kind: "attachment", value: SCOPE },
+      ),
     );
 
     const bubble = document.querySelector("[data-request-answer]");
@@ -272,7 +170,7 @@ describe("the answer message Traycer sends the agent", () => {
 
   it("shows its time in the bubble's corner after its words in a bot's conversation", () => {
     const sentAt = new Date(2026, 5, 10, 10, 30).getTime();
-    seatAskingBlock(stampOf("p1", null, settlement({})), "ls");
+    seatAskingBlock(session, stampOf("p1", null, settlement({})), "ls");
     render(
       withScope(
         <CourierSkinContext value>
@@ -282,7 +180,7 @@ describe("the answer message Traycer sends the agent", () => {
               botBubbleTime: new Map(),
               personBubbleTime: new Map([
                 [
-                  answerRow("p1").id,
+                  answerRow("p1", null).id,
                   { at: sentAt, label: courierClockLabel(sentAt) },
                 ],
               ]),
@@ -294,9 +192,10 @@ describe("the answer message Traycer sends the agent", () => {
               unreadFrom: null,
             }}
           >
-            <UserMessageBody actions={null} message={answerRow("p1")} />
+            <UserMessageBody actions={null} message={answerRow("p1", null)} />
           </CourierThreadContext>
         </CourierSkinContext>,
+        { kind: "attachment", value: SCOPE },
       ),
     );
 
@@ -310,9 +209,12 @@ describe("the answer message Traycer sends the agent", () => {
   });
 
   it("parks a jump to the asking block when the up link is pressed", () => {
-    seatAskingBlock(stampOf("p1", null, settlement({})), "ls");
+    seatAskingBlock(session, stampOf("p1", null, settlement({})), "ls");
     render(
-      withScope(<UserMessageBody actions={null} message={answerRow("p1")} />),
+      withScope(
+        <UserMessageBody actions={null} message={answerRow("p1", null)} />,
+        { kind: "attachment", value: SCOPE },
+      ),
     );
 
     fireEvent.click(
@@ -331,11 +233,11 @@ describe("which answer messages the transcript draws", () => {
   const person = settlement({ outcome: "allowedOnce", by: "owner" });
 
   it("drops an answer right after its request and keeps one with a row between", () => {
-    const direct = [askingRow("a1", "r1", person), answerRow("r1")];
+    const direct = [askingRow("a1", "r1", person), answerRow("r1", null)];
     const apart = [
       askingRow("a2", "r2", person),
       row("between", "user", []),
-      answerRow("r2"),
+      answerRow("r2", null),
     ];
 
     expect(
@@ -364,7 +266,7 @@ describe("which answer messages the transcript draws", () => {
           },
         ],
       },
-      answerRow("r4"),
+      answerRow("r4", null),
     ];
 
     expect(
@@ -392,7 +294,7 @@ describe("which answer messages the transcript draws", () => {
           isStreaming: false,
         },
       ]),
-      answerRow("r5"),
+      answerRow("r5", null),
     ];
     const drawn = projectCourierTranscript({
       messages: rows,
@@ -411,7 +313,7 @@ describe("which answer messages the transcript draws", () => {
     const rows = [
       askingRow("a3", "r3", settlement({ outcome: "autoAllowed", by: "host" })),
       row("between", "user", []),
-      answerRow("r3"),
+      answerRow("r3", null),
     ];
 
     expect(
@@ -442,6 +344,7 @@ describe("a settled card's link down to the answer", () => {
           )}
         />
       </RequestAnswerPlacementsContext.Provider>,
+      { kind: "attachment", value: SCOPE },
     );
   }
 

@@ -1,9 +1,9 @@
 /**
  * The one-line label of an agent's latest step - "Ran bun test", "Read
  * src/app.ts" - as the GUI's activity groups name a tool call or a command,
- * and as a host reports a running bot's step (`bot.subscribe`'s activity).
- * Kept here, shared by both, so the verbs, the tool kinds and the cap cannot
- * drift between the transcript and the bot's live status.
+ * and as a host reports a running agent's step. Kept here, shared by both, so
+ * the verbs, the tool kinds and the cap cannot drift between the transcript
+ * and the agent's live status.
  */
 
 import { isTraycerBrowserReplToolName } from "@traycer/protocol/host/agent/gui/browser-tools";

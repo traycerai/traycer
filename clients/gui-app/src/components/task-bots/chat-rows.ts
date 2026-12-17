@@ -8,12 +8,15 @@ import {
   type ChatIdentity,
 } from "@/components/task-bots/chat-authority";
 import {
+  botsForPane,
   censusOf,
   classifiableChat,
   isSettledBot,
   settledTaskChatRole,
   type TaskChatRole,
 } from "@/lib/bots-in-tasks";
+import { threadDisplayTitle } from "@/lib/bots-in-tasks/start-thread";
+import { displayTitle } from "@/lib/display-title";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import {
@@ -117,6 +120,89 @@ export function isTaskBotOrThread(
 }
 
 /**
+ * Whether someone has written in a thread, which is what the task panel lists:
+ * a thread is made untitled and its first message titles it, unless it
+ * branched from a message.
+ */
+export function threadWritten(
+  chat: Pick<ChatProjection, "title" | "anchorMessageId">,
+): boolean {
+  return chat.title.length > 0 || (chat.anchorMessageId ?? "").length > 0;
+}
+
+/** A bot or a thread as the task panel's Bots list shows it. */
+export interface PanelBotOrThread {
+  readonly chat: ChatProjection;
+  readonly kind: "bot" | "thread";
+  /** As the panel names it. */
+  readonly title: string;
+}
+
+/**
+ * The task panel's Bots list: each bot in the order it was added, followed by
+ * the threads listed under it that someone has written in, in the order the
+ * panel lists them ({@link compareNewestStarted}).
+ */
+export function taskPanelBotsAndThreads(
+  state: Pick<OpenEpicState, "chats" | "chatMigration">,
+): ReadonlyArray<PanelBotOrThread> {
+  const chats = state.chats.allIds.flatMap((id) => {
+    const chat = chatRow(state.chats.byId, id);
+    return chat === null ? [] : [chat];
+  });
+  const threadsByBot = new Map<string, ChatProjection[]>();
+  for (const chat of chats) {
+    const botId = threadParentId(chat);
+    if (
+      botId === null ||
+      taskPanelChatList(state, chat.id) !== "threads" ||
+      !threadWritten(chat)
+    )
+      continue;
+    const threads = threadsByBot.get(botId);
+    if (threads === undefined) threadsByBot.set(botId, [chat]);
+    else threads.push(chat);
+  }
+  return botsForPane(
+    chats.map((chat) => classifiableChat(chat)),
+    taskChatCensus(state),
+  ).flatMap(({ id }) => {
+    const bot = state.chats.byId[id];
+    return [
+      {
+        chat: bot,
+        kind: "bot" as const,
+        title: displayTitle(bot.title, "bot"),
+      },
+      ...(threadsByBot.get(id) ?? [])
+        .toSorted(compareNewestStarted)
+        .map((thread) => ({
+          chat: thread,
+          kind: "thread" as const,
+          // The panel names an untitled thread by its anchor message, which is
+          // not read here; it shows the panel's own fallback until its first
+          // message titles it.
+          title: threadDisplayTitle(thread.title, null),
+        })),
+    ];
+  });
+}
+
+/**
+ * The order the task panel lists a bot's threads in: by when each was
+ * started, newest first, so a thread keeps its place as it is written in.
+ */
+export function compareNewestStarted(
+  left: { readonly id: string; readonly createdAt: number },
+  right: { readonly id: string; readonly createdAt: number },
+): number {
+  if (right.createdAt !== left.createdAt)
+    return right.createdAt - left.createdAt;
+  if (left.id < right.id) return -1;
+  return left.id > right.id ? 1 : 0;
+}
+
+/**
  * A chat the task panel may have a row for, as the tile shows it: its id, and
  * the host and owner the tile names, which tell a teammate's chat from the
  * person's own under the same id.
@@ -158,8 +244,7 @@ export function revealableTaskChat(
   if (list === "bots") return true;
   if (list !== "threads") return false;
   return (
-    (chat.title.length > 0 || (chat.anchorMessageId ?? "").length > 0) &&
-    !threadSetAside({ id: chat.id, hostId: chat.hostId })
+    threadWritten(chat) && !threadSetAside({ id: chat.id, hostId: chat.hostId })
   );
 }
 

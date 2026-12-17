@@ -78,7 +78,10 @@ import {
   type StagedSandboxTarget,
 } from "@/stores/composer/staged-sandbox-store";
 import { sandboxListQueryOptions } from "@/hooks/sandboxes/use-sandbox-list-query";
-import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import {
+  sandboxOperationFixture,
+  sandboxSummaryFixture,
+} from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import { refusal } from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
 import {
   authQueryKeys,
@@ -1580,6 +1583,34 @@ describe("runStagedSandbox settling", () => {
     );
   });
 
+  it("hands a draft-started boot to the new host with nothing sent and no terminal, while its draft holds the stage", async () => {
+    useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
+    useStagedSandboxStore
+      .getState()
+      .report(surfaceKey, { draftStart: true, ownerId: "draft-1" });
+    onTestFinished(holdHandoffOwner(surfaceKey, "draft-1", ownerGoneOnUnmount));
+    const { deps } = harness({}, true);
+
+    await runStagedSandbox(
+      surfaceKey,
+      false,
+      { taskId: null, resume: false },
+      deps,
+    );
+
+    expect(stageOf()).toMatchObject({
+      phase: "handoff",
+      createdHostId: NEW_HOST_ID,
+      ownerId: "draft-1",
+      sendTaken: false,
+      openTerminal: false,
+    });
+    expect(useLandingPanelStore.getState().terminalRequest).toBeNull();
+    expect(useSurfaceHostSelectionStore.getState().selections[surfaceKey]).toBe(
+      NEW_HOST_ID,
+    );
+  });
+
   it("keeps polling until the host is dialable, then hands off", async () => {
     useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
     const { directory, deps, clock } = harness(
@@ -2136,6 +2167,8 @@ describe("runStagedSandbox on a resting sandbox", () => {
   });
 
   describe("a run resumed after a reload", () => {
+    const WAIT_OPERATION_ID = "550e8400-e29b-41d4-a716-446655440000";
+    const REPLACEMENT_OPERATION_ID = "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11";
     const RESTING_ROW = (state: SandboxSummary["state"]) =>
       row({
         id: "sbx_resting",
@@ -2208,6 +2241,113 @@ describe("runStagedSandbox on a resting sandbox", () => {
         failure: { kind: "rested" },
       });
     });
+
+    it.each([true, false])(
+      "renews a rehydrated queue beyond the budget only with support (%s)",
+      async (supported) => {
+        stageWoken("booting");
+        const waitingRow = {
+          ...RESTING_ROW("resuming"),
+          capacityWait: {
+            operationId: WAIT_OPERATION_ID,
+            since: 1_000_000,
+          },
+          wakeOperationId: WAIT_OPERATION_ID,
+          capacityWaitSupported: true as const,
+        } satisfies SandboxSummary;
+        const { wake, deps, auth } = harness(
+          {
+            lists: [
+              listOf(waitingRow),
+              listOf(waitingRow),
+              listOf(RESTING_ROW("awake")),
+            ],
+            entries: [{ ...DIALABLE, hostId: "host-resting" }],
+          },
+          true,
+        );
+
+        vi.spyOn(auth, "supportsCapacityWait").mockReturnValue(supported);
+        await runWith(true, {
+          ...deps,
+          sleep: () => deps.sleep(STAGED_CREATE_BUDGET_MS / 2 + 1),
+        });
+
+        expect(wake).not.toHaveBeenCalled();
+        if (supported) expect(stageOf().phase).toBe("handoff");
+        else expect(stageOf().failure).toMatchObject({ kind: "timed-out" });
+      },
+    );
+
+    it("does not hand off after a queued wake is replaced, even if the row then reads awake", async () => {
+      stageWoken("booting");
+      useStagedSandboxStore.getState().report(surfaceKey, {
+        wakeOperationId: WAIT_OPERATION_ID,
+      });
+      const replacedWait = {
+        ...RESTING_ROW("resuming"),
+        capacityWait: {
+          operationId: REPLACEMENT_OPERATION_ID,
+          since: 1_000_000,
+        },
+        wakeOperationId: REPLACEMENT_OPERATION_ID,
+        capacityWaitSupported: true as const,
+      } satisfies SandboxSummary;
+      const { wake, deps } = harness(
+        {
+          lists: [listOf(replacedWait), listOf(RESTING_ROW("awake"))],
+          entries: [{ ...DIALABLE, hostId: "host-resting" }],
+        },
+        true,
+      );
+
+      await runWith(true, deps);
+
+      expect(wake).not.toHaveBeenCalled();
+      expect(stageOf()).toMatchObject({
+        phase: "creating",
+        failure: { kind: "failed", code: "wake" },
+      });
+    });
+
+    it.each([
+      { name: "without operation enrichment", operation: null },
+      {
+        name: "with operation enrichment",
+        operation: sandboxOperationFixture({
+          fromState: "resuming",
+          state: "stopped",
+          outcomeCause: "failure",
+          outcomeDetail: "capacity-wait-cancelled",
+        }),
+      },
+    ])(
+      "treats a rehydrated capacity-wait cancellation as a rest $name",
+      async ({ operation }) => {
+        stageWoken("booting");
+        const { wake, deps } = harness(
+          {
+            lists: [
+              listOf({
+                ...RESTING_ROW("stopped"),
+                failureCode: "capacity-wait-cancelled",
+                operation,
+              }),
+            ],
+            entries: [{ ...DIALABLE, hostId: "host-resting" }],
+          },
+          true,
+        );
+
+        await runWith(true, deps);
+
+        expect(wake).not.toHaveBeenCalled();
+        expect(stageOf()).toMatchObject({
+          phase: "creating",
+          failure: { kind: "rested" },
+        });
+      },
+    );
 
     it("carries on to the handoff, waking nothing, when a wake that landed before the reload reads resuming and then awake", async () => {
       stageWoken("booting");
@@ -2904,6 +3044,79 @@ describe("retained create attempt", () => {
       budgetMs: 600_000,
       startedAt: 1_000_000,
     });
+  });
+
+  describe("a retained New sandbox whose capacity wait is observed after the reload", () => {
+    const WAIT_OPERATION_ID = "550e8400-e29b-41d4-a716-446655440000";
+    const queued = row({
+      state: "starting",
+      capacityWait: { operationId: WAIT_OPERATION_ID, since: 1_000_000 },
+      wakeOperationId: WAIT_OPERATION_ID,
+      capacityWaitSupported: true,
+    });
+
+    it("records a rest, and wakes, creates and hands off nothing, when the queue it saw is cancelled", async () => {
+      retainStartedAttempt(STAGED_CREATE_BUDGET_MS);
+      useStagedSandboxStore.getState().report(surfaceKey, { step: "creating" });
+      const { wake, auth, deps } = harness(
+        {
+          lists: [
+            listOf(queued),
+            listOf(
+              row({
+                state: "stopped",
+                failureCode: "capacity-wait-cancelled",
+                wakeOperationId: WAIT_OPERATION_ID,
+                capacityWaitSupported: true,
+              }),
+            ),
+          ],
+        },
+        true,
+      );
+      vi.spyOn(auth, "supportsCapacityWait").mockReturnValue(true);
+
+      await resumeRetained(deps);
+
+      expect(wake).not.toHaveBeenCalled();
+      expect(auth.requests).toEqual([]);
+      expect(auth.verbs).toEqual([]);
+      expect(stageOf()).toMatchObject({
+        phase: "creating",
+        failure: { kind: "rested" },
+      });
+    });
+
+    it.each([true, false])(
+      "keeps an active queue past the budget only with support (%s), then hands off once awake",
+      async (supported) => {
+        retainStartedAttempt(STAGED_CREATE_BUDGET_MS);
+        useStagedSandboxStore.getState().report(surfaceKey, {
+          wakeOperationId: WAIT_OPERATION_ID,
+        });
+        const { wake, auth, deps } = harness(
+          {
+            lists: [
+              listOf(queued),
+              listOf(queued),
+              listOf(row({ state: "awake", guestConfigured: true })),
+            ],
+          },
+          true,
+        );
+        vi.spyOn(auth, "supportsCapacityWait").mockReturnValue(supported);
+
+        await resumeRetained({
+          ...deps,
+          sleep: () => deps.sleep(STAGED_CREATE_BUDGET_MS / 2 + 1),
+        });
+
+        expect(wake).not.toHaveBeenCalled();
+        expect(auth.requests).toEqual([]);
+        if (supported) expect(stageOf().phase).toBe("handoff");
+        else expect(stageOf().failure).toMatchObject({ kind: "timed-out" });
+      },
+    );
   });
 });
 
@@ -3796,5 +4009,36 @@ describe("waking an existing sandbox for a pending send", () => {
     expect(cancellations).toBe(1);
     expect(wake).not.toHaveBeenCalled();
     expect(stageOf().phase).toBe("staged");
+  });
+
+  it("records a capacity-wait cancellation as a failed wake carrying its code, without consuming the pending message", async () => {
+    const id = "send-capacity-wait-cancelled";
+    expect(await pendingOnRestingSandbox(id)).toBe(true);
+    const { auth, deps: baseDeps } = restingHarness();
+    const wake = vi.fn<StagedSandboxRunDeps["wake"]>().mockResolvedValue({
+      kind: "stopped",
+      detail: "capacity-wait-cancelled",
+    });
+
+    await run(false, { ...baseDeps, wake });
+
+    expect(wake).toHaveBeenCalledTimes(1);
+    expect(auth.requests).toEqual([]);
+    expect(stageOf()).toMatchObject({
+      phase: "creating",
+      target: RESTING,
+      failure: {
+        kind: "failed",
+        code: "wake",
+        failureCode: "capacity-wait-cancelled",
+      },
+    });
+    expect(stageOf().failure).not.toMatchObject({ kind: "rested" });
+    expect(usePendingSandboxSendStore.getState().sends[id]?.text).toBe(
+      "fix the login bug",
+    );
+    expect(
+      usePendingSandboxSendStore.getState().sends[id]?.delivery,
+    ).toBeNull();
   });
 });

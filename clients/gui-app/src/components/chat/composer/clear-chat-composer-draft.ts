@@ -11,7 +11,9 @@ import type { ComposerPromptEditorHandle } from "./composer-prompt-editor";
 /**
  * Everything an ACCEPTED submit does to the composer, shared by the send and
  * side-chat paths. The draft is retired, not kept: cleared here and deleted
- * from its host, so it never lands in Drafts.
+ * from its host, so it never lands in Drafts. A box whose draft is not kept
+ * in the store (`draftStored: false`, one waiting for its chat) only clears
+ * its editor.
  */
 export function clearChatComposerDraft(input: {
   readonly taskId: string;
@@ -19,10 +21,11 @@ export function clearChatComposerDraft(input: {
   readonly pickerStore: ComposerPickerStore;
   readonly editorRef: RefObject<ComposerPromptEditorHandle | null>;
   readonly deferHostDelete: boolean;
+  readonly draftStored: boolean;
 }): void {
-  if (input.deferHostDelete) {
+  if (input.draftStored && input.deferHostDelete) {
     detachComposerDraftAfterDispatch(input.draftAddress);
-  } else {
+  } else if (input.draftStored) {
     void submitComposerDraft(input.draftAddress);
   }
   input.pickerStore.getState().reset();

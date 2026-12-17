@@ -72,8 +72,6 @@ import type {
   HostRestartRequestResult,
   HostServiceRestartResult,
   InstallVersionOk,
-  MaintenanceDoctorProjection,
-  MaintenanceInstallDispatch,
   DoctorRepairDispatch,
   QueuedDoctorRepair,
   QueuedDoctorRepairResult,
@@ -123,10 +121,6 @@ import type {
   TraycerShellProbeResult,
   VisibleScreen,
 } from "@traycer-clients/shared/platform/runner-host";
-import type {
-  HostGetInstallationInfoResponse,
-  HostUpdateCheckResponseV11,
-} from "../ipc-contracts/host-management-types";
 import type {
   AppMetricsSnapshot,
   AccessibilityThemeSnapshot,
@@ -199,6 +193,7 @@ import type {
   SandboxCostsFetchResult,
   SandboxCostFetchResult,
   SandboxFetchResult,
+  SandboxCancelWakeFetchResult,
   SandboxLifecycleVerbFetchResult,
   SandboxVerbFetchResult,
   SandboxVersionPolicyFetchResult,
@@ -388,7 +383,13 @@ export interface DesktopPreloadBridge {
     verb: SandboxLifecycleVerb,
     gesture: SandboxVerbGesture | null,
     timeoutMs: number,
+    waitForCapacity: boolean | void,
   ): Promise<SandboxLifecycleVerbFetchResult>;
+  cancelSandboxWake?(
+    bearerToken: string,
+    sandboxId: string,
+    operationId: string,
+  ): Promise<SandboxCancelWakeFetchResult>;
   getSandboxAutomation(
     bearerToken: string,
     environmentId: string | null,
@@ -624,20 +625,6 @@ export interface DesktopHostManagementBridge {
     input: FreePortAndRestartInput & { readonly expectedHostId: string },
   ): Promise<DoctorRepairDispatch>;
   cliManifest(): Promise<CliInstallManifestSnapshot | null>;
-  maintenanceUpdateCheck(
-    input: HostAvailableVersionsInput & { readonly expectedHostId: string },
-  ): Promise<HostUpdateCheckResponseV11>;
-  maintenanceDoctor(input: {
-    readonly expectedHostId: string;
-  }): Promise<MaintenanceDoctorProjection>;
-  maintenanceInstallationInfo(input: {
-    readonly expectedHostId: string;
-  }): Promise<HostGetInstallationInfoResponse>;
-  maintenanceInstallVersion(input: {
-    readonly version: string;
-    readonly force: boolean;
-    readonly expectedHostId: string;
-  }): Promise<MaintenanceInstallDispatch>;
   restartHostIfIdle(input: {
     readonly expectedHostId: string;
   }): Promise<HostRestartRequestResult>;
@@ -1629,14 +1616,27 @@ export class DesktopRunnerHost implements IRunnerHost {
     verb: SandboxLifecycleVerb,
     gesture: SandboxVerbGesture | null,
     timeoutMs: number,
+    waitForCapacity: boolean | void,
   ): Promise<SandboxLifecycleVerbFetchResult> {
-    return this.bridge.runSandboxVerb(
-      bearerToken,
-      sandboxId,
-      verb,
-      gesture,
-      timeoutMs,
-    );
+    const args = [bearerToken, sandboxId, verb, gesture, timeoutMs] as const;
+    return waitForCapacity === true && this.supportsCapacityWait()
+      ? this.bridge.runSandboxVerb(...args, true)
+      : this.bridge.runSandboxVerb(...args);
+  }
+
+  supportsCapacityWait(): boolean {
+    return typeof this.bridge.cancelSandboxWake === "function";
+  }
+
+  async cancelSandboxWake(
+    bearerToken: string,
+    sandboxId: string,
+    operationId: string,
+  ): Promise<SandboxCancelWakeFetchResult> {
+    if (typeof this.bridge.cancelSandboxWake !== "function") {
+      return { kind: "network-error", detail: "wake cancellation unavailable" };
+    }
+    return this.bridge.cancelSandboxWake(bearerToken, sandboxId, operationId);
   }
 
   getSandboxAutomation(
@@ -1874,13 +1874,6 @@ function buildDesktopHostManagement(
     freePortAndRestartIfIdle: (input) =>
       managementBridge.freePortAndRestartIfIdle(input),
     cliManifest: () => managementBridge.cliManifest(),
-    maintenanceUpdateCheck: (input) =>
-      managementBridge.maintenanceUpdateCheck(input),
-    maintenanceDoctor: (input) => managementBridge.maintenanceDoctor(input),
-    maintenanceInstallationInfo: (input) =>
-      managementBridge.maintenanceInstallationInfo(input),
-    maintenanceInstallVersion: (input) =>
-      managementBridge.maintenanceInstallVersion(input),
     restartHostIfIdle: (input) => managementBridge.restartHostIfIdle(input),
     restartHostServiceIfHostIdle: (input) =>
       managementBridge.restartHostServiceIfHostIdle(input),

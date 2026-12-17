@@ -154,11 +154,10 @@ describe("personalPageItemKinds", () => {
     expect(personalPageItemKinds("browser-agent-access")).toBeNull();
   });
 
-  it("lists the item kinds the MCP servers, Skills and Machine setup pages edit", () => {
+  it("lists the item kinds the MCP servers and Machine setup pages edit", () => {
     expect([...(personalPageItemKinds("mcp-servers") ?? [])]).toEqual([
       "mcp_server",
     ]);
-    expect([...(personalPageItemKinds("skills") ?? [])]).toEqual(["skill"]);
     expect(personalPageItemKinds("agent-definitions")).toBeNull();
     expect([...(personalPageItemKinds("machine-setup") ?? [])]).toEqual([
       "setup_script",

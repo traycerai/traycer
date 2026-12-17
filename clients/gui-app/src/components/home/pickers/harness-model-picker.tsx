@@ -16,7 +16,10 @@ import { ShortcutHint } from "@/components/ui/shortcut-hint";
 import { HarnessModelTrigger } from "@/components/home/pickers/harness-model-trigger";
 import { useLayoutRegion } from "@/components/layout-editor/use-layout-region";
 import { useComposerTileId } from "@/components/home/composer/composer-tile-hooks";
-import { ComposerStagedSurfaceKeyContext } from "@/components/composer/composer-staged-surface-key";
+import {
+  ComposerStagedSurfaceKeyContext,
+  DraftSandboxPickerContext,
+} from "@/components/composer/composer-staged-surface-key";
 import {
   selectableServiceTiersForModel,
   selectedServiceTierOption,
@@ -1441,6 +1444,9 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
     ],
   );
 
+  const sandboxPicker =
+    embedding === null ? use(DraftSandboxPickerContext) : null;
+  const controlsHidden = sandboxPicker !== null;
   // Type-to-filter is what a keyboard-driven user opens this for, and the
   // panel is opened often - every harness or model change. On a touch pointer
   // the same focus is a software keyboard over the list the tap was aiming at,
@@ -1449,14 +1455,14 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
   // still returns the composer its caret. The pointer decides, not the
   // viewport and not the build.
   useEffect(() => {
-    if (!visibleOpen || coarsePointer) return;
+    if (!visibleOpen || coarsePointer || controlsHidden) return;
     const timer = window.setTimeout(() => {
       inputRef.current?.focus();
     }, 0);
     return () => {
       window.clearTimeout(timer);
     };
-  }, [coarsePointer, visibleOpen]);
+  }, [coarsePointer, controlsHidden, visibleOpen]);
 
   // Leader-key scope: while open, ⌘+digit switches the browsed rail entry
   // (suppressing epic-tab switching), ⌥+1–9 sets thinking, and ⌥+0 toggles Fast.
@@ -1469,6 +1475,7 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
   const reasoningActionable = reasoningFooterActionable(reasoningFooter);
   usePickerLeaderScope({
     open: visibleOpen,
+    controlsHidden,
     railEntries,
     onEntryChange: handleRailEntryChange,
     reasoning: reasoningFooter,
@@ -1575,6 +1582,7 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
         {pickerFace(embedding, composerFace)}
       </PickerPopoverTrigger>
       <HarnessModelPickerPanel
+        sandboxPicker={sandboxPicker}
         trimmedQuery={trimmedQuery}
         hasQuery={hasQuery}
         listboxId={listboxId}

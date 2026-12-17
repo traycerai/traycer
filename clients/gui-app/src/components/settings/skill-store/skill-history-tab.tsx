@@ -12,14 +12,16 @@ import {
 } from "@/hooks/skill-store/use-skill-store-writes";
 import { useCompactRelativeTime } from "@/lib/relative-time";
 import { HISTORY_DIFF_HEADINGS, READ_SKILL_FAILED } from "./skill-dialog-words";
-import type { SkillWithCopy } from "@/lib/skill-store/skill-store-answers";
+import type { ListedSkill } from "@/lib/skill-store/skill-store-answers";
 import { historyEntries, type HistoryEntry } from "./skill-history-entries";
 import { useComparedChange } from "./skill-version-change";
 import { SkillVersionComparison } from "./skill-version-comparison";
 
 export function SkillHistoryTab(props: {
   readonly environmentId: string;
-  readonly skill: SkillWithCopy;
+  readonly skill: ListedSkill;
+  readonly canRestore: boolean;
+  readonly onClose: () => void;
 }): ReactNode {
   const history = useSkillHistoryQuery(
     props.environmentId,
@@ -46,12 +48,13 @@ export function SkillHistoryTab(props: {
       </div>
     );
   }
-  const entries = historyEntries(history.data, props.skill.inUse.version);
-  const chosenIndex = Math.max(
-    0,
-    entries.findIndex((entry) => entry.version === chosenVersion),
+  const { entries, currentVersion } = historyEntries(
+    history.data,
+    props.skill.inUse?.version ?? props.skill.shared ?? "",
+    props.skill.builtIn?.settled ?? null,
   );
-  const chosen = entries.at(chosenIndex);
+  const chosen =
+    entries.find((entry) => entry.version === chosenVersion) ?? entries.at(0);
   const changeable = changeableSkill(props.skill);
   return (
     <div className="flex min-h-0 flex-1 flex-col sm:grid sm:grid-cols-10">
@@ -60,7 +63,7 @@ export function SkillHistoryTab(props: {
           <li key={entry.version}>
             <HistoryEntryButton
               entry={entry}
-              current={entry === entries.at(0)}
+              current={entry.version === currentVersion}
               chosen={entry === chosen}
               onChoose={() => setChosenVersion(entry.version)}
             />
@@ -73,14 +76,20 @@ export function SkillHistoryTab(props: {
             key={chosen.version}
             environmentId={props.environmentId}
             skill={props.skill}
-            beforeVersion={entries.at(chosenIndex + 1)?.version ?? null}
+            beforeVersion={chosen.beforeVersion}
             version={chosen.version}
             action={
-              changeable === null || chosenIndex === 0 ? null : (
+              changeable === null ||
+              chosen.version === currentVersion ? null : (
                 <RestoreThisVersion
                   environmentId={props.environmentId}
                   skill={changeable}
                   version={chosen.version}
+                  available={props.canRestore}
+                  onRestored={(version) => {
+                    if (props.skill.builtIn?.settled === version)
+                      props.onClose();
+                  }}
                 />
               )
             }
@@ -128,20 +137,21 @@ function HistoryEntryButton(props: {
   );
 }
 
-/** What the chosen entry changed against the one below it. */
+/** What the chosen entry changed against its preceding shared version. */
 function EntryComparison(props: {
   readonly environmentId: string;
-  readonly skill: SkillWithCopy;
+  readonly skill: ListedSkill;
   readonly beforeVersion: string | null;
   readonly version: string;
   readonly action: ReactNode;
 }): ReactNode {
-  const compared = useComparedChange(
-    props.environmentId,
-    props.skill.skillId,
-    props.beforeVersion,
-    props.version,
-  );
+  const compared = useComparedChange({
+    environmentId: props.environmentId,
+    skillId: props.skill.skillId,
+    beforeVersion: props.beforeVersion,
+    afterVersion: props.version,
+    keepPlaces: false,
+  });
   return (
     <SkillVersionComparison
       environmentId={props.environmentId}
@@ -162,18 +172,23 @@ function RestoreThisVersion(props: {
   readonly environmentId: string;
   readonly skill: ChangeableSkill;
   readonly version: string;
+  readonly available: boolean;
+  readonly onRestored: (version: string) => void;
 }): ReactNode {
-  const restore = useSkillRestore(props.environmentId, props.skill);
+  const restore = useSkillRestore(props.environmentId, props.skill, (request) =>
+    props.onRestored(request.version),
+  );
   const writing = useSkillWriteOnItsWay(props.skill.skillId);
   return (
     <Button
       type="button"
       variant="outline"
       size="sm"
-      disabled={writing}
-      onClick={() =>
-        restore.mutate({ base: props.skill.base, version: props.version })
-      }
+      disabled={writing || !props.available}
+      onClick={() => {
+        if (props.available)
+          restore.mutate({ base: props.skill.base, version: props.version });
+      }}
     >
       {restore.isPending ? <MutedAgentSpinner /> : null}
       Restore this version

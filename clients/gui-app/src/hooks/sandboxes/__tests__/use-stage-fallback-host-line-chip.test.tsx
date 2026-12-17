@@ -121,7 +121,6 @@ function optionsOf(
 
 function composerMode(stagedLabel: string | null): HostSwitcherComposerMode {
   return {
-    viewerUserId: null,
     inThisTask: null,
     subLinesFor: () => [],
     tagFor: () => null,

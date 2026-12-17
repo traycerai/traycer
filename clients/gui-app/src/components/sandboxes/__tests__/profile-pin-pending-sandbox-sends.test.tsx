@@ -71,7 +71,7 @@ describe("pending sandbox create and a removed account", () => {
     await waitFor(() => {
       expect(
         screen.getByTestId("pending-sandbox-dispatch").textContent,
-      ).toContain("Couldn't confirm the agent was created.");
+      ).toContain("Couldn't confirm the bot was created.");
     });
     expect(toastTitles(toastError.mock.calls)).not.toContain("Was removed");
   });

@@ -726,20 +726,17 @@ function ReceivedChip(props: {
         queue={{ status: "running", items: [...props.items] }}
         activeTurnStatus="running"
         canAct
-        resumeRequested={false}
-        keepPausedRequested={false}
         readOnly={false}
         editingQueueItemId={null}
         scrollRegionMaxHeightClass="max-h-96"
         separated={false}
         open
         onOpenChange={() => undefined}
-        onPause={() => null}
-        onResume={() => null}
         onEdit={() => undefined}
         onCancel={() => undefined}
         onAbortSteer={() => undefined}
         onReorder={() => undefined}
+        onLegacyResume={null}
         onSteerNow={() => undefined}
       />
     </div>
@@ -925,7 +922,6 @@ function ArchiveBotModal(): ReactNode {
             epicId={EPIC_ID}
             bot={bot}
             hostId={HOST_ID}
-            last={false}
             onOpenChange={() => undefined}
             onArchived={() => undefined}
             returnFocusTo={null}

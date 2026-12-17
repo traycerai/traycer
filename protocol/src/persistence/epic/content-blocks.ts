@@ -1497,13 +1497,52 @@ export const toolCallBlockSchemaPreNextSteps = lazySchema(() =>
 export const toolCallNextStepsSchema = lazySchema(() => z.array(z.string()));
 export type ToolCallNextSteps = z.infer<typeof toolCallNextStepsSchema>;
 
-export const toolCallBlockSchema = lazySchema(() =>
+/**
+ * The tool block `chat.subscribe@1.59` and `@1.60` ship: the next steps, and
+ * no skill change.
+ */
+export const toolCallBlockSchemaPreSkillChange = lazySchema(() =>
   toolCallBlockSchemaPreNextSteps.extend({
     /**
      * The next steps this send to the person offers (`chat.subscribe@1.59`).
      * Absent for every other call.
      */
     nextSteps: toolCallNextStepsSchema.optional(),
+  }),
+);
+
+/**
+ * A change an agent's skill tool made to a skill, stamped on the card the
+ * host writes into the calling chat at the block id that call minted (the
+ * place the store keeps on the version). A restore is an `update`.
+ *
+ * - `environmentId`: the environment whose store holds the skill.
+ * - `version`: the version the change made, which is also what an admin
+ *   decides on while `waiting`.
+ * - `name`: the skill's name as the change left it, for a reader that cannot
+ *   read the store.
+ * - `waiting`: the store raised the change as a request for an admin
+ *   (a frozen skill), rather than making it live.
+ */
+export const toolCallSkillChangeSchema = lazySchema(() =>
+  z.object({
+    operation: artifactOperationActionSchema,
+    environmentId: z.string().min(1),
+    skillId: z.string().min(1),
+    version: z.string().min(1),
+    name: z.string().min(1),
+    waiting: z.boolean(),
+  }),
+);
+export type ToolCallSkillChange = z.infer<typeof toolCallSkillChangeSchema>;
+
+export const toolCallBlockSchema = lazySchema(() =>
+  toolCallBlockSchemaPreSkillChange.extend({
+    /**
+     * The skill change this host-written card shows (`chat.subscribe@1.61`).
+     * Absent for every other call.
+     */
+    skillChange: toolCallSkillChangeSchema.optional(),
   }),
 );
 

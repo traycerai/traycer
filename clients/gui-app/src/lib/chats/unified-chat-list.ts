@@ -1,14 +1,10 @@
-import type { ChatRecordHeadStamp } from "@traycer/protocol/host/epic/chat-records";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import {
   DEFAULT_SORT_MODE,
   makeNodeComparator,
   type NodeComparator,
-  type NodeSortClock,
   type SortableNode,
 } from "@/lib/epic-sort";
-import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
-import type { ChatProjection } from "@/stores/epics/open-epic/types";
 
 /**
  * One agents list per task, across every host - the sidebar's whole ordering
@@ -439,88 +435,6 @@ export function cloudChatSortable(chat: CloudChatSummary): SortableNode {
     createdAt: chat.createdAt,
     updatedAt: cloudChatLastActiveAt(chat),
   };
-}
-
-function recordHeadPublishedAt(
-  recordHeads: Readonly<Record<string, ChatRecordHeadStamp>>,
-  ownerUserId: string | null,
-  chatId: string,
-): number | null {
-  if (ownerUserId === null) return null;
-  const key = chatRecordKey(ownerUserId, chatId);
-  return Object.hasOwn(recordHeads, key) ? recordHeads[key].publishedAt : null;
-}
-
-/**
- * The content clock each LOCAL chat sorts by, keyed by node id, for every
- * chat in the projection - roots and nested children alike, since a child
- * list is sorted by the same rule as the root list and a foreign chat is
- * nested under its parent exactly as often as it is a root.
- *
- * Computed with the rule the row's idle-time chip renders
- * (`chatRowLastActiveAt`), so the order and the chip cannot disagree about
- * which chat moved last. Only chats whose clock differs from the projection's
- * own `updatedAt` are entered - a foreign record, owned by another host, whose
- * `updatedAt` is a metadata replica. `recordHeads` is the epic's record table
- * (`OpenEpicState.chatRecordHeads`, keyed by `chatRecordKey`), pushed as
- * owners publish.
- */
-export function localChatLastActiveAtById(input: {
-  readonly chatsById: Readonly<Record<string, ChatProjection>>;
-  readonly recordHeads: Readonly<Record<string, ChatRecordHeadStamp>>;
-  readonly sessionHostId: string | null;
-  readonly ownCloudChatByLocalId: ReadonlyMap<string, CloudChatSummary>;
-}): NodeSortClock {
-  const byId = new Map<string, number>();
-  for (const nodeId of Object.keys(input.chatsById)) {
-    const chat = input.chatsById[nodeId];
-    const lastActiveAt = chatRowLastActiveAt({
-      recordUpdatedAt: chat.updatedAt,
-      ownerHostId: chat.hostId,
-      sessionHostId: input.sessionHostId,
-      cloudChat: input.ownCloudChatByLocalId.get(nodeId) ?? null,
-      recordHeadPublishedAt: recordHeadPublishedAt(
-        input.recordHeads,
-        chat.userId,
-        nodeId,
-      ),
-    });
-    if (lastActiveAt !== chat.updatedAt) byId.set(nodeId, lastActiveAt);
-  }
-  return byId;
-}
-
-/**
- * The content clock each row of the interleaved ROOT list sorts by, keyed by
- * the entry key `mergeChatListEntries` mints: every local override from
- * `localChatLastActiveAtById` re-keyed as a local row, plus each cloud row
- * whose record head the epic's record table holds
- * (`cloudChatRowLastActiveAt`). A nested local chat is entered too and simply
- * never looked up, which is cheaper than filtering to roots here and lets
- * the two maps stay one computation apart rather than two rules.
- */
-export function chatListLastActiveAtByKey(input: {
-  readonly localLastActiveAtById: NodeSortClock;
-  readonly recordHeads: Readonly<Record<string, ChatRecordHeadStamp>>;
-  readonly cloudChats: readonly CloudChatSummary[];
-}): ReadonlyMap<string, number> {
-  const byKey = new Map<string, number>();
-  for (const [nodeId, lastActiveAt] of input.localLastActiveAtById) {
-    byKey.set(localChatRowKey(nodeId), lastActiveAt);
-  }
-  for (const chat of input.cloudChats) {
-    const publishedAt = recordHeadPublishedAt(
-      input.recordHeads,
-      chat.identity.ownerUserId,
-      chat.identity.chatId,
-    );
-    if (publishedAt === null) continue;
-    byKey.set(
-      cloudChatRowKey(chat.identity),
-      cloudChatRowLastActiveAt(chat, publishedAt),
-    );
-  }
-  return byKey;
 }
 
 /**

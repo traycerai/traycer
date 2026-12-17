@@ -251,6 +251,7 @@ const NAMED_PARENT_PATHS: ReadonlyArray<readonly string[]> = [
   ["profile"],
   ["workspace"],
   ["worktree"],
+  ["sandbox"],
   ["task"],
   ["agent"],
 ];
@@ -934,6 +935,28 @@ const EXPECTED_PUBLIC_SURFACE: readonly ExpectedSurfaceEntry[] = [
     ],
     args: [],
   },
+  { path: "sandbox", options: [], args: [] },
+  {
+    path: "sandbox cancel-wake",
+    options: [
+      { flags: "--json", mandatory: false },
+      { flags: "--no-progress", mandatory: false },
+      { flags: "--quiet", mandatory: false },
+    ],
+    args: [
+      { name: "sandbox-id", required: true, variadic: false },
+      { name: "operation-id", required: true, variadic: false },
+    ],
+  },
+  {
+    path: "sandbox waits",
+    options: [
+      { flags: "--json", mandatory: false },
+      { flags: "--no-progress", mandatory: false },
+      { flags: "--quiet", mandatory: false },
+    ],
+    args: [],
+  },
   { path: "task", options: [], args: [] },
   {
     path: "task create",
@@ -1589,7 +1612,6 @@ describe("rendered root/parent/leaf --help (CLI command audit regression suite)"
         "traycer host activation-handoff --require-cooperative-stop",
         "traycer host restart --if-idle",
         "traycer host install --if-idle",
-        "traycer host install --desktop-replace-park",
         "traycer host service install --desktop-register-over-park",
         // Host lifecycle modes: the desktop's automatic quit-time stop in
         // Linked and Stop-if-idle modes. A person stops a host with plain

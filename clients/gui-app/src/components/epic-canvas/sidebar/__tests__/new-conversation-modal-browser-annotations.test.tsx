@@ -218,6 +218,7 @@ function editorHandle(content: JsonContent): ComposerPromptEditorHandle {
     rewriteImageAttachmentHashById: () => false,
     removeImageAttachmentById: () => undefined,
     insertDictatedText: () => undefined,
+    insertPlainText: () => undefined,
     draftGeneration: () => 0,
     dismissActiveSuggestion: () => false,
   };
@@ -1057,7 +1058,7 @@ describe("new-conversation modal: browser-annotation sidecar", () => {
     submit();
     expect(
       await screen.findByText(
-        "Update the host to start an agent with this capture.",
+        "Update the host to start a bot with this capture.",
       ),
     ).toBeDefined();
 

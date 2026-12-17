@@ -5,18 +5,12 @@ import type { JsonContent } from "@traycer/protocol/common/registry";
 import { buildQuoteBlockquote } from "@/components/chat/quote/append-quote-to-draft";
 
 export interface ArtifactQuoteSnapshot {
-  /** Document range at the moment of capture - for anchoring the picker only. */
-  readonly from: number;
-  readonly to: number;
-  /**
-   * The excerpt as composer blocks, frozen at capture. Positioning may follow
-   * later edits; the content never does - the user chose THIS text.
-   */
+  /** The excerpt as composer blocks. */
   readonly blocks: ReadonlyArray<JsonContent>;
 }
 
 /**
- * Freezes the editor's current selection into composer-shaped quote blocks.
+ * The editor's current selection as composer-shaped quote blocks.
  *
  * Shaping mirrors the transcript quote (`buildQuoteBlockquote`): a selection
  * wholly inside one code block becomes a single `codeBlock` carrying that
@@ -49,8 +43,6 @@ export function snapshotArtifactQuote(
 
   if (singleCodeBlock) {
     return {
-      from,
-      to,
       blocks: quoteContent(
         buildQuoteBlockquote({
           text: state.doc.textBetween(from, to, "\n"),
@@ -64,8 +56,6 @@ export function snapshotArtifactQuote(
     leaf.type.name === "hardBreak" ? "\n" : "",
   );
   return {
-    from,
-    to,
     blocks: quoteContent(buildQuoteBlockquote({ text, fenceLanguage: null })),
   };
 }

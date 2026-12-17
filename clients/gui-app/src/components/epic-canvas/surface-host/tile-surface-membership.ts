@@ -49,8 +49,9 @@
  * (`mobileSecondaryChatMembership`).
  *
  * Membership is recomputed and diffed on every notification from
- * `useEpicCanvasStore`, `useTabsStore`, `tabCommandCoordinator`, and
- * `remote-deleted-chat-registry.ts` - deriving from observed state at each
+ * `useEpicCanvasStore`, `useTabsStore`, `tabCommandCoordinator`,
+ * `remote-deleted-chat-registry.ts` and the Send reservations
+ * (`pending-task.ts`) - deriving from observed state at each
  * checkpoint rather than trusting any one store's change to imply the others
  * are consistent (the same observation-over-claim lesson the identity
  * machinery learned the hard way).
@@ -87,6 +88,10 @@ import {
   subscribeChatRemoteDeletion,
 } from "@/components/epic-canvas/surface-host/remote-deleted-chat-registry";
 import { isEpicParked, subscribeEpicParking } from "@/lib/epics/epic-parking";
+import {
+  subscribeTaskReservations,
+  taskReservationsSnapshot,
+} from "@/stores/home/pending-task";
 
 export type SurfaceMembershipListener = () => void;
 
@@ -220,6 +225,18 @@ function recomputeMembership(): void {
 
   const canvasState = useEpicCanvasStore.getState();
   const retainedRefKeys = new Set(computeRetainedTopLevelRefKeys());
+  // From its Send until its create is answered, a draft's slot shows the task
+  // it opens: the draft's retention keeps that task's tab, exactly the one
+  // its Send reserved. Once answered, the tab is in the strip itself.
+  for (const reservation of taskReservationsSnapshot().values()) {
+    if (
+      retainedRefKeys.has(
+        tabRefKey({ kind: "draft", id: reservation.draftId }),
+      ) &&
+      canvasState.tabsById[reservation.tabId]?.epicId === reservation.epicId
+    )
+      retainedRefKeys.add(tabRefKey({ kind: "epic", id: reservation.tabId }));
+  }
   const instanceIdToTabId = [
     ...collectCanvasWideRetainedChatMembership(canvasState.canvasByTabId),
     ...mobileSecondaryChatMembership(
@@ -276,6 +293,7 @@ useTabsStore.subscribe(recomputeMembership);
 useLandingDraftStore.subscribe(recomputeMembership);
 tabCommandCoordinator.subscribe(recomputeMembership);
 subscribeChatRemoteDeletion(recomputeMembership);
+subscribeTaskReservations(recomputeMembership);
 // Parking moves no store this file already watches - it is a clock over the
 // visible-view registry - so its own edge has to reach the recompute, in both
 // directions: parking drops an epic's hosted chats, showing it again restores

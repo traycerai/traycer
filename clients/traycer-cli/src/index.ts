@@ -61,6 +61,7 @@ import {
   buildPublishDesktopSlotCommand,
 } from "./commands/cli-mark-source";
 import { buildCliReAnchorCommand } from "./commands/cli-re-anchor";
+import { buildLinuxImageCheck } from "./commands/linux-image-check";
 import { buildCliUpgradeCommand } from "./commands/cli-upgrade";
 import { buildAgentArchiveCommand } from "./commands/agent-archive";
 import { buildAgentRenameCommand } from "./commands/agent-rename";
@@ -90,6 +91,10 @@ import {
 } from "./commands/profile-mutations";
 import { buildWorkspaceListCommand } from "./commands/workspace-list";
 import { buildWorktreeCreateCommand } from "./commands/worktree-create";
+import {
+  cancelSandboxWakeCommand,
+  listSandboxWaitsCommand,
+} from "./commands/sandbox-cancel-wake";
 import { buildTaskCreateCommand } from "./commands/task-create";
 import {
   buildMetricsPublishCommand,
@@ -1136,6 +1141,7 @@ function registerCommands(program: Command): void {
   registerProfileCommands(program);
   registerWorkspaceCommands(program);
   registerWorktreeCommands(program);
+  registerSandboxCommands(program);
   registerTaskCommands(program);
   registerMetricsCommands(program);
   registerAgentCommands(program);
@@ -1773,7 +1779,6 @@ function registerHostCommands(program: Command): void {
         ).hideHelp(),
       )
       .option("--accept-store-format-loss", ACCEPT_STORE_FORMAT_LOSS_HELP)
-      .addOption(new Option("--desktop-replace-park").hideHelp())
       .addOption(attemptAdoptionOption())
       .addOption(lifecycleOriginOption())
       .addHelpText(
@@ -1854,7 +1859,6 @@ function registerHostCommands(program: Command): void {
           ifIdle: opts.ifIdle === true,
           force: opts.force === true,
           acceptStoreFormatLoss: opts.acceptStoreFormatLoss === true,
-          desktopReplacePark: opts.desktopReplacePark === true,
         })(ctx);
       };
     },
@@ -2902,6 +2906,28 @@ function registerCliCommands(program: Command): void {
       "Installs from Homebrew, npm, winget, Scoop, apt or rpm are updated with that package manager instead.",
   );
 
+  if (config.environment === "staging") {
+    withRunner(
+      cli
+        .command("check-linux-image", { hidden: true })
+        .description(
+          "Boot one paid staging Linux image, check its version and remove it.",
+        )
+        .requiredOption("--task <uuid>", "Empty staging task for this check")
+        .requiredOption("--receipt <path>", "Reviewed Linux upload receipt")
+        .requiredOption(
+          "--receipt-sha256 <digest>",
+          "Approved SHA-256 of the versioned receipt",
+        ),
+      (opts) =>
+        buildLinuxImageCheck({
+          task: opts.task,
+          receipt: opts.receipt,
+          receiptSha256: opts.receiptSha256,
+        }),
+    );
+  }
+
   withRunner(
     cli
       .command("upgrade")
@@ -3556,6 +3582,29 @@ function registerWorktreeCommands(program: Command): void {
           typeof opts.sourceBranch === "string" ? opts.sourceBranch : null,
         carryUncommittedChanges: opts.carryUncommitted === true,
       }),
+  );
+}
+
+function registerSandboxCommands(program: Command): void {
+  const sandbox = program
+    .command("sandbox")
+    .description("Manage sandboxes waiting for capacity");
+  withRunner(
+    sandbox
+      .command("waits")
+      .description("List queued starts and resumes and how to cancel each one"),
+    () => listSandboxWaitsCommand,
+  );
+  withRunner(
+    sandbox
+      .command("cancel-wake")
+      .argument("<sandbox-id>", "Sandbox ID from traycer sandbox waits")
+      .argument("<operation-id>", "Operation ID of the wait to cancel")
+      .description(
+        "Cancel a start or resume that is still waiting for capacity",
+      ),
+    (_opts, [sandboxId, operationId]) =>
+      cancelSandboxWakeCommand(sandboxId ?? "", operationId ?? ""),
   );
 }
 
