@@ -1120,8 +1120,15 @@ export function epicStatusFrameForNegotiatedMinor(
   return epicStatusFrameBelowArtifactPair(frame, negotiatedMinor);
 }
 
-/** The `@1.3` frame for a peer below `@1.4`. */
-function epicStatusFrameBelowArtifactPair(
+/**
+ * The projection for a server whose status line stops below
+ * {@link EPIC_STATUS_ARTIFACT_PAIR_MINOR}. Such a server composes `@1.3`
+ * frames, which carry no `artifactPair` and no `artifactPairSelected`, and
+ * projects each one here per subscriber, for a negotiated minor from 0 to 3.
+ * At 3 the frame passes unchanged. Below 3 it is the frame as that minor
+ * carries it, or `null` when that minor has no such frame and nothing is sent.
+ */
+export function epicStatusFrameBelowArtifactPair(
   frame: EpicStatusSubscribeServerFrameV13,
   negotiatedMinor: number,
 ): EpicStatusSubscribeServerFrameV13 | null {
