@@ -183,6 +183,8 @@ async function sentRequest(draft: ChatDraft): Promise<CreateChatRequestV18> {
     settings: null,
     workspaceMode: null,
     flushLocalDraft: null,
+    readPendingEdit: null,
+    onFlushError: null,
     dispatch,
   });
   return dispatch.mock.calls[0][0];

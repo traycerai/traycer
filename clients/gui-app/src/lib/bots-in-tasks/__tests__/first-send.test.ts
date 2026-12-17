@@ -115,6 +115,8 @@ function sendOf(rig: Rig, draft: ChatDraft, dispatch: Dispatch) {
     settings: bot ? SETTINGS : null,
     workspaceMode: bot ? deriveWorkspaceMode(1, null) : null,
     flushLocalDraft: null,
+    readPendingEdit: null,
+    onFlushError: null,
     dispatch,
   });
 }
@@ -361,6 +363,8 @@ describe("the first Send of a bot draft", () => {
         settings: null,
         workspaceMode: null,
         flushLocalDraft: null,
+        readPendingEdit: null,
+        onFlushError: null,
         dispatch,
       }),
     ).rejects.toThrow(
@@ -404,6 +408,8 @@ describe("the first Send of a bot draft", () => {
         settings: SETTINGS,
         workspaceMode: deriveWorkspaceMode(folders, null),
         flushLocalDraft: null,
+        readPendingEdit: null,
+        onFlushError: null,
         dispatch,
       });
 
@@ -825,6 +831,8 @@ describe("an edit made while the first Send is out", () => {
           content: doc("sent words, then more"),
         });
       },
+      readPendingEdit: null,
+      onFlushError: null,
       dispatch: created(draft),
     });
 
@@ -1057,7 +1065,11 @@ describe("recovering a later edit after the sent chat's row arrives", () => {
     await rowArrives(draft, USER);
     const upload = vi.fn(() => Promise.resolve());
 
-    await r.send.recoverChatDraft(await stored(r, draft), upload);
+    await r.send.recoverChatDraft(await stored(r, draft), {
+      uploadFiles: upload,
+      flushLocalDraft: null,
+      readPendingEdit: null,
+    });
 
     const after = await stored(r, draft);
     expect(after.destination).toBe(draft.chatId);
@@ -1086,10 +1098,11 @@ describe("recovering a later edit after the sent chat's row arrives", () => {
       await import("@/stores/composer/composer-draft-store");
     const address = { epicId: EPIC, chatId: draft.chatId };
 
-    const recovering = r.send.recoverChatDraft(
-      await stored(r, draft),
-      uploader,
-    );
+    const recovering = r.send.recoverChatDraft(await stored(r, draft), {
+      uploadFiles: uploader,
+      flushLocalDraft: null,
+      readPendingEdit: null,
+    });
     expect((await asked.promise).map((f) => f.fileName)).toEqual(["notes.txt"]);
     expect(readComposerDraftSnapshot(address).content).not.toEqual(edited);
     expect((await stored(r, draft)).issue).toMatchObject({ code: "unsent" });
@@ -1110,9 +1123,11 @@ describe("recovering a later edit after the sent chat's row arrives", () => {
     const { readComposerDraftSnapshot } =
       await import("@/stores/composer/composer-draft-store");
 
-    await r.send.recoverChatDraft(await stored(r, draft), () =>
-      Promise.reject(new Error("upload failed")),
-    );
+    await r.send.recoverChatDraft(await stored(r, draft), {
+      uploadFiles: () => Promise.reject(new Error("upload failed")),
+      flushLocalDraft: null,
+      readPendingEdit: null,
+    });
 
     const after = await stored(r, draft);
     expect(after.destination).toBe(draft.chatId);
@@ -1168,9 +1183,11 @@ describe("recovering a later edit after the sent chat's row arrives", () => {
     );
     await rowArrives(draft, USER);
 
-    await r.send.recoverChatDraft(await stored(r, draft), () =>
-      Promise.resolve(),
-    );
+    await r.send.recoverChatDraft(await stored(r, draft), {
+      uploadFiles: () => Promise.resolve(),
+      flushLocalDraft: null,
+      readPendingEdit: null,
+    });
 
     expect(await images.getImageBytes(hash)).toEqual(bytes);
     const { readComposerDraftSnapshot } =
@@ -1192,9 +1209,17 @@ describe("recovering a later edit after the sent chat's row arrives", () => {
     const draft = await sentThenEdited(r, {}, doc("sent words, then more"));
     await rowArrives(draft, USER);
     const upload = vi.fn(() => Promise.resolve());
-    await r.send.recoverChatDraft(await stored(r, draft), upload);
+    await r.send.recoverChatDraft(await stored(r, draft), {
+      uploadFiles: upload,
+      flushLocalDraft: null,
+      readPendingEdit: null,
+    });
 
-    await r.send.recoverChatDraft(await stored(r, draft), upload);
+    await r.send.recoverChatDraft(await stored(r, draft), {
+      uploadFiles: upload,
+      flushLocalDraft: null,
+      readPendingEdit: null,
+    });
 
     const after = await stored(r, draft);
     expect(after.issue).toBeNull();
@@ -1207,7 +1232,11 @@ describe("recovering a later edit after the sent chat's row arrives", () => {
     await rowArrives(draft, "someone-else");
     const upload = vi.fn(() => Promise.resolve());
 
-    await r.send.recoverChatDraft(await stored(r, draft), upload);
+    await r.send.recoverChatDraft(await stored(r, draft), {
+      uploadFiles: upload,
+      flushLocalDraft: null,
+      readPendingEdit: null,
+    });
 
     const after = await stored(r, draft);
     expect(after.content).toEqual(doc("sent words, then more"));

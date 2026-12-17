@@ -59,8 +59,8 @@ interface FirstSend {
   workspaceMode: WorktreeBindingWorkspaceMode | null;
   content?: JsonContent;
   flushLocalDraft: (() => Promise<void> | void) | null;
-  readPendingEdit?: (() => PendingLocalDraftEdit | null) | null;
-  onFlushError?: (() => void) | null;
+  readPendingEdit: (() => PendingLocalDraftEdit | null) | null;
+  onFlushError: (() => void) | null;
   dispatch: (
     request: CreateChatRequestV18,
     files: ChatDraft["files"],
@@ -439,30 +439,16 @@ function pendingTransferAddress(draft: ChatDraft): ChatDraftAddress | null {
   return null;
 }
 
-function normalizeRecoverOptions(
-  options:
-    | ((files: ChatDraft["files"]) => Promise<void>)
-    | RecoverChatDraftOptions
-    | null,
-): RecoverChatDraftOptions {
-  if (typeof options === "function" || options === null) {
-    return {
-      uploadFiles: options,
-      flushLocalDraft: null,
-      readPendingEdit: null,
-    };
-  }
-  return options;
+interface RecoverCommitContext {
+  readonly snapshotRevision: number;
+  readonly address: ChatDraftAddress;
+  readonly readPendingEdit: (() => PendingLocalDraftEdit | null) | null;
+  edit: PendingLocalDraftEdit | null;
 }
 
 function commitRecoveredDraft(
   current: ChatDraft,
-  context: {
-    readonly snapshotRevision: number;
-    readonly address: ChatDraftAddress;
-    readonly readPendingEdit: (() => PendingLocalDraftEdit | null) | null;
-    edit: PendingLocalDraftEdit | null;
-  },
+  context: RecoverCommitContext,
 ): ChatDraft {
   const { snapshotRevision, address, readPendingEdit } = context;
   const target = pendingTransferAddress(current);
@@ -492,21 +478,16 @@ function commitRecoveredDraft(
  * Keep the source intact until the destination can take all of the edit. */
 export async function recoverChatDraft(
   draft: ChatDraft,
-  options:
-    | ((files: ChatDraft["files"]) => Promise<void>)
-    | RecoverChatDraftOptions
-    | null,
+  options: RecoverChatDraftOptions | null,
 ): Promise<void> {
-  const { uploadFiles, flushLocalDraft, readPendingEdit } =
-    normalizeRecoverOptions(options);
   const address = pendingTransferAddress(draft);
   if (!address || !canRecoverChatDraft(draft, address)) return;
   const restore = draft.crops.length ? startImageRestore() : null;
   try {
     const files = attachedFiles(draft, draft.content);
     if (files.length) {
-      if (!uploadFiles) return;
-      await uploadFiles(files);
+      if (!options?.uploadFiles) return;
+      await options.uploadFiles(files);
     }
     if (restore)
       await Promise.all(
@@ -516,12 +497,12 @@ export async function recoverChatDraft(
             throw new Error("Missing capture");
         }),
       );
-    await tryFlushLocalDraft(flushLocalDraft);
-    const context = {
+    await tryFlushLocalDraft(options ? options.flushLocalDraft : null);
+    const context: RecoverCommitContext = {
       snapshotRevision: draft.revision,
       address,
-      readPendingEdit,
-      edit: null as PendingLocalDraftEdit | null,
+      readPendingEdit: options ? options.readPendingEdit : null,
+      edit: null,
     };
     await changeChatDraft(draft, (current) =>
       commitRecoveredDraft(current, context),
