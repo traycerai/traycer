@@ -1,3 +1,4 @@
+import { NO_EXCHANGE_PEERS } from "@/components/courier/courier-bot-exchanges";
 import { describe, expect, it, vi } from "vitest";
 import type {
   OpenChatEvent,
@@ -3473,6 +3474,7 @@ describe("passive proof during mixed setup hydration", () => {
       },
     ];
     const drawn = projectCourierTranscript({
+      exchangePeers: NO_EXCHANGE_PEERS,
       messages: raw,
       judgingApprovalIds: new Set(),
     });
@@ -3792,6 +3794,7 @@ describe("passive proof during mixed setup hydration", () => {
       makeMessage(0, "user"),
     ].map((model, index) => ({ ...model, id: before.entries[index].rowId }));
     const projected = projectCourierTranscript({
+      exchangePeers: NO_EXCHANGE_PEERS,
       messages: raw,
       judgingApprovalIds: new Set(),
     });
