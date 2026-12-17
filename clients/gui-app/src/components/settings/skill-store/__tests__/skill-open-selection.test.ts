@@ -50,13 +50,13 @@ describe("reviewSteps", () => {
       stillListed,
     );
 
-    expect(reviewSteps({ skill: beta, change: beta.waiting[0] }, lines)).toEqual(
-      {
-        position: 2,
-        count: 3,
-        previous: { kind: "review", skillId: "alpha", version: "alpha-w" },
-        next: { kind: "review", skillId: "gamma", version: "gamma-w" },
-      },
-    );
+    expect(
+      reviewSteps({ skill: beta, change: beta.waiting[0] }, lines),
+    ).toEqual({
+      position: 2,
+      count: 3,
+      previous: { kind: "review", skillId: "alpha", version: "alpha-w" },
+      next: { kind: "review", skillId: "gamma", version: "gamma-w" },
+    });
   });
 });
