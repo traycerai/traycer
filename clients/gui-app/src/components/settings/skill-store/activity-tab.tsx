@@ -23,6 +23,7 @@ import {
   SINCE_SEEN,
   activityAuthors,
   activitySummary,
+  endsRemoved,
   isNewChange,
   noChangesIn,
   type ActivityPeriod,
@@ -77,6 +78,10 @@ function EnvironmentActivity(props: {
   const look = useActivityLook(environmentId, read);
   const [viewing, setViewing] = useState<ActivitySkill | null>(null);
   const opens = listedOpens(props.listing);
+  // A Skills listing read before a removal can still hold the skill's row: a
+  // skill the period left removed opens nothing.
+  const opensFor = (skill: ActivitySkill): OpenOverList | null =>
+    endsRemoved(skill) ? null : (opens.get(skill.skillId) ?? null);
   const rows = look.shown === null ? [] : activityRows(pick, look.shown);
   return (
     <div className="flex flex-col gap-3">
@@ -84,6 +89,7 @@ function EnvironmentActivity(props: {
         period={period}
         onPeriodChange={setPeriod}
         anyNew={rows.some((row) => row.isNew)}
+        markingAllRead={look.markingAllRead}
         onMarkAllRead={look.markAllRead}
       />
       <ActivityBody
@@ -98,7 +104,7 @@ function EnvironmentActivity(props: {
             key={row.skill.skillId}
             skill={row.skill}
             isNew={row.isNew}
-            opens={opens.get(row.skill.skillId) ?? null}
+            opens={opensFor(row.skill)}
             onOpen={props.onOpen}
             onView={() => setViewing(row.skill)}
           />
@@ -109,7 +115,7 @@ function EnvironmentActivity(props: {
           environmentId={environmentId}
           skill={viewing}
           period={period}
-          opens={opens.get(viewing.skillId) ?? null}
+          opens={opensFor(viewing)}
           onOpen={props.onOpen}
           onClose={() => setViewing(null)}
         />
@@ -130,11 +136,17 @@ interface ShownActivity {
  * visit predates the seen moment that visit moved, and would mark again what
  * was already shown. Whatever answer is on screen has been looked at, so the
  * seen moment follows it, and leaving the tab leaves nothing more to mark.
+ * Mark all read clears the dots once the store holds the move, so a press
+ * that fails leaves them.
  */
 function useActivityLook(
   environmentId: string,
   read: UseQueryResult<SkillActivityAnswer>,
-): { readonly shown: ShownActivity | null; readonly markAllRead: () => void } {
+): {
+  readonly shown: ShownActivity | null;
+  readonly markingAllRead: boolean;
+  readonly markAllRead: () => void;
+} {
   const [newAfter, setNewAfter] = useState<number | undefined>(undefined);
   if (
     newAfter === undefined &&
@@ -148,16 +160,22 @@ function useActivityLook(
       ? null
       : { answer: read.data, newAfter };
   const { mutate: markSeen } = useSkillSeenMutation();
+  // The press has its own move, so only it shows as pending.
+  const markAll = useSkillSeenMutation();
   const readAt = shown?.answer.readAt ?? null;
   useEffect(() => {
     if (readAt !== null) markSeen({ environmentId, upTo: readAt });
   }, [environmentId, markSeen, readAt]);
   return {
     shown,
+    markingAllRead: markAll.isPending,
     markAllRead: () => {
       if (shown === null) return;
-      setNewAfter(shown.answer.readAt);
-      markSeen({ environmentId, upTo: shown.answer.readAt });
+      const upTo = shown.answer.readAt;
+      markAll.mutate(
+        { environmentId, upTo },
+        { onSuccess: () => setNewAfter(upTo) },
+      );
     },
   };
 }
@@ -196,6 +214,7 @@ function ActivityToolbar(props: {
   readonly period: ActivityPeriod;
   readonly onPeriodChange: (period: ActivityPeriod) => void;
   readonly anyNew: boolean;
+  readonly markingAllRead: boolean;
   readonly onMarkAllRead: () => void;
 }): ReactNode {
   return (
@@ -230,9 +249,10 @@ function ActivityToolbar(props: {
         variant="ghost"
         size="sm"
         className="ms-auto"
-        disabled={!props.anyNew}
+        disabled={!props.anyNew || props.markingAllRead}
         onClick={props.onMarkAllRead}
       >
+        {props.markingAllRead ? <MutedAgentSpinner /> : null}
         Mark all read
       </Button>
     </div>

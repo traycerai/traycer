@@ -212,6 +212,45 @@ describe("the Activity tab", () => {
     });
   });
 
+  it("keeps the dots and says so when Mark all read fails", async () => {
+    const shell = new SkillStoreShell();
+    const { readAt, at } = clock();
+    answerPeriod(shell, readAt, at(15), [
+      activitySkill({
+        skillId: "checks",
+        changes: [activityChange({ at: at(2), by: byBot("Scribe") })],
+      }),
+    ]);
+    shell.skills = [skillOn(TEAM_OWNER, "checks", [WHOLE_ENVIRONMENT])];
+    mountSkillsPageForPick(
+      shell,
+      TEAM_PICK,
+      "admin",
+      shippedSkillsHandlers([]),
+    );
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByRole("tab", { name: /^Activity/ }));
+    await findActivityList();
+    await waitFor(() => {
+      expect(
+        shell.callsTo("seen").some((call) => call.body.upTo === readAt),
+      ).toBe(true);
+    });
+    const marksBefore = shell.callsTo("seen").length;
+    shell.failing.set("seen", { kind: "no_response" });
+
+    await user.click(screen.getByRole("button", { name: "Mark all read" }));
+
+    expect(
+      await screen.findByText("Couldn't mark these changes as read."),
+    ).toBeTruthy();
+    expect(shell.callsTo("seen")).toHaveLength(marksBefore + 1);
+    expect(screen.getByText("New since you last looked")).toBeTruthy();
+    const mark = screen.getByRole("button", { name: "Mark all read" });
+    expect((mark as HTMLButtonElement).disabled).toBe(false);
+  });
+
   it("shows no dots for what was already shown when Activity is opened again", async () => {
     const shell = new SkillStoreShell();
     const { readAt, at } = clock();
@@ -400,6 +439,41 @@ describe("the Activity tab", () => {
     expect(screen.queryByRole("button", { name: "migrations" })).toBeNull();
     expect(screen.getByText("migrations")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Open skill" })).toBeNull();
+  });
+
+  it("does not link a removed skill that an older Skills listing still holds", async () => {
+    const shell = new SkillStoreShell();
+    const { readAt, at } = clock();
+    shell.addVersion("lived", { "SKILL.md": "steps" }, { name: "migrations" });
+    answerPeriod(shell, readAt, null, [
+      activitySkill({
+        skillId: "migrations",
+        now: null,
+        changes: [
+          activityChange({ at: at(2), kind: "removed", before: "lived" }),
+        ],
+      }),
+    ]);
+    // A list read before the removal still holds the skill.
+    shell.skills = [skillOn(TEAM_OWNER, "migrations", [WHOLE_ENVIRONMENT])];
+    mountSkillsPageForPick(
+      shell,
+      TEAM_PICK,
+      "admin",
+      shippedSkillsHandlers([]),
+    );
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByRole("tab", { name: /^Activity/ }));
+    expect(
+      await screen.findByText("Removed · Integration head · 2m"),
+    ).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "migrations" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "View" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(
+      within(dialog).queryByRole("button", { name: "Open skill" }),
+    ).toBeNull();
   });
 
   it("still says what happened when a removal did not last", async () => {

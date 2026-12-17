@@ -3,6 +3,8 @@ import {
   useQueryClient,
   type UseMutationResult,
 } from "@tanstack/react-query";
+import { toastFromAuthError } from "@/lib/auth-error-toast";
+import { SupersededAuthEraError } from "@/lib/auth/auth-service";
 import { skillStoreMutationKeys } from "@/lib/query-keys";
 import { writeSkillsSeen } from "@/lib/skill-store/skill-store-call";
 import {
@@ -20,7 +22,7 @@ export interface SkillSeenMove {
  * Moves the person's seen moment, then reads again what is new after it, so
  * the bell's line and the Activity tab's dot go wherever this window shows
  * them, and on the person's other devices at their next read. A failed move
- * says nothing: what was new stays new until the person looks again.
+ * says so, and what was new stays new until the person looks again.
  */
 export function useSkillSeenMutation(): UseMutationResult<
   void,
@@ -41,6 +43,12 @@ export function useSkillSeenMutation(): UseMutationResult<
       // read runs whoever is watching: the bell only holds the entry.
       await queryClient.cancelQueries({ queryKey: seen.queryKey, exact: true });
       await queryClient.prefetchQuery({ ...seen, staleTime: 0, retry: false });
+    },
+    onError: (error) => {
+      // The account changed before an answer: nothing here is this move's
+      // failure.
+      if (error instanceof SupersededAuthEraError) return;
+      toastFromAuthError(error, "Couldn't mark these changes as read.");
     },
   });
 }
