@@ -55,11 +55,13 @@ import {
   FROZEN,
   LOCK_TOOLTIP_ADMIN,
   LOCK_TOOLTIP_MEMBER,
+  RESET_DESCRIPTION,
   SELF_EVOLVING,
   derivedFromLine,
   removeDescription,
   removeTitle,
   removedLine,
+  resetTitle,
   waitingLine,
 } from "./skill-dialog-words";
 import { SkillFilesTab } from "./skill-files-tab";
@@ -315,6 +317,9 @@ export function SkillDialogView(props: SkillDialogViewProps): ReactNode {
   } | null>(null);
   const showRemoval = removal !== null && props.canAct && props.canRemove;
   if (removal !== null && !showRemoval) setRemoval(null);
+  const [resetting, setResetting] = useState(false);
+  const showReset = resetting && props.canAct && props.onReset !== null;
+  if (resetting && !showReset) setResetting(false);
   const remove = (base: string | null): void =>
     props.onRemove(base, (written) => {
       setRemoval(null);
@@ -338,7 +343,7 @@ export function SkillDialogView(props: SkillDialogViewProps): ReactNode {
           <SkillDialogMenu
             canRemove={props.canRemove}
             disabled={props.pending || !props.canAct || !props.canChange}
-            onReset={props.onReset}
+            onReset={props.onReset === null ? null : () => setResetting(true)}
             onRemove={() => setRemoval({ base: props.removalBase })}
           />
         </>
@@ -355,21 +360,39 @@ export function SkillDialogView(props: SkillDialogViewProps): ReactNode {
       opensOnHistory={props.opensOnHistory}
       onClose={props.onClose}
       layer={
-        <ConfirmDestructiveDialog
-          open={showRemoval}
-          onOpenChange={(open) => {
-            if (!open) setRemoval(null);
-          }}
-          title={removeTitle(props.name)}
-          description={props.removeDescription}
-          cascadeSummary={null}
-          actionLabel="Remove"
-          isPending={props.pending}
-          blockedReason={props.canChange ? null : ""}
-          onConfirm={() => {
-            if (props.canChange && removal !== null) remove(removal.base);
-          }}
-        />
+        <>
+          <ConfirmDestructiveDialog
+            open={showRemoval}
+            onOpenChange={(open) => {
+              if (!open) setRemoval(null);
+            }}
+            title={removeTitle(props.name)}
+            description={props.removeDescription}
+            cascadeSummary={null}
+            actionLabel="Remove"
+            isPending={props.pending}
+            blockedReason={props.canChange ? null : ""}
+            onConfirm={() => {
+              if (props.canChange && removal !== null) remove(removal.base);
+            }}
+          />
+          <ConfirmDestructiveDialog
+            open={showReset}
+            onOpenChange={(open) => {
+              if (!open) setResetting(false);
+            }}
+            title={resetTitle(props.name)}
+            description={RESET_DESCRIPTION}
+            cascadeSummary={null}
+            actionLabel="Reset"
+            isPending={props.pending}
+            blockedReason={props.canChange ? null : ""}
+            onConfirm={() => {
+              setResetting(false);
+              if (props.canChange) props.onReset?.();
+            }}
+          />
+        </>
       }
     />
   );
