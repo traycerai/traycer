@@ -140,14 +140,12 @@ test("a bot box lists its threads and live workers", async () => {
 test("thread box root search still finds another bot's workers", async () => {
   const page = getPage();
   await selectChat(THREAD);
-  await page.keyboard.type("Build w");
-  await expect(
-    page.getByRole("option", { name: /^Build worker one/ }),
-  ).toBeVisible();
+  await page.keyboard.type("Build worker t");
   await expect(
     page.getByRole("option", { name: /^Build worker two/ }),
   ).toBeVisible();
-  await expect(page.getByRole("option", { name: /^Build worker/ })).toHaveCount(
-    2,
-  );
+  await page.keyboard.press("Enter");
+  await expect
+    .poll(() => page.evaluate(() => window.__atMenuProbe?.mentions()))
+    .toEqual(["build-worker-two"]);
 });

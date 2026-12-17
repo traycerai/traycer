@@ -71,11 +71,30 @@ describe("chatWorkerRows: a bot's chat", () => {
     expect(idsOf("bot", chats)).toEqual(["w1", "w2"]);
   });
 
-  it("lists a worker under a thread linked to the bot by threadOf alone", () => {
+  it("lists a worker under a legacy thread linked by threadOf alone", () => {
     const chats = [
       bot("bot", {}),
-      thread("th", "bot", { parentId: null }),
+      thread("th", "bot", { parentId: null, hostId: null }),
       worker("w1", "th", {}),
+    ];
+
+    expect(idsOf("bot", chats)).toEqual(["w1"]);
+  });
+
+  it("leaves out workers under a thread with a different known owner and host", () => {
+    const chats = [
+      bot("bot", {}),
+      thread("th", "bot", { parentId: "bot" }),
+      thread("other-thread", "bot", {
+        parentId: "bot",
+        userId: "user-2",
+        hostId: "host-b",
+      }),
+      worker("w1", "th", {}),
+      worker("w2", "other-thread", {
+        userId: "user-2",
+        hostId: "host-b",
+      }),
     ];
 
     expect(idsOf("bot", chats)).toEqual(["w1"]);

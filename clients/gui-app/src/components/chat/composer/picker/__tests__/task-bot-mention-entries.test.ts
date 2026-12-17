@@ -443,6 +443,38 @@ describe("taskBotMentionEntries threads", () => {
     ]);
   });
 
+  it("keeps another owner's thread and workers out of a bot's lists", () => {
+    const bot = chat("bot-owner", "Builder", {
+      chatKind: "bot",
+      userId: "owner-a",
+      hostId: "host-a",
+    });
+    const listedThread = chat("thread-listed", "Listed thread", {
+      chatKind: "thread",
+      threadOf: "bot-owner",
+      userId: "owner-a",
+      hostId: "host-a",
+    });
+    const otherOwnerThread = chat("thread-other", "Other thread", {
+      chatKind: "thread",
+      threadOf: "bot-owner",
+      userId: "owner-b",
+      hostId: "host-b",
+    });
+    const workerOfOtherThread = chat("worker-other", "Other worker", {
+      parentId: "thread-other",
+      userId: "owner-b",
+      hostId: "host-b",
+    });
+    const chats = [bot, listedThread, otherOwnerThread, workerOfOtherThread];
+
+    expect(botThreadIds(chats, "bot-owner")).toEqual(["thread-listed"]);
+    expect(workerIds(chats, "bot-owner")).toEqual([]);
+    expect(botIds(chats, "thread-other")).toEqual(["bot-owner"]);
+    expect(botThreadIds(chats, "thread-other")).toEqual(["thread-listed"]);
+    expect(workerIds(chats, "thread-other")).toEqual(["worker-other"]);
+  });
+
   it("keeps all task threads and workers in the lists without a box chat", () => {
     const otherThread = chat("thread-a", "Alpha thread", {
       chatKind: "thread",
@@ -492,12 +524,12 @@ describe("taskBotMentionEntries unlisted chats and workers", () => {
     expect(workerIds(chats, null)).toEqual(["agent-a"]);
   });
 
-  it("a worker's box lists no workers, and leaves its own chat out", () => {
+  it("a worker's box shows task workers, and leaves its own chat out", () => {
     const ownWorker = chat("agent-z", "Zeta helper", { parentId: "bot-z" });
     const chats = [ARCHIVED_BOT, ownWorker, AGENT_OF_ALPHA, ALPHA];
     expect(unlistedIds(chats, null)).toEqual(["bot-z", "agent-z", "agent-a"]);
     expect(unlistedIds(chats, "agent-z")).toEqual(["bot-z", "agent-a"]);
-    expect(workerIds(chats, "agent-z")).toEqual([]);
+    expect(workerIds(chats, "agent-z")).toEqual(["agent-a"]);
   });
 
   it("skips a chat id the task holds no row for", () => {
