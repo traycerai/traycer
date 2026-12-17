@@ -2227,6 +2227,56 @@ describe("NotificationsPopover feed controls (T05)", () => {
       expect(visited.has("app-local:sys-read")).toBe(true);
     });
 
+    it("walks the grouped skill row, a single skill row and the next section in the order drawn, and back", async () => {
+      seedTraversalFeed();
+      useAuthStore.setState({
+        status: "signed-in",
+        profile: {
+          userId: "user-a",
+          userName: "A",
+          email: "a@example.test",
+        },
+        contextMetadata: { userId: "user-a", username: "a" },
+      });
+      // Newest first, with Personal's between the team's two.
+      useSkillReviewRequestsStore.setState({
+        userId: "user-a",
+        requests: [
+          waitingRequestOf("gamma", 300),
+          {
+            ...waitingRequestOf("journal", 200),
+            configurationId: PERSONAL_CONFIGURATION_ID,
+            environmentId: "env-personal",
+            environmentName: "Personal",
+          },
+          waitingRequestOf("alpha", 100),
+        ],
+      });
+      renderPopover();
+
+      await screen.findByText("Needs attention");
+      const shell = screen.getByTestId("notifications-popover");
+      const ids = screen
+        .getAllByTestId(
+          /^(skill-review-environment-item|skill-review-item|notification-entry)$/,
+        )
+        .map((row) => row.dataset.notificationId);
+      expect(ids).toHaveLength(6);
+      expect(ids.slice(0, 2)).toEqual([
+        "skill-review-environment:env-team",
+        "skill-review:journal:journal-w",
+      ]);
+
+      for (const id of ids) {
+        fireEvent.keyDown(shell, { key: "ArrowDown" });
+        expect(focusedRowId()).toBe(id);
+      }
+      for (const id of ids.slice(0, -1).reverse()) {
+        fireEvent.keyDown(shell, { key: "ArrowUp" });
+        expect(focusedRowId()).toBe(id);
+      }
+    });
+
     it("leaves modified arrows to the rest of the app", async () => {
       seedTraversalFeed();
       renderPopover();
@@ -2358,6 +2408,22 @@ function waitingNotesRequest(): SkillReviewRequest {
       },
       waiting: [change],
     },
+    change,
+  };
+}
+
+/** `waitingNotesRequest` for another skill in the same environment, asked at `at`. */
+function waitingRequestOf(skillId: string, at: number): SkillReviewRequest {
+  const notes = waitingNotesRequest();
+  const change = {
+    ...notes.change,
+    version: `${skillId}-w`,
+    name: skillId,
+    at,
+  };
+  return {
+    ...notes,
+    skill: { ...notes.skill, skillId, waiting: [change] },
     change,
   };
 }

@@ -10,14 +10,28 @@ import {
   mountBuiltInPage,
   mountBuiltInPageWithOptions,
   openShippedSkill,
+  ordinarySkill,
 } from "./skill-store-built-in-test-support";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+  type MockInstance,
+} from "vitest";
 import { skillStoreQueryKeys } from "@/lib/query-keys";
 import type { SkillList } from "@/lib/skill-store/skill-store-answers";
 import type { ChosenSignIn } from "@/lib/auth/auth-service";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  armSkillPageOpenIntent,
+  armSkillReviewOpenIntent,
+  resetSettingsOpenIntentForTests,
+} from "@/stores/tabs/settings-open-intent-store";
 import {
   ENVIRONMENT_ID,
   answered,
@@ -1481,5 +1495,78 @@ describe("Remove on a built-in its owner changed", () => {
     expect(
       await screen.findByRole("menuitem", { name: "Remove" }),
     ).toBeTruthy();
+  });
+});
+
+describe("the bell's ask for the Needs approval list", () => {
+  let scrollIntoView: MockInstance<Element["scrollIntoView"]>;
+
+  beforeEach(() => {
+    scrollIntoView = vi.spyOn(Element.prototype, "scrollIntoView");
+  });
+
+  afterEach(() => {
+    scrollIntoView.mockRestore();
+    resetSettingsOpenIntentForTests();
+  });
+
+  it("is taken once, so the page's own moves to Deleted and back to Skills do not take it again", async () => {
+    const proposal = waitingChange({
+      version: "ordinary-w1",
+      name: "ordinary-skill",
+    });
+    const ordinary = ordinarySkill([proposal]);
+    const shell = shellWith(changedSkill(undefined), ordinary);
+    // A live removal: the built-in leaves the list and is listed under Deleted.
+    shell.onWrite = () => {
+      shell.skills = [ordinary];
+      shell.deleted = [
+        deletedBuiltIn({ skillId: "copy-changed", name: "traycer-changed" }),
+      ];
+      return answered({
+        outcome: "live",
+        skillId: "copy-changed",
+        version: "gone-v1",
+      });
+    };
+    mountBuiltInPage(shell, true, "admin");
+    const user = userEvent.setup();
+    const asked = await screen.findByRole("region", { name: "Needs approval" });
+    act(() =>
+      armSkillPageOpenIntent({
+        environmentId: ENVIRONMENT_ID,
+        opens: "needs approval",
+      }),
+    );
+    await waitFor(() => expect(document.activeElement).toBe(asked));
+    expect(scrollIntoView.mock.contexts).toContain(asked);
+
+    // The page's own move to Deleted: removing the built-in sends it there.
+    const dialog = await openShippedSkill(user, "traycer-changed");
+    await user.click(within(dialog).getByRole("button", { name: "More" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Remove" }));
+    await confirmRemoval(user, "traycer-changed");
+    await waitFor(() => {
+      expect(
+        screen
+          .getByRole("tab", { name: /^Deleted/, hidden: true })
+          .getAttribute("aria-selected"),
+      ).toBe("true");
+    });
+    // And its own move back to Skills: a skill card's open.
+    act(() =>
+      armSkillReviewOpenIntent({
+        environmentId: ENVIRONMENT_ID,
+        skillId: "ordinary-skill",
+        opens: { kind: "skill" },
+      }),
+    );
+    await screen.findByRole("dialog", { name: "ordinary-skill" });
+
+    const back = await screen.findByRole("region", {
+      name: "Needs approval",
+      hidden: true,
+    });
+    expect(scrollIntoView.mock.contexts).not.toContain(back);
   });
 });
