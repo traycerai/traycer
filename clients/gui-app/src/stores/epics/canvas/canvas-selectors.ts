@@ -27,6 +27,10 @@ import {
 } from "./actions";
 import { EMPTY_RECORDS } from "./canvas-desktop-projection";
 import {
+  removalOutranksPresence,
+  type ChatRemovalFact,
+} from "@/lib/chats/chat-removal-fact";
+import {
   resolveTabIdForEpic,
   useEpicCanvasStore,
   type EpicCanvasStore,
@@ -133,13 +137,15 @@ export function useEpicArtifactRecords(
  * backed + pending-create-exempt" decision itself from drifting between the
  * two - only the presence lookup differs.
  *
- * A same-host chat with no record is gone only when `isChatRemoved` says so:
- * the caller's answer from `chatRemovalFact`, the one place that decides it,
- * with the cloud chat list the caller reads as its evidence.
+ * Whether a chat is gone is `chatRemoval`: the caller's answer from
+ * `chatRemovalFact`, the one place that decides it, with the cloud chat list
+ * the caller reads as its evidence. A same-host chat with no record is gone on
+ * any fact; a fact that outranks presence also ends a chat bound to another
+ * host or held under the same id by another owner.
  */
 export interface TileRefLivenessCheck {
   readonly hasLiveRecord: (id: string) => boolean;
-  readonly isChatRemoved: (ref: EpicCanvasTileRef) => boolean;
+  readonly chatRemoval: (ref: EpicCanvasTileRef) => ChatRemovalFact | null;
 }
 
 /**
@@ -168,6 +174,8 @@ export function isTileRefRecordLive(
   projectionHostId: string | null,
 ): boolean {
   if (!isTileRefRecordBacked(ref)) return true;
+  const removal = ref.type === "chat" ? liveness.chatRemoval(ref) : null;
+  if (removalOutranksPresence(removal)) return false;
   // With no projection host yet, a disabled record query cannot classify a
   // ref as same-host or cross-host and therefore cannot prove it disappeared.
   if (isHostAuthoritativeRef(ref) && projectionHostId === null) return true;
@@ -190,7 +198,7 @@ export function isTileRefRecordLive(
   if (pendingCreateArtifactIds.has(ref.id)) return true;
   if (liveness.hasLiveRecord(ref.id)) return true;
   if (ref.type !== "chat") return false;
-  return !liveness.isChatRemoved(ref);
+  return removal === null;
 }
 
 export function makeSelectEpicCanvas(tabId: string | undefined) {

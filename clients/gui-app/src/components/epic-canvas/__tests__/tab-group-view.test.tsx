@@ -3504,6 +3504,39 @@ describe("<TabGroupView /> published-copy fallback for a same-host chat with no 
       ).toBeNull();
     });
 
+    it("shows the deleted body for a chat bound to another host, held in the projection, on a deleted retraction", async () => {
+      testState.sessionHostId = "host-other";
+      seedCanvas([CHAT], CHAT.instanceId);
+      holdRetraction("deleted");
+      const { container } = renderInSession();
+
+      await waitFor(() => {
+        expect(
+          container.querySelector('[data-testid="deleted-node-body"]'),
+        ).not.toBeNull();
+      });
+      expect(
+        container.querySelector(`[data-testid="tile-${CHAT.id}"]`),
+      ).toBeNull();
+    });
+
+    it("keeps a chat bound to another host on a revoked retraction off the deleted body", async () => {
+      testState.sessionHostId = "host-other";
+      testState.chatRetractionByChatId.set(CHAT.id, "revoked");
+      seedCanvas([CHAT], CHAT.instanceId);
+      holdRetraction("revoked");
+      const { container } = renderInSession();
+
+      await waitFor(() => {
+        expect(
+          container.querySelector(`[data-testid="chat-dead-tile-${CHAT.id}"]`),
+        ).not.toBeNull();
+      });
+      expect(
+        container.querySelector('[data-testid="deleted-node-body"]'),
+      ).toBeNull();
+    });
+
     it("shows the deleted body for a chat the session holds as absent, and the live surface again once it is dropped", async () => {
       testState.missingArtifactIds.add(CHAT.id);
       testState.sessionHostId = CHAT.hostId;

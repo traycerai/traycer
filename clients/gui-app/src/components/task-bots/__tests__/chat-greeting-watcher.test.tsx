@@ -99,7 +99,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
-  for (const chatId of CHAT_IDS) forgetChatGreeting(chatId);
+  for (const chatId of [...CHAT_IDS, "late-chat"]) forgetChatGreeting(chatId);
   session.dispose();
   vi.useRealTimers();
 });
@@ -124,6 +124,44 @@ describe("ChatGreetingWatcher forgetting the greeting of a removed chat", () => 
 
       expect(readChatGreeting("held-chat")).not.toBeNull();
       expect(readChatGreeting("old-chat")).toBeNull();
+    });
+  });
+
+  describe("under whole coverage, once mounted", () => {
+    it("does not re-check greetings when a held chat is renamed, and does when a chat arrives", () => {
+      session.store.getState().applyChatRecords([record("held-chat")], null);
+      holdFacts({ chatRecordListAuthoritative: true });
+      mountWatcher();
+      // A greeting that is past its grace and whose chat is not held, recorded
+      // after the watcher's last check.
+      const now = Date.now();
+      vi.setSystemTime(now - GRACE_MS - 1);
+      greet("late-chat");
+      vi.setSystemTime(now);
+      expect(readChatGreeting("late-chat")).not.toBeNull();
+
+      act(() => {
+        session.store.getState().applyChatRecordDelta({
+          kind: "upsert",
+          epicId: TASK_ID,
+          record: { ...record("held-chat"), title: "Renamed", revision: 2 },
+        });
+      });
+      expect(session.store.getState().chats.byId["held-chat"].title).toBe(
+        "Renamed",
+      );
+      expect(readChatGreeting("late-chat")).not.toBeNull();
+
+      act(() => {
+        session.store
+          .getState()
+          .applyChatRecords(
+            [record("held-chat"), record("arrived-chat")],
+            null,
+          );
+      });
+
+      expect(readChatGreeting("late-chat")).toBeNull();
     });
   });
 

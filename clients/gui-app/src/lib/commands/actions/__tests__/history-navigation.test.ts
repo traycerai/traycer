@@ -1536,8 +1536,17 @@ describe("back and forward over a closed chat tile and its removal facts", () =>
     seeding: Seeding,
     cloudList: "answered-empty" | "answered-with-row" | "unanswered",
   ): { readonly tabId: string; readonly chat: EpicNodeRef } {
+    return goBackOntoClosedChatBoundTo(null, seeding, cloudList);
+  }
+
+  /** `chatHostId` null binds the chat to the active host. */
+  function goBackOntoClosedChatBoundTo(
+    chatHostId: string | null,
+    seeding: Seeding,
+    cloudList: "answered-empty" | "answered-with-row" | "unanswered",
+  ): { readonly tabId: string; readonly chat: EpicNodeRef } {
     const hostId = bindActiveHost();
-    const chat = chatRef(hostId);
+    const chat = chatRef(chatHostId ?? hostId);
     const store = useEpicCanvasStore.getState();
     const tabId = store.openEpicTab("e1", "Task");
     store.openTileInTab(tabId, chat);
@@ -1636,6 +1645,103 @@ describe("back and forward over a closed chat tile and its removal facts", () =>
         absentIds: new Set([chatId]),
       });
     }, "unanswered");
+
+    expect(requirePreviewTabId(tabId)).toBe(chat.instanceId);
+  });
+
+  it("discards the payload of a chat bound to another host on a deleted retraction, under unarchived coverage", () => {
+    const { tabId, chat } = goBackOntoClosedChatBoundTo(
+      "host-elsewhere",
+      (handle, chatId) => {
+        handle.store.setState({
+          chatListCoverage: "unarchived",
+          chatRetractions: { [chatId]: "deleted" },
+        });
+      },
+      "unanswered",
+    );
+
+    expect(payloadKept(tabId, chat)).toBe(false);
+  });
+
+  it("keeps the payload of a chat bound to another host on a revoked retraction, under unarchived coverage", () => {
+    const { tabId, chat } = goBackOntoClosedChatBoundTo(
+      "host-elsewhere",
+      (handle, chatId) => {
+        handle.store.setState({
+          chatListCoverage: "unarchived",
+          chatRetractions: { [chatId]: "revoked" },
+        });
+      },
+      "unanswered",
+    );
+
+    expect(requirePreviewTabId(tabId)).toBe(chat.instanceId);
+  });
+
+  it("restores a chat whose absent entry an upsert dropped, after its row left with no fact and the cloud list answered without it, under unarchived coverage", () => {
+    const hostId = bindActiveHost();
+    const chat = chatRef(hostId);
+    const store = useEpicCanvasStore.getState();
+    const tabId = store.openEpicTab("e1", "Task");
+    store.openTileInTab(tabId, chat);
+    const paneId = requirePaneId(tabId);
+    store.closeCanvasTab(tabId, paneId, chat.instanceId);
+    const handle = seedLiveEpicSession("e1", [], {
+      snapshotLoaded: true,
+      chatRecordListAuthoritative: true,
+    });
+    handle.store.setState({
+      chatListCoverage: "unarchived",
+      absentIds: new Set([chat.id]),
+    });
+    const landing = nestedHref("e1", tabId, paneId, chat.instanceId);
+    const goBackOntoIt = (): void => {
+      const history = seedPersistentHistory([landing, `/epics/e1/${tabId}`], 1);
+      vi.spyOn(history, "go").mockImplementation(() => {});
+      goBack({ history });
+    };
+
+    // The cloud list is still pending, so absence does not count yet.
+    goBackOntoIt();
+    expect(requirePreviewTabId(tabId)).toBe(chat.instanceId);
+    useEpicCanvasStore
+      .getState()
+      .closeCanvasTab(tabId, requirePaneId(tabId), chat.instanceId);
+
+    // A row for the chat arrives, which ends the absent answer.
+    handle.store.getState().applyChatRecordDelta({
+      kind: "upsert",
+      epicId: "e1",
+      record: {
+        chatId: chat.id,
+        ownerUserId: VIEWER_USER_ID,
+        originHostId: hostId,
+        title: "Chat A",
+        isTitleEditedByUser: false,
+        parentChatId: null,
+        createdAt: 1,
+        updatedAt: 2,
+        archived: false,
+        archivedAt: null,
+        runSettingsSummary: "claude",
+        revision: 1,
+        visibility: "private",
+        origin: "own",
+        pendingMove: false,
+      },
+    });
+    expect(handle.store.getState().absentIds.size).toBe(0);
+
+    // A list answer issued after every push leaves the row out, which drops
+    // it with no removal fact.
+    handle.store.getState().applyChatRecords([], 1_000_000);
+    expect(handle.store.getState().chats.byId[chat.id]).toBeUndefined();
+    expect(handle.store.getState().chatRetractions).toEqual({});
+
+    // The cloud list answers without the chat: it is unknown, not absent.
+    seedCloudChatList(hostId, []);
+    goBackOntoIt();
 
     expect(requirePreviewTabId(tabId)).toBe(chat.instanceId);
   });

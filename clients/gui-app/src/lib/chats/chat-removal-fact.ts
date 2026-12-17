@@ -79,6 +79,16 @@ export const NO_CLOUD_EVIDENCE: ChatCloudEvidence = Object.freeze({
 });
 
 /**
+ * Whether `fact` removes the chat whatever else a reader holds under its id,
+ * and whichever host its tile is bound to. Only `unarchived` coverage answers
+ * a deleted retraction or an own confirmed delete; a revoked chat keeps its
+ * no-longer-shared banner.
+ */
+export function removalOutranksPresence(fact: ChatRemovalFact | null): boolean {
+  return fact === "deleted" || fact === "ownDelete";
+}
+
+/**
  * The one decision that a chat is gone. Every tab close, payload drop and
  * deleted body for a chat asks this.
  *

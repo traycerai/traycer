@@ -138,6 +138,8 @@ interface TestState {
   chatRecordListFailed: boolean;
   /** Whether the `useCloudChatList` mock has answered (`isSuccess`) yet. */
   cloudChatListAnswered: boolean;
+  /** How the `useCloudChatList` mock fails, or is switched off. */
+  cloudChatListFault: "none" | "failed" | "unsupported" | "disabled";
   cloudArmRows: readonly CloudChatSummary[];
   cloudArmSettled: boolean;
   servingWitness: RetainingChatServingWitness | null;
@@ -207,6 +209,7 @@ const testState = vi.hoisted<TestState>(() => ({
   chatRecordListAuthoritative: true,
   chatRecordListFailed: false,
   cloudChatListAnswered: true,
+  cloudChatListFault: "none",
   cloudArmRows: [],
   cloudArmSettled: true,
   servingWitness: null,
@@ -493,6 +496,14 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", () => {
     }
     return fakeCloudChats.data;
   }
+  const cloudChatListErrors: Readonly<
+    Record<TestState["cloudChatListFault"], { readonly code: string } | null>
+  > = {
+    none: null,
+    disabled: null,
+    failed: { code: "E_INTERNAL" },
+    unsupported: { code: "E_HOST_UNSUPPORTED" },
+  };
   return {
     useCloudChatList: () => ({
       data: readFakeCloudChats(),
@@ -501,12 +512,16 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", () => {
       // A stub omitting this answers `undefined`, which that predicate reads
       // as disabled - the gate would then be open in every test whatever the
       // other flags said.
-      isEnabled: true,
-      isSuccess: testState.cloudChatListAnswered,
-      isError: false,
+      isEnabled: testState.cloudChatListFault !== "disabled",
+      isSuccess:
+        testState.cloudChatListAnswered &&
+        testState.cloudChatListFault === "none",
+      isError:
+        testState.cloudChatListFault === "failed" ||
+        testState.cloudChatListFault === "unsupported",
       isPending: !testState.cloudChatListAnswered,
       isFetching: false,
-      error: null,
+      error: cloudChatListErrors[testState.cloudChatListFault],
     }),
     // The verdict the list above would have been gated on in production. Read
     // straight from `testState` so a test can model `unverified` (`false`)
@@ -599,6 +614,7 @@ function resetStores(): void {
   testState.chatRecordListAuthoritative = true;
   testState.chatRecordListFailed = false;
   testState.cloudChatListAnswered = true;
+  testState.cloudChatListFault = "none";
   testState.cloudArmRows = [];
   testState.cloudArmSettled = true;
   testState.servingWitness = null;
@@ -4630,15 +4646,19 @@ describe("useEpicRouteSynchronization closing a chat tab on a removal fact", () 
   beforeEach(resetStores);
   afterEach(resetStores);
 
-  function chatTab(id: string): EpicCanvasTileRef {
+  function chatTabOn(id: string, hostId: string): EpicCanvasTileRef {
     return {
       id,
       instanceId: `inst-${id}`,
       type: "chat",
       name: id,
-      hostId: "host-1",
+      hostId,
       ownerUserId: OWNER,
     };
+  }
+
+  function chatTab(id: string): EpicCanvasTileRef {
+    return chatTabOn(id, "host-1");
   }
 
   function holdFacts(patch: FactsPatch): void {
@@ -4829,8 +4849,12 @@ describe("useEpicRouteSynchronization closing a chat tab on a removal fact", () 
         absentIds: new Set([absent.id]),
       });
       openTabs([absent]);
+      recordClosedChat(absent);
       const hook = mountSweep();
       await expectClosed(absent);
+      await waitFor(() => {
+        expect(recoveredInstanceIds()).toEqual([]);
+      });
       const closesBefore = vi.mocked(testState.canvasStore.closeCanvasTab).mock
         .calls.length;
       testState.canvasRoot = {
@@ -4895,6 +4919,128 @@ describe("useEpicRouteSynchronization closing a chat tab on a removal fact", () 
 
       await expectClosed(retracted);
       expectKeptOpen(absent);
+    });
+  });
+
+  describe("under unarchived coverage, when a fact outranks presence", () => {
+    it("closes a tab bound to another host on a deleted retraction and prunes its recovery payload, but keeps one on a revoked retraction", async () => {
+      const deletedRemote = chatTabOn("outranks-deleted-remote", "host-2");
+      const revokedRemote = chatTabOn("outranks-revoked-remote", "host-2");
+      const control = chatTab("outranks-control");
+      holdFacts({
+        chatListCoverage: "unarchived",
+        chatRetractions: {
+          [deletedRemote.id]: "deleted",
+          [revokedRemote.id]: "revoked",
+          [control.id]: "deleted",
+        },
+      });
+      openTabs([deletedRemote, revokedRemote, control]);
+      recordClosedChat(deletedRemote);
+      recordClosedChat(revokedRemote);
+
+      mountSweep();
+
+      await expectClosed(deletedRemote);
+      await expectClosed(control);
+      expectKeptOpen(revokedRemote);
+      expect(recoveredInstanceIds()).toEqual([revokedRemote.instanceId]);
+    });
+
+    it("closes the tab of a chat this app deleted although a row under its id is held for another owner, and keeps that owner's tab", async () => {
+      const mine = chatTab("outranks-shared-id");
+      const theirs: EpicCanvasTileRef = {
+        id: mine.id,
+        instanceId: "inst-outranks-shared-id-theirs",
+        type: "chat",
+        name: mine.id,
+        hostId: "host-1",
+        ownerUserId: "user-2",
+      };
+      holdFacts({
+        chatListCoverage: "unarchived",
+        confirmedChatDeletions: [
+          { ownerUserId: OWNER, originHostId: "host-1", chatId: mine.id },
+        ],
+      });
+      openTabs([mine, theirs]);
+      testState.records = [{ id: "live-artifact" }, { id: mine.id }];
+
+      mountSweep();
+
+      await expectClosed(mine);
+      expectKeptOpen(theirs);
+    });
+  });
+
+  describe("under unarchived coverage, when the cloud list cannot answer", () => {
+    function holdAbsentChat(id: string): {
+      readonly absent: EpicCanvasTileRef;
+      readonly control: EpicCanvasTileRef;
+    } {
+      const absent = chatTab(id);
+      const control = chatTab(`${id}-control`);
+      holdFacts({
+        chatListCoverage: "unarchived",
+        absentIds: new Set([absent.id]),
+        chatRetractions: { [control.id]: "deleted" },
+      });
+      openTabs([absent, control]);
+      recordClosedChat(absent);
+      return { absent, control };
+    }
+
+    it("keeps an absent id's tab and recovery payload while the list is pending, and closes and prunes them once it answers", async () => {
+      testState.cloudChatListAnswered = false;
+      const { absent, control } = holdAbsentChat("cloud-pending-payload");
+      const hook = mountSweep();
+      await expectClosed(control);
+      expectKeptOpen(absent);
+      expect(recoveredInstanceIds()).toEqual([absent.instanceId]);
+
+      testState.cloudChatListAnswered = true;
+      hook.rerender();
+
+      await expectClosed(absent);
+      expect(recoveredInstanceIds()).toEqual([]);
+    });
+
+    it("keeps an absent id's tab when the list failed", async () => {
+      testState.cloudChatListFault = "failed";
+      const { absent, control } = holdAbsentChat("cloud-failed");
+
+      mountSweep();
+
+      await expectClosed(control);
+      expectKeptOpen(absent);
+    });
+
+    it("keeps an absent id's tab for an unverified session", async () => {
+      testState.cloudAuthorized = false;
+      const { absent, control } = holdAbsentChat("cloud-unverified");
+
+      mountSweep();
+
+      await expectClosed(control);
+      expectKeptOpen(absent);
+    });
+
+    it("closes an absent id's tab when the host does not serve the list", async () => {
+      testState.cloudChatListFault = "unsupported";
+      const { absent } = holdAbsentChat("cloud-unsupported");
+
+      mountSweep();
+
+      await expectClosed(absent);
+    });
+
+    it("closes an absent id's tab when the list is disabled", async () => {
+      testState.cloudChatListFault = "disabled";
+      const { absent } = holdAbsentChat("cloud-disabled");
+
+      mountSweep();
+
+      await expectClosed(absent);
     });
   });
 });

@@ -1142,11 +1142,11 @@ export function useEpicRouteSynchronization(
     const chatRemoval = { ...chatRemovalFacts, chatRecordListAuthoritative };
     const recordContext = {
       hasLiveRecord,
-      isChatRemoved: (tile: EpicCanvasTileRef) =>
+      chatRemoval: (tile: EpicCanvasTileRef) =>
         chatRemovalFact(chatRemoval, chatRemovalSubjectOfTile(tile), {
           answered: cloudChatsAuthorizeSweep,
           known: isCloudKnown(tile.id),
-        }) !== null,
+        }),
     };
     const keepsTile = (tile: EpicCanvasTileRef) =>
       (isMarkdownArtifactKind(tile.type) && heldRecordIds.has(tile.id)) ||

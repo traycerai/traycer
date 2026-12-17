@@ -104,6 +104,7 @@ import {
   chatRemovalFact,
   chatRemovalSubjectOfTile,
   NO_CHAT_REMOVAL_FACTS,
+  removalOutranksPresence,
   selectChatRemovalFacts,
   type ChatRemovalFact,
   type ChatRemovalState,
@@ -2851,8 +2852,15 @@ function computeIsRemoteDeleted(args: ComputeIsRemoteDeletedArgs): boolean {
   if (!snapshotLoaded) return false;
   if (leafArtifact === null) return false;
   // The chat record plane's deletion delta is positive evidence, including
-  // when the bound chat is cross-host or its published copy still exists.
-  if (retractedAsDeleted) return true;
+  // when the bound chat is cross-host or its published copy still exists, and
+  // so is every fact that outranks presence.
+  if (
+    retractedAsDeleted ||
+    (leafArtifact.type === "chat" &&
+      removalOutranksPresence(args.chatRemovalFact))
+  ) {
+    return true;
+  }
   // A ref bound to another host is invisible to this device's projection by
   // construction - its record is HOST-AUTHORITATIVE, living in the OWNER
   // host's registry - so a cross-host live tab (a reachable owner's row
