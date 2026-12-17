@@ -457,7 +457,7 @@ export class PerWindowState {
     }
   }
 
-  private isLandingBound(windowId: string): boolean {
+  isLandingBound(windowId: string): boolean {
     const accounts = this.accounts;
     if (accounts === null) return true;
     const binding = this.landingBindings.get(windowId);

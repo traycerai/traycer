@@ -676,7 +676,10 @@ describe("DraftRuntimeRegistry", () => {
       expect(() =>
         applyLandingHostDocument(replacement, replacement.portable.content),
       ).toThrow(storageFailure);
-      expect(setItemSpy).toHaveBeenCalledExactlyOnceWith(expect.any(String));
+      expect(setItemSpy).toHaveBeenCalledExactlyOnceWith(
+        LANDING_DRAFT_PERSIST_KEY,
+        expect.any(String),
+      );
       expectPersistedLandingDraft(draftId, durableA, 0, null);
       const publishedB = useLandingDraftStore
         .getState()

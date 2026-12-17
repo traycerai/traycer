@@ -442,6 +442,27 @@ describe("DesktopStateStore writes", () => {
   });
 });
 
+describe("DesktopStateStore window retirement", () => {
+  it("does not restore legacy unowned task state after a deliberate window close", async () => {
+    const store = new DesktopStateStore({ filePath, logger });
+    await store.load();
+    await afterBatch(
+      store.setWindowSnapshot("window-a", snapshotWithTab("tab-a", "Alpha")),
+    );
+
+    // The first account-isolation pass parks legacy task state as unowned.
+    // A deliberate close must retire that parked copy as well as the visible
+    // window snapshot, or the next restart writes it back into the window.
+    store.isolateLanding();
+    store.deleteWindowSnapshot("window-a", false);
+    await afterBatch(store.flush());
+
+    const reopened = new DesktopStateStore({ filePath, logger });
+    await reopened.load();
+    expect(reopened.getWindowSnapshots()).not.toHaveProperty("window-a");
+  });
+});
+
 describe("a window's projection through main to disk", () => {
   it("leaves a sibling batch timed when the requesting window finishes first", async () => {
     const store = new DesktopStateStore({ filePath, logger });

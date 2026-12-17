@@ -5,6 +5,7 @@ import {
   type RouterHistory,
 } from "@tanstack/react-router";
 import { appLogger, describeLogError } from "@/lib/logger";
+import { clearHistorySearchParams, isHistoryPath } from "@/lib/history-search";
 
 /**
  * `ParsedHistoryState` is not exported from `@tanstack/react-router`, so we
@@ -185,7 +186,8 @@ function loadPersistedState(windowId: string | null): PersistedState | null {
       Math.max(parsed.index, 0),
       parsed.entries.length - 1,
     );
-    return { entries: parsed.entries, index: safeIndex };
+    // Older builds saved filters here. Strip them before seeding unmarked entries.
+    return { entries: parsed.entries.map(sharedHistoryHref), index: safeIndex };
   } catch (error) {
     appLogger.warn("[history] persisted route state load failed", {
       windowId,
@@ -235,6 +237,17 @@ function isPersistedState(value: unknown): value is PersistedState {
   return true;
 }
 
+// Window history outlives its account. Only the live stack may retain filters.
+function sharedHistoryHref(href: string): string {
+  const query = href.indexOf("?");
+  if (query < 0 || !isHistoryPath(href.slice(0, query))) return href;
+  const url = new URL(href, "https://history.invalid");
+  const keep = clearHistorySearchParams(Object.fromEntries(url.searchParams));
+  for (const key of [...url.searchParams.keys()])
+    if (!Object.hasOwn(keep, key)) url.searchParams.delete(key);
+  return url.pathname + url.search + url.hash;
+}
+
 function persistState(
   windowId: string | null,
   entries: ReadonlyArray<string>,
@@ -255,13 +268,13 @@ function persistState(
   if (entries[index] === "/when-you-quit") return;
   try {
     // The in-memory stack is already bounded to MAX_ENTRIES by `capStackInPlace`
-    // (applied at every push and at seed), so persistence mirrors it verbatim.
+    // (applied at every push and at seed), so persistence keeps its positions.
     // Capping HERE instead would re-introduce a cursor/window mismatch: slicing
     // from the tail while clamping the index independently can drop the current
     // entry when the cursor sits outside the retained window.
     window.localStorage.setItem(
       buildStorageKey(windowId),
-      JSON.stringify({ entries, index }),
+      JSON.stringify({ entries: entries.map(sharedHistoryHref), index }),
     );
   } catch (error) {
     appLogger.warn("[history] persisted route state write failed", {

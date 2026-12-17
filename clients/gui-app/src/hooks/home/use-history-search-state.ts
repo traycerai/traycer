@@ -7,6 +7,7 @@ import {
   useState,
 } from "react";
 import { useRouter, useRouterState } from "@tanstack/react-router";
+import { historyStamp, isStaleHistory } from "@/lib/history-search-admission";
 import {
   DEFAULT_HISTORY_SEARCH,
   HISTORY_SEARCH_DEBOUNCE_MS,
@@ -220,8 +221,9 @@ export function useRouteHistorySearchState(
   });
   useEffect(() => {
     if (historyShowsAsModal || !onHistoryRoute) return;
+    if (isStaleHistory(router.state.location, undefined)) return;
     useHistorySearchStore.getState().update({ ...routeSearch });
-  }, [historyShowsAsModal, onHistoryRoute, routeSearch]);
+  }, [historyShowsAsModal, onHistoryRoute, routeSearch, router]);
 
   const dispatchRouteSearch = useCallback(
     (trackedQuery: string | null, action: RouteSearchAction): void => {
@@ -268,6 +270,7 @@ export function useRouteHistorySearchState(
         router.navigate({
           to: ".",
           replace: true,
+          state: historyStamp(),
           search: (prev) => {
             if (action.kind === "clear") {
               return clearHistorySearchParams(prev);

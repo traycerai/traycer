@@ -687,18 +687,20 @@ export class DraftMirrorSession {
       ) {
         return;
       }
+      // Even the no-gains path yields before the absence sweep.
+      if (this.isSupersededBoot(generation, bootOwner)) return;
       // Absence from live rows is a mirror drop, not a content delete.
       // Tombstone ids and live subscribe frames received during bootstrap are
       // in `listedIds` so they are not also dropped.
-      for (const draftId of this.held.keys()) {
-        listedIds.add(draftId);
-      }
+      this.held.forEach((_, draftId) => listedIds.add(draftId));
       this.sink.dropAbsentFromList(this.hostId, listedIds);
       if (this.streamSession === null) this.openSubscribe();
       const signal = draftMirrorWriteSignal();
       await this.retryPendingDeletes(signal);
+      if (this.isSupersededBoot(generation, bootOwner)) return;
       await this.upsertDirty(null, signal);
     } catch (error: unknown) {
+      if (this.isSupersededBoot(generation, bootOwner)) return;
       if (isDraftsCapabilityMissing(error)) {
         this.markUnsupported();
         return;

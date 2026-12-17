@@ -45,6 +45,7 @@ import {
 import type { SettingsSectionId } from "@/lib/settings-sections";
 import { armHistoryModalScope } from "@/lib/history-scope-handoff";
 import { historySearchToParams, isHistoryPath } from "@/lib/history-search";
+import { historyStamp } from "@/lib/history-search-admission";
 import { useHistorySearchStore } from "@/stores/home/history-search-store";
 import {
   type OpenSettingsModalOpts,
@@ -154,6 +155,7 @@ export function useSystemTabModalActions(): SystemTabModalActions {
     if (!systemModalsShowAsModals()) {
       void router.navigate({
         to: "/epics",
+        state: historyStamp(),
         search: historySearchToParams(useHistorySearchStore.getState().search),
       });
       return;

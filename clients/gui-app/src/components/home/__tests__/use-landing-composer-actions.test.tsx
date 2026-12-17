@@ -64,10 +64,8 @@ import {
   selectHasActiveInitialChatHandoffForEpic,
   useInitialChatHandoffStore,
 } from "@/stores/epics/initial-chat-handoff-store";
-import {
-  LANDING_DRAFT_PERSIST_KEY,
-  useLandingDraftStore,
-} from "@/stores/home/landing-draft-store";
+import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
+import { browserLandingDraftKey } from "@/stores/home/__tests__/browser-draft-storage.fixture";
 import type { LandingDraftIntro } from "@/stores/home/landing-draft-intro";
 import { useIntroDraftOwner } from "@/components/task-bots/intro-drafts";
 import { readChatGreeting } from "@/stores/task-bots/chat-greeting-store";
@@ -3474,8 +3472,8 @@ describe("useLandingComposerActions", () => {
     /** A new window reads the drafts this one stored, under both their keys. */
     async function reloadDrafts(): Promise<void> {
       const keys = [
-        LANDING_DRAFT_PERSIST_KEY,
-        `${LANDING_DRAFT_PERSIST_KEY}:device-only`,
+        browserLandingDraftKey(),
+        `${browserLandingDraftKey()}:device-only`,
       ];
       const stored = keys.flatMap((key) => {
         const value = window.localStorage.getItem(key);
@@ -3490,7 +3488,7 @@ describe("useLandingComposerActions", () => {
 
     /** What a build that still started factories stored: the marker's kind and colour. */
     function saveIntroAsFactory(): void {
-      const key = `${LANDING_DRAFT_PERSIST_KEY}:device-only`;
+      const key = `${browserLandingDraftKey()}:device-only`;
       const stored: unknown = JSON.parse(
         window.localStorage.getItem(key) ?? "null",
       );
@@ -3762,10 +3760,11 @@ describe("useLandingComposerActions", () => {
       const draftId = markedDraft("draft-private-landing", TASK_INTRO, prompt);
       const sharedWrites: string[] = [];
       const setItem = Storage.prototype.setItem.bind(window.localStorage);
+      const draftStorageKey = browserLandingDraftKey();
       const spy = vi
         .spyOn(Storage.prototype, "setItem")
         .mockImplementation((key, value) => {
-          if (key === LANDING_DRAFT_PERSIST_KEY) sharedWrites.push(value);
+          if (key === draftStorageKey) sharedWrites.push(value);
           setItem(key, value);
         });
       const queryClient = new QueryClient({

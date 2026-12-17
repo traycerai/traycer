@@ -32,7 +32,10 @@ import {
   setLandingDraftDesktopProjectionBridge,
 } from "@/stores/home/landing-draft-store";
 import { useRunnerHost } from "@/providers/use-runner-host";
-import { setDesktopEpicOwnershipBridge } from "@/lib/windows/desktop-epic-ownership";
+import {
+  setDesktopEpicOwnershipBridge,
+  setOwnershipAdmission,
+} from "@/lib/windows/desktop-epic-ownership";
 import { installCrossWindowEpicVisibility } from "@/lib/epics/cross-window-epic-visibility";
 import { installDesktopWindowVisibility } from "@/lib/epics/desktop-window-visibility";
 import { installDesktopBackgroundRendering } from "@/lib/browser-view/tiles/desktop-background-rendering";
@@ -295,7 +298,6 @@ function installDesktopWindowsBridge(
     void drainDesktopTabsPersistence().catch(() => undefined);
     void fileEditRuntimeRegistry.flushRecovery().catch(() => undefined);
   };
-  setDesktopEpicOwnershipBridge(bridge);
   // Renderer parking's cross-window arm (plan C, C6). Installed beside the
   // ownership bridge because it has the same lifetime and the same degradation
   // story, and torn down in this effect's cleanup rather than in
@@ -332,6 +334,11 @@ function installDesktopWindowsBridge(
 
   const agreedAdmission = (): number | null =>
     agreedDesktopLandingAdmission(appliedLandingAdmission);
+  setDesktopEpicOwnershipBridge(bridge);
+  setOwnershipAdmission(() => {
+    const id = admissionBeingApplied ?? appliedLandingAdmission;
+    return id !== null && id === agreedAdmission() ? id : undefined;
+  });
 
   function withSnapshotBoundary<T>(apply: () => T): T {
     const wasApplying = applyingSnapshot;

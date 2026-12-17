@@ -31,10 +31,13 @@ import {
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
 import { pngBytesOfSize } from "@/lib/composer/__tests__/image-fixtures";
 import {
-  LANDING_DRAFT_PERSIST_KEY,
   useLandingDraftStore,
   type LandingDraftTab,
 } from "@/stores/home/landing-draft-store";
+import {
+  browserLandingDraftKey,
+  installBrowserDraftOwner,
+} from "@/stores/home/__tests__/browser-draft-storage.fixture";
 import { stripBase64ImageNodes } from "@/lib/composer/strip-base64-image-nodes";
 import { PICKED_SETTINGS } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import type { ReturnedSandbox } from "@/lib/sandboxes/returned-sandbox";
@@ -619,11 +622,13 @@ describe("unrecorded prompt handoff - a refused draft write", () => {
   let restoreWrites: () => void = () => undefined;
 
   beforeEach(() => {
+    installBrowserDraftOwner(crypto.randomUUID());
     const write = localStorage.setItem.bind(localStorage);
+    const draftStorageKey = browserLandingDraftKey();
     const refuse = vi
       .spyOn(Storage.prototype, "setItem")
       .mockImplementation((name, value) => {
-        if (name === LANDING_DRAFT_PERSIST_KEY)
+        if (name === draftStorageKey)
           throw new DOMException("No room", "QuotaExceededError");
         write(name, value);
       });

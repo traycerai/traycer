@@ -347,9 +347,11 @@ async function openEpicInNewWindow(
   } catch (err) {
     const failed = destination.windowId;
     if (failed !== null && current()) {
+      let rolledBack = false;
       await bridge.windowRegistry.forceCloseById(failed, () => {
         if (!current()) return false;
         if (bridge.ownership.getOwner(movedTabId) === failed) {
+          rolledBack = true;
           restoreSource();
           if (currentOwner === sourceWindowId) {
             bridge.ownership.transfer(movedTabId, failed, sourceWindowId);
@@ -360,6 +362,18 @@ async function openEpicInNewWindow(
         bridge.perWindowState.clear(failed);
         return true;
       });
+      // A native close during load can leave forceCloseById no window to close.
+      if (
+        !rolledBack &&
+        landingAdmissionId !== undefined &&
+        current() &&
+        bridge.windowRegistry.getRecordById(failed) === null &&
+        bridge.ownership.getOwner(movedTabId) === null
+      ) {
+        restoreSource();
+        if (currentOwner === sourceWindowId && current())
+          bridge.ownership.claim(movedTabId, epicId, sourceWindowId);
+      }
     }
     throw err;
   }

@@ -1083,8 +1083,12 @@ export interface DesktopWindowsBridge {
   ): Promise<boolean>;
   ownership: {
     snapshot(): Promise<readonly DesktopOwnershipEntry[]>;
-    claim(tabId: string, epicId: string): Promise<DesktopOwnershipClaimResult>;
-    release(tabId: string): Promise<void>;
+    claim(
+      tabId: string,
+      epicId: string,
+      admission: number | undefined,
+    ): Promise<DesktopOwnershipClaimResult>;
+    release(tabId: string, admission: number | undefined): Promise<void>;
     onChange(handler: (entries: readonly DesktopOwnershipEntry[]) => void): {
       dispose(): void;
     };

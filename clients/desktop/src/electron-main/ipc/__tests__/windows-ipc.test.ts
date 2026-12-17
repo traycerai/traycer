@@ -1312,6 +1312,181 @@ describe("account-bound epic tab moves", () => {
       await rm(directory, { recursive: true, force: true });
     }
   });
+
+  it("restores a still-admitted source when a closed destination rejects without its force-close callback", async () => {
+    const directory = await mkdtemp(
+      join(tmpdir(), "traycer-epic-close-during-load-"),
+    );
+    const windows = await registerDraftWindows(directory, true, true);
+    const moved = { id: "tab-a", epicId: "epic-a", name: "Alpha" };
+    const stayed = { id: "tab-b", epicId: "epic-b", name: "Beta" };
+    windows.registry.createFailure = new Error("destination load failed");
+    const realForceClose = windows.registry.forceCloseById.bind(
+      windows.registry,
+    );
+    vi.spyOn(windows.registry, "forceCloseById").mockImplementation(
+      async (windowId, authorizeDestroy) => {
+        windows.registry.forceCloseRequests.push(windowId);
+        // Electron may report the native close while load is still pending.
+        // Its later force-close then has no live record and skips authorization.
+        if (windows.registry.getRecordById(windowId) === null) return;
+        await realForceClose(windowId, authorizeDestroy);
+      },
+    );
+    let ownerAfterNativeClose: string | null | undefined;
+    windows.registry.duringCreate = () => {
+      void windows.registry.closeById("created-1").then(() => {
+        ownerAfterNativeClose = windows.bridge.ownership.getOwner(moved.id);
+      });
+    };
+    try {
+      await loadDraftPicks(windows, 101);
+      await admittedWindowUpdate(windows, 101, {
+        epicTabs: [moved, stayed],
+        activeTabId: moved.id,
+        canvasByTabId: { [moved.id]: { layout: "split" } },
+      });
+      expect(
+        windows.bridge.ownership.claim(moved.id, moved.epicId, "window-a"),
+      ).toEqual({ ok: true });
+
+      await expect(
+        draftWindowInvoke(
+          RunnerHostInvoke.windowsRequestOpenEpicInNewWindow,
+          101,
+          moved.epicId,
+          moved.name,
+          moved.id,
+        ),
+      ).resolves.toMatchObject({
+        runnerHostFault: { code: null, name: "Error" },
+      });
+      await windows.snapshots.flush();
+
+      expect(windows.registry.forceCloseRequests).toEqual(["created-1"]);
+      expect(ownerAfterNativeClose).toBeNull();
+      expect(windows.perWindowState.get("window-a").epicTabs).toEqual([
+        moved,
+        stayed,
+      ]);
+      expect(windows.perWindowState.get("window-a").canvasByTabId).toEqual({
+        [moved.id]: { layout: "split" },
+      });
+      expect(windows.bridge.ownership.getOwner(moved.id)).toBe("window-a");
+    } finally {
+      await closeDraftWindows(windows);
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("ownership IPC window admission", () => {
+  it("hides mounted ownership from an unbound window and scopes its writes to admission", async () => {
+    const directory = await mkdtemp(
+      join(tmpdir(), "traycer-ownership-window-admission-"),
+    );
+    const windows = await registerDraftWindows(directory, true, true);
+    const windowB = buildWindow();
+    try {
+      await loadDraftPicks(windows, 101);
+      windows.registry.add("window-b", 202, windowB);
+      const admissionId = windows.accounts.current().admissionId;
+
+      await expect(
+        draftWindowInvoke(
+          RunnerHostInvoke.ownershipClaim,
+          101,
+          "tab-a",
+          "epic-a",
+          admissionId,
+        ),
+      ).resolves.toMatchObject({ ok: true });
+      expect(windows.bridge.ownership.getOwner("tab-a")).toBe("window-a");
+
+      expect(
+        await draftWindowInvoke(
+          RunnerHostInvoke.ownershipSnapshot,
+          202,
+          admissionId,
+        ),
+      ).toEqual([]);
+      windowB.sentMessages.length = 0;
+      windows.bridge.replayCurrentStateToWindow("window-b");
+      expect(
+        windowB.sentMessages.filter(
+          ({ channel }) => channel === RunnerHostEvent.ownershipChange,
+        ),
+      ).toEqual([{ channel: RunnerHostEvent.ownershipChange, payload: [] }]);
+
+      const focus = vi.spyOn(windows.registry, "focusById");
+      await draftWindowInvoke(
+        RunnerHostInvoke.ownershipClaim,
+        202,
+        "unowned-tab",
+        "unowned-epic",
+        admissionId,
+      );
+      await draftWindowInvoke(
+        RunnerHostInvoke.ownershipClaim,
+        202,
+        "tab-a",
+        "epic-a",
+        admissionId,
+      );
+      await draftWindowInvoke(
+        RunnerHostInvoke.ownershipRelease,
+        202,
+        "tab-a",
+        admissionId,
+      );
+      expect(windows.bridge.ownership.getOwner("unowned-tab")).toBeNull();
+      expect(windows.bridge.ownership.getOwner("tab-a")).toBe("window-a");
+      expect(focus).not.toHaveBeenCalled();
+
+      windowB.sentMessages.length = 0;
+      await draftWindowInvoke(
+        RunnerHostInvoke.ownershipClaim,
+        101,
+        "tab-b",
+        "epic-b",
+        admissionId,
+      );
+      expect(
+        windowB.sentMessages.filter(
+          ({ channel }) => channel === RunnerHostEvent.ownershipChange,
+        ),
+      ).toEqual([{ channel: RunnerHostEvent.ownershipChange, payload: [] }]);
+      expect(
+        await draftWindowInvoke(
+          RunnerHostInvoke.ownershipSnapshot,
+          101,
+          admissionId,
+        ),
+      ).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ tabId: "tab-a", epicId: "epic-a" }),
+          expect.objectContaining({ tabId: "tab-b", epicId: "epic-b" }),
+        ]),
+      );
+
+      await loadDraftPicks(windows, 202);
+      expect(
+        await draftWindowInvoke(
+          RunnerHostInvoke.ownershipSnapshot,
+          202,
+          admissionId,
+        ),
+      ).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ tabId: "tab-a", epicId: "epic-a" }),
+          expect.objectContaining({ tabId: "tab-b", epicId: "epic-b" }),
+        ]),
+      );
+    } finally {
+      await closeDraftWindows(windows);
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {

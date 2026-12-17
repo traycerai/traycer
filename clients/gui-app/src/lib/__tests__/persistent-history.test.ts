@@ -80,6 +80,57 @@ beforeEach(() => {
 });
 
 describe("createPersistentMemoryHistory", () => {
+  it("clears legacy History filters while retaining the desktop stack cursor and unrelated href data", () => {
+    const legacyHref =
+      "/epics?historyQuery=private&historySort=title-asc&campaign=keep#results";
+    const currentHref = "/draft/draft-a";
+    window.localStorage.setItem(
+      storageKey("window-a"),
+      JSON.stringify({ entries: [legacyHref, currentHref], index: 1 }),
+    );
+
+    const history = createPersistentMemoryHistory(null, "window-a");
+    const controller = controllerOf(history);
+
+    expect(controller.getEntries()).toEqual([
+      "/epics?campaign=keep#results",
+      currentHref,
+    ]);
+    expect(controller.getIndex()).toBe(1);
+    expect(readPersisted("window-a")).toEqual({
+      entries: ["/epics?campaign=keep#results", currentHref],
+      index: 1,
+    });
+
+    history.back();
+    expect(controller.getIndex()).toBe(0);
+    expect(history.location.pathname).toBe("/epics");
+    expect(history.location.search).toBe("?campaign=keep");
+    expect(history.location.hash).toBe("#results");
+
+    const committedSearch =
+      "/epics?historyQuery=private-write&campaign=keep#write";
+    history.push(committedSearch);
+    expect(controller.getEntries()[1]).toBe(committedSearch);
+    expect(readPersisted("window-a")).toEqual({
+      entries: ["/epics?campaign=keep#results", "/epics?campaign=keep#write"],
+      index: 1,
+    });
+  });
+
+  it("keeps search from a newly arriving shell History link", () => {
+    const externalHref =
+      "/epics?historyQuery=shared-link&historyScope=messages&campaign=keep#incoming";
+
+    const history = createPersistentMemoryHistory(externalHref, "window-a");
+
+    expect(history.location.pathname).toBe("/epics");
+    expect(history.location.search).toBe(
+      "?historyQuery=shared-link&historyScope=messages&campaign=keep",
+    );
+    expect(history.location.hash).toBe("#incoming");
+  });
+
   it("treats bare landing as an explicit shell override", () => {
     window.localStorage.setItem(
       storageKey("window-a"),

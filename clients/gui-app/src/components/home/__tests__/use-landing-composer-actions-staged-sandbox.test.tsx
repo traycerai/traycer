@@ -76,9 +76,9 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useInitialChatHandoffStore } from "@/stores/epics/initial-chat-handoff-store";
 import {
   emptyLandingDraftWorkspaceSnapshot,
-  LANDING_DRAFT_PERSIST_KEY,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
+import { browserLandingDraftKey } from "@/stores/home/__tests__/browser-draft-storage.fixture";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { useRecordSandboxSetupTask } from "@/hooks/sandbox-setup/use-record-sandbox-setup-task";
 import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
@@ -784,10 +784,10 @@ describe("useLandingComposerActions.startTaskOnStagedSandbox", () => {
 
   /** A reload: the composer's stage is gone with the window, drafts are read back. */
   async function reloadWindow(): Promise<void> {
-    const saved = localStorage.getItem(LANDING_DRAFT_PERSIST_KEY);
+    const saved = localStorage.getItem(browserLandingDraftKey());
     useStagedSandboxStore.getState().clear(SURFACE);
     useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
-    if (saved !== null) localStorage.setItem(LANDING_DRAFT_PERSIST_KEY, saved);
+    if (saved !== null) localStorage.setItem(browserLandingDraftKey(), saved);
     await useLandingDraftStore.persist.rehydrate();
   }
 

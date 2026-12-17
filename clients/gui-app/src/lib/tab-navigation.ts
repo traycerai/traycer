@@ -80,6 +80,7 @@ import {
 } from "@/stores/tabs/system-tab-modal-bridge";
 import { useHistorySearchStore } from "@/stores/home/history-search-store";
 import { parseHistorySearch } from "@/lib/history-search";
+import { historyStamp, isStaleHistory } from "@/lib/history-search-admission";
 import { parseHistoryScope } from "@/lib/history-scope";
 import { armHistoryModalScope } from "@/lib/history-scope-handoff";
 import { useSettingsSectionStore } from "@/stores/tabs/settings-section-store";
@@ -590,6 +591,7 @@ function applyEnvelope(
     ...options,
     state: (previous) => ({
       ...previous,
+      ...(options.to === "/epics" ? historyStamp() : {}),
       [HISTORY_ENVELOPE_KEY]: envelope,
     }),
   };
@@ -688,7 +690,9 @@ export function prepareSystemPageModal(
   location: TabNavigationLocation,
 ): SystemModalKind {
   if (isHistoryPath(location.pathname)) {
-    seedHistoryModalFrom(location.search);
+    seedHistoryModalFrom(
+      isStaleHistory(location, undefined) ? undefined : location.search,
+    );
     return "history";
   }
   useSettingsSectionStore
@@ -894,6 +898,8 @@ export class TabNavigationController {
     action: HistoryAction,
     navigate: NavigateFn,
   ): void {
+    if (isHistoryPath(location.pathname) && isStaleHistory(location, undefined))
+      return;
     this.navigator = navigate;
     const previous = this.currentLocation;
     this.currentLocation = location;
@@ -912,7 +918,7 @@ export class TabNavigationController {
       return;
     }
 
-    if (action === "BACK" || action === "FORWARD" || action === "GO") {
+    if (["BACK", "FORWARD", "GO"].includes(action)) {
       this.establishExternalAuthority();
       // The one caller that is a STEP: the user moved through their own
       // history. Every other path into the resolver is the app arriving
@@ -2297,12 +2303,14 @@ export class TabNavigationController {
   ): void {
     // A system modal open over the tab is not part of its route: a later
     // return to the tab must not reopen it.
+    const search = committedSearch && withOverlayCleared(committedSearch);
+    const history =
+      intent.kind === "history" ? { state: historyStamp() } : undefined;
     this.latestRouteByRef.set(tabRefKey(ref), {
       intent,
-      committedSearch:
-        committedSearch === undefined
-          ? undefined
-          : withOverlayCleared(committedSearch),
+      get committedSearch() {
+        return isStaleHistory(history, undefined) ? undefined : search;
+      },
     });
   }
 

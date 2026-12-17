@@ -219,6 +219,7 @@ interface HeldLandingRows {
  */
 interface UnreadChanges {
   readonly windows: Map<string, PerWindowSnapshot | null>;
+  readonly closedWindows: Set<string>;
   ownership: boolean;
   readonly landingLineageEdits: LandingDraftLineageEdit[];
 }
@@ -1726,6 +1727,9 @@ export class DesktopStateStore {
 
   /** `keepLanding` keeps the mounted account's drafts under this window. */
   deleteWindowSnapshot(windowId: string, keepLanding: boolean): void {
+    // The writer also enumerates legacy tasks outside the mounted section.
+    delete this.unownedTasks[windowId];
+    this.unread?.closedWindows.add(windowId);
     const windows: Record<string, PerWindowSnapshot> = {
       ...this.payload.windows,
     };
@@ -2210,7 +2214,8 @@ export class DesktopStateStore {
       )
         this.intakeUnclaimed(windowId, eligible);
       const tasks = taskWindow(split.neutral);
-      if (tasks !== undefined) this.unownedTasks[windowId] = tasks;
+      if (tasks !== undefined && !changes.closedWindows.has(windowId))
+        this.unownedTasks[windowId] = tasks;
       recovered[windowId] = emptyWindowAtRevision(split.neutral);
     }
     if (this.landingIsolated) {
@@ -3495,7 +3500,12 @@ function withoutLandingRows(
 }
 
 function emptyUnreadChanges(): UnreadChanges {
-  return { windows: new Map(), ownership: false, landingLineageEdits: [] };
+  return {
+    windows: new Map(),
+    closedWindows: new Set(),
+    ownership: false,
+    landingLineageEdits: [],
+  };
 }
 
 function recoverWindowArchive(raw: string): DesktopStatePayload {

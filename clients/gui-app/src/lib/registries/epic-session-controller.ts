@@ -304,6 +304,7 @@ interface TabMembership {
   ownership: TabOwnership;
   /** A desktop claim this tab holds and must release when it leaves. */
   claimHeld: boolean;
+  claimAdmission?: number | undefined;
 }
 
 interface MountedSessionState {
@@ -1243,11 +1244,13 @@ function createEpicSessionController(): EpicSessionController {
           live === entry &&
           current !== undefined &&
           (current.ownership === "claiming" || current.ownership === "claimed");
-        if (claim.ok && !heldByNewer) void releaseDesktopEpicOwnership(tabId);
+        if (claim.ok && !heldByNewer)
+          void releaseDesktopEpicOwnership(tabId, claim.admission);
         return;
       }
       if (claim.ok) {
         membership.claimHeld = true;
+        membership.claimAdmission = claim.admission;
         membership.ownership = "claimed";
         requestReconcile(entry.epicId);
         return;
@@ -1377,7 +1380,7 @@ function createEpicSessionController(): EpicSessionController {
   function releaseTabClaim(tabId: string, membership: TabMembership): void {
     if (membership.claimHeld) {
       membership.claimHeld = false;
-      void releaseDesktopEpicOwnership(tabId);
+      void releaseDesktopEpicOwnership(tabId, membership.claimAdmission);
     }
   }
 
