@@ -158,6 +158,27 @@ describe("TeamGuide", () => {
     ]);
   });
 
+  it("offers Pick one beside the guide's host line when another host can be viewed, and it opens the host choice", async () => {
+    const harness = mountTeamPage(poolSource("editor"), {
+      "environment.host.list": () => ({
+        hosts: [host, { ...host, hostId: "studio", hostLabel: "Studio" }],
+      }),
+      "environment.list": () => environmentList,
+      "environment.configuration.guide.get": () => ({ outcome: "not_served" }),
+    });
+    render(<TeamGuide />, { wrapper: harness.Wrapper });
+
+    const pickOne = await screen.findByRole("button", { name: "Pick one." });
+    const choice = screen.getByRole("combobox", { name: "Use another host" });
+    expect(choice.getAttribute("aria-expanded")).toBe("false");
+    await userEvent.click(pickOne);
+
+    expect(choice.getAttribute("aria-expanded")).toBe("true");
+    expect(
+      await screen.findByRole("dialog", { name: "Use another host" }),
+    ).toBeTruthy();
+  });
+
   it.each([
     [
       "a team",

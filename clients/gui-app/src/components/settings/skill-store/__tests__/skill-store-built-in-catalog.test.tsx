@@ -21,10 +21,6 @@ import {
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
-import {
-  mockLocalHostEntry,
-  mockRemoteHostEntry,
-} from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { skillStoreQueryKeys } from "@/lib/query-keys";
 import { environmentCloudQuery } from "@/hooks/environment/use-environment-cloud";
 import { RELEASE_BOT } from "./skill-list-world";
@@ -44,6 +40,14 @@ import {
   type ListedSkill,
   type Place,
 } from "./skill-store-test-support";
+
+/** The page reads built-ins from a computer it picks itself, and names none. */
+function expectNoHostChoice(): void {
+  expect(screen.queryByText(/as reported by/)).toBeNull();
+  expect(
+    screen.queryByRole("combobox", { name: "Use another host" }),
+  ).toBeNull();
+}
 
 describe("built-ins on the Skills tab", () => {
   it("lists the shipped skills and joins a changed copy whose built-in is no longer shipped, while hiding one removed by its owner", async () => {
@@ -488,32 +492,38 @@ describe("built-ins on the Skills tab", () => {
     ).toBeTruthy();
   });
 
-  it("automatically recovers on another host after an unsupported built-in method", async () => {
-    const shell = shellWith();
-    const harness = mountBuiltInPageWithOptions(shell, true, "admin", {
+  it("names no computer and offers no host choice while built-ins are listed from a computer, with another one reachable", async () => {
+    mountBuiltInPageWithOptions(shellWith(), true, "admin", {
       hosts: [OLD_HOST, NEW_HOST],
-      unsupportedRequester: "viewing",
     });
-    const user = userEvent.setup();
-    expect(await screen.findByRole("button", { name: "Retry" })).toBeTruthy();
 
-    await user.click(
-      screen.getByRole("combobox", { name: "Use another host" }),
-    );
-    await user.click(
-      await screen.findByRole("option", { name: /^New computer\b/ }),
-    );
     expect(
       await screen.findByRole("button", { name: /^traycer-new/ }),
     ).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
-    await waitFor(() => {
-      const requestHostIds = harness.messenger.calls
-        .filter((call) => call.method === "environment.builtInSkills.list")
-        .map((call) => call.authority.endpoint.hostId);
-      expect(requestHostIds).toContain(mockRemoteHostEntry.hostId);
-      expect(requestHostIds).toContain(mockLocalHostEntry.hostId);
+    expectNoHostChoice();
+  });
+
+  it("says built-ins need a host without offering to pick one, though another host is reachable", async () => {
+    mountBuiltInPageWithOptions(shellWith(), true, "admin", {
+      hosts: [OLD_HOST, NEW_HOST],
+      listNotServed: true,
     });
+
+    expect(
+      await screen.findByText("Skills need a host running Acme."),
+    ).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Pick one." })).toBeNull();
+    expectNoHostChoice();
+  });
+
+  it("shows Retry and no host choice when the chosen computer does not support built-in skills, though another host is reachable", async () => {
+    mountBuiltInPageWithOptions(shellWith(), true, "admin", {
+      hosts: [OLD_HOST, NEW_HOST],
+      unsupportedRequester: "viewing",
+    });
+
+    expect(await screen.findByRole("button", { name: "Retry" })).toBeTruthy();
+    expectNoHostChoice();
   });
 
   it("shows Retry beside cached Built-in rows after a catalog refresh fails, then replaces the catalog on retry", async () => {
