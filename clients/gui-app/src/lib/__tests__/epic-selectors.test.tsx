@@ -32,7 +32,6 @@ import {
 vi.mock("@/hooks/host/use-addressable-host-id", () => ({
   useAddressableHostId: () => "host-addressable",
 }));
-import { type EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import {
   openStoreForTest,
   type OpenedStoreForTest,
@@ -43,6 +42,7 @@ import {
   installHostConnectionRegistrySource,
   resetHostConnectionRegistryForTest,
 } from "@traycer-clients/shared/host-client/host-connection-registry";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 const handles: OpenedStoreForTest[] = [];
 
@@ -69,13 +69,7 @@ describe("useRegisteredEpicLiveAgents", () => {
     const handle = openStoreForTest({
       epicId: "epic-late-handle",
       userId: null,
-      // The factories go to the COMPOSITION now: the store stopped
-      // constructing a runtime, so a `streamClientFactory` has nowhere
-      // else to go.
-      factories: {
-        streamClientFactory: fakeStreamClientFactory,
-        laneSelection: null,
-      },
+      factories: silentLaneFactories(),
       writeCommand: null,
     });
     handle.store.setState({
@@ -130,13 +124,7 @@ describe("useRegisteredEpicLiveAgents", () => {
     const handle = openStoreForTest({
       epicId: "epic-stable-refs",
       userId: null,
-      // The factories go to the COMPOSITION now: the store stopped
-      // constructing a runtime, so a `streamClientFactory` has nowhere
-      // else to go.
-      factories: {
-        streamClientFactory: fakeStreamClientFactory,
-        laneSelection: null,
-      },
+      factories: silentLaneFactories(),
       writeCommand: null,
     });
     handle.store.setState({
@@ -509,13 +497,7 @@ function createHandle(epicId: string): OpenedStoreForTest {
   const handle = openStoreForTest({
     epicId: epicId,
     userId: null,
-    // The factories go to the COMPOSITION now: the store stopped
-    // constructing a runtime, so a `streamClientFactory` has nowhere
-    // else to go.
-    factories: {
-      streamClientFactory: fakeStreamClientFactory,
-      laneSelection: null,
-    },
+    factories: silentLaneFactories(),
     writeCommand: null,
   });
   handles.push(handle);
@@ -878,15 +860,6 @@ function openEpicWrapper(handle: OpenedStoreForTest) {
   };
 }
 
-const fakeStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
-
 function chat(id: string, harnessId: GuiHarnessId | null): ChatProjection {
   const settings: ChatRunSettings | null =
     harnessId === null
@@ -991,10 +964,7 @@ describe("useEpicFileArtifactViewer", () => {
     const handle = openStoreForTest({
       epicId: "epic-file-viewer",
       userId: null,
-      factories: {
-        streamClientFactory: fakeStreamClientFactory,
-        laneSelection: null,
-      },
+      factories: silentLaneFactories(),
       writeCommand: null,
     });
     handle.store.setState({

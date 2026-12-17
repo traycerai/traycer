@@ -43,7 +43,6 @@ import type { HostLeaseSnapshot } from "@traycer-clients/shared/host-selection/s
 import { useHostLease } from "@/hooks/host/use-host-lease";
 import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id";
 import { NO_HOST_OPTION_REFUSALS } from "@/components/settings/host-scope/host-option-model";
-import { activeRunNoticeFor } from "./active-run-notice";
 import type { PreparedWorkspaceFolder } from "@traycer/protocol/host/epic/unary-schemas";
 import type {
   RepoBranchPrefixState,
@@ -168,7 +167,6 @@ import {
 } from "@/lib/worktree/gui-composed-teardown";
 import { useOwnerTeardownSnapshot } from "@/hooks/worktree/use-owner-teardown-snapshot";
 import { useManagedCommandStop } from "@/hooks/managed-command/use-managed-command-lifecycle-mutations";
-import { useAgentStop } from "@/hooks/agent/use-stop-agent-mutation";
 import { TeardownCommitDialog } from "@/components/worktree/teardown-commit-dialog";
 import type { WorktreeBusyHolder } from "@traycer/protocol/framework/worktree-busy-holders";
 import { useRecentWorkspaces } from "./use-recent-workspaces";
@@ -197,12 +195,6 @@ type BoundOwnerSurface = {
   readonly ownerId: string;
   readonly binding: WorktreeBinding | null;
   readonly isOwnerActive: boolean;
-  // Narrower than `isOwnerActive`: is the owner active specifically because
-  // of a genuinely running/activating turn, as opposed to visible background
-  // work (Bash `run_in_background` / a subagent / Monitor) outliving an
-  // already-completed turn? Drives ONLY the disabled-remove tooltip wording -
-  // `isOwnerActive` still decides whether removal is disabled at all (a live
-  // background process could still be touching the folder either way).
   readonly hasActiveTurn: boolean;
   /** Display name used in teardown copy (agent title, chat title). */
   readonly ownerLabel: string;
@@ -1972,14 +1964,6 @@ function emitRowMode(input: {
   );
 }
 
-function removeDisabledReasonFor(
-  isOwnerActive: boolean,
-  activeRunNotice: string,
-): string | null {
-  if (isOwnerActive) return activeRunNotice;
-  return null;
-}
-
 /**
  * A row's facts are pending while the listing query's first fetch is in
  * flight, and also once it lands but the host has not resolved that row yet
@@ -2170,10 +2154,11 @@ function InEpicSurface(props: InEpicSurfaceProps) {
     ownerKind: BOUND_OWNER_KIND,
     ownerId: surface.ownerId,
     ownerLabel: surface.ownerLabel,
-    hasActiveTurn: surface.hasActiveTurn,
+    // A binding change leaves the running turn in its captured folders.
+    // Only shells in the removed folder need teardown.
+    hasActiveTurn: false,
   });
   const stopManagedCommand = useManagedCommandStop();
-  const stopAgent = useAgentStop(props.hostClient);
   const [teardownDialog, setTeardownDialog] = useState<{
     readonly workspacePath: string;
     readonly lifetime: AccountWriteLifetime;
@@ -2480,8 +2465,6 @@ function InEpicSurface(props: InEpicSurfaceProps) {
       surface.ownerId,
     ],
   );
-  // Stops the disclosed owner-scoped holders (managed-command stop,
-  // agent.stop) before the folder leaves the binding.
   const confirmFolderRemoval = useCallback(async (): Promise<void> => {
     const dialog = teardownDialog;
     if (dialog === null || teardownCommitPending) return;
@@ -2497,12 +2480,6 @@ function InEpicSurface(props: InEpicSurfaceProps) {
           epicId: surface.epicId,
           commandId,
           chat: null,
-        }),
-      stopTurn: () =>
-        stopAgent.mutateAsync({
-          epicId: surface.epicId,
-          agentId: surface.ownerId,
-          cascade: false,
         }),
       isCancelled,
     });
@@ -2523,11 +2500,9 @@ function InEpicSurface(props: InEpicSurfaceProps) {
     removeDisclosedFolder(dialog.workspacePath, isCancelled, dialog.lifetime);
   }, [
     removeDisclosedFolder,
-    stopAgent,
     stopManagedCommand,
     surface.epicId,
     surface.hostId,
-    surface.ownerId,
     teardownCommitPending,
     teardownDialog,
   ]);
@@ -2657,14 +2632,17 @@ function InEpicSurface(props: InEpicSurfaceProps) {
     if (hostId !== props.activeHostId) surface.onMoveToHost?.(hostId);
   };
 
-  const activeRunNotice = activeRunNoticeFor(surface.hasActiveTurn);
   // While a queued message is edited the picker changes only where, and on
   // which branch, the folders already there run. Adding, removing or locating
   // a folder writes the chat's binding at once, before Save, and Cancel could
   // not take that back.
-  const bindingLocked = surface.isOwnerActive || queueEditItemId !== null;
+  const bindingLocked =
+    (surface.isOwnerActive && !surface.hasActiveTurn) ||
+    queueEditItemId !== null;
   const bindingLockNotice =
-    queueEditItemId === null ? activeRunNotice : QUEUE_EDIT_FOLDERS_FIXED_NOTE;
+    queueEditItemId === null
+      ? "Wait for background tasks to complete before rebinding"
+      : QUEUE_EDIT_FOLDERS_FIXED_NOTE;
   const bindingLockedRef = useRef(bindingLocked);
   useLayoutEffect(() => {
     bindingLockedRef.current = bindingLocked;
@@ -2967,21 +2945,11 @@ function InEpicSurface(props: InEpicSurfaceProps) {
               ...base,
               // Bound owner rows have no set-primary RPC.
               canChangePrimary: false,
-              // An absent row is still a BOUND row: Locate adds and removes
-              // binding entries exactly like the normal controls, so it takes
-              // the same active-run lock. Without this the one row that mutates
-              // the binding hardest stayed live while an owner turn was running,
-              // and `unresolvedWorkspaceRunItem`'s `removeDisabled: false` came
-              // through the spread untouched. The lock clears with the turn and
-              // the row is retryable again - nothing about it is one-shot.
               // No last-folder guard: removing the only entry is a legitimate
               // rebind to folderless (the host writes the explicit folderless
               // binding on the last `removeEntry`).
               removeDisabled: bindingLocked || removePending,
-              removeDisabledReason: removeDisabledReasonFor(
-                bindingLocked,
-                bindingLockNotice,
-              ),
+              removeDisabledReason: bindingLocked ? bindingLockNotice : null,
               onLocate: bindingLocked
                 ? null
                 : () => {
@@ -3098,10 +3066,7 @@ function InEpicSurface(props: InEpicSurfaceProps) {
             worktreeFailed,
             // No last-folder guard - see the absent-row branch above.
             removeDisabled: bindingLocked || removePending,
-            removeDisabledReason: removeDisabledReasonFor(
-              bindingLocked,
-              bindingLockNotice,
-            ),
+            removeDisabledReason: bindingLocked ? bindingLockNotice : null,
             removePending,
             onEmit: emit,
             onMakePrimary: () => undefined,

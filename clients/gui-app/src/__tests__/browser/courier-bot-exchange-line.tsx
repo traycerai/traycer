@@ -1,8 +1,7 @@
 import { useLayoutEffect, type ReactNode } from "react";
 import { QueryClient } from "@tanstack/react-query";
-import * as Y from "yjs";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
-import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
+import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import { ChatMessages } from "@/components/chat/chat-messages";
 import { TranscriptQueuePauseReasonSupportContext } from "@/components/chat/use-transcript-queue-pause-reason-support";
 import { makeMessageAt } from "@/components/chat/__tests__/chat-message-fixtures";
@@ -17,10 +16,14 @@ import {
   type CourierChatScope,
 } from "@/components/courier/courier-chat-scope";
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
+import { useAgentConversationFocus } from "@/components/agent-conversation/agent-conversation-focus";
+import type { AgentConversationTarget } from "@/components/agent-conversation/agent-conversation-focus";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { TileMinimapScope } from "@/components/epic-canvas/tile-minimap/tile-minimap-scope";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { agentConversationTileId } from "@/stores/epics/canvas/tile-schema/agent-conversation-tile";
 import {
   EpicSessionContext,
   handleHostIds,
@@ -59,7 +62,7 @@ import "@/components/layout/shell/mobile-shell-touch-targets.css";
 const EPIC_ID = "exchange-line-epic";
 const CHAT_ID = "exchange-line-bot";
 const HOST_ID = "exchange-line-host";
-const VIEW_TAB_ID = "exchange-line-tab";
+const VIEW_TAB_ID = useEpicCanvasStore.getState().openEpicTab(EPIC_ID, "Task");
 const INSTANCE_ID = "exchange-line-instance";
 const PARAMS = new URLSearchParams(window.location.search);
 const CASE = PARAMS.get("case") ?? "one";
@@ -320,13 +323,8 @@ function today(): ReadonlyArray<ChatMessage> {
 
 const MESSAGES: ReadonlyArray<ChatMessage> = [...OPENING, ...today()];
 
-function encodeBase64(bytes: Uint8Array): string {
-  return btoa(String.fromCharCode(...bytes));
-}
-
-function makeMeta(): SnapshotMetaEpic {
+function makeMeta(): EarlyMetaEpic {
   return {
-    schemaVersion: "1.0",
     epicLight: {
       id: EPIC_ID,
       title: "Task",
@@ -347,15 +345,13 @@ function makeMeta(): SnapshotMetaEpic {
     repoMapping: [],
     workspaceFolders: [],
     unresolvedRepos: [],
-    hostStateVectorBase64: encodeBase64(Y.encodeStateVector(new Y.Doc())),
   };
 }
 
 const SESSION = openFixtureSession({
   epicId: EPIC_ID,
   userId: null,
-  meta: makeMeta(),
-  seedDoc: Y.encodeStateAsUpdate(new Y.Doc()),
+  context: makeMeta(),
 });
 handleHostIds.set(SESSION, HOST_ID);
 
@@ -404,6 +400,42 @@ SESSION.store.setState({
     byId: Object.fromEntries(CHATS.map((chat) => [chat.id, chat])),
   },
 });
+
+useEpicCanvasStore.getState().openBotsPaneTileInTab(VIEW_TAB_ID, {
+  id: CHAT_ID,
+  instanceId: INSTANCE_ID,
+  type: "chat",
+  name: "Release bot",
+  hostId: HOST_ID,
+});
+
+declare global {
+  interface Window {
+    __exchangeProbe?: {
+      readonly tiles: () => ReadonlyArray<{
+        readonly id: string;
+        readonly type: string;
+      }>;
+      readonly targets: () => Readonly<Record<string, AgentConversationTarget>>;
+      readonly conversationId: (peerId: string) => string;
+    };
+  }
+}
+
+window.__exchangeProbe = {
+  tiles: () =>
+    Object.values(useEpicCanvasStore.getState().canvasByTabId).flatMap(
+      (canvas) =>
+        canvas === undefined
+          ? []
+          : Object.values(canvas.tilesByInstanceId).flatMap((tile) =>
+              tile === undefined ? [] : [{ id: tile.id, type: tile.type }],
+            ),
+    ),
+  targets: () => useAgentConversationFocus.getState().targets,
+  conversationId: (peerId) =>
+    agentConversationTileId(EPIC_ID, [CHAT_ID, peerId]),
+};
 
 useSettingsStore
   .getState()

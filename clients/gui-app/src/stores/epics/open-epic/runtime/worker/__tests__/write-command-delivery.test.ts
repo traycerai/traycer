@@ -29,12 +29,14 @@
  * That gap is what this suite closes: it asserts the leg nothing else watched.
  */
 import { describe, expect, it } from "vitest";
-import * as Y from "yjs";
-import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
-import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
-import { type EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
-import { createArtifactInDocForTests } from "@/stores/epics/open-epic/__tests__/projection-helpers-test-shims";
 import type { EpicWriteCommandIntent } from "../../epic-write-command";
+import {
+  answeringWorkspaceContext,
+  createLaneSessionDriver,
+  emptyWorkspaceContext,
+  laneArtifactRecord,
+  laneTask,
+} from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import {
   openStoreForTest,
   type OpenedStoreForTest,
@@ -45,36 +47,7 @@ const EPIC_ID = "epic-write-delivery";
 /** The host id main answers, distinct from the harness's bootstrap value. */
 const ANSWERING_HOST = "host-that-answered";
 
-function encodeBase64(bytes: Uint8Array): string {
-  return btoa(String.fromCharCode(...bytes));
-}
-
-function makeMeta(): SnapshotMetaEpic {
-  return {
-    schemaVersion: "1.0",
-    epicLight: {
-      id: EPIC_ID,
-      title: "Epic test",
-      initialUserPrompt: "",
-      ticketCount: 0,
-      specCount: 0,
-      storyCount: 0,
-      reviewCount: 0,
-      status: "open",
-      createdAt: 0,
-      updatedAt: 0,
-      createdBy: "u",
-      version: "1",
-    },
-    permissionRole: "editor",
-    repos: [],
-    workspaces: [],
-    repoMapping: [],
-    workspaceFolders: [],
-    unresolvedRepos: [],
-    hostStateVectorBase64: encodeBase64(Y.encodeStateVector(new Y.Doc())),
-  };
-}
+const ARTIFACT_ID = "spec-1";
 
 interface DeliveryRig {
   readonly handle: OpenedStoreForTest;
@@ -84,22 +57,20 @@ interface DeliveryRig {
 
 function openRig(): DeliveryRig {
   const received: { commandId: string; intent: EpicWriteCommandIntent }[] = [];
-  const captured: { value: EpicStreamCallbacks | null } = { value: null };
-  const factory: EpicStreamClientFactory = (_id, callbacks) => {
-    captured.value = callbacks;
-    return {
-      applyUpdate: () => undefined,
-      awareness: () => undefined,
-      applyArtifactRoomUpdate: () => undefined,
-      artifactRoomAwareness: () => undefined,
-      retryMigration: () => undefined,
-      close: () => undefined,
-    };
-  };
+  const driver = createLaneSessionDriver({
+    unaries: answeringWorkspaceContext(
+      emptyWorkspaceContext({
+        epicId: EPIC_ID,
+        title: "Epic test",
+        permissionRole: "editor",
+      }),
+    ),
+    onLanesOpened: null,
+  });
   const handle = openStoreForTest({
     epicId: EPIC_ID,
     userId: null,
-    factories: { streamClientFactory: factory, laneSelection: null },
+    factories: driver.factories,
     // MAIN's half of the leg under test. Recording rather than dispatching:
     // this suite is about whether the command arrives, not about what the
     // dispatcher maps it to - that mapping has its own coverage.
@@ -108,14 +79,20 @@ function openRig(): DeliveryRig {
       return Promise.resolve({ hostId: ANSWERING_HOST });
     },
   });
-  if (captured.value === null) throw new Error("factory not invoked");
-  // Transport open BEFORE the snapshot: the control replica clears
-  // `hasFreshRootSnapshotForOpenCycle` on every transport-status transition,
-  // so opening after would wipe the freshness the snapshot set and the send
-  // gate's OTHER arm would hold the command - which would make this suite pass
-  // or fail for a reason that is not the one it is about.
-  captured.value.onConnectionStatus("open", null, false, null);
-  captured.value.onSnapshot(makeMeta(), Y.encodeStateAsUpdate(new Y.Doc()));
+  driver.serve(
+    laneTask({
+      title: "Epic test",
+      artifactRecords: [
+        laneArtifactRecord({
+          id: ARTIFACT_ID,
+          kind: "spec",
+          title: "New spec",
+          parentId: null,
+          revision: 1,
+        }),
+      ],
+    }),
+  );
   return { handle, received };
 }
 
@@ -132,11 +109,7 @@ async function settle(handle: OpenedStoreForTest): Promise<void> {
 describe("a write command enqueued on the worker reaches main", () => {
   it("passes the send gate, arrives at main/write-command, and leaves queued", async () => {
     const rig = openRig();
-    const artifactId = createArtifactInDocForTests(
-      rig.handle.doc,
-      "spec",
-      null,
-    );
+    const artifactId = ARTIFACT_ID;
 
     const commandId = await rig.handle.store.getState().enqueueWriteCommand({
       kind: "rename-artifact",
@@ -172,11 +145,7 @@ describe("a write command enqueued on the worker reaches main", () => {
 
   it("attributes the committed command to the host main answered with", async () => {
     const rig = openRig();
-    const artifactId = createArtifactInDocForTests(
-      rig.handle.doc,
-      "spec",
-      null,
-    );
+    const artifactId = ARTIFACT_ID;
 
     const commandId = await rig.handle.store.getState().enqueueWriteCommand({
       kind: "rename-artifact",

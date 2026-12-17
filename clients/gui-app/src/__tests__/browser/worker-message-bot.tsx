@@ -42,8 +42,7 @@ import {
   openFixtureSession,
 } from "./chat-tree-fixture-session";
 import { Editor } from "@tiptap/core";
-import * as Y from "yjs";
-import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
+import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import { setMobileApp } from "@/lib/mobile-app";
 import "@/lib/theme-applier";
 import "@/index.css";
@@ -138,12 +137,7 @@ const messengerFactory = createFixtureMessengerFactory({
   extra: {},
 });
 
-function encodeBase64(bytes: Uint8Array): string {
-  return btoa(String.fromCharCode(...bytes));
-}
-
-const META: SnapshotMetaEpic = {
-  schemaVersion: "1.0",
+const META: EarlyMetaEpic = {
   epicLight: {
     id: EPIC_ID,
     title: "Task",
@@ -164,14 +158,12 @@ const META: SnapshotMetaEpic = {
   repoMapping: [],
   workspaceFolders: [],
   unresolvedRepos: [],
-  hostStateVectorBase64: encodeBase64(Y.encodeStateVector(new Y.Doc())),
 };
 
 const SESSION = openFixtureSession({
   epicId: EPIC_ID,
   userId: null,
-  meta: META,
-  seedDoc: Y.encodeStateAsUpdate(new Y.Doc()),
+  context: META,
 });
 // The session's host is known, as it is in the app once the task has loaded.
 handleHostIds.set(SESSION, HOST_ID);

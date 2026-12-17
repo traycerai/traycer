@@ -1,6 +1,7 @@
 import {
   useEffect,
   useEffectEvent,
+  useLayoutEffect,
   useState,
   useSyncExternalStore,
   type Dispatch,
@@ -29,8 +30,10 @@ import {
 } from "@/stores/tabs/settings-open-intent-store";
 import { ReviewHistoryEntry } from "./review-history-entry";
 import { DeletedSkillsTab } from "./deleted-skills-tab";
-import { BuiltInSkillsTab } from "./built-in-skills-tab";
+import { TeamViewingHostPicker } from "@/components/settings/environment/team-viewing-host-picker";
+import { BuiltInFollowingDialog } from "./built-in-following-dialog";
 import { SkillListTab } from "./skill-list-tab";
+import { usePickListing, type PickListing } from "./use-pick-listing";
 import {
   shownWithConfirmed,
   closedByRefusal,
@@ -47,15 +50,22 @@ import { SkillDialog } from "./skill-dialog";
 import { SkillChangeReviewDialog } from "./skill-change-review-dialog";
 import { useSkillWriteOnItsWay } from "@/hooks/skill-store/use-skill-store-writes";
 import { sayChangedWhileLooking } from "@/lib/skill-store/skill-store-words";
-import type { SkillsPick } from "@/lib/skill-store/skills-pick";
+import {
+  skillsPickKey,
+  type SkillsPick,
+  type SkillsPickEnvironment,
+} from "@/lib/skill-store/skills-pick";
 import type {
   DeletedSkill,
   ListedSkill,
+  SkillDerivation,
+  SkillList,
 } from "@/lib/skill-store/skill-store-answers";
 import {
-  hasSkillRow,
+  listedRows,
   skillListsForActions,
-  type LevelFilter,
+  type ListRow,
+  type SkillListsStatus,
 } from "./skill-list-model";
 
 /**
@@ -85,27 +95,47 @@ export function SkillsForPick(props: {
   const { status, removedHere, currentDeleted, deletedView } =
     skillListsForActions(listState, deletedState);
   useRereadSkillStoreOnFocus(environmentId);
-  // The page keys this by the environment, so a pick in another one drops
-  // these. A trip through Deleted does not.
-  const [filter, setFilter] = useState<LevelFilter>("all");
+  const deletedRefused = deletedState?.data === null;
+  const listing = usePickListing(props.pick, list.data, removedHere);
+  const [picking, setPicking] = useState(false);
+  // A new pick starts on Skills with nothing searched. A trip through
+  // Deleted keeps the search.
   const [search, setSearch] = useState("");
   const [tab, setTab] = useState("skills");
+  const pickKey = skillsPickKey(props.pick);
+  const [shownPick, setShownPick] = useState(pickKey);
+  if (shownPick !== pickKey) {
+    setShownPick(pickKey);
+    setSearch("");
+    setTab("skills");
+  }
   const {
     open,
     setOpen,
     shown,
     openSkill,
     openManually,
+    openListed,
     clearReview,
     writing,
   } = usePageSelection({
     environmentId,
     listState,
-    deletedRefused: deletedState?.data === null,
+    deletedRefused,
     currentDeleted,
     setTab,
   });
-  const rowCount = list.data?.skills.filter(hasSkillRow).length;
+  useReviewWithoutComputer({
+    noComputer: listing.noComputer,
+    deletedRefused,
+    currentDeleted,
+    open,
+    onSelectionChange: setOpen,
+  });
+  const rowCount =
+    listing.list === undefined
+      ? undefined
+      : listedRows(listing.list.groups).length;
   return (
     <>
       <Tabs
@@ -122,7 +152,6 @@ export function SkillsForPick(props: {
             Skills
             <TabCount count={rowCount} />
           </TabsTrigger>
-          <TabsTrigger value="built-in">Built-in</TabsTrigger>
           <TabsTrigger value="deleted">
             Deleted
             <TabCount count={deletedView.rows?.length} />
@@ -130,33 +159,20 @@ export function SkillsForPick(props: {
         </TabsList>
         <TabsContent value="skills">
           <SkillListTab
+            pick={props.pick}
             list={list}
-            filter={filter}
-            search={search}
-            onFilter={setFilter}
-            onSearch={setSearch}
-            onOpenSkill={openSkill}
-            onOpen={openManually}
-          />
-        </TabsContent>
-        <TabsContent value="built-in">
-          <BuiltInSkillsTab
-            environmentId={environmentId}
-            list={list}
-            deleted={deleted}
-            storeStatus={status}
-            removedHere={removedHere}
-            currentDeleted={currentDeleted}
-            open={open}
-            followingName={followingName(shown)}
-            writePending={writing}
-            onOpen={openManually}
-            onSelectionChange={setOpen}
-            onOpenSkill={openSkill}
-            onRemoved={() => {
-              setOpen(null);
-              setTab("deleted");
+            listing={listing}
+            failed={status === "failed"}
+            onRetry={() => {
+              void list.refetch();
+              void deleted.refetch();
             }}
+            search={search}
+            onSearch={setSearch}
+            onPickHost={() => setPicking(true)}
+            onPick={props.onPick}
+            onOpen={openManually}
+            onOpenSkill={openSkill}
           />
         </TabsContent>
         <TabsContent value="deleted">
@@ -170,6 +186,28 @@ export function SkillsForPick(props: {
           />
         </TabsContent>
       </Tabs>
+      <TeamViewingHostPicker
+        open={picking}
+        onOpenChange={setPicking}
+        configurationName={props.pick.environment.name}
+      />
+      {list.data === undefined || list.data === null ? null : (
+        <OpenedBuiltIn
+          environment={props.pick.environment}
+          list={list.data}
+          listing={listing}
+          open={open}
+          followingName={followingName(shown)}
+          writePending={writing}
+          storeStatus={status}
+          onSelectionChange={setOpen}
+          onOpen={openManually}
+          onRemoved={() => {
+            setOpen(null);
+            setTab("deleted");
+          }}
+        />
+      )}
       {shown?.kind === "skill" ? (
         <SkillDialog
           key={shown.skill.skillId}
@@ -188,6 +226,18 @@ export function SkillsForPick(props: {
               version: change.version,
             })
           }
+          openSource={(source) => {
+            const row = sourceRow(
+              list.data?.skills ?? [],
+              listing.list === undefined ? [] : listedRows(listing.list.groups),
+              source,
+            );
+            if (row === null) return null;
+            return () => {
+              if (row.skill === null) openManually(row.opens);
+              else openListed(row.skill);
+            };
+          }}
         />
       ) : null}
       {shown?.kind === "review" ? (
@@ -203,6 +253,141 @@ export function SkillsForPick(props: {
       ) : null}
     </>
   );
+}
+
+/**
+ * A built-in that follows the app, opened from its row. It stays open while
+ * the copy that supplies it changes, and closes when its row goes.
+ */
+function OpenedBuiltIn(props: {
+  readonly environment: SkillsPickEnvironment;
+  readonly list: SkillList;
+  readonly listing: PickListing;
+  readonly open: OpenOverList | null;
+  readonly followingName: string | null;
+  readonly writePending: boolean;
+  readonly storeStatus: SkillListsStatus;
+  readonly onSelectionChange: (selection: OpenOverList | null) => void;
+  readonly onOpen: (selection: OpenOverList) => void;
+  readonly onRemoved: () => void;
+}): ReactNode {
+  const { listing, followingName, writePending, onSelectionChange } = props;
+  const rows =
+    listing.list === undefined
+      ? undefined
+      : listedRows(listing.list.groups).filter((row) => row.builtIn !== null);
+  const openName = props.open?.kind === "built-in" ? props.open.name : null;
+  const chosen = rows?.find((row) => row.name === openName);
+  const followingRow = rows?.find((row) => row.name === followingName);
+  // Until a computer first answers, a built-in that follows the app has no
+  // row yet, so one asked for by name waits for it rather than closing.
+  const shippedReading = listing.shipped.kind === "reading";
+  useLayoutEffect(() => {
+    if (rows === undefined || shippedReading) return;
+    if (openName !== null && chosen === undefined) onSelectionChange(null);
+    else if (followingName !== null) {
+      if (followingRow !== undefined)
+        onSelectionChange({ kind: "built-in", name: followingName });
+      else if (writePending) onSelectionChange(null);
+      else onSelectionChange({ kind: "gone" });
+    }
+  }, [
+    rows,
+    shippedReading,
+    chosen,
+    openName,
+    onSelectionChange,
+    followingName,
+    followingRow,
+    writePending,
+  ]);
+  if (chosen === undefined || chosen.builtIn === null) return null;
+  const { skill } = chosen;
+  return (
+    <BuiltInFollowingDialog
+      key={chosen.builtIn.id}
+      environment={props.environment}
+      builtInId={chosen.builtIn.id}
+      name={chosen.name}
+      places={chosen.places}
+      description={chosen.descriptionLine}
+      skill={skill}
+      reviewer={props.list.reviewer}
+      storeStatus={props.storeStatus}
+      client={listing.client}
+      onClose={() => onSelectionChange(null)}
+      onRemoved={props.onRemoved}
+      onReview={(change) => {
+        if (skill !== null)
+          props.onOpen({
+            kind: "review",
+            skillId: skill.skillId,
+            version: change.version,
+          });
+      }}
+    />
+  );
+}
+
+/**
+ * A copy's source as this pick lists it: its row, or a skill in use here that
+ * the pick leaves out. Null where it has no row: removed here (even with its
+ * restore waiting), not in use, not shipped by the computer viewed, or not
+ * read yet. Clicking it opens what its row opens.
+ */
+function sourceRow(
+  skills: readonly ListedSkill[],
+  rows: readonly ListRow[],
+  source: SkillDerivation,
+): Pick<ListRow, "skill" | "opens"> | null {
+  if (source.kind === "built_in")
+    return (
+      rows.find(
+        (row) =>
+          row.builtIn !== null &&
+          (row.skill?.builtIn?.name ?? row.name) === source.name,
+      ) ?? null
+    );
+  const row = rows.find((entry) => entry.skill?.skillId === source.skillId);
+  if (row !== undefined) return row;
+  const inUse = skills.find(
+    (skill) => skill.skillId === source.skillId && skill.inUse !== null,
+  );
+  return inUse === undefined
+    ? null
+    : { skill: inUse, opens: { kind: "skill", skillId: inUse.skillId } };
+}
+
+/**
+ * With no computer to read Traycer's text from, a built-in's detail cannot
+ * show, so a waiting change asked for there opens as its review instead.
+ */
+function useReviewWithoutComputer(input: {
+  readonly noComputer: boolean;
+  readonly deletedRefused: boolean;
+  readonly currentDeleted: readonly DeletedSkill[] | undefined;
+  readonly open: OpenOverList | null;
+  readonly onSelectionChange: (selection: OpenOverList) => void;
+}): void {
+  const {
+    noComputer,
+    deletedRefused,
+    currentDeleted,
+    open,
+    onSelectionChange,
+  } = input;
+  useLayoutEffect(() => {
+    if (!noComputer || deletedRefused) return;
+    if (open?.kind === "built-in-waiting")
+      onSelectionChange({
+        kind:
+          currentDeleted === undefined ? "built-in-waiting-review" : "review",
+        skillId: open.skillId,
+        version: open.version,
+      });
+    else if (open?.kind === "built-in" && open.fallbackReview !== undefined)
+      onSelectionChange(open.fallbackReview);
+  }, [noComputer, deletedRefused, currentDeleted, open, onSelectionChange]);
 }
 
 function ReviewBack(props: { readonly onClose: () => void }): ReactNode {
@@ -230,6 +415,8 @@ function usePageSelection(input: {
   readonly shown: ShownOverList | null;
   readonly openSkill: (skill: ListedSkill, version: string) => void;
   readonly openManually: (selection: OpenOverList) => void;
+  /** Opens a listed skill as its row would, clearing any review asked for. */
+  readonly openListed: (skill: ListedSkill) => void;
   readonly clearReview: () => void;
   readonly writing: boolean;
 } {
@@ -238,11 +425,10 @@ function usePageSelection(input: {
   const [open, setOpen] = useState<OpenOverList | null>(null);
   const list = listState?.data;
   // A skill asked for by itself (a chat's skill card) opens as its row opens
-  // it: on Built-in, a built-in with nothing in use opens its newest waiting
-  // change as the Needs approval strip does (the catalog leaves out a removed
-  // one), or else as Traycer's.
+  // it: a built-in with nothing in use opens its newest waiting change as the
+  // Needs approval strip does (the list leaves out a removed one), or else as
+  // Traycer's.
   const showSkill = (skill: ListedSkill): void => {
-    if (skill.builtIn !== null) setTab("built-in");
     const waiting = skill.waiting.at(-1);
     if (skill.builtIn === null || skill.inUse !== null)
       setOpen({ kind: "skill", skillId: skill.skillId });
@@ -294,10 +480,8 @@ function usePageSelection(input: {
     setOpen(selection);
   };
   const openSkill = (skill: ListedSkill, version: string): void => {
-    const builtIn = skill.builtIn !== null;
-    if (builtIn) setTab("built-in");
     openManually(
-      builtIn && skill.inUse === null
+      skill.builtIn !== null && skill.inUse === null
         ? { kind: "built-in-waiting", skillId: skill.skillId, version }
         : { kind: "skill", skillId: skill.skillId },
     );
@@ -308,6 +492,10 @@ function usePageSelection(input: {
     shown,
     openSkill,
     openManually,
+    openListed: (skill) => {
+      clearReview();
+      showSkill(skill);
+    },
     clearReview,
     writing,
   };

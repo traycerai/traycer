@@ -1,3 +1,6 @@
+import { peerSenderTitle } from "@traycer/protocol/agent/agent-sender-reservation";
+import { displayTitle } from "@/lib/display-title";
+
 /**
  * The chats of the task a bot's conversation draws its messages with as
  * lines, by the chat id a send names, to the chat the line names: within the
@@ -16,6 +19,12 @@ export const NO_EXCHANGE_PEERS: CourierExchangePeers = new Map();
 export interface CourierExchange {
   readonly direction: "sent" | "received";
   readonly peers: ReadonlyArray<string>;
+  /**
+   * The receiver's message id of the line's first message, as the task's
+   * communication log names it: where the conversation opens. `null` for a
+   * send with no receipt.
+   */
+  readonly messageId: string | null;
 }
 
 const exchanges = new WeakMap<object, CourierExchange>();
@@ -63,4 +72,19 @@ export function leadingExchangeCount(segments: ReadonlyArray<object>): number {
     (segment) => courierExchangeOf(segment) === null,
   );
   return first === -1 ? segments.length : first;
+}
+
+/**
+ * A bot's or a thread's name as a line or a conversation shows it: its
+ * title, or "New bot" / "New thread" while it has none. A title that would
+ * read as Traycer's is not shown, so the chat is named by its id instead, as
+ * the Detailed view names it.
+ */
+export function courierPeerName(
+  chatId: string,
+  title: string,
+  kind: "bot" | "thread",
+): string {
+  if (title.length === 0) return displayTitle(title, kind);
+  return peerSenderTitle(title) ?? `${chatId.slice(0, 8)}…`;
 }

@@ -15,7 +15,6 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import type { EpicWriteCommandIntent } from "@/stores/epics/open-epic/runtime/epic-write-command";
-import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import {
   openStoreForTest,
   type OpenedStoreForTest,
@@ -25,6 +24,7 @@ import {
   TaskPanelDrawerFrontItemsContext,
 } from "../task-panel-drawer-context";
 import { TaskPanelMoreMenu } from "../task-panel";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 /**
  * The task's menu in the desktop column's header: the entries it offers, in
@@ -174,15 +174,6 @@ function menuOrder(menu: HTMLElement): string[] {
   );
 }
 
-const noopStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
-
 let sessionHandle: OpenedStoreForTest | null = null;
 
 function ensureSessionHandle(): OpenedStoreForTest {
@@ -190,10 +181,7 @@ function ensureSessionHandle(): OpenedStoreForTest {
     sessionHandle = openStoreForTest({
       epicId: "epic-1",
       userId: null,
-      factories: {
-        streamClientFactory: noopStreamClientFactory,
-        laneSelection: null,
-      },
+      factories: silentLaneFactories(),
       writeCommand: null,
     });
   }

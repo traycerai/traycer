@@ -54,6 +54,7 @@ import type {
   EpicCanvasTileRef,
   TilePane,
 } from "@/stores/epics/canvas/types";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 const HOST_ID = "host-A";
 const EPIC_A = { epicId: "epic-1", viewTabId: "view-tab-1", paneId: "pane-A" };
@@ -157,17 +158,7 @@ vi.mock("@/components/epic-canvas/mobile/tab-switcher-sheet", () => ({
 const OPEN_EPIC_HANDLE: OpenedStoreForTest = openStoreForTest({
   epicId: "epic-mobile-presentation",
   userId: null,
-  factories: {
-    streamClientFactory: () => ({
-      applyUpdate: () => undefined,
-      awareness: () => undefined,
-      applyArtifactRoomUpdate: () => undefined,
-      artifactRoomAwareness: () => undefined,
-      retryMigration: () => undefined,
-      close: () => undefined,
-    }),
-    laneSelection: null,
-  },
+  factories: silentLaneFactories(),
   writeCommand: null,
 });
 

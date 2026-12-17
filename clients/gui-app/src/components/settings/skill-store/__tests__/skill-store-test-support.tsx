@@ -1,18 +1,20 @@
 import { Toaster, toast } from "sonner";
 import {
   cleanup,
+  fireEvent,
   render,
   screen,
   waitFor,
   within,
 } from "@testing-library/react";
 import { type UserEvent } from "@testing-library/user-event";
-import { vi, type MockInstance } from "vitest";
+import { expect, vi, type MockInstance } from "vitest";
 import type {
   SkillsRequestResult,
   SkillsRoute,
 } from "@traycer-clients/shared/host-client/skills-request";
 import type { EnvironmentListResponseV11 } from "@traycer/protocol/host/environment/contracts";
+import { reachableHost } from "@/components/settings/environment/__tests__/mcp-skills-test-support";
 import {
   mountTeamPage,
   poolSource,
@@ -22,8 +24,12 @@ import {
 } from "@/components/settings/environment/__tests__/team-configuration-test-support";
 import { SkillsSettingsPage } from "@/components/settings/skill-store/skills-settings-page";
 import { SkillsSidebarCount } from "@/components/settings/skill-store/skills-sidebar-count";
-import { environmentPick } from "@/lib/skill-store/skills-pick";
+import {
+  environmentPick,
+  type SkillsPick,
+} from "@/lib/skill-store/skills-pick";
 import { useSkillReviewRequestsStore } from "@/stores/notifications/skill-review-requests-store";
+import { useJustAddedSkillStore } from "@/stores/settings/just-added-skill-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { useSkillsPickStore } from "@/stores/settings/skills-pick-store";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
@@ -31,11 +37,35 @@ import { BellReader } from "./bell-reader";
 import { stopHoldingDrawing } from "./diff-drawing-gate";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
+/**
+ * The agent whose tool call made a version, as the server names it for the
+ * person. Each name is null where the person cannot open that chat or task.
+ */
+export type SavedByAgent = {
+  readonly taskId: string;
+  readonly chatId: string;
+  readonly kind: "bot" | "worker" | "agent";
+  readonly botChatId: string | null;
+  readonly blockId: string;
+  readonly name: string | null;
+  readonly botName: string | null;
+  readonly taskName: string | null;
+};
+
 /** The answers of `contract.md`, as the server sends them. */
 export type Author = {
   readonly person: string | null;
   readonly bot: { readonly name: string | null } | null;
   readonly traycer?: boolean;
+  /** Absent from a server that predates agents being recorded, read as null. */
+  readonly agent?: SavedByAgent | null;
+};
+
+export type Owner = {
+  readonly kind: "team" | "user";
+  readonly name: string | null;
+  /** The owner's environment; a server from before it was sent leaves it out. */
+  readonly environmentId?: string | null;
 };
 
 export type Place =
@@ -50,28 +80,26 @@ export type Place =
   | {
       readonly kind: "bot";
       readonly chatId: string;
+      /** The task the bot is in; a server from before it was sent leaves it out. */
+      readonly taskId?: string | null;
       readonly name: string | null;
     };
 
 export type WaitingChange = {
   readonly version: string;
-  readonly environment: {
-    readonly kind: "team" | "user";
-    readonly name: string | null;
-  };
+  readonly environment: Owner;
   readonly gone: boolean;
   readonly name: string;
   readonly by: Author;
   readonly reason: string;
   readonly at: number;
+  /** Where the change would apply here; a server from before it was sent leaves it out. */
+  readonly places?: readonly Place[];
 };
 
 export type ListedSkill = {
   readonly skillId: string;
-  readonly owner: {
-    readonly kind: "team" | "user";
-    readonly name: string | null;
-  };
+  readonly owner: Owner;
   readonly frozen: boolean;
   readonly reviewer: boolean;
   readonly shared: string | null;
@@ -80,6 +108,8 @@ export type ListedSkill = {
     readonly id?: string;
     readonly name: string;
     readonly settled: string;
+    /** Where the copy applies here; a server from before it was sent leaves it out. */
+    readonly places?: readonly Place[];
   } | null;
   /** Set on a copy derived from a built-in under any name, to that built-in's id; a server that predates followed copies leaves it out. */
   readonly followsBuiltIn?: string | null;
@@ -89,8 +119,11 @@ export type ListedSkill = {
     readonly description: string | null;
     readonly places: readonly Place[];
     readonly changedAt: number;
-    readonly usedInstead: string | null;
+    /** Who made the text in use; a server from before it was sent leaves it out. */
+    readonly by?: Author | null;
   } | null;
+  /** Set when this skill wins for no agent it reaches: the listed skill used instead. A server from before it was sent leaves it out. */
+  readonly usedInstead?: string | null;
   readonly waiting: readonly WaitingChange[];
 };
 
@@ -141,16 +174,6 @@ export type VersionAnswer = {
   readonly gone: boolean;
   readonly places: readonly Place[];
   readonly files: readonly { readonly path: string; readonly sha256: string }[];
-  /** Absent when the server offers no widening. An empty list offers none either. */
-  readonly wider?: readonly (
-    | {
-        readonly kind: "factory";
-        readonly taskId: string;
-        readonly name: string;
-      }
-    | { readonly kind: "environment" }
-    | { readonly kind: "all_users" }
-  )[];
 };
 
 export const ENVIRONMENT_ID = "env-a";
@@ -240,6 +263,34 @@ export function byBot(name: string | null): Author {
   return { person: null, bot: { name }, traycer: false };
 }
 
+/**
+ * A worker's save, named for a person who may open its chat: a worker called
+ * `name` under the bot Scribe. Override only what a case is about; a null
+ * `name` is a chat the person cannot open.
+ */
+export function byAgent(fields: Partial<SavedByAgent>): Author {
+  const agent: SavedByAgent = {
+    taskId: "task-1",
+    chatId: "chat-worker",
+    kind: "worker",
+    botChatId: "chat-scribe",
+    blockId: "block-1",
+    name: "Reword steps",
+    botName: "Scribe",
+    taskName: "Release notes",
+    ...fields,
+  };
+  return {
+    person: null,
+    bot: agent.botChatId === null ? null : { name: agent.botName },
+    traycer: false,
+    agent,
+  };
+}
+
+/** Traycer's own text of a built-in. */
+export const BY_TRAYCER: Author = { person: null, bot: null, traycer: true };
+
 /** A skill with a copy in use here; override only what a case is about. */
 export function listedSkill(
   fields: Partial<ListedSkill> & { readonly skillId: string },
@@ -257,7 +308,6 @@ export function listedSkill(
       description: null,
       places: [WHOLE_ENVIRONMENT],
       changedAt: minutesAgo(10),
-      usedInstead: null,
     },
     waiting: [],
     ...fields,
@@ -459,6 +509,11 @@ export class SkillStoreShell {
       const kindFilter = PLACE_KIND_OF_FILTER.get(String(body.kind));
       if (kindFilter !== undefined && kindFilter !== row.kind) return false;
       if (
+        typeof body.environmentId === "string" &&
+        row.environment.environmentId !== body.environmentId
+      )
+        return false;
+      if (
         body.taskId !== null &&
         (row.kind === "environment" || row.taskId !== body.taskId)
       )
@@ -652,8 +707,8 @@ export function mountSkillsPageWithHandlers(
     throw new Error("The skills page mount is a pool environment.");
   }
   const harness = mountTeamPage(source, {
-    ...handlers,
     "environment.list": () => environmentListFor(role),
+    ...handlers,
   });
   shell.environmentId = source.environmentId;
   useSkillsPickStore.setState({
@@ -669,6 +724,76 @@ export function mountSkillsPageWithHandlers(
     </harness.Wrapper>,
   );
   return { shell, harness };
+}
+
+/**
+ * Mounts the real Skills page opened on `pick` (an environment, task or bot),
+ * with `handlers` answering the host reads (such as `environment.host.list` and
+ * `environment.builtInSkills.list`).
+ */
+export function mountSkillsPageForPick(
+  shell: SkillStoreShell,
+  pick: SkillsPick,
+  role: "owner" | "admin" | "editor" | "viewer",
+  handlers: Parameters<typeof mountTeamPage>[1],
+): MountedSkillsPage {
+  const source = pick.environment.personal
+    ? personalPoolSource()
+    : poolSource(role);
+  if (source.kind !== "pool") {
+    throw new Error("The skills page mount is a pool environment.");
+  }
+  const harness = mountTeamPage(source, {
+    "environment.list": () => environmentListFor(role),
+    ...handlers,
+  });
+  shell.environmentId = source.environmentId;
+  useSkillsPickStore.setState({ pick });
+  signInAsPerson(harness, shell);
+  render(
+    <harness.Wrapper>
+      <RunnerHostProvider runnerHost={harness.runnerHost}>
+        <SkillsSettingsPage />
+        <Toaster />
+      </RunnerHostProvider>
+    </harness.Wrapper>,
+  );
+  return { shell, harness };
+}
+
+/** Viewing-host handlers that answer `shipped` as the app's built-in skills. */
+export function shippedSkillsHandlers(
+  shipped: readonly {
+    readonly id?: string;
+    readonly name: string;
+    readonly description: string;
+  }[],
+): Parameters<typeof mountTeamPage>[1] {
+  return {
+    "environment.host.list": () => ({
+      hosts: [{ ...reachableHost, hostId: "mock-remote" }],
+    }),
+    "environment.builtInSkills.list": () => ({
+      outcome: "listed",
+      release: "app-v1",
+      skills: shipped.map((skill) => ({
+        ...skill,
+        id: skill.id ?? skill.name,
+      })),
+    }),
+  };
+}
+
+/**
+ * The words of the tooltip `trigger` opens, closed again before the next one.
+ * Keyboard focus opens a tooltip at once, where a hover waits out its delay.
+ */
+export async function tooltipOf(trigger: HTMLElement): Promise<string> {
+  fireEvent.focus(trigger);
+  const words = (await screen.findByRole("tooltip")).textContent;
+  fireEvent.blur(trigger);
+  expect(screen.queryByRole("tooltip")).toBeNull();
+  return words;
 }
 
 /**
@@ -724,13 +849,6 @@ export function diffLines(): {
   };
 }
 
-/** A level filter's button: its word, then how many skills it holds. */
-export function levelPill(label: string, count: number): HTMLElement {
-  return screen.getByRole("button", {
-    name: new RegExp(`^${label}\\s*${String(count)}$`),
-  });
-}
-
 /** One of the page's tabs with its number; at zero the tab draws none. */
 export function pageTab(
   label: "Skills" | "Deleted",
@@ -741,11 +859,16 @@ export function pageTab(
   });
 }
 
-/** A skill's row in the list: its button, not the name on a strip line above it. */
+/**
+ * A skill's row in the list: its button, not the name on a strip line above
+ * it. A row with a change waiting starts with its dot's words.
+ */
 export async function findListRow(name: string): Promise<HTMLElement> {
   // An open dialog hides the page behind it from assistive tech, not from the person.
   const buttons = await screen.findAllByRole("button", {
-    name: new RegExp(`^${name}`),
+    name: new RegExp(
+      `^(?:(?:A change is waiting|Traycer has an update)\\.\\s*)?${name}`,
+    ),
     hidden: true,
   });
   const row = buttons.find(
@@ -811,6 +934,7 @@ export function unmountSkillsPage(): void {
   toast.dismiss();
   cleanup();
   resetTeamPageHarness();
+  useJustAddedSkillStore.setState({ skillId: null });
   useSettingsEnvironmentPickStore.setState({ pick: null });
   useSkillsPickStore.setState({ pick: null });
   useSkillReviewRequestsStore.setState({ userId: null, requests: [] });
@@ -872,4 +996,30 @@ export function placesInTwoEnvironments(): PlaceRow[] {
     botRow("task-roadmap", "chat-scribe", "Scribe", ACME_PLACE),
     taskRow("task-journal", "Journal", PERSONAL_PLACE),
   ];
+}
+
+/**
+ * The opened skill's "Self-evolving | Frozen" control: a group of two
+ * buttons, the pressed one being the skill's state.
+ */
+export function lockOf(dialog: HTMLElement): {
+  readonly selfEvolving: HTMLElement;
+  readonly frozen: HTMLElement;
+} {
+  const group = within(dialog).getByRole("group", {
+    name: "Agents' changes",
+  });
+  return {
+    selfEvolving: within(group).getByRole("button", { name: "Self-evolving" }),
+    frozen: within(group).getByRole("button", { name: "Frozen" }),
+  };
+}
+
+/** Which word of the opened skill's lock is pressed. */
+export function lockState(dialog: HTMLElement): "self-evolving" | "frozen" {
+  const { selfEvolving, frozen } = lockOf(dialog);
+  if (frozen.getAttribute("aria-pressed") === "true") return "frozen";
+  if (selfEvolving.getAttribute("aria-pressed") === "true")
+    return "self-evolving";
+  throw new Error("neither word of the lock is pressed");
 }

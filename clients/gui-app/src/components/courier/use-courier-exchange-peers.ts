@@ -42,7 +42,8 @@ const ENTRY = "\u0001";
 const PAIR = "\u0000";
 
 /** What the peers are read from: the task's chats and its chat record list. */
-type PeersState = TaskChatCensusState & Pick<OpenEpicState, "chatRecordRefs">;
+export type PeersState = TaskChatCensusState &
+  Pick<OpenEpicState, "chatRecordRefs">;
 
 interface PeersKeyMemo {
   readonly state: PeersState;
@@ -166,4 +167,33 @@ function listedThreadParent(
     )
     ? bot.id
     : null;
+}
+
+/**
+ * The chats that stand for `chat` in its conversation with `other`, by the
+ * same rules a line names them: a bot with the threads the task panel lists
+ * under it, when `other` is not one of its own chats; any other chat alone.
+ * A thread whose id another owner's chat also has stands for nothing, and a
+ * bot with such an id stands alone, with none of its threads. So a bot and
+ * one of its own threads have an exact conversation, and two bots have one
+ * that holds their threads too, whichever of them it was opened from.
+ */
+export function conversationSideOf(
+  state: PeersState,
+  chat: string,
+  other: string,
+): ReadonlyArray<string> {
+  if (chatTitleKindIn(state, chat) !== "bot") return [chat];
+  if (botOfChat(state, other) === chat) return [chat];
+  const ambiguous = ambiguousChatIds(state);
+  // A bot whose id another owner's chat also has could be either, so no
+  // thread stands for it.
+  if (ambiguous.has(chat)) return [chat];
+  const threads = state.chats.allIds.filter(
+    (chatId) =>
+      !ambiguous.has(chatId) &&
+      chatTitleKindIn(state, chatId) === "thread" &&
+      listedThreadParent(state, chatId) === chat,
+  );
+  return [chat, ...threads];
 }

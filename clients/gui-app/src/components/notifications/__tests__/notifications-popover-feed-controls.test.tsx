@@ -2322,12 +2322,13 @@ describe("NotificationsPopover feed controls (T05)", () => {
 function waitingNotesRequest(): SkillReviewRequest {
   const change = {
     version: "w1",
-    environment: { kind: "team" as const, name: "Acme" },
+    environment: { kind: "team" as const, name: "Acme", environmentId: null },
     gone: false,
     name: "Notes",
-    by: { person: null, bot: { name: "Scribe" }, traycer: false },
+    by: { person: null, bot: { name: "Scribe" }, traycer: false, agent: null },
     reason: "",
     at: 1_000,
+    places: [],
   };
   return {
     configurationId: "env-team",
@@ -2335,11 +2336,12 @@ function waitingNotesRequest(): SkillReviewRequest {
     environmentName: "Acme",
     skill: {
       skillId: "notes",
-      owner: { kind: "team", name: "Acme" },
+      owner: { kind: "team", name: "Acme", environmentId: null },
       frozen: false,
       reviewer: true,
       builtIn: null,
       followsBuiltIn: null,
+      usedInstead: null,
       shared: "v1",
       inUse: {
         version: "v1",
@@ -2347,7 +2349,7 @@ function waitingNotesRequest(): SkillReviewRequest {
         description: null,
         places: [{ kind: "environment" }],
         changedAt: 1_000,
-        usedInstead: null,
+        by: null,
       },
       waiting: [change],
     },

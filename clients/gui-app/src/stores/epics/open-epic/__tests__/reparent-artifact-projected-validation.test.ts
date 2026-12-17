@@ -12,6 +12,15 @@ import {
   openStoreForTest,
   type OpenedStoreForTest,
 } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import {
+  answeringWorkspaceContext,
+  createLaneSessionDriver,
+  emptyWorkspaceContext,
+  laneArtifactRecord,
+  laneTask,
+  NO_LANE_STATE_CHANGES,
+  type LaneSessionDriver,
+} from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 
@@ -46,7 +55,7 @@ function makeMeta(): SnapshotMetaEpic {
   };
 }
 
-function newSession(): OpenedStoreForTest {
+function newLegacySession(): OpenedStoreForTest {
   const captured: { value: EpicStreamCallbacks | null } = { value: null };
   const factory: EpicStreamClientFactory = (_id, callbacks) => {
     captured.value = callbacks;
@@ -79,6 +88,55 @@ function newSession(): OpenedStoreForTest {
   const seed = Y.encodeStateAsUpdate(new Y.Doc());
   captured.value.onSnapshot(makeMeta(), seed);
   return handle;
+}
+
+interface LaneSession {
+  readonly handle: OpenedStoreForTest;
+  /** Serves a root spec row on the records lane and returns its id. */
+  readonly addSpec: () => Promise<string>;
+}
+
+function newSession(): LaneSession {
+  const driver: LaneSessionDriver = createLaneSessionDriver({
+    unaries: answeringWorkspaceContext(
+      emptyWorkspaceContext({
+        epicId: "epic-1",
+        title: "Epic test",
+        permissionRole: "editor",
+      }),
+    ),
+    onLanesOpened: null,
+  });
+  const handle = openStoreForTest({
+    epicId: "epic-1",
+    userId: null,
+    factories: driver.factories,
+    // Explicit: `null` means this suite never writes, so a write in
+    // one that said so fails rather than resolving quietly.
+    writeCommand: null,
+  });
+  driver.serve(laneTask({ title: "Epic test", permissionRole: "editor" }));
+  let rowSeq = 0;
+  return {
+    handle,
+    addSpec: async () => {
+      const id = `spec-${++rowSeq}`;
+      driver.deliverStateDelta({
+        ...NO_LANE_STATE_CHANGES,
+        artifactUpserts: [
+          laneArtifactRecord({
+            id,
+            kind: "spec",
+            title: "New spec",
+            parentId: null,
+            revision: 1,
+          }),
+        ],
+      });
+      await handle.flush();
+      return id;
+    },
+  };
 }
 
 /** Sets a doc-backed `chats` entry with a specific `parentId`, bypassing
@@ -141,8 +199,9 @@ describe("reparentArtifact validates against the projected tree", () => {
   });
 
   it("throws MissingNodeError for a node genuinely absent from the tree", async () => {
-    handle = newSession();
-    const parent = createArtifactInDocForTests(handle.doc, "spec", null);
+    const session = newSession();
+    handle = session.handle;
+    const parent = await session.addSpec();
 
     await expect(
       handle.store.getState().reparentArtifact("ghost-node", parent),
@@ -150,8 +209,9 @@ describe("reparentArtifact validates against the projected tree", () => {
   });
 
   it("throws CrossFamilyParentError nesting an artifact under a chat, projected", async () => {
-    handle = newSession();
-    const artifact = createArtifactInDocForTests(handle.doc, "spec", null);
+    const session = newSession();
+    handle = session.handle;
+    const artifact = await session.addSpec();
     handle.store
       .getState()
       .applyChatRecords([chatRecord({ chatId: "chat-registry" })], null);
@@ -162,7 +222,7 @@ describe("reparentArtifact validates against the projected tree", () => {
   });
 
   it("catches a cycle that spans the doc and record arms", async () => {
-    handle = newSession();
+    handle = newLegacySession();
     // chat-registry (record-only, root) <- chat-doc (doc-backed, parented
     // under chat-registry). The chain crosses both arms: this could not be
     // detected before 4.3, since the doc-only evaluator never saw
@@ -183,7 +243,7 @@ describe("reparentArtifact validates against the projected tree", () => {
   });
 
   it("returns false without throwing when the node has no doc entry to write", async () => {
-    handle = newSession();
+    handle = newLegacySession();
     // A second, real doc-backed chat to serve as a legal (same-family,
     // non-same-parent) target for the registry-backed node.
     const docParent = createArtifactInDocForTests(handle.doc, "chat", null);
@@ -226,7 +286,7 @@ describe("reparentArtifact validates against the projected tree", () => {
    * agent per the handoff - not treated as a bug to work around here.
    */
   it("pins current behaviour: root drop on a dangling raw parentId is a no-op and leaves the raw pointer dirty", async () => {
-    handle = newSession();
+    handle = newLegacySession();
     const artifact = createArtifactInDocForTests(
       handle.doc,
       "spec",
