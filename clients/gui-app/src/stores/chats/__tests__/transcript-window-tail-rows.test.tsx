@@ -1,3 +1,4 @@
+import { NO_EXCHANGE_PEERS } from "@/components/courier/courier-bot-exchanges";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import { accumulateEvent } from "@traycer/protocol/host/agent/gui/agent-runtime-accumulator";
 import { describe, expect, it } from "vitest";
@@ -171,6 +172,7 @@ function botsRows(
 ): readonly TranscriptListRow[] {
   const all = renderedOf(window);
   const drawn = projectCourierTranscript({
+    exchangePeers: NO_EXCHANGE_PEERS,
     messages: all,
     judgingApprovalIds: new Set<string>(),
   });

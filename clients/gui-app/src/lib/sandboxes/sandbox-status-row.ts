@@ -1,3 +1,4 @@
+import { sandboxCapacityWait } from "@traycer-clients/shared/host-client/sandbox-control";
 import {
   HOST_FROZEN_WORD,
   sandboxRowStateWord,
@@ -15,6 +16,7 @@ import {
   type SandboxRowAction,
 } from "@/lib/sandboxes/sandbox-row-lines";
 import {
+  WAITING_FOR_CAPACITY,
   burstIdleShortLine,
   idleLine,
   sandboxOsLabel,
@@ -128,8 +130,13 @@ export const SANDBOX_STATUS_UNAVAILABLE_PILL: SandboxStatusPill = {
 
 /** The state alone: its word, its colour and its dot. */
 export function sandboxStatePill(
-  summary: Pick<SandboxSummary, "state" | "updating">,
+  summary: Pick<
+    SandboxSummary,
+    "state" | "updating" | "capacityWait" | "wakeOperationId"
+  >,
 ): SandboxStatusPill {
+  if (sandboxCapacityWait(summary) !== null)
+    return { word: WAITING_FOR_CAPACITY, tone: "info", dot: "pulse" };
   return summary.updating
     ? { word: sandboxRowStateWord(summary), tone: "info", dot: "pulse" }
     : { word: sandboxRowStateWord(summary), ...STATE_LOOK[summary.state] };
@@ -140,7 +147,10 @@ export function sandboxStatePill(
  * frozen is a condition shown next to the state, never a state of its own.
  */
 export function sandboxStatusPills(
-  summary: Pick<SandboxSummary, "state" | "updating" | "frozen">,
+  summary: Pick<
+    SandboxSummary,
+    "state" | "updating" | "frozen" | "capacityWait" | "wakeOperationId"
+  >,
 ): readonly SandboxStatusPill[] {
   const state = sandboxStatePill(summary);
   return summary.frozen

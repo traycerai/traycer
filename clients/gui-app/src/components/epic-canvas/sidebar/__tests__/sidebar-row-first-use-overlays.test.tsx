@@ -51,6 +51,12 @@ const overlayMounted = vi.hoisted(() => ({
   confirmDialog: 0,
 }));
 
+vi.mock("@tanstack/react-virtual", async (importOriginal) =>
+  (
+    await import("@/components/task-bots/task-panel/__tests__/task-panel-virtual-layout")
+  ).mockReactVirtual(importOriginal),
+);
+
 vi.mock("@/hooks/host/use-host-client-for-host-id", async (importOriginal) => {
   const actual =
     await importOriginal<

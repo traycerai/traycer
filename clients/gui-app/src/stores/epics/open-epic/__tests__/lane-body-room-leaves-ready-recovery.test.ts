@@ -165,6 +165,10 @@ interface RecoveryRig {
     authorityEpoch: string,
     basis: EpicStateSnapshotFrame["basis"],
   ): Promise<void>;
+  /** Only the records lane drops and reopens; no lead frame follows. */
+  reconnectRecords(): Promise<void>;
+  /** The records lane's fresh lead frame at the current authority. */
+  deliverRecords(): Promise<void>;
   /** Recover the body socket before its seed arrives. */
   recoverBodyTransport(): Promise<void>;
   resetBodyTransport(): Promise<void>;
@@ -775,6 +779,15 @@ function createRecoveryRig(): RecoveryRig {
       liveState().onSnapshot(stateSnapshot(authorityEpoch, basis));
       await settle();
     },
+    async reconnectRecords(): Promise<void> {
+      liveState().onConnectionStatus("reconnecting", null, null, null);
+      liveState().onConnectionStatus("open", null, null, null);
+      await settle();
+    },
+    async deliverRecords(): Promise<void> {
+      liveState().onSnapshot(stateSnapshot(EPOCH, "cold"));
+      await settle();
+    },
     async recoverBodyTransport(): Promise<void> {
       liveBody().onConnectionStatus("open", null, null, null);
       await settle();
@@ -830,6 +843,9 @@ function createRecoveryRig(): RecoveryRig {
         { ...statusSnapshot(EPOCH), permissionRole: role, securityEpoch },
         true,
       );
+      // A changed security epoch resets every record, so a regrant lands only
+      // with fresh records; a restated revocation leaves none to send.
+      if (role !== null) liveState().onSnapshot(stateSnapshot(EPOCH, "cold"));
       await settle();
     },
     bodyUpdateRequests: () => bodyUpdateRequests,
@@ -1183,6 +1199,63 @@ describe("a body whose room leaves ready while a lease is still held", () => {
       }
     },
   );
+
+  describe("while only the records lane is reconnecting", () => {
+    const enqueueTitle = (rig: RecoveryRig, title: string) =>
+      rig.handle.store.getState().enqueueWriteCommand({
+        kind: "update-epic-title",
+        title,
+        updatedAt: 1,
+      });
+
+    async function typeWhileRecordsReconnect(rig: RecoveryRig) {
+      await rig.announceEpoch();
+      const tile = await rig.mountTile();
+      const authority = await rig.seed("abcd");
+      await rig.reconnectRecords();
+      await changeBodyText(rig, (text) => text.insert(text.length, " local"));
+      expect(bodyText(residentBodyDoc(rig))).toContain("abcd local");
+      expect(rig.writes()).toHaveLength(0);
+      expect(await enqueueTitle(rig, "before records")).toBeNull();
+      return { tile, authority };
+    }
+
+    it("keeps local words, sends nothing and refuses task actions until fresh records, then delivers them", async () => {
+      const rig = rigUnderTest();
+      const { tile, authority } = await typeWhileRecordsReconnect(rig);
+      try {
+        await rig.deliverRecords();
+        expect(rig.handle.store.getState().permissionRole).toBe("editor");
+        expect(await enqueueTitle(rig, "after records")).not.toBeNull();
+        expect(rig.writes()).toHaveLength(1);
+        await rig.applyAndAcknowledgeWrite(0, DOC_GUID, authority, EPOCH);
+        expect(bodyText(authority)).toContain("abcd local");
+        expect(rig.handle.store.getState().isDirty).toBe(false);
+      } finally {
+        tile.release();
+        authority.destroy();
+      }
+    });
+
+    it("still discards the unsent words when the role is explicitly revoked", async () => {
+      const rig = rigUnderTest();
+      const { tile, authority } = await typeWhileRecordsReconnect(rig);
+      try {
+        await rig.changePermission(null, 1);
+        await rig.deliverRecords();
+        expect(rig.subscriptionIsOpen()).toBe(false);
+        expect(rig.handle.store.getState()).toMatchObject({
+          permissionRole: null,
+          accessLost: true,
+        });
+        expect(rig.writes()).toHaveLength(0);
+        expect(await enqueueTitle(rig, "revoked")).toBeNull();
+      } finally {
+        tile.release();
+        authority.destroy();
+      }
+    });
+  });
 
   it("does not reopen a held lane when discard clears only queued writes", async () => {
     const rig = rigUnderTest();

@@ -1033,6 +1033,7 @@ function ChatTileForChat(props: ChatTileProps) {
       >
         <RestoredChatComposerTerminal {...props} sourceHostId={epicHostId} />
         <ChatTilePendingMove
+          chatId={chatId}
           testId={`chat-tile-pending-move-${props.node.id}`}
         />
       </div>

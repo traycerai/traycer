@@ -623,20 +623,24 @@ test("the Bots search bar leaves the first bot's top edge, and its focus ring, u
   expect(bandCoveredByBar).toBe(false);
 });
 
-test("Artifacts: a nested artifact sits inside its parent's group, one level down", async ({
+test("Artifacts: a nested artifact sits one level below its parent", async ({
   page,
 }) => {
   await openColumn(page);
 
   const tree = page.getByRole("tree", { name: "Task artifacts tree" });
-  const plan = tree.getByRole("treeitem").filter({ hasText: "Release plan" });
-  const child = plan
-    .first()
-    .getByRole("group")
+  const plan = tree
+    .getByRole("treeitem")
+    .filter({ hasText: "Release plan" })
+    .first();
+  const child = tree
     .getByRole("treeitem")
     .filter({ hasText: "Rollback appendix" });
   await expect(child).toBeVisible();
-  const planBox = await plan.first().getByText("Release plan").boundingBox();
+  // Rows are siblings, so the nesting is the level each one states.
+  const planLevel = Number(await plan.getAttribute("aria-level"));
+  await expect(child).toHaveAttribute("aria-level", String(planLevel + 1));
+  const planBox = await plan.getByText("Release plan").boundingBox();
   const childBox = await child.getByText("Rollback appendix").boundingBox();
   if (planBox === null || childBox === null) throw new Error("no layout");
   expect(childBox.x).toBeGreaterThan(planBox.x);

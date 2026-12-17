@@ -1,3 +1,5 @@
+import { sandboxCapacityWait } from "@traycer-clients/shared/host-client/sandbox-control";
+import { SandboxCapacityWait } from "@/components/hosts/sandbox-capacity-wait";
 import { useContext, useState, type ReactNode } from "react";
 import { MoreHorizontal } from "lucide-react";
 import { STAGE_DEFAULT_IDLE_MINUTES } from "@traycer-clients/shared/sandboxes/sandbox-stage-shape";
@@ -96,12 +98,12 @@ export function LiveSandboxStatusRow(
   const frozenOffersAddCredits =
     configuration !== null &&
     sandboxFrozenOffersAddCredits(configuration, teamBillingAdmin);
-  const listed = sandboxCardOffer(summary, frozenOffersAddCredits);
-  const offer: SandboxCardOffer = props.readOnly
-    ? { open: listed.open, rest: null, wake: null, destroy: false }
-    : listed;
+  const offer = sandboxCardOffer(summary, frozenOffersAddCredits);
   const operation = useSandboxOperation(summary.id);
-  const notice = props.readOnly ? null : cardNotice(operation, offer);
+  const notice =
+    props.readOnly || sandboxCapacityWait(summary) !== null
+      ? null
+      : cardNotice(operation, offer);
   const idleTag = sandboxIdleTag(
     summary,
     summary.idleMinutes ?? STAGE_DEFAULT_IDLE_MINUTES,
@@ -125,11 +127,7 @@ export function LiveSandboxStatusRow(
               )
       }
       usage={<SandboxCardUsage summary={summary} />}
-      actions={
-        offer.rest !== null || offer.wake !== null || offer.destroy ? (
-          <SandboxStatusRowButtons summary={summary} offer={offer} />
-        ) : null
-      }
+      actions={liveRowActions(summary, offer, props.readOnly)}
       notice={
         notice === null ? null : (
           <SandboxCardNotice summary={summary} operation={notice} />
@@ -140,6 +138,18 @@ export function LiveSandboxStatusRow(
       testId={props.testId}
     />
   );
+}
+
+function liveRowActions(
+  summary: SandboxSummary,
+  offer: SandboxCardOffer,
+  readOnly: boolean,
+): ReactNode {
+  if (readOnly) return null;
+  if (sandboxCapacityWait(summary) !== null)
+    return <SandboxCapacityWait summary={summary} actionOnly />;
+  if (offer.rest === null && offer.wake === null && !offer.destroy) return null;
+  return <SandboxStatusRowButtons summary={summary} offer={offer} />;
 }
 
 function SandboxCardUsage(props: {
@@ -228,7 +238,7 @@ function SandboxStatusRowButtons(props: {
 }): ReactNode {
   const { summary, offer } = props;
   const operation = useSandboxOperation(summary.id);
-  const verb = useSandboxVerb(summary.id);
+  const verb = useSandboxVerb(summary);
   const [dialog, setDialog] = useState<CardDialog | null>(null);
   // A confirmation closes once its action is no longer offered, as the
   // Settings row's does. Cleared during render, not masked, so a sandbox that
@@ -318,7 +328,7 @@ function SandboxCardNotice(props: {
     summary,
     useSandboxConfigurations(),
   );
-  const verb = useSandboxVerb(summary.id);
+  const verb = useSandboxVerb(summary);
   const destroy = useSandboxDestroy(summary);
   return (
     <SandboxOperationFailure

@@ -27,7 +27,9 @@ const RESULT = {
   reason: "label-write-failed",
   kindlessAreUpdating: false,
   exemptChatIds: [],
-  uncheckedChatIds: [{ ownerUserId: "user-1", chatId: "chat-1" }],
+  uncheckedChatIds: [
+    { ownerUserId: "user-1", chatId: "chat-1", reason: "no-evidence" },
+  ],
   setAsideChatIds: [{ ownerUserId: "user-1", chatId: "chat-2" }],
   counts: { labelled: 3, unchecked: 1, setAside: 1, waiting: 0 },
   hasBinaryPayload: false,
@@ -89,6 +91,19 @@ describe("epic.status.subscribe@1.3", () => {
     expect(epicStatusSubscribeServerFrameSchemaV13.parse(frame)).toEqual(frame);
   });
 
+  it.each(["team", "no-evidence", "unreachable"] as const)(
+    "keeps the unchecked reason %s",
+    (reason) => {
+      const entry = { ownerUserId: "user-1", chatId: "chat-1", reason };
+      expect(
+        epicStatusSubscribeServerFrameSchemaV13.parse({
+          ...RESULT,
+          uncheckedChatIds: [entry],
+        }),
+      ).toHaveProperty("uncheckedChatIds", [entry]);
+    },
+  );
+
   it.each([
     ["an outcome off the list", { ...RESULT, outcome: "held" }],
     ["a reason off the list", { ...RESULT, reason: "still-blocked" }],
@@ -98,7 +113,23 @@ describe("epic.status.subscribe@1.3", () => {
     ],
     [
       "a chat with no owner",
-      { ...RESULT, uncheckedChatIds: [{ chatId: "chat-1" }] },
+      {
+        ...RESULT,
+        uncheckedChatIds: [{ chatId: "chat-1", reason: "no-evidence" }],
+      },
+    ],
+    [
+      "an unchecked chat with no reason",
+      { ...RESULT, uncheckedChatIds: [{ ownerUserId: "user-1", chatId: "c" }] },
+    ],
+    [
+      "an unchecked reason off the list",
+      {
+        ...RESULT,
+        uncheckedChatIds: [
+          { ownerUserId: "user-1", chatId: "c", reason: "unknown" },
+        ],
+      },
     ],
     ["no generation", { ...RESULT, generation: "" }],
   ])("refuses %s", (_label, frame) => {
@@ -145,18 +176,23 @@ describe("epic.status.subscribe@1.3", () => {
       ).toBe(false);
     });
 
-    it("states no kind on the other two lists, whose entries stay plain", () => {
+    it("states no kind on the other two lists, whose entries stay plain except the unchecked reason", () => {
       const parsed = epicStatusSubscribeServerFrameSchemaV13.parse({
         ...RESULT,
         uncheckedChatIds: [
-          { ownerUserId: "user-1", chatId: "chat-1", kind: "agent" },
+          {
+            ownerUserId: "user-1",
+            chatId: "chat-1",
+            kind: "agent",
+            reason: "team",
+          },
         ],
         setAsideChatIds: [
           { ownerUserId: "user-1", chatId: "chat-2", kind: "bot" },
         ],
       });
       expect(parsed).toHaveProperty("uncheckedChatIds", [
-        { ownerUserId: "user-1", chatId: "chat-1" },
+        { ownerUserId: "user-1", chatId: "chat-1", reason: "team" },
       ]);
       expect(parsed).toHaveProperty("setAsideChatIds", [
         { ownerUserId: "user-1", chatId: "chat-2" },

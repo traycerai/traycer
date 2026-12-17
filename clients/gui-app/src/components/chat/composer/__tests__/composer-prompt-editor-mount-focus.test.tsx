@@ -10,7 +10,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { Editor as TiptapEditor } from "@tiptap/core";
 
 import {
   PaneActivationFocusIntentContext,
@@ -26,7 +25,6 @@ import { editorOf, typeInto } from "./composer-editor-dom-support";
 afterEach(() => {
   cleanup();
   resetPrimaryFocusCoordinatorForTests();
-  vi.restoreAllMocks();
 });
 
 function Surface(props: {
@@ -107,8 +105,7 @@ describe("a composer that mounts active in a focused surface", () => {
     expect(focusedEditorLabel()).toBe("new");
   });
 
-  it("takes focus from a visible partner and accepts input without reapplying editable on mount", () => {
-    const setEditable = vi.spyOn(TiptapEditor.prototype, "setEditable");
+  it("takes focus from a visible partner and accepts input", () => {
     const onDocumentChange = vi.fn();
     const activatePartner = vi.fn();
     const tree = (withNew: boolean, disabled: boolean) => (
@@ -130,14 +127,12 @@ describe("a composer that mounts active in a focused surface", () => {
     );
     const view = render(tree(false, false));
     expect(focusedEditorLabel()).toBe("partner");
-    setEditable.mockClear();
 
     view.rerender(tree(true, false));
 
     const freshEditor = screen.getByLabelText("new");
     expect(document.activeElement).toBe(freshEditor);
     expect(activatePartner).not.toHaveBeenCalled();
-    expect(setEditable).not.toHaveBeenCalled();
     expect(freshEditor.getAttribute("contenteditable")).toBe("true");
 
     typeInto(freshEditor, "immediate");

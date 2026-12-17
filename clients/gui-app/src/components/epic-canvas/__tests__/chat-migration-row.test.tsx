@@ -117,18 +117,49 @@ describe("the chat migration row", () => {
     });
   });
 
-  it("unchecked chats offer Try again and Report; chats set aside offer Report only", () => {
-    renderRow(
-      stateOf({ counts: { ...DONE.counts, unchecked: 3, setAside: 1 } }),
+  const COUNTS = { ...DONE.counts, unchecked: 2 };
+  const chat = (
+    chatId: string,
+    reason: "team" | "no-evidence" | "unreachable",
+  ) => ({
+    ownerUserId: "owner-1",
+    chatId,
+    reason,
+  });
+
+  it.each([
+    ["team", [chat("a", "team")]],
+    ["no-evidence", [chat("a", "no-evidence")]],
+    ["team and no-evidence", [chat("a", "team"), chat("b", "no-evidence")]],
+    ["none visible to this person", []],
+  ])(
+    "unchecked chats the person sees as %s offer Report only, with no Try again",
+    (_name, uncheckedChatIds) => {
+      renderRow(stateOf({ counts: COUNTS, uncheckedChatIds }), {});
+
+      expect(screen.getByRole("status").textContent).toContain(
+        "2 chats couldn't be checked.",
+      );
+      expect(tryAgain()).toBeNull();
+      expect(report()).not.toBeNull();
+    },
+  );
+
+  it("an unreachable chat the person sees offers Try again and Report, even beside others", () => {
+    const retry = renderRow(
+      stateOf({
+        counts: COUNTS,
+        uncheckedChatIds: [chat("a", "no-evidence"), chat("b", "unreachable")],
+      }),
       {},
     );
-    expect(screen.getByRole("status").textContent).toContain(
-      "3 chats couldn't be checked. 1 chat couldn't be updated.",
-    );
-    expect(tryAgain()).not.toBeNull();
-    expect(report()).not.toBeNull();
-    cleanup();
 
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(retry.onRetry).toHaveBeenCalledTimes(1);
+    expect(report()).not.toBeNull();
+  });
+
+  it("chats set aside offer Report only", () => {
     renderRow(stateOf({ counts: { ...DONE.counts, setAside: 2 } }), {});
     expect(screen.getByRole("status").textContent).toContain(
       "2 chats couldn't be updated.",

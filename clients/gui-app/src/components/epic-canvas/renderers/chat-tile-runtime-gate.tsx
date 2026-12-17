@@ -5,6 +5,9 @@ import type { StreamConnectionStatus } from "@traycer-clients/shared/host-transp
 import { MINIMUM_HOST_VERSION } from "@traycer-clients/shared/host-client/minimum-host-version";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
+import { chatRow } from "@/components/task-bots/chat-rows";
+import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
+import { useEpicStore } from "@/hooks/use-epic-store";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
@@ -14,7 +17,9 @@ import { CHAT_PENDING_MOVE_LINE } from "@/lib/chats/chat-pending-move-copy";
 import {
   chatPowersNotice,
   setAsideReportContext,
+  uncheckedReportContext,
 } from "@/lib/bots-in-tasks/chat-powers";
+import { uncheckedTaskChatIds } from "@/lib/bots-in-tasks/task-chat-census";
 import {
   hostIsBehindClient,
   hostAppVersionFromDirectoryEntry,
@@ -302,8 +307,20 @@ function closedNotFailed(
  * holds no session; the tile becomes the live chat when the conversion ends.
  */
 export function ChatTilePendingMove(props: {
+  readonly chatId: string;
   readonly testId: string;
 }): ReactNode {
+  const hostId = useTabHostId();
+  const laneHostId = useEpicSessionHostId();
+  const unchecked = useEpicStore((state) => {
+    const row = chatRow(state.chats.byId, props.chatId);
+    return (
+      hostId === laneHostId &&
+      row?.hostId === hostId &&
+      row.userId !== null &&
+      uncheckedTaskChatIds(state).includes(props.chatId)
+    );
+  });
   return (
     <div
       data-testid={props.testId}
@@ -311,15 +328,26 @@ export function ChatTilePendingMove(props: {
       aria-live="polite"
       className="flex min-h-0 w-full flex-1 flex-col items-center justify-center gap-3 px-6 py-8 text-center"
     >
-      <AgentSpinningDots
-        className="shrink-0"
-        testId={`${props.testId}-spinner`}
-        variant={undefined}
-        tone="muted"
-      />
+      {!unchecked && (
+        <AgentSpinningDots
+          className="shrink-0"
+          testId={`${props.testId}-spinner`}
+          variant={undefined}
+          tone="muted"
+        />
+      )}
       <p className="max-w-md text-ui-sm text-muted-foreground">
-        {CHAT_PENDING_MOVE_LINE}
+        {unchecked
+          ? chatPowersNotice("unchecked", "chat")
+          : CHAT_PENDING_MOVE_LINE}
       </p>
+      {unchecked ? (
+        <ReportIssueAction
+          context={uncheckedReportContext("chat")}
+          presentation="text"
+          className={undefined}
+        />
+      ) : null}
     </div>
   );
 }

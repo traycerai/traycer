@@ -28,6 +28,7 @@ import {
 import {
   useWaitRigHooks,
   type WaitRig,
+  type WaitRigComputer,
 } from "@/lib/registries/test-support/epic-session-wait-rig";
 import { openAllOnPool } from "@/lib/registries/test-support/epic-session-wait-rig-more";
 import { isEpicParked } from "@/lib/epics/epic-parking";
@@ -144,6 +145,35 @@ async function moveToCloudAndGetDenied(owner: HostOwnerPrincipal) {
   return opened;
 }
 
+/**
+ * The computer restates the person as an editor at a new security epoch. That
+ * retires the records generation, so the role shows only once the reopened
+ * records stream delivers fresh records.
+ */
+async function downgradeToEditor(
+  rig: WaitRig,
+  computer: WaitRigComputer,
+): Promise<void> {
+  const editor = epicStatusSubscribeServerFrameSchemaV11.parse({
+    kind: "permissionChanged",
+    hasBinaryPayload: false,
+    authorityEpoch: computer.epoch,
+    securityEpoch: 2,
+    permissionRole: "editor",
+  });
+  if (editor.kind !== "permissionChanged")
+    throw new Error("expected a permission change");
+  const roleOf = () =>
+    rig.registry.peek(rig.epicId)?.store.getState().permissionRole;
+  act(() => {
+    assertPoolTaskLanes(computer.session, "expected the computer's lanes");
+    computer.session.status.onTransition(editor, true);
+  });
+  expect(roleOf()).not.toBe("editor");
+  rig.candidatePublishesRecords(computer);
+  await waitFor(() => expect(roleOf()).toBe("editor"));
+}
+
 describe("the pool's denial of an open tab's task", () => {
   useWaitRigHooks();
   afterEach(() => {
@@ -217,23 +247,7 @@ describe("the pool's denial of an open tab's task", () => {
     });
     act(() => rig.computerComesBack());
     await waitFor(() => expect(rig.presentation().kind).toBe("ready"));
-    const { session } = computer;
-    assertPoolTaskLanes(session, "expected the computer's lanes");
-    const editor = epicStatusSubscribeServerFrameSchemaV11.parse({
-      kind: "permissionChanged",
-      hasBinaryPayload: false,
-      authorityEpoch: computer.epoch,
-      securityEpoch: 2,
-      permissionRole: "editor",
-    });
-    if (editor.kind !== "permissionChanged")
-      throw new Error("expected a permission change");
-    act(() => session.status.onTransition(editor, true));
-    await waitFor(() =>
-      expect(
-        rig.registry.peek(rig.epicId)?.store.getState().permissionRole,
-      ).toBe("editor"),
-    );
+    await downgradeToEditor(rig, computer);
 
     setEpicSurfaceVisibility(rig.epicId, rig.tabId, false);
     await act(async () => {
@@ -305,23 +319,7 @@ describe("the pool's denial of an open tab's task", () => {
       kind: "user",
       id: SIGNED_IN_USER,
     });
-    const { session } = computer;
-    assertPoolTaskLanes(session, "expected the computer's lanes");
-    const editor = epicStatusSubscribeServerFrameSchemaV11.parse({
-      kind: "permissionChanged",
-      hasBinaryPayload: false,
-      authorityEpoch: computer.epoch,
-      securityEpoch: 2,
-      permissionRole: "editor",
-    });
-    if (editor.kind !== "permissionChanged")
-      throw new Error("expected a permission change");
-    act(() => session.status.onTransition(editor, true));
-    await waitFor(() =>
-      expect(
-        rig.registry.peek(rig.epicId)?.store.getState().permissionRole,
-      ).toBe("editor"),
-    );
+    await downgradeToEditor(rig, computer);
     await computerGoesAway(rig);
     await closeCandidateStatus(rig, 3, "EPIC_ACCESS_DENIED", undefined);
 
