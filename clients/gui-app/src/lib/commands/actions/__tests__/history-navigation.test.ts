@@ -32,6 +32,7 @@ import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { queryClient } from "@/lib/query-client";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
+import { prepareAgentDelete } from "@/lib/epics/prepare-agent-delete";
 import { commitPlainTerminalDeletion } from "@/lib/terminals/plain-terminal-presentation-invalidation";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
@@ -1862,5 +1863,96 @@ describe("back and forward over a closed chat tile and its removal facts", () =>
     goBack({ history });
 
     expect(payloadKept(tabId, chat)).toBe(false);
+  });
+
+  describe("with this app's own delete mark for a bare chat id", () => {
+    const SHARED_ID = "shared-chat";
+
+    function sharedChat(hostId: string, instanceId: string): EpicArtifactRef {
+      return {
+        id: SHARED_ID,
+        instanceId,
+        type: "chat",
+        name: "Shared chat",
+        hostId,
+        ownerUserId: VIEWER_USER_ID,
+      };
+    }
+
+    /** Both hosts' chats share an id; each tile is closed with its payload. */
+    function closeBothChats(coverage: "whole" | "unarchived"): {
+      readonly tabId: string;
+      readonly paneId: string;
+      readonly onActiveHost: EpicArtifactRef;
+      readonly onOtherHost: EpicArtifactRef;
+      readonly handle: OpenedStoreForTest;
+    } {
+      const hostId = bindActiveHost();
+      const onActiveHost = sharedChat(hostId, "inst-shared-a");
+      const onOtherHost = sharedChat("host-b", "inst-shared-b");
+      const store = useEpicCanvasStore.getState();
+      const tabId = store.openEpicTab("e1", "Task");
+      store.openTileInTab(tabId, onActiveHost);
+      store.openTileInTab(tabId, onOtherHost);
+      const paneId = requirePaneId(tabId);
+      store.closeCanvasTab(tabId, paneId, onActiveHost.instanceId);
+      store.closeCanvasTab(tabId, paneId, onOtherHost.instanceId);
+      const handle = seedLiveEpicSession("e1", [], {
+        snapshotLoaded: true,
+        chatRecordListAuthoritative: true,
+      });
+      handle.store.setState({ chatListCoverage: coverage });
+      prepareAgentDelete(SHARED_ID);
+      return { tabId, paneId, onActiveHost, onOtherHost, handle };
+    }
+
+    function goBackOnto(
+      tabId: string,
+      paneId: string,
+      chat: EpicArtifactRef,
+    ): void {
+      const landing = nestedHref("e1", tabId, paneId, chat.instanceId);
+      const history = seedPersistentHistory([landing, `/epics/e1/${tabId}`], 1);
+      vi.spyOn(history, "go").mockImplementation(() => {});
+      goBack({ history });
+    }
+
+    it("restores another host's chat that shares the id while the delete is pending, under unarchived coverage", () => {
+      const { tabId, paneId, onOtherHost } = closeBothChats("unarchived");
+
+      goBackOnto(tabId, paneId, onOtherHost);
+
+      expect(requirePreviewTabId(tabId)).toBe(onOtherHost.instanceId);
+    });
+
+    it("restores another host's chat once the delete is confirmed, and discards the deleted host's chat, under unarchived coverage", () => {
+      const { tabId, paneId, onActiveHost, onOtherHost, handle } =
+        closeBothChats("unarchived");
+      handle.store.getState().applyConfirmedChatMutation({
+        kind: "remove",
+        ownerUserId: VIEWER_USER_ID,
+        originHostId: onActiveHost.hostId,
+        chatId: SHARED_ID,
+      });
+
+      goBackOnto(tabId, paneId, onOtherHost);
+      expect(requirePreviewTabId(tabId)).toBe(onOtherHost.instanceId);
+
+      goBackOnto(tabId, paneId, onActiveHost);
+      expect(requirePreviewTabId(tabId)).toBe(onOtherHost.instanceId);
+      expect(
+        useEpicCanvasStore.getState().closedTilePayloadsByTabId[tabId]?.[
+          onActiveHost.instanceId
+        ],
+      ).toBeUndefined();
+    });
+
+    it("discards a chat payload that shares the marked id, under whole coverage", () => {
+      const { tabId, paneId, onOtherHost } = closeBothChats("whole");
+
+      goBackOnto(tabId, paneId, onOtherHost);
+
+      expect(payloadKept(tabId, onOtherHost)).toBe(false);
+    });
   });
 });

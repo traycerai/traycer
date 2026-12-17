@@ -310,8 +310,9 @@ function cloudChatEvidence(
  *
  * 1. `state.selfDeletedArtifactIds` (global, content-id-keyed) - a
  *    successful LOCAL delete tombstones its id here regardless of whether
- *    the tile's epic session is currently live, so it's checked first and
- *    unconditionally.
+ *    the tile's epic session is currently live, so it's checked first. A chat
+ *    payload under `unarchived` coverage skips it: the mark names a bare id,
+ *    and step 2 judges that chat by its owner and host.
  * 2. `isTileRefRecordLive` - the SAME predicate `useEpicRouteSynchronization`'s
  *    cleanup effect uses to close a tile whose backing record was deleted
  *    while it was OPEN. A record can just as well be deleted while the tile
@@ -362,7 +363,13 @@ function reopenClosedTilePreview(href: string): void {
   ) {
     return;
   }
-  if (state.selfDeletedArtifactIds.has(preserved.node.id)) {
+  if (
+    selfDeleteMarkDiscards(
+      state.selfDeletedArtifactIds,
+      preserved.node,
+      epicTab.epicId,
+    )
+  ) {
     state.discardClosedTilePayload(epicTab.tabId, nestedTarget.tileInstanceId);
     return;
   }
@@ -394,6 +401,25 @@ function reopenClosedTilePreview(href: string): void {
     epicTab.tabId,
     preferredPaneId,
     preserved.node,
+  );
+}
+
+/**
+ * Whether this app's own delete mark discards a closed payload. The mark names
+ * a bare id, so under `unarchived` coverage it never decides for a chat:
+ * deleting one host's chat must not drop another host's chat that shares its
+ * id.
+ */
+function selfDeleteMarkDiscards(
+  selfDeletedArtifactIds: ReadonlySet<string>,
+  node: ClosedTilePayload["node"],
+  epicId: string,
+): boolean {
+  if (!selfDeletedArtifactIds.has(node.id)) return false;
+  return (
+    node.type !== "chat" ||
+    getOpenEpicRegistry().peek(epicId)?.store.getState().chatListCoverage !==
+      "unarchived"
   );
 }
 

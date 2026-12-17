@@ -108,6 +108,7 @@ import {
   selectChatRemovalFacts,
   type ChatRemovalFact,
   type ChatRemovalState,
+  type ChatRemovalSubject,
 } from "@/lib/chats/chat-removal-fact";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { useShallow } from "zustand/react/shallow";
@@ -1979,6 +1980,7 @@ function usePublishedChatFallbackRef(args: PublishedChatFallbackOptions): {
     scoped,
     hostUnreachable,
     addressOpen,
+    confirmedOwnerUserId,
   } = useFallbackIdentity(args, tabServing.servingUnreachable);
   const copyOwnerUserId = tabCopyOwnerUserId({
     addressEntry,
@@ -1997,7 +1999,7 @@ function usePublishedChatFallbackRef(args: PublishedChatFallbackOptions): {
       projectionHostId: activeHostId,
       chatRemovalFact: chatRemovalFact(
         args.chatRemoval,
-        chatRemovalSubjectOfTile(activeTab),
+        chatRemovalSubjectOfInstance(activeTab, confirmedOwnerUserId),
         {
           answered: cloudChatListAuthorizesRecordSweep(
             cloudChats,
@@ -2085,6 +2087,21 @@ function usePublishedChatFallbackRef(args: PublishedChatFallbackOptions): {
   };
 }
 
+/**
+ * The chat a tile instance stands for, as `chatRemovalFact` matches it. An
+ * untagged tile takes the owner its own confirmed open by address names; an
+ * expectation the instance was not confirmed under is no proof of identity.
+ */
+function chatRemovalSubjectOfInstance(
+  activeTab: EpicCanvasTileRef,
+  confirmedOwnerUserId: string | null,
+): ChatRemovalSubject {
+  const subject = chatRemovalSubjectOfTile(activeTab);
+  return subject.ownerUserId === null
+    ? { ...subject, ownerUserId: confirmedOwnerUserId }
+    : subject;
+}
+
 function useFallbackIdentity(
   args: PublishedChatFallbackOptions,
   tabServingUnreachable: boolean,
@@ -2151,6 +2168,7 @@ function useFallbackIdentity(
   return {
     addressEntry,
     instanceConfirmed: confirmed !== null,
+    confirmedOwnerUserId: confirmed?.expected.ownerUserId ?? null,
     expectedOwner,
     fatalClose,
     poolIdentityMismatch,

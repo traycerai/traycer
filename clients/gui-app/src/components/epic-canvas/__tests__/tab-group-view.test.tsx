@@ -3561,6 +3561,83 @@ describe("<TabGroupView /> published-copy fallback for a same-host chat with no 
       ).toBeNull();
     });
 
+    describe("an untagged tile and this app's own delete", () => {
+      const ADDRESS = {
+        epicId: "epic-1",
+        chatId: CHAT.id,
+        hostId: CHAT.hostId,
+      };
+      const CONFIRMED_OWNER = "owner-u";
+
+      beforeEach(() => {
+        __resetChatOpenExpectationsForTests();
+      });
+
+      afterEach(() => {
+        __resetChatOpenExpectationsForTests();
+      });
+
+      function holdOwnDeleteAndRetraction(): void {
+        act(() => {
+          warmEpicHandle().store.setState({
+            chatListCoverage: "unarchived",
+            chatRetractions: { [CHAT.id]: "deleted" },
+            confirmedChatDeletions: [
+              {
+                ownerUserId: CONFIRMED_OWNER,
+                originHostId: CHAT.hostId,
+                chatId: CHAT.id,
+              },
+            ],
+          });
+        });
+      }
+
+      function fileExpectation(): string {
+        testState.sessionHostId = "host-other";
+        useEpicCanvasStore
+          .getState()
+          .openEpicTabWithId(VIEW_TAB_ID, ADDRESS.epicId, "Epic 1");
+        installChatOpenExpectation(
+          ADDRESS,
+          { ownerUserId: CONFIRMED_OWNER, publicId: "agt-public-1" },
+          "agt-public-1",
+        );
+        seedCanvas([CHAT], CHAT.instanceId);
+        const entry = readChatOpenExpectation(ADDRESS);
+        if (entry === null) throw new Error("no expectation is held");
+        return entry.token;
+      }
+
+      it("shows the deleted body once the instance is confirmed under the owner who deleted it", async () => {
+        const token = fileExpectation();
+        markChatOpenInstanceMatched(ADDRESS, token, CHAT.instanceId);
+        holdOwnDeleteAndRetraction();
+        const { container } = renderInSession();
+
+        await waitFor(() => {
+          expect(
+            container.querySelector('[data-testid="deleted-node-body"]'),
+          ).not.toBeNull();
+        });
+      });
+
+      it("keeps the live surface while the instance is admitted but not confirmed", async () => {
+        fileExpectation();
+        holdOwnDeleteAndRetraction();
+        const { container } = renderInSession();
+
+        await waitFor(() => {
+          expect(
+            container.querySelector(`[data-testid="tile-${CHAT.id}"]`),
+          ).not.toBeNull();
+        });
+        expect(
+          container.querySelector('[data-testid="deleted-node-body"]'),
+        ).toBeNull();
+      });
+    });
+
     it("keeps a chat bound to another host on a revoked retraction off the deleted body", async () => {
       testState.sessionHostId = "host-other";
       testState.chatRetractionByChatId.set(CHAT.id, "revoked");
