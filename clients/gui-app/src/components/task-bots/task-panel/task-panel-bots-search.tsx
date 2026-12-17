@@ -612,12 +612,7 @@ function ThreadResultRow(
     readonly subject: Extract<TaskSearchSubject, { readonly kind: "thread" }>;
   },
 ): ReactNode {
-  const title = useThreadDisplayTitle({
-    epicId: props.epicId,
-    thread: props.subject.chat,
-    bot: props.subject.bot,
-    sessionHostId: props.sessionHostId,
-  });
+  const title = useThreadDisplayTitle(props.subject.chat);
   return <OwnResultRow {...props} title={title} />;
 }
 

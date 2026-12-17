@@ -353,6 +353,12 @@ interface ChatMessagesProps {
    * that as "no viewport obligation", never as a request.
    */
   onVisibleOrdinalRangeChange: (range: OrdinalRange | null) => void;
+  /**
+   * Whether the list's first row is in view, reported with each visible-range
+   * change: what a reader that pages older rows in on the legacy line (whose
+   * rows own no ordinals) asks for its next page by.
+   */
+  onListStartVisibleChange?: (startVisible: boolean) => void;
   /** Keep the saved row required while the phone shows recent messages. */
   holdTranscriptOrdinal?: ChatSessionState["holdTranscriptOrdinal"];
   /** A jump addressed to this tile can still be waiting for its own row. */
@@ -694,7 +700,7 @@ export type ChatMessageScrollRequest =
       readonly animated?: boolean;
     };
 
-const COURIER_KEY_PREFIX = "courier:";
+export const COURIER_KEY_PREFIX = "courier:";
 const EMPTY_BACKGROUND_TOOL_BLOCK_IDS: ReadonlySet<string> = new Set();
 const lastListIndex = new WeakMap<
   RefObject<LegendListRef | null>,
@@ -3134,6 +3140,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     holdTranscriptOrdinal,
     transcriptJumpPending,
     onVisibleOrdinalRangeChange,
+    onListStartVisibleChange,
     onReaderMoved,
     onScrollRequestSettled,
     scrollRequest,
@@ -3776,6 +3783,9 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       ),
   );
   const listRowsRef = useRef(listRows);
+  // Read through a ref for the same reason as `listRowsRef`: the visible-rows
+  // callback below keeps one identity for LegendList's passive slot.
+  const onListStartVisibleChangeRef = useRef(onListStartVisibleChange);
   const chatRowsRef = useRef(chatRows);
   // Where `listRows` stands in `chatRows`. Refreshed with `listRowsRef`, in the
   // insertion phase, because the follow latch reads it from layout callbacks.
@@ -5136,10 +5146,17 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   useInsertionEffect(() => {
     renderedMessagesRef.current = renderedMessages;
     listRowsRef.current = listRows;
+    onListStartVisibleChangeRef.current = onListStartVisibleChange;
     chatRowsRef.current = chatRows;
     resolvedRowSliceRef.current = resolvedRowSlice;
     listStartRef.current = resolvedRowSlice.start;
-  }, [chatRows, listRows, renderedMessages, resolvedRowSlice]);
+  }, [
+    chatRows,
+    listRows,
+    onListStartVisibleChange,
+    renderedMessages,
+    resolvedRowSlice,
+  ]);
 
   useLayoutEffect(() => {
     rowIndexByKeyRef.current = listIndex;
@@ -8262,6 +8279,10 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     (fromIndex: number, toIndex: number): void => {
       onVisibleOrdinalRangeChange(
         visibleOrdinalRange(listRowsRef.current, fromIndex, toIndex),
+      );
+      // The first row of the whole list, not of a rendered slice of it.
+      onListStartVisibleChangeRef.current?.(
+        fromIndex === 0 && listStartRef.current === 0,
       );
       checkRowSlice(false);
     },

@@ -33,7 +33,6 @@ declare global {
       readonly sent: () => ReadonlyArray<string>;
       readonly askQuestion: () => void;
       readonly labelAgent: () => void;
-      readonly startThread: () => void;
       readonly setDarkTheme: () => void;
     };
   }
@@ -52,8 +51,6 @@ const NOTICES: Readonly<Record<Reason, RegExp>> = {
 const SHOTS_DIR = process.env.CHAT_MIGRATION_COMPOSER_SHOTS_DIR;
 const AGENT_NOTICE =
   "Workers take their work from their bot. Message the bot instead.";
-const THREAD_REFUSED =
-  "This task's chats are still being updated. Try again after Traycer restarts on its computer.";
 
 test.use({
   viewport: { width: 900, height: 700 },
@@ -235,14 +232,4 @@ test("picture: agent", async ({ page }, testInfo) => {
   await page.evaluate(() => window.__migrationComposer?.labelAgent());
   await expect(page.getByText(AGENT_NOTICE)).toBeVisible();
   await picture(page, testInfo, "agent");
-});
-
-test("picture: thread-refused", async ({ page }, testInfo) => {
-  // The chat is open to the person, so the app asks the host, which refuses a
-  // new thread while the task's chats are in their old format. A chat that is
-  // itself being updated is refused by the app before the host is asked.
-  await openAt(page, DESKTOP_SHOT);
-  await page.evaluate(() => window.__migrationComposer?.startThread());
-  await expect(page.getByText(THREAD_REFUSED)).toBeVisible();
-  await picture(page, testInfo, "thread-refused");
 });

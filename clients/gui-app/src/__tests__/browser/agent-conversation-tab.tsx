@@ -1,11 +1,14 @@
-import type { ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import { QueryClient } from "@tanstack/react-query";
 import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
+import type { HostCommunicationGraphCloudFeedCursor } from "@traycer/protocol/host/epic/communication-graph";
+import type { HostRpcRegistry } from "@/lib/host";
+import type {
+  RequestOfMethod,
+  ResponseOfMethod,
+} from "@traycer-clients/shared/host-transport/host-messenger";
 import { agentConversation } from "@/components/agent-conversation/agent-conversation-rows";
-import {
-  AgentConversationTile,
-  AgentConversationView,
-} from "@/components/agent-conversation/agent-conversation-tile";
+import { AgentConversationView } from "@/components/agent-conversation/agent-conversation-tile";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { TileMinimapScope } from "@/components/epic-canvas/tile-minimap/tile-minimap-scope";
@@ -19,22 +22,31 @@ import { makeAgentConversationTileRef } from "@/stores/epics/canvas/tile-schema/
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { FixtureProviders } from "./chat-tree-fixture-providers";
 import {
+  createFixtureSessionHostClient,
   createFixtureMessengerFactory,
   createFixtureRunnerHost,
   mountFixturePage,
   openFixtureSession,
 } from "./chat-tree-fixture-session";
+import { usePairConversation } from "@/components/agent-conversation/use-pair-conversation";
 import "@/lib/theme-applier";
 import "@/index.css";
 import "@/components/layout/shell/mobile-shell-touch-targets.css";
+
+declare global {
+  interface Window {
+    __pairPageLoadOlder?: () => void;
+    __pairPageReleaseOlder?: () => void;
+    __pairPageRequests?: ReadonlyArray<HostCommunicationGraphCloudFeedCursor | null>;
+  }
+}
 
 /**
  * THE TAB OF A CONVERSATION BETWEEN TWO BOTS, in real Chrome: the real
  * `AgentConversationView` over messages two bots of an open task sent each
  * other, as the task's communication log holds them, yesterday and today, one
  * with a code block and one from a thread of the other bot. `?theme=light` or
- * `dark`; `?loading` while the log's history is still arriving; `?gone` the
- * real tile after the second bot was deleted.
+ * `dark`; `?pair` drives the real pair paging hook with deferred older reads.
  */
 
 const EPIC_ID = "agent-conversation-epic";
@@ -168,9 +180,8 @@ SESSION.store.setState({
     allIds: CHATS.map((chat) => chat.id),
     byId: Object.fromEntries(CHATS.map((chat) => [chat.id, chat])),
   },
-  snapshotLoaded: PARAMS.has("gone"),
-  // `?gone`: the second bot was deleted while the task knew it.
-  chatRetractions: PARAMS.has("gone") ? { [CHANGELOG_ID]: "deleted" } : {},
+  snapshotLoaded: true,
+  chatRetractions: {},
 });
 
 useSettingsStore
@@ -195,12 +206,89 @@ const CONVERSATION = agentConversation(
 
 const LANDING = {
   request: null,
+  pending: false,
   settled: () => undefined,
   readerMoved: () => undefined,
 };
-
+const SIDES = {
+  a: new Set([LEAD_ID]),
+  b: new Set([CHANGELOG_ID, CHANGELOG_THREAD_ID]),
+};
 const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+});
+const PAIR_METHOD = "host.communicationGraph.readPairPage";
+type PairRequest = RequestOfMethod<HostRpcRegistry, typeof PAIR_METHOD>;
+type PairResponse = ResponseOfMethod<HostRpcRegistry, typeof PAIR_METHOD>;
+type PairEvent = Extract<PairResponse, { result: "page" }>["events"][number];
+const pairPageRequests: Array<HostCommunicationGraphCloudFeedCursor | null> =
+  [];
+
+function pairWireEvent(index: number): PairEvent {
+  const from = index % 2 === 0 ? LEAD_ID : CHANGELOG_ID;
+  const to = index % 2 === 0 ? CHANGELOG_ID : LEAD_ID;
+  return {
+    eventId: `018f2e34-1234-7abc-8def-${String(index).padStart(12, "0")}`,
+    originHostId: HOST_ID,
+    originSequence: index,
+    ingestVersion: index,
+    kind: "a2a_message",
+    capturedAt: TODAY + index * 1_000,
+    senderAgentId: from,
+    receiverAgentId: to,
+    responseId: null,
+    inReplyTo: null,
+    expectReply: false,
+    messageText: `Pair browser row ${String(index)}`,
+    noticeReason: null,
+    originKind: "gui_message",
+    originChatId: to,
+    originRefId: `pair-receipt-${String(index)}`,
+    peerEpicId: null,
+    historicalUpload: false,
+  };
+}
+
+const pairBrowserClient = createFixtureSessionHostClient({
+  queryClient,
+  requestId: (() => {
+    let requestId = 0;
+    return () => `pair-browser-${String(++requestId)}`;
+  })(),
+  bearerToken: "pair-browser",
+  handlers: {
+    [PAIR_METHOD]: (request: PairRequest): Promise<PairResponse> => {
+      pairPageRequests.push(request.before);
+      if (request.before === null) {
+        return Promise.resolve({
+          result: "page",
+          events: Array.from({ length: 50 }, (_, index) =>
+            pairWireEvent(51 + index),
+          ),
+          before: {
+            ingestVersion: 50,
+            eventId: "018f2e34-1234-7abc-8def-000000000050",
+          },
+          resumeCursor: {
+            ingestVersion: 100,
+            eventId: "018f2e34-1234-7abc-8def-000000000100",
+          },
+        });
+      }
+      return new Promise<PairResponse>((resolve) => {
+        window.__pairPageReleaseOlder = () => {
+          resolve({
+            result: "page",
+            events: Array.from({ length: 50 }, (_, index) =>
+              pairWireEvent(index + 1),
+            ),
+            before: null,
+            resumeCursor: null,
+          });
+        };
+      });
+    },
+  },
 });
 const runnerHost = createFixtureRunnerHost();
 const messengerFactory = createFixtureMessengerFactory({
@@ -220,30 +308,74 @@ export function AgentConversationTabFixture(): ReactNode {
           <TabHostContext value={HOST_ID}>
             <div className="flex h-safe-dvh w-full flex-col">
               <TileMinimapScope tileInstanceId={NODE.instanceId}>
-                {PARAMS.has("gone") ? (
-                  <AgentConversationTile
-                    node={NODE}
-                    viewTabId={VIEW_TAB_ID}
-                    paneId="conversation-pane"
-                    isActive
-                  />
-                ) : (
-                  <AgentConversationView
-                    node={NODE}
-                    tileId={NODE.instanceId}
-                    active
-                    visible
-                    conversation={CONVERSATION}
-                    history={PARAMS.has("loading") ? "loading" : "complete"}
-                    landing={LANDING}
-                  />
-                )}
+                {fixtureContent()}
               </TileMinimapScope>
             </div>
           </TabHostContext>
         </EpicViewTabContext>
       </EpicSessionContext>
     </FixtureProviders>
+  );
+}
+
+function fixtureContent(): ReactNode {
+  if (PARAMS.has("pair")) return <PairConversationBrowserFixture />;
+  return (
+    <AgentConversationView
+      node={NODE}
+      tileId={NODE.instanceId}
+      active
+      visible
+      conversation={CONVERSATION}
+      history="complete"
+      landing={LANDING}
+      older={null}
+    />
+  );
+}
+
+function PairConversationBrowserFixture(): ReactNode {
+  const pair = usePairConversation({
+    epicId: EPIC_ID,
+    sides: SIDES,
+    relayHostId: HOST_ID,
+    client: pairBrowserClient,
+    opener: () => ({ close: () => undefined }),
+    visible: true,
+  });
+  const conversation = agentConversation(pair.events, SIDES, null);
+  const loadOlderRef = useRef(pair.loadOlder);
+  useEffect(() => {
+    loadOlderRef.current = pair.loadOlder;
+  }, [pair.loadOlder]);
+  useEffect(() => {
+    window.__pairPageRequests = pairPageRequests;
+    window.__pairPageLoadOlder = () => loadOlderRef.current();
+    return () => {
+      delete window.__pairPageRequests;
+      delete window.__pairPageLoadOlder;
+      delete window.__pairPageReleaseOlder;
+    };
+  }, []);
+  return (
+    <>
+      <output data-testid="pair-fixture-row-count">
+        {String(pair.events.length)} rows
+      </output>
+      <AgentConversationView
+        node={NODE}
+        tileId={NODE.instanceId}
+        active
+        visible
+        conversation={conversation}
+        history={pair.status === "ready" ? "complete" : "loading"}
+        landing={LANDING}
+        older={{
+          loading: pair.loadingOlder,
+          onStartVisibleChange: () => undefined,
+        }}
+      />
+    </>
   );
 }
 

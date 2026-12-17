@@ -926,9 +926,9 @@ describe("RemoteSession client identity", () => {
       };
       const target = { ...mockRemoteHostEntry, hostId: "host-1" };
       const current = accountWideManifestFixtures().current;
-      if (current.size !== 19) {
+      if (current.size !== 21) {
         throw new Error(
-          "the current account-wide host manifest must have 19 methods",
+          "the current account-wide host manifest must have 21 methods",
         );
       }
       if (hostLine.minimumEpoch === 3) {

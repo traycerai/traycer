@@ -1,8 +1,10 @@
 import { JSDOM } from "jsdom";
 import { describe, expect, it } from "vitest";
 import {
+  BROWSER_FIELD_HINTS_SOURCE,
   BROWSER_FIELD_READER_BINDING,
   BROWSER_FIELD_READER_SOURCE,
+  browserFieldHintsSchema,
   browserFieldReaderSampleSchema,
   type BrowserFieldReaderSample,
 } from "../field-reader";
@@ -19,6 +21,10 @@ type FieldReader = {
     readonly deleteBefore: number;
     readonly deleteAfter: number;
     readonly replaceComposing: boolean;
+    readonly expectedSelection: {
+      readonly start: number;
+      readonly end: number;
+    } | null;
   }) => boolean;
   readonly setSelection: (input: {
     readonly documentToken: string;
@@ -129,6 +135,21 @@ function useBrowserTextSecurityDefault(
   });
 }
 
+interface RangeBox {
+  readonly top: number;
+  readonly height: number;
+}
+
+const rangeBoxes = new WeakMap<PageWindow, readonly RangeBox[]>();
+
+/** Chromium's `Range.getClientRects`, which jsdom lacks; empty unless a test supplies boxes. */
+function useRangeClientRects(window: PageWindow): void {
+  Object.defineProperty(window.Range.prototype, "getClientRects", {
+    configurable: true,
+    value: () => rangeBoxes.get(window) ?? [],
+  });
+}
+
 function installReader(window: PageWindow): {
   readonly frame: () => void;
   readonly reports: BrowserFieldReaderSample[];
@@ -150,6 +171,7 @@ function installReader(window: PageWindow): {
     value: (id: number) => callbacks.delete(id),
   });
   useBrowserTextSecurityDefault(window);
+  useRangeClientRects(window);
   for (const frame of window.document.querySelectorAll("iframe")) {
     const frameWindow = frame.contentWindow;
     if (frameWindow !== null) useBrowserTextSecurityDefault(frameWindow);
@@ -234,6 +256,52 @@ describe("injected browser field reader", () => {
     reader.stop();
     window.close();
   });
+
+  it.each([
+    {
+      name: "a plain field",
+      markup:
+        '<input id="entry" type="text" inputmode="search" enterkeyhint="go" autocapitalize="sentences" autocorrect="off" spellcheck="true">',
+      autocapitalize: "sentences",
+    },
+    {
+      name: "a field that may hold a secret",
+      markup:
+        '<input id="entry" type="text" inputmode="numeric" autocomplete="one-time-code" autocapitalize="sentences" spellcheck="true">',
+      autocapitalize: "none",
+    },
+  ])(
+    "publishes the hints the tap's hint rules give $name",
+    ({ markup, autocapitalize }) => {
+      const window = page(markup);
+      installReader(window);
+      const field = window.document.querySelector<HTMLInputElement>("#entry");
+      if (field === null) throw new Error("missing field");
+      field.focus();
+
+      const sample = read(window);
+      const tapHints = browserFieldHintsSchema.parse(
+        JSON.parse(
+          String(
+            window.eval(
+              `JSON.stringify((${BROWSER_FIELD_HINTS_SOURCE}).hintsFor(document.activeElement))`,
+            ),
+          ),
+        ),
+      );
+
+      expect(sample.autocapitalize).toBe(autocapitalize);
+      expect({
+        inputType: sample.inputType,
+        inputMode: sample.inputMode,
+        enterKeyHint: sample.enterKeyHint,
+        autocapitalize: sample.autocapitalize,
+        autocorrect: sample.autocorrect,
+        spellcheck: sample.spellcheck,
+      }).toEqual(tapHints);
+      window.close();
+    },
+  );
 
   it("observes the next unchanged owner tick without publishing a duplicate binding", async () => {
     const window = page('<input value="sample">');
@@ -343,6 +411,7 @@ describe("injected browser field reader", () => {
         deleteBefore: 0,
         deleteAfter: 1,
         replaceComposing: false,
+        expectedSelection: null,
       }),
     ).toBe(true);
     const selectionStart = field.selectionStart;
@@ -747,6 +816,7 @@ describe("injected browser field reader", () => {
       deleteBefore: 2,
       deleteAfter: 1,
       replaceComposing: false,
+      expectedSelection: null,
     };
 
     expect(
@@ -1172,6 +1242,7 @@ describe("injected browser field reader", () => {
         deleteBefore: 1,
         deleteAfter: 0,
         replaceComposing: false,
+        expectedSelection: null,
       }),
     ).toBe(true);
     expect(selection.anchorNode).toBe(text);
@@ -1311,6 +1382,7 @@ describe("injected browser field reader", () => {
         deleteBefore: 3,
         deleteAfter: 0,
         replaceComposing: false,
+        expectedSelection: null,
       }),
     ).toBe(true);
     const range = selection.getRangeAt(0);
@@ -1404,6 +1476,7 @@ describe("injected browser field reader", () => {
             deleteBefore: 1,
             deleteAfter: 0,
             replaceComposing: false,
+            expectedSelection: null,
           }),
         ).toBe(true);
       } else {
@@ -1532,6 +1605,7 @@ describe("injected browser field reader", () => {
           deleteBefore: 1,
           deleteAfter: 0,
           replaceComposing: false,
+          expectedSelection: null,
         }),
       ).toBe(false);
       expect(
@@ -1728,6 +1802,7 @@ describe("injected browser field reader", () => {
         deleteBefore: 0,
         deleteAfter: 0,
         replaceComposing: false,
+        expectedSelection: null,
       }),
     ).toBe(false);
     const after = reader.read();
@@ -2023,6 +2098,7 @@ describe("injected browser field reader", () => {
             deleteBefore: 0,
             deleteAfter: 1,
             replaceComposing: false,
+            expectedSelection: null,
           }),
         ).toBe(true);
         expect(selection.anchorNode).toBe(alpha);
@@ -2209,6 +2285,7 @@ describe("injected browser field reader", () => {
         deleteBefore: 1,
         deleteAfter: 0,
         replaceComposing: false,
+        expectedSelection: null,
       }),
     ).toBe(true);
     expect(reader.read()).toMatchObject({
@@ -2248,6 +2325,7 @@ describe("injected browser field reader", () => {
       deleteBefore: 1,
       deleteAfter: 0,
       replaceComposing: false,
+      expectedSelection: null,
     };
     expect(reader.prepareEdit(edit)).toBe(true);
     frame();
@@ -2313,6 +2391,7 @@ describe("injected browser field reader", () => {
         deleteBefore: 1,
         deleteAfter: 0,
         replaceComposing: false,
+        expectedSelection: null,
       }),
     ).toBe(true);
     frame();
@@ -2369,6 +2448,7 @@ describe("injected browser field reader", () => {
         deleteBefore: 1,
         deleteAfter: 0,
         replaceComposing: false,
+        expectedSelection: null,
       }),
     ).toBe(true);
     range.setStart(text, 5);
@@ -2388,6 +2468,7 @@ describe("injected browser field reader", () => {
         deleteBefore: 1,
         deleteAfter: 0,
         replaceComposing: false,
+        expectedSelection: null,
       }),
     ).toBe(true);
     expect(reader.matches(identity)).toBe(true);
@@ -2402,6 +2483,7 @@ describe("injected browser field reader", () => {
         deleteBefore: 1,
         deleteAfter: 0,
         replaceComposing: false,
+        expectedSelection: null,
       }),
     ).toBe(true);
     iframe.dispatchEvent(new window.Event("load"));
@@ -2411,6 +2493,7 @@ describe("injected browser field reader", () => {
         deleteBefore: 1,
         deleteAfter: 0,
         replaceComposing: false,
+        expectedSelection: null,
       }),
     ).toBe(true);
     expect(reader.matches({ ...identity, requirePrepared: true })).toBe(true);
@@ -2446,6 +2529,7 @@ describe("injected browser field reader", () => {
           deleteBefore: 1,
           deleteAfter: 0,
           replaceComposing: false,
+          expectedSelection: null,
         }),
       ).toBe(true);
 
@@ -2483,6 +2567,7 @@ describe("injected browser field reader", () => {
           deleteBefore: 1,
           deleteAfter: 0,
           replaceComposing: false,
+          expectedSelection: null,
         }),
       ).toBe(true);
       field.setSelectionRange(0, 0);
@@ -2523,6 +2608,7 @@ describe("injected browser field reader", () => {
           deleteBefore: 1,
           deleteAfter: 0,
           replaceComposing: false,
+          expectedSelection: null,
         }),
       ).toBe(true);
 
@@ -2585,6 +2671,7 @@ describe("injected browser field reader", () => {
       deleteBefore: 1,
       deleteAfter: 0,
       replaceComposing: false,
+      expectedSelection: null,
     };
     expect(reader.prepareEdit(edit)).toBe(true);
 
@@ -2616,6 +2703,7 @@ describe("injected browser field reader", () => {
         deleteBefore: 1,
         deleteAfter: 0,
         replaceComposing: false,
+        expectedSelection: null,
       }),
     ).toBe(true);
     reader.stop();
@@ -2725,6 +2813,7 @@ describe("injected browser field reader", () => {
             deleteBefore: 1,
             deleteAfter: 0,
             replaceComposing: false,
+            expectedSelection: null,
           }),
         ).toBe(false);
       } else {
@@ -2826,6 +2915,7 @@ describe("injected browser field reader", () => {
         deleteBefore: 1,
         deleteAfter: 0,
         replaceComposing: false,
+        expectedSelection: null,
       }),
     ).toBe(true);
 
@@ -2865,5 +2955,366 @@ describe("injected browser field reader", () => {
     expect(reports).toHaveLength(reportsAfterReconciliation);
     reader.stop();
     window.close();
+  });
+
+  describe("whole-selection edits", () => {
+    it("selects a selection longer than the window only while the page still holds it", () => {
+      const window = page('<textarea id="entry"></textarea>');
+      const { frame, reports } = installReader(window);
+      const field =
+        window.document.querySelector<HTMLTextAreaElement>("#entry");
+      if (field === null) throw new Error("missing field");
+      field.value = "a".repeat(3000);
+      field.setSelectionRange(0, 3000);
+      field.focus();
+      const reader = fieldReader(window);
+      const sample = reader.read();
+      expect(sample.text).toHaveLength(2000);
+      const { targetToken } = sample;
+      if (targetToken === null) throw new Error("expected a focused field");
+      const edit = {
+        documentToken: sample.documentToken,
+        targetToken,
+        deleteBefore: 3000,
+        deleteAfter: 0,
+        replaceComposing: false,
+        expectedSelection: { start: 0, end: 3000 },
+      };
+
+      expect(reader.prepareEdit(edit)).toBe(true);
+      expect([field.selectionStart, field.selectionEnd]).toEqual([0, 3000]);
+
+      reader.start();
+      const published = reports.length;
+      field.setSelectionRange(0, 2999);
+      expect(reader.prepareEdit(edit)).toBe(false);
+      field.setSelectionRange(0, 3000);
+      expect(reader.prepareEdit(edit)).toBe(false);
+      frame();
+      expect(reports.length).toBeGreaterThan(published);
+      expect(reports.at(-1)).toMatchObject({
+        selectionStart: 0,
+        selectionEnd: 3000,
+      });
+      expect(reader.prepareEdit(edit)).toBe(true);
+      reader.stop();
+      window.close();
+    });
+  });
+
+  it("refuses a continuation piece when the page caret is not where the previous piece left it", () => {
+    const window = page('<textarea id="entry"></textarea>');
+    installReader(window);
+    const field = window.document.querySelector<HTMLTextAreaElement>("#entry");
+    if (field === null) throw new Error("missing field");
+    field.value = "a".repeat(5000);
+    field.setSelectionRange(0, 0);
+    field.focus();
+    const reader = fieldReader(window);
+    const sample = reader.read();
+    const { targetToken } = sample;
+    if (targetToken === null) throw new Error("expected a focused field");
+
+    expect(
+      reader.prepareEdit({
+        documentToken: sample.documentToken,
+        targetToken,
+        deleteBefore: 0,
+        deleteAfter: 0,
+        replaceComposing: false,
+        expectedSelection: { start: 4096, end: 4096 },
+      }),
+    ).toBe(false);
+    window.close();
+  });
+
+  describe("keyboard hints", () => {
+    const hinted = 'autocorrect="on" autocapitalize="sentences"';
+
+    it.each([
+      {
+        name: "a password",
+        markup: `<input type="password" style="-webkit-text-security: disc" ${hinted}>`,
+      },
+      {
+        name: "a card number",
+        markup: `<input type="text" autocomplete="cc-number" ${hinted}>`,
+      },
+      {
+        name: "a card security code",
+        markup: `<input type="text" autocomplete="cc-csc" ${hinted}>`,
+      },
+      {
+        name: "a one-time code",
+        markup: `<input type="text" autocomplete="one-time-code" ${hinted}>`,
+      },
+      {
+        name: "a single-character field",
+        markup: `<input type="text" maxlength="1" ${hinted}>`,
+      },
+    ])("turns the page's hints off for $name", ({ markup }) => {
+      const window = page(markup);
+      installReader(window);
+      const field = window.document.querySelector<HTMLInputElement>("input");
+      if (field === null) throw new Error("missing field");
+      field.setAttribute("spellcheck", "true");
+      field.focus();
+
+      expect(read(window)).toMatchObject({
+        mode: "keys",
+        autocorrect: false,
+        autocapitalize: "none",
+        spellcheck: false,
+      });
+      window.close();
+    });
+
+    it.each(["cc-name", "cc-exp"])(
+      "mirrors a text input with autocomplete %s and keeps its hints",
+      (autocomplete) => {
+        const window = page(
+          `<input type="text" autocomplete="${autocomplete}" autocorrect="on" autocapitalize="words" spellcheck="true">`,
+        );
+        installReader(window);
+        const field = window.document.querySelector<HTMLInputElement>("input");
+        if (field === null) throw new Error("missing field");
+        field.focus();
+
+        expect(read(window)).toMatchObject({
+          mode: "mirrored",
+          autocorrect: true,
+          autocapitalize: "words",
+          spellcheck: true,
+        });
+        window.close();
+      },
+    );
+
+    it("keeps the page's own hints for an email field the mirror does not cover", () => {
+      const window = page('<input type="email" autocapitalize="words">');
+      installReader(window);
+      const field = window.document.querySelector<HTMLInputElement>("input");
+      if (field === null) throw new Error("missing field");
+      field.focus();
+
+      expect(read(window)).toMatchObject({
+        mode: "keys",
+        autocapitalize: "words",
+      });
+      window.close();
+    });
+  });
+
+  describe("caret line", () => {
+    /** Where the element is drawn; its layout box is 200 by 80. */
+    function placeBox(
+      element: HTMLElement,
+      box: {
+        readonly x: number;
+        readonly y: number;
+        readonly width: number;
+        readonly height: number;
+      },
+    ): void {
+      Object.defineProperty(element, "offsetWidth", { value: 200 });
+      Object.defineProperty(element, "offsetHeight", { value: 80 });
+      element.getBoundingClientRect = () => ({
+        ...box,
+        top: box.y,
+        left: box.x,
+        right: box.x + box.width,
+        bottom: box.y + box.height,
+        toJSON: () => ({}),
+      });
+    }
+
+    const UNSCALED = { width: 200, height: 80 } as const;
+
+    it("reports a contenteditable caret from the last client rect of the collapsed range", () => {
+      const window = page('<div id="editor" contenteditable>hello</div>');
+      installReader(window);
+      const editor = window.document.querySelector<HTMLElement>("#editor");
+      if (editor === null) throw new Error("missing editor");
+      placeBox(editor, { x: 10, y: 20, ...UNSCALED });
+      editor.focus();
+      const selection = window.getSelection();
+      if (selection === null) throw new Error("missing selection");
+      const range = window.document.createRange();
+      range.setStart(textNode(window, editor.firstChild), 3);
+      range.collapse(true);
+      selection.removeAllRanges();
+      selection.addRange(range);
+      rangeBoxes.set(window, [
+        { top: 25, height: 10 },
+        { top: 44, height: 18 },
+      ]);
+
+      const sample = read(window);
+      expect(sample.rect).toEqual({ x: 10, y: 20, width: 200, height: 80 });
+      expect(sample.caret).toEqual({ x: 10, y: 44, width: 200, height: 18 });
+      window.close();
+    });
+
+    it("reports no caret when the page has no canvas to measure wrapping", () => {
+      const window = page('<textarea id="entry">one\ntwo</textarea>');
+      installReader(window);
+      const field =
+        window.document.querySelector<HTMLTextAreaElement>("#entry");
+      if (field === null) throw new Error("missing field");
+      field.focus();
+
+      expect(read(window).caret).toBeNull();
+      window.close();
+    });
+
+    function textareaCaret(input: {
+      readonly attributes: string;
+      readonly style: string;
+      readonly value: string;
+      readonly drawn: { readonly width: number; readonly height: number };
+      readonly parentStyle: string;
+    }): BrowserFieldReaderSample["caret"] {
+      const window = page(
+        `<div style="${input.parentStyle}"><textarea id="entry" ${input.attributes} style="padding: 10px; line-height: 20px; font-size: 16px; ${input.style}"></textarea></div>`,
+      );
+      Object.defineProperty(window, "OffscreenCanvas", {
+        configurable: true,
+        value: class {
+          getContext() {
+            return {
+              font: "",
+              measureText: (text: string) => ({ width: 8 * text.length }),
+            };
+          }
+        },
+      });
+      installReader(window);
+      const field =
+        window.document.querySelector<HTMLTextAreaElement>("#entry");
+      if (field === null) throw new Error("missing field");
+      placeBox(field, { x: 10, y: 50, ...input.drawn });
+      Object.defineProperty(field, "clientWidth", { value: 200 });
+      Object.defineProperty(field, "scrollTop", { value: 6 });
+      field.value = input.value;
+      field.setSelectionRange(field.value.length, field.value.length);
+      field.focus();
+      const { caret } = read(window);
+      window.close();
+      return caret;
+    }
+
+    const wrapping =
+      "white-space: pre-wrap; overflow-wrap: break-word; word-break: normal;";
+    const wrapped = "aaaaaaaaaa bbbbbbbbbb cccccccccc\nsecond\nthird";
+
+    it("places a textarea caret on its wrapped line, below the padding and above the scroll", () => {
+      expect(
+        textareaCaret({
+          attributes: "",
+          style: wrapping,
+          value: wrapped,
+          drawn: UNSCALED,
+          parentStyle: "",
+        }),
+      ).toEqual({ x: 10, y: 50 + 10 + 3 * 20 - 6, width: 200, height: 20 });
+    });
+
+    it("scales a textarea's line metrics with the element when it is drawn at twice its size", () => {
+      expect(
+        textareaCaret({
+          attributes: 'wrap="off"',
+          style: "",
+          value: "first\nsecond",
+          drawn: { width: 400, height: 160 },
+          parentStyle: "",
+        }),
+      ).toEqual({
+        x: 10,
+        y: 50 + (10 + 20 - 6) * 2,
+        width: 400,
+        height: 40,
+      });
+    });
+
+    it.each([
+      { name: "wrap=off", attributes: 'wrap="off"', style: wrapping },
+      { name: "white-space: pre", attributes: "", style: "white-space: pre;" },
+    ])(
+      "counts the lines of the value, not wrapped ones, for $name",
+      ({ attributes, style }) => {
+        expect(
+          textareaCaret({
+            attributes,
+            style,
+            value: "aaaaaaaaaa bbbbbbbbbb cccccccccc dddddddddd eeeeeeeeee",
+            drawn: UNSCALED,
+            parentStyle: "",
+          }),
+        ).toEqual({ x: 10, y: 50 + 10 - 6, width: 200, height: 20 });
+      },
+    );
+
+    it.each([
+      {
+        name: "letter spacing",
+        style: `${wrapping} letter-spacing: 2px;`,
+        value: wrapped,
+      },
+      { name: "a tab before the caret", style: wrapping, value: "a\tb" },
+      { name: "no wrapping rule set", style: "", value: wrapped },
+    ])(
+      "does not place a caret it cannot measure: $name",
+      ({ style, value }) => {
+        expect(
+          textareaCaret({
+            attributes: "",
+            style,
+            value,
+            drawn: UNSCALED,
+            parentStyle: "",
+          }),
+        ).toBeNull();
+      },
+    );
+
+    it.each([
+      {
+        name: "the field turned half a turn",
+        style: "transform: matrix(-1, 0, 0, -1, 0, 0);",
+        parentStyle: "",
+        drawn: UNSCALED,
+      },
+      {
+        name: "a parent flipped upside down",
+        style: "",
+        parentStyle: "transform: matrix(1, 0, 0, -1, 0, 0);",
+        drawn: UNSCALED,
+      },
+      {
+        name: "a parent turned a quarter",
+        style: "",
+        parentStyle: "transform: matrix(0, 1, -1, 0, 0, 0);",
+        drawn: { width: 80, height: 200 },
+      },
+      {
+        name: "the field scaled to nothing",
+        style: "",
+        parentStyle: "",
+        drawn: { width: 0, height: 0 },
+      },
+    ])(
+      "does not place a caret where the line cannot be mapped: $name",
+      ({ style, parentStyle, drawn }) => {
+        expect(
+          textareaCaret({
+            attributes: 'wrap="off"',
+            style,
+            value: "first\nsecond",
+            drawn,
+            parentStyle,
+          }),
+        ).toBeNull();
+      },
+    );
   });
 });

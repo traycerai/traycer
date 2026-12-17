@@ -92,12 +92,15 @@ export function SkillsPicker(props: {
         setOpen(next);
       }}
     >
+      {/* The page lays its parts out in a column, which would stretch the
+          button into a bar: it keeps to its name, at the left, and a long
+          name truncates at the page's width. */}
       <PopoverTrigger asChild>
         <Button
           ref={triggerRef}
           type="button"
           variant="outline"
-          className="max-w-full min-w-0"
+          className="max-w-full min-w-0 self-start"
         >
           <PickIcon pick={props.pick} />
           <span className="truncate">{skillsPickName(props.pick)}</span>

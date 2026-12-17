@@ -17,12 +17,10 @@ import {
   guiHarnessOptionSchema,
 } from "@traycer/protocol/host/agent/gui/unary-schemas";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
-import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { Message } from "@traycer/protocol/persistence/epic/schemas";
 import { ChatTile } from "@/components/epic-canvas/renderers/chat-tile";
 import { Toaster } from "@/components/ui/sonner";
-import { createBotThread } from "@/lib/bots-in-tasks";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
@@ -56,8 +54,7 @@ import "@/index.css";
  *
  * The real `ChatTile` over the real chat session store and a real task store;
  * only the two transports are fakes: the chat's stream, which records the
- * frames the app sends, and the host's RPCs, which only refuse a new thread, as
- * a host does while the task's chats are in their old format. The model
+ * frames the app sends, and the host's RPCs, which this page needs none of. The model
  * catalog the composer sends with is seeded. The host serves Try again and
  * reporting is available. The tile decides for itself what a reason closes.
  *
@@ -81,8 +78,6 @@ interface MigrationComposerDriver {
   readonly askQuestion: () => void;
   /** The chat's record comes to state that it is an agent's. */
   readonly labelAgent: () => void;
-  /** The person asks for a new thread under the chat. */
-  readonly startThread: () => void;
   readonly setDarkTheme: () => void;
 }
 
@@ -379,7 +374,6 @@ listChat(null, 1);
 setResult(OPEN);
 
 recordNegotiatedHostManifest(HOST_ID, {
-  "epic.createChat": { major: 1, minor: 6, supportedMajors: [1] },
   "epic.retryChatMigration": { major: 1, minor: 0 },
 });
 useDesktopDialogStore.setState({ reportIssueAvailable: true });
@@ -461,17 +455,7 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
   new MockHostMessenger<HostRpcRegistry>({
     registry,
     requestId: () => `chat-migration-composer-${String(++requestCounter)}`,
-    handlers: {
-      "epic.createChat": () => {
-        throw new HostRpcError({
-          code: "TASK_UPDATING",
-          message: "The host refused this create. Nothing was changed.",
-          requestId: "chat-migration-composer-refused",
-          method: "epic.createChat",
-          fatalDetails: null,
-        });
-      },
-    },
+    handlers: {},
   });
 
 /** Holds the page back until the host client can send a request. */
@@ -555,6 +539,5 @@ window.__migrationComposer = {
   sent: () => [...sentFrames],
   askQuestion,
   labelAgent: () => listChat("agent", 2),
-  startThread: () => createBotThread(EPIC_ID, CHAT_ID, null, null),
   setDarkTheme: () => useSettingsStore.getState().setTheme("dark"),
 };

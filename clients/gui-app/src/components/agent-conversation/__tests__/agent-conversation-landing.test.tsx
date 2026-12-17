@@ -53,6 +53,9 @@ vi.mock("@/components/epic-canvas/comm-graph/use-comm-graph-snapshot", () => ({
     snapshot: { events: graph.events },
     history: graph.history,
   }),
+  // These cases cover whole-feed landing behavior; leave no relay so the tile
+  // selects that path without needing a host client fixture.
+  useCommGraphRelayHostIds: () => ({ relayHostIds: [], directory: [] }),
 }));
 vi.mock(
   "@/components/epic-canvas/renderers/use-close-canvas-tile-with-nested-focus",

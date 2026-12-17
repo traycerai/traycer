@@ -729,8 +729,8 @@ function TaskBotsHeading(props: {
             <PanelIconButton
               label="Add a bot"
               onClick={() => {
-                const focused = addBot(props.epicId);
-                if (focused && closeDrawer !== null) closeDrawer();
+                addBot(props.epicId);
+                closeDrawer?.();
               }}
             >
               <Plus />
@@ -1241,12 +1241,7 @@ function TaskThreadRow(props: {
   readonly outranked: boolean;
 }): ReactNode {
   const { thread } = props;
-  const title = useThreadDisplayTitle({
-    epicId: props.epicId,
-    thread: thread.chat,
-    bot: props.bot,
-    sessionHostId: props.sessionHostId,
-  });
+  const title = useThreadDisplayTitle(thread.chat);
   const inFront = useChatInFrontOnCanvas([
     taskChatIdentity(thread.chat, props.sessionHostId),
   ]);
@@ -1370,7 +1365,7 @@ function TeammateBotThreadRow(props: {
   ) => void;
 }): ReactNode {
   const { chat } = props;
-  const title = chat.title ?? "";
+  const title = displayTitle(chat.title ?? "", "thread");
   const line = useTeammateChatLine(props.epicId, chat);
   const inFront = useChatInFrontOnCanvas([
     {
@@ -1429,12 +1424,7 @@ function ArchivedThreadRow(props: {
   readonly first: boolean;
 }): ReactNode {
   const { thread } = props;
-  const title = useThreadDisplayTitle({
-    epicId: props.epicId,
-    thread,
-    bot: props.bot,
-    sessionHostId: props.sessionHostId,
-  });
+  const title = useThreadDisplayTitle(thread);
   const inDrawer = useTaskPanelDrawerClose() !== null;
   const powers = useChatRowPowers(thread.id, thread.hostId);
   // Set aside: Report is all it offers, archived or not, as a live row.

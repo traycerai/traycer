@@ -523,7 +523,7 @@ describe("a bot's archived threads", () => {
     expect(archived.threadIds).toEqual(["old-latest", "old-first"]);
   });
 
-  it("lists an untitled archived bot that has an archived thread, and not one that has none", () => {
+  it("lists every untitled archived bot, with the archived threads it has", () => {
     const archived = archivedTaskBots({
       chats: [
         chat("blank-bot", { chatKind: "bot", archivedAt: 5, title: "" }),
@@ -537,8 +537,13 @@ describe("a bot's archived threads", () => {
       uncheckedChatIds: [],
     });
 
-    expect(archived.map((entry) => entry.chat.id)).toEqual(["blank-bot"]);
-    expect(archived[0].threadIds).toEqual(["blank-bot-thread"]);
+    expect(archived.map((entry) => entry.chat.id).sort()).toEqual([
+      "bare-bot",
+      "blank-bot",
+    ]);
+    const byId = new Map(archived.map((entry) => [entry.chat.id, entry]));
+    expect(byId.get("blank-bot")?.threadIds).toEqual(["blank-bot-thread"]);
+    expect(byId.get("bare-bot")?.threadIds).toEqual([]);
   });
 
   it("leaves out an agent that states a parent bot and a chat the host is still moving", () => {

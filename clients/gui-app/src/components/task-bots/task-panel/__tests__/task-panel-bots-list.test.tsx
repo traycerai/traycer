@@ -361,6 +361,27 @@ describe("the Bots panel lists bots and threads only", () => {
     expect(screen.queryByText("Thread th-theirs")).toBeNull();
   });
 
+  it("lists a thread with an empty title as New thread, with or without an anchor message", () => {
+    mountBotsList([
+      bot("botA", 900),
+      { ...thread("th-fresh", "botA", 800), title: "" },
+      {
+        ...thread("th-anchored", "botA", 700),
+        title: "",
+        anchorMessageId: "m1",
+      },
+    ]);
+
+    expect(
+      screen
+        .getAllByTestId("task-panel-thread-row")
+        .map((row) => row.textContent),
+    ).toEqual([
+      expect.stringContaining("New thread"),
+      expect.stringContaining("New thread"),
+    ]);
+  });
+
   it("leads a thread row with the thread mark", () => {
     mountBotsList(SEED);
 

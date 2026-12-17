@@ -2,11 +2,7 @@ import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { hostNameFromLabel } from "@/lib/host/host-name";
 import type { NestedFocusProvenance } from "@/lib/epic-nested-focus-navigation";
 import { useBrowserViewport } from "./use-browser-viewport";
-import { BrowserViewportToolbar } from "./browser-viewport-toolbar";
-import {
-  BrowserReleaseButton,
-  BrowserViewportFrame,
-} from "./browser-viewport-frame";
+import { BrowserViewportFrame } from "./browser-viewport-frame";
 import {
   useCallback,
   useEffect,
@@ -28,12 +24,14 @@ import { usePublishBrowserGuestTile } from "@/components/epic-canvas/browser-gue
 import { useRegisterVisibleBrowserTile } from "@/lib/browser-view/tiles/visible-tile-registry";
 import {
   isWindowBackWithoutInput,
+  captureBrowserLinkOpener,
+  type BrowserLinkSelection,
   isWindowFocusRestore,
 } from "@/lib/browser-view/tiles/window-focus-restore";
 import { BrowserTileFindAdapterBridge } from "@/components/epic-canvas/renderers/browser-tile-find-adapter";
 import { BrowserTileCertificateInterstitial } from "@/components/epic-canvas/renderers/browser-tile-status-panels";
 import { OverGuestPage } from "@/components/browser-tile/over-guest-page";
-import { BrowserTileToolbar } from "@/components/epic-canvas/renderers/browser-tile-toolbar";
+import { NativeBrowserToolbar } from "./native-browser-toolbar";
 import { BrowserPasskeyCard } from "./browser-passkey-card";
 import { BrowserPromptCard } from "./browser-prompt-card";
 import { BrowserStartPage } from "./browser-start-page";
@@ -57,6 +55,7 @@ import { useRemoteBrowserComputerName } from "@/hooks/browser/use-remote-browser
 import { useElectronTabChrome } from "@/components/epic-canvas/renderers/use-electron-tile-chrome";
 import { isSameBrowserViewTile } from "@/lib/browser-view/tiles/browser-view-keys";
 import {
+  browserGuestRegistrationOf,
   focusBrowserGuest,
   focusBrowserGuestOnceShown,
   setBrowserGuestTakeoverHeld,
@@ -123,6 +122,7 @@ interface ElectronTabSurfaceProps {
         url: string,
         disposition: "foreground" | "background",
         provenance: NestedFocusProvenance,
+        select: BrowserLinkSelection,
       ) => void)
     | null;
   /** See `BrowserTabTileProps.onRequestNewTab`. `null` falls back to a link open. */
@@ -496,7 +496,7 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
   // to the front hands focus to the guest without anyone using it - so the
   // claim waits for a press, key or scroll in the guest, never for focus.
   useEffect(() => {
-    if (browserView === null || viewport.nativeShape) return;
+    if (browserView === null) return;
     const subscription = browserView.onTileInteracted((interactedTile) => {
       if (!isSameBrowserViewTile(interactedTile, tileKey)) return;
       claimViewport();
@@ -504,7 +504,7 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
     return () => {
       subscription.dispose();
     };
-  }, [browserView, tileKey, claimViewport, viewport.nativeShape]);
+  }, [browserView, tileKey, claimViewport]);
 
   useEffect(() => {
     if (browserView === null) return;
@@ -515,16 +515,33 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
       // that a person clicked. A page's own `window.open` is reported to
       // Electron exactly like a `_blank` click, so without this the script
       // got a human's authority over a pending artifact request.
+      const active = document.activeElement;
+      const person = change.openerHadUserGesture === true;
       onOpenLinkInNewTile?.(
         change.url,
         change.disposition,
-        change.openerHadUserGesture === true ? "user" : "automatic",
+        person ? "user" : "automatic",
+        person &&
+          change.disposition === "foreground" &&
+          visible &&
+          !viewport.watchOnly &&
+          active &&
+          browserGuestRegistrationOf(active) === registrationId
+          ? captureBrowserLinkOpener(active)
+          : null,
       );
     });
     return () => {
       subscription.dispose();
     };
-  }, [browserView, onOpenLinkInNewTile, tileKey]);
+  }, [
+    browserView,
+    onOpenLinkInNewTile,
+    tileKey,
+    registrationId,
+    visible,
+    viewport.watchOnly,
+  ]);
 
   const attachedBrowserView = surfaceReady ? browserView : null;
   const annotation = useBrowserAnnotationSession({
@@ -632,7 +649,12 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
             return;
           }
           // The reader pressed the chord; nothing scripted reaches here.
-          onOpenLinkInNewTile?.(DEFAULT_BROWSER_TILE_URL, "foreground", "user");
+          onOpenLinkInNewTile?.(
+            DEFAULT_BROWSER_TILE_URL,
+            "foreground",
+            "user",
+            null,
+          );
           return;
         case "focusAddressBar":
           focusAddress();
@@ -741,6 +763,7 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
     <div
       className="flex h-full w-full flex-col bg-canvas text-foreground"
       onPointerDownCapture={viewport.onInteraction}
+      onKeyDownCapture={viewport.onInteraction}
       onFocusCapture={(event) => {
         // Focus the window hands around on its way back is nobody using the
         // tile; only a press or a key is.
@@ -755,7 +778,7 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
         browserView={attachedBrowserView}
         tileKey={tileKey}
       />
-      <BrowserTileToolbar
+      <NativeBrowserToolbar
         controller={{
           ...chromeController,
           disabled: viewport.watchOnly,
@@ -768,13 +791,9 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
           convert: () => props.onConvertToPip?.(),
         }}
       />
-      <BrowserViewportToolbar controller={viewport.controller} />
-      <BrowserReleaseButton
-        shown={viewport.canRelease}
-        onRelease={viewport.release}
-      />
       <BrowserViewportFrame
         viewport={viewport}
+        controlsDisabled={false}
         surfaceRef={surfaceRef}
         registrationId={registrationId}
       >
