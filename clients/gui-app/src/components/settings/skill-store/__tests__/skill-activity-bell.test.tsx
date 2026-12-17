@@ -1,6 +1,6 @@
 import "../../../../../__tests__/test-browser-apis";
 import { useRef, type ReactNode } from "react";
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import {
   afterEach,
@@ -275,10 +275,15 @@ describe("the bell's Changed without approval line", () => {
         );
       }),
     ).toBe(true);
-    // With nothing else in the feed, the panel says the person is caught up.
-    // "Nothing new." is the empty group's own words, and needs the feed to be showing.
+    // With nothing else in the feed, the panel says the person is caught up,
+    // and still draws the group, now empty, above that.
     expect(await screen.findByText("You're all caught up")).toBeTruthy();
-    expect(screen.queryByText("Nothing new.")).toBeNull();
+    expect(
+      within(screen.getByTestId("changed-without-approval-group")).getByText(
+        "Changed without approval",
+      ),
+    ).toBeTruthy();
+    expect(screen.getByText("Nothing new.")).toBeTruthy();
     expect(screen.queryByRole("button", { name: /needs you/ })).toBeNull();
   });
 

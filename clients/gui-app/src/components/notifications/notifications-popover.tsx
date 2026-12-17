@@ -744,6 +744,14 @@ export function NotificationsPopover(
   const isEmpty = fullOccurrenceOrder.length === 0;
   const skillItemCount = skillRequests.length + skillChangeLines.length;
   const nothingToShow = isEmpty && skillItemCount === 0;
+  // Drawn among the sections, and above whatever says the feed is empty: the
+  // group shows whether or not anything else does.
+  const skillChangesGroup = (
+    <ChangedWithoutApprovalGroup
+      lines={skillChangeLines}
+      onOpen={handleOpenSkillChanges}
+    />
+  );
   const isRecentFilteredEmpty =
     !isEmpty && recentIds.length === 0 && isFiltered;
 
@@ -842,6 +850,7 @@ export function NotificationsPopover(
           <NotificationsFeedContent
             isEmpty={nothingToShow}
             presentation={feedStatus}
+            skillChanges={skillChangesGroup}
           >
             <NotificationsFeedSections
               needsYou={
@@ -852,12 +861,7 @@ export function NotificationsPopover(
                   onReview={handleReview}
                 />
               }
-              skillChanges={
-                <ChangedWithoutApprovalGroup
-                  lines={skillChangeLines}
-                  onOpen={handleOpenSkillChanges}
-                />
-              }
+              skillChanges={skillChangesGroup}
               attentionLabel={chrome.attentionLabel}
               attentionIds={attentionIds}
               recentIds={recentIds}
@@ -1255,20 +1259,33 @@ function NotificationFeedStatusBanner(props: {
   return <NotificationFeedStatus presentation={props.presentation} compact />;
 }
 
+/**
+ * The feed's sections, or with nothing in them, the Changed without approval
+ * group above the full-height status or the caught-up view.
+ */
 function NotificationsFeedContent(props: {
   readonly isEmpty: boolean;
   readonly presentation: NotificationFeedStatusPresentation | null;
+  readonly skillChanges: ReactNode;
   readonly children: ReactNode;
 }): ReactNode {
   if (!props.isEmpty) return props.children;
-  if (props.presentation !== null) {
-    return (
-      <NotificationFeedStatus
-        presentation={props.presentation}
-        compact={false}
-      />
-    );
-  }
+  return (
+    <div className="flex h-full min-h-0 flex-col">
+      {props.skillChanges}
+      {props.presentation === null ? (
+        <CaughtUp />
+      ) : (
+        <NotificationFeedStatus
+          presentation={props.presentation}
+          compact={false}
+        />
+      )}
+    </div>
+  );
+}
+
+function CaughtUp(): ReactNode {
   return (
     <div
       className="flex h-full min-h-0 flex-1 flex-col items-center justify-center gap-2 px-4 py-8 text-center text-muted-foreground"
