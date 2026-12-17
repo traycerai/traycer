@@ -109,16 +109,14 @@ function compactCue(choice: HostChoice): string | null {
   return null;
 }
 
-function offersWakeWhileWaking(
+/** The cue is an offer to wake, which a press in flight outranks. */
+function cueOffersWake(
   surfaceState: HostRowSurfaceState,
-  display: string,
   wake: string | null,
   cue: string | null,
 ): boolean {
   return (
     surfaceState.kind !== "refused" &&
-    (display === HOST_SANDBOX_STATE_WORDS.resuming ||
-      display === HOST_SANDBOX_STATE_WORDS.starting) &&
     (wake !== null || cue === STAGED_WAKE_CUE)
   );
 }
@@ -151,8 +149,8 @@ function renderedChoiceStatus(choice: HostChoice, cue: string | null) {
     return { cue, detail, wake, word: null };
   const nextDetail = displayedDetail(info, detail, status, display);
   const compactStatus = status.charAt(0).toUpperCase() + status.slice(1);
-  if (offersWakeWhileWaking(surfaceState, display, wake, cue)) {
-    // A wake in flight shows its word. A row that carries wake terms keeps
+  if (cueOffersWake(surfaceState, wake, cue)) {
+    // A press in flight shows its word. A row that carries wake terms keeps
     // them, and the element a pick measures, so the pick gesture is unchanged.
     const word = display.charAt(0).toUpperCase() + display.slice(1);
     return wake === null
@@ -202,7 +200,7 @@ function HostChoiceCue(props: {
         <span
           data-slot="host-choice-state"
           aria-hidden={detail ? true : undefined}
-          className="shrink-0 text-ui-xs whitespace-nowrap text-muted-foreground"
+          className="min-w-0 truncate text-ui-xs text-muted-foreground"
         >
           {rendered.word}
         </span>

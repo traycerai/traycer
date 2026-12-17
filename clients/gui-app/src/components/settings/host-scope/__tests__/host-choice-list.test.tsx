@@ -109,6 +109,28 @@ function wakeReviewPanel(): HTMLElement {
   return panel;
 }
 
+function sleepingBox() {
+  return hostScopeOptionFixture({
+    hostId: "box",
+    name: "Sleeping box",
+    kind: "sandbox",
+    isLocalMachine: false,
+    connectable: false,
+    item: sandboxHostListItemFixture("box", "suspended", false),
+    sandbox: {
+      state: "suspended",
+      frozen: false,
+      summary: sandboxSummaryFixture({
+        id: "box",
+        hostId: "box",
+        state: "suspended",
+      }),
+      ownerKind: "user",
+      teamOwned: false,
+    },
+  });
+}
+
 function displayedHostIds(): string[] {
   return screen
     .getAllByRole("option")
@@ -423,30 +445,38 @@ describe("HostChoiceList", () => {
   });
 
   it.each([
-    { mode: "stage", consequence: "Selecting won’t wake it", immediate: false },
-    { mode: "wake", consequence: "Wakes on selection", immediate: true },
+    {
+      mode: "stage",
+      consequence: "Selecting won’t wake it",
+      immediate: false,
+      verb: "resume",
+      word: "Resuming",
+    },
+    {
+      mode: "wake",
+      consequence: "Wakes on selection",
+      immediate: true,
+      verb: "resume",
+      word: "Resuming",
+    },
+    {
+      mode: "stage",
+      consequence: "Selecting won’t wake it",
+      immediate: false,
+      verb: "destroy",
+      word: "Destroying",
+    },
+    {
+      mode: "wake",
+      consequence: "Wakes on selection",
+      immediate: true,
+      verb: "destroy",
+      word: "Destroying",
+    },
   ] as const)(
-    "shows Resuming in the $mode-mode cue while a Resume press is open on a sleeping sandbox",
-    ({ mode, consequence, immediate }) => {
-      const sleeping = hostScopeOptionFixture({
-        hostId: "box",
-        name: "Sleeping box",
-        kind: "sandbox",
-        isLocalMachine: false,
-        connectable: false,
-        item: sandboxHostListItemFixture("box", "suspended", false),
-        sandbox: {
-          state: "suspended",
-          frozen: false,
-          summary: sandboxSummaryFixture({
-            id: "box",
-            hostId: "box",
-            state: "suspended",
-          }),
-          ownerKind: "user",
-          teamOwned: false,
-        },
-      });
+    "shows $word in the $mode-mode cue while a $verb press is open on a sleeping sandbox",
+    ({ mode, consequence, immediate, verb, word }) => {
+      const sleeping = sleepingBox();
       const flags = {
         inTask: false,
         disabled: false,
@@ -456,67 +486,63 @@ describe("HostChoiceList", () => {
       };
       const idle = hostChoice(sleeping, flags);
       const pressed = hostChoice(
-        withSandboxDisplayState(sleeping, "suspended", "resume"),
+        withSandboxDisplayState(sleeping, "suspended", verb),
         flags,
       );
-      const cue = (item: HostChoice): string | null => {
+      const cue = (item: HostChoice) => {
         const { unmount } = renderList([item], null, null, null);
-        const text =
-          (
+        const state = row("box").querySelector(
+          '[data-slot="host-choice-state"]',
+        );
+        const seen = {
+          cue: (
             row("box").querySelector("[data-host-wake]") ??
             row("box").querySelector('[data-slot="host-choice-cue"]')
-          )?.textContent ?? null;
-        const word =
-          row("box").querySelector('[data-slot="host-choice-state"]')
-            ?.textContent ?? null;
+          )?.textContent,
+          word: state?.textContent ?? null,
+          // The description already speaks the word, so a second voice would double it.
+          wordHidden: state?.getAttribute("aria-hidden") ?? null,
+        };
         unmount();
-        return [text, word].filter(Boolean).join("|");
+        return seen;
       };
-      expect(cue(idle)).toBe(immediate ? "Wake" : "Stays asleep");
+      expect(cue(idle)).toEqual({
+        cue: immediate ? "Wake" : "Stays asleep",
+        word: null,
+        wordHidden: null,
+      });
       // A wake row keeps its terms for the pick gesture; the word sits beside it.
-      expect(cue(pressed)).toBe(immediate ? "Wake|Resuming" : "Resuming");
+      expect(cue(pressed)).toEqual(
+        immediate
+          ? { cue: "Wake", word, wordHidden: "true" }
+          : { cue: word, word: null, wordHidden: null },
+      );
       expect(pressed.consequence).toBe(consequence);
     },
   );
 
-  it("still asks for a second choice on overflowing wake terms while a Resume press is open", () => {
-    const sleeping = hostScopeOptionFixture({
-      hostId: "box",
-      name: "Sleeping box",
-      kind: "sandbox",
-      isLocalMachine: false,
-      connectable: false,
-      item: sandboxHostListItemFixture("box", "suspended", false),
-      sandbox: {
-        state: "suspended",
-        frozen: false,
-        summary: sandboxSummaryFixture({
-          id: "box",
-          hostId: "box",
-          state: "suspended",
-        }),
-        ownerKind: "user",
-        teamOwned: false,
-      },
-    });
-    const pressed = hostChoice(
-      withSandboxDisplayState(sleeping, "suspended", "resume"),
-      {
-        inTask: false,
-        disabled: false,
-        immediate: true,
-        consequence: "Wakes on selection",
-        mode: "wake",
-      },
-    );
-    const { onChoose } = renderList([pressed], null, null, null);
-    markWakeOverflow("box");
-    fireEvent.click(row("box"));
-    expect(onChoose).not.toHaveBeenCalled();
-    expect(row("box").getAttribute("data-reviewing")).toBe("true");
-    fireEvent.click(row("box"));
-    expect(onChoose).toHaveBeenCalledWith("box");
-  });
+  it.each(["resume", "destroy"] as const)(
+    "still asks for a second choice on overflowing wake terms while a %s press is open",
+    (verb) => {
+      const pressed = hostChoice(
+        withSandboxDisplayState(sleepingBox(), "suspended", verb),
+        {
+          inTask: false,
+          disabled: false,
+          immediate: true,
+          consequence: "Wakes on selection",
+          mode: "wake",
+        },
+      );
+      const { onChoose } = renderList([pressed], null, null, null);
+      markWakeOverflow("box");
+      fireEvent.click(row("box"));
+      expect(onChoose).not.toHaveBeenCalled();
+      expect(row("box").getAttribute("data-reviewing")).toBe("true");
+      fireEvent.click(row("box"));
+      expect(onChoose).toHaveBeenCalledWith("box");
+    },
+  );
 
   it("requires a second choice for overflowing paid wake terms, resets switched review, and invalidates changed terms", () => {
     const first = choice({
