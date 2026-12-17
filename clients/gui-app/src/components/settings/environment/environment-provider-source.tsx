@@ -405,7 +405,11 @@ export function EnvironmentProviderSource(): ReactNode {
       onProfileSignIn={
         canPersonalSignIn
           ? (profileId) =>
-              setPersonalLogin({ providerId, profileId, hostId: null })
+              setPersonalLogin({
+                providerId,
+                profileId,
+                hostId: scope.viewingHost?.hostId ?? null,
+              })
           : undefined
       }
       matchedHostProfile={matchedHostProfile}

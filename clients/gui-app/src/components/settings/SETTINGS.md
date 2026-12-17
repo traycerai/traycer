@@ -958,7 +958,7 @@ computers that use each account as their local sign-in. Other local sign-ins
 appear below. A confirmed signed-out computer shows **Sign in on <computer>**
 when it has no enabled profile covering it. The action starts browser or
 terminal sign-in for that computer. On Personal, **Add a profile** and
-**Sign in again** let the person choose a computer for a managed profile.
+**Sign in again** run on the computer the page is reading.
 A previously read offline
 computer still shows its last report. The app keeps validated reports in
 window memory while Settings observes them and for up to 30 minutes after the
