@@ -144,6 +144,7 @@ describe("artifact index apply", () => {
       levelId: watched,
       revision: `rev-${index}`,
       total: rows.length,
+      folders: 0,
       start,
       rows: rows.slice(start, start + 100),
     });

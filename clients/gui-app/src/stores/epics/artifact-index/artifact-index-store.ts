@@ -153,13 +153,12 @@ export const INITIAL_ARTIFACT_INDEX_STATE: ArtifactIndexState = {
 };
 
 /**
- * One spelling per level key. The contract sends sets strictly ascending, so
- * a key built by the app already has one spelling; this only orders the
- * object's members. Each identifier stays its own JSON value, so no two keys
- * share a spelling whatever their ids and paths contain.
+ * One spelling per level key: a level is its position and its sort. Each
+ * identifier stays its own JSON value, so no two keys share a spelling
+ * whatever their ids and paths contain.
  */
 export function canonicalIndexLevelKey(key: EpicIndexLevelKey): string {
-  const { position, sort, filter } = key;
+  const { position, sort } = key;
   let where: readonly (string | null)[];
   switch (position.kind) {
     case "root":
@@ -176,13 +175,7 @@ export function canonicalIndexLevelKey(key: EpicIndexLevelKey): string {
       ];
       break;
   }
-  return JSON.stringify([
-    where,
-    sort.field,
-    sort.direction,
-    filter.statuses,
-    filter.kinds,
-  ]);
+  return JSON.stringify([where, sort.field, sort.direction]);
 }
 
 /** The level the store holds for a canonical key, if any. */

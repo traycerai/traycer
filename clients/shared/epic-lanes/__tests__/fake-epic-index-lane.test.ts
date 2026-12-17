@@ -14,7 +14,6 @@ import type {
 import { FakeEpicIndexLane } from "../__testing__/fake-epic-index-lane";
 import type { FakeIndexEntry } from "../__testing__/fake-epic-index-lane";
 import {
-  NO_FILTER,
   ROOT_LEVEL,
   SORT_BY_NAME,
   entryOf,
@@ -73,14 +72,13 @@ function childCountOf(r: Rig, levelId: string, id: string): number | null {
 }
 
 function under(artifactId: string): EpicIndexLevelKey {
-  return levelKey({ kind: "artifact", artifactId }, SORT_BY_NAME, NO_FILTER);
+  return levelKey({ kind: "artifact", artifactId }, SORT_BY_NAME);
 }
 
 function folderOf(path: string): EpicIndexLevelKey {
   return levelKey(
     { kind: "folder", parent: { kind: "root" }, path },
     SORT_BY_NAME,
-    NO_FILTER,
   );
 }
 
@@ -209,7 +207,6 @@ describe("effective parent (epicIndexLevelKeySchema): a loop of live artifacts",
       requestId: "where",
       artifactId: "t",
       sort: SORT_BY_NAME,
-      filter: NO_FILTER,
     });
     const located = r.eventsOfKind("located").at(-1);
     expect(located?.answer.result).toBe("found");
@@ -291,5 +288,48 @@ describe("the fake's delayed mode", () => {
     // Only the coverage the adapter declared again on the new subscription:
     // the frame of the replaced one is not answered on it.
     expect(lane.session.deliveredOfKind("range")).toHaveLength(1);
+  });
+});
+
+describe("the folder rows a level answers with", () => {
+  it("counts a level's folders on its range, folders first", () => {
+    const r = rig([
+      entryOf("a1", {}),
+      entryOf("a2", {}),
+      entryOf("a3", {}),
+      entryOf("in-docs", { relativePath: "docs/in-docs.md" }),
+      entryOf("in-notes", { relativePath: "notes/in-notes.md" }),
+    ]);
+
+    const root = r.cover(ROOT_LEVEL);
+
+    const delivered = r.lane.session
+      .deliveredOfKind("range")
+      .filter((frame) => frame.levelId === root);
+    expect(delivered.map((frame) => frame.folders)).toEqual([2]);
+    expect(delivered[0].total).toBe(5);
+    expect(delivered[0].rows.map((row) => row.row)).toEqual([
+      "folder",
+      "folder",
+      "artifact",
+      "artifact",
+      "artifact",
+    ]);
+  });
+
+  it("sends the new folder count with levelsChanged when a write adds a folder", () => {
+    const r = rig([entryOf("a1", {})]);
+    r.cover(ROOT_LEVEL);
+    const before = r.lane.session.deliveredOfKind("levelsChanged").length;
+
+    r.lane.upsert([entryOf("filed", { relativePath: "docs/filed.md" })]);
+
+    const changed = r.lane.session
+      .deliveredOfKind("levelsChanged")
+      .slice(before)
+      .flatMap((frame) => frame.levels);
+    expect(changed.map((level) => [level.total, level.folders])).toEqual([
+      [2, 1],
+    ]);
   });
 });

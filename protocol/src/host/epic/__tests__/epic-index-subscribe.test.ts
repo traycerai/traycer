@@ -251,6 +251,7 @@ function rangeFrame(overrides: object) {
     levelId: "l",
     revision: "r",
     total: 2,
+    folders: 0,
     start: 0,
     rows: [artifactRow(), artifactRow()],
     ...overrides,
@@ -380,13 +381,109 @@ describe("epic.index.subscribe@1.0 server frames", () => {
       childCount: 1,
     } as const;
     expect(
-      serverFrame.safeParse(rangeFrame({ total: 1, rows: [folder] })).success,
+      serverFrame.safeParse(
+        rangeFrame({ total: 1, folders: 1, rows: [folder] }),
+      ).success,
     ).toBe(true);
     expect(
       serverFrame.safeParse(
-        rangeFrame({ total: 1, rows: [{ ...folder, name: "research" }] }),
+        rangeFrame({
+          total: 1,
+          folders: 1,
+          rows: [{ ...folder, name: "research" }],
+        }),
       ).success,
     ).toBe(false);
+  });
+
+  describe("folders", () => {
+    const folder = {
+      row: "folder",
+      path: "research",
+      name: "research",
+      childCount: 1,
+    } as const;
+    const parses = (frame: object) => serverFrame.safeParse(frame).success;
+
+    it("accepts a range whose first `folders` rows are folder rows and the rest artifacts", () => {
+      expect(
+        parses(
+          rangeFrame({
+            total: 3,
+            folders: 1,
+            rows: [folder, artifactRow(), artifactRow()],
+          }),
+        ),
+      ).toBe(true);
+    });
+
+    it("refuses folders above total", () => {
+      expect(
+        parses(rangeFrame({ total: 2, folders: 2, rows: [folder, folder] })),
+      ).toBe(true);
+      expect(
+        parses(rangeFrame({ total: 2, folders: 3, rows: [folder, folder] })),
+      ).toBe(false);
+    });
+
+    it("refuses an artifact row at an offset below `folders`", () => {
+      expect(
+        parses(
+          rangeFrame({
+            total: 3,
+            folders: 2,
+            rows: [folder, artifactRow(), artifactRow()],
+          }),
+        ),
+      ).toBe(false);
+    });
+
+    it("refuses a folder row at an offset at or past `folders`", () => {
+      expect(
+        parses(
+          rangeFrame({
+            total: 2,
+            folders: 0,
+            rows: [artifactRow(), folder],
+          }),
+        ),
+      ).toBe(false);
+    });
+
+    it("judges a range by its offsets in the level, not its position in the frame", () => {
+      expect(
+        parses(
+          rangeFrame({
+            total: 5,
+            folders: 1,
+            start: 1,
+            rows: [artifactRow(), artifactRow()],
+          }),
+        ),
+      ).toBe(true);
+      expect(
+        parses(
+          rangeFrame({
+            total: 5,
+            folders: 3,
+            start: 1,
+            rows: [artifactRow(), artifactRow()],
+          }),
+        ),
+      ).toBe(false);
+    });
+
+    it("refuses a level of levelsChanged whose folders are above its total", () => {
+      const changed = (folders: number) =>
+        parses({
+          kind: "levelsChanged",
+          ...text,
+          generation: 1,
+          levels: [{ levelId: "l", revision: "r", total: 2, folders }],
+        });
+      expect(changed(2)).toBe(true);
+      expect(changed(3)).toBe(false);
+    });
   });
 
   it("states an ancestor folder step's name as the last segment of its path", () => {
@@ -411,7 +508,7 @@ describe("epic.index.subscribe@1.0 server frames", () => {
     ).toBe(true);
   });
 
-  it("answers a locate as found, filteredOut, deleted or unknownId, and no other result", () => {
+  it("answers a locate as found, deleted or unknownId, and no other result", () => {
     const located = (answer: object) => ({
       kind: "located",
       ...text,
@@ -426,7 +523,6 @@ describe("epic.index.subscribe@1.0 server frames", () => {
     };
     const accepted = [
       { result: "found", steps: [step] },
-      { result: "filteredOut" },
       { result: "deleted" },
       { result: "unknownId" },
     ];
@@ -435,6 +531,9 @@ describe("epic.index.subscribe@1.0 server frames", () => {
     }
     expect(
       serverFrame.safeParse(located({ result: "unreachable" })).success,
+    ).toBe(false);
+    expect(
+      serverFrame.safeParse(located({ result: "filteredOut" })).success,
     ).toBe(false);
   });
 
@@ -463,7 +562,6 @@ const level = {
   key: {
     position: { kind: "root" },
     sort: { field: "updated", direction: "desc" },
-    filter: { statuses: [], kinds: [] },
   },
   ranges: [{ start: 0, count: 10, heldRevision: null }],
 } as const;
@@ -504,20 +602,6 @@ describe("epic.index.subscribe@1.0 client frames", () => {
       clientFrame.safeParse(watchFrame([level, { ...level, levelId: "m" }]))
         .success,
     ).toBe(true);
-  });
-
-  it("sends status and kind filter sets strictly ascending", () => {
-    const withFilter = (filter: object) =>
-      clientFrame.safeParse(
-        watchFrame([{ ...level, key: { ...level.key, filter } }]),
-      ).success;
-    const base = { statuses: [], kinds: [] } as const;
-    expect(
-      withFilter({ ...base, statuses: [0, 2], kinds: ["html", "spec"] }),
-    ).toBe(true);
-    expect(withFilter({ ...base, statuses: [2, 0] })).toBe(false);
-    expect(withFilter({ ...base, statuses: [1, 1] })).toBe(false);
-    expect(withFilter({ ...base, kinds: ["spec", "html"] })).toBe(false);
   });
 });
 
@@ -637,6 +721,7 @@ describe("epic.index.subscribe@1.0 frame sizes", () => {
         levelId: `l${index}`,
         revision: "r",
         total: 1,
+        folders: 0,
       }));
     const frame = (count: number) =>
       serverFrame.safeParse({
@@ -703,7 +788,7 @@ describe("epic.index.subscribe@1.0 standing", () => {
     ).toBe(false);
   });
 
-  it("serves rows and filters without a read facet", () => {
+  it("serves rows without a read facet", () => {
     const parsed = serverFrame.safeParse(
       rangeFrame({
         total: 1,
@@ -713,16 +798,26 @@ describe("epic.index.subscribe@1.0 standing", () => {
 
     expect(parsed.success).toBe(true);
     expect(parsed.data).toMatchObject({ rows: [artifactRow()] });
+  });
+
+  it("drops a filter a client still sends on a level key or a locate", () => {
     const filter = { statuses: [], kinds: [], read: "unread" };
     const watch = clientFrame.safeParse(
       watchFrame([{ ...level, key: { ...level.key, filter } }]),
     );
     expect(watch.success).toBe(true);
-    expect(watch.data).toMatchObject({
-      levels: [{ key: { filter: { statuses: [], kinds: [] } } }],
+    expect(watch.data).toMatchObject({ levels: [{ key: level.key }] });
+    expect(JSON.stringify(watch.data)).not.toContain("filter");
+
+    const locate = clientFrame.safeParse({
+      kind: "locate",
+      ...clientText,
+      requestId: "q",
+      artifactId: "a00001",
+      sort: level.key.sort,
+      filter,
     });
-    expect(watch.data).not.toMatchObject({
-      levels: [{ key: { filter: { read: "unread" } } }],
-    });
+    expect(locate.success).toBe(true);
+    expect(JSON.stringify(locate.data)).not.toContain("filter");
   });
 });

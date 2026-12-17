@@ -3,7 +3,6 @@ import {
   EPIC_INDEX_MAX_LEVELS,
   EPIC_INDEX_MAX_RANGES,
   EPIC_INDEX_MAX_PINS,
-  type EpicIndexFilter,
   type EpicIndexSort,
   type EpicIndexLevelKey,
 } from "@traycer/protocol/host/epic/index-subscribe";
@@ -13,7 +12,6 @@ import {
 } from "@traycer-clients/shared/epic-lanes/__testing__/fake-epic-index-lane";
 import type { EpicIndexStreamClientFactory } from "@traycer-clients/shared/epic-lanes/epic-index-lane-adapter";
 import {
-  NO_FILTER,
   ROOT_LEVEL,
   SORT_BY_NAME,
   entryOf,
@@ -123,11 +121,7 @@ function voidEpoch(r: Rig): void {
 /** Levels of an artifact position each, `q0`, `q1`, ... */
 function artifactLevelKeys(count: number): EpicIndexLevelKey[] {
   return Array.from({ length: count }, (_, index) =>
-    levelKey(
-      { kind: "artifact", artifactId: `q${index}` },
-      SORT_BY_NAME,
-      NO_FILTER,
-    ),
+    levelKey({ kind: "artifact", artifactId: `q${index}` }, SORT_BY_NAME),
   );
 }
 
@@ -145,7 +139,6 @@ describe("artifact index session: levels", () => {
     const key = levelKey(
       { kind: "folder", parent: { kind: "root" }, path: "docs" },
       SORT_BY_NAME,
-      NO_FILTER,
     );
 
     const hold = r.session.holdLevel(key);
@@ -237,11 +230,7 @@ describe("artifact index session: levels", () => {
   describe("past the aggregate level budget", () => {
     function holdLevels(r: Rig, count: number): EpicIndexLevelKey[] {
       const keys = Array.from({ length: count }, (_, index) =>
-        levelKey(
-          { kind: "artifact", artifactId: `q${index}` },
-          SORT_BY_NAME,
-          NO_FILTER,
-        ),
+        levelKey({ kind: "artifact", artifactId: `q${index}` }, SORT_BY_NAME),
       );
       for (const key of keys) {
         r.session.holdLevel(key).setWindow({ start: 0, end: 10 });
@@ -261,7 +250,6 @@ describe("artifact index session: levels", () => {
       const first = levelKey(
         { kind: "artifact", artifactId: "p0" },
         SORT_BY_NAME,
-        NO_FILTER,
       );
       r.session.holdLevel(first).setWindow({ start: 0, end: 10 });
       r.settle();
@@ -292,11 +280,7 @@ describe("artifact index session: levels", () => {
     it("covers a stale level again once it is shown, and uncovers the one now shown least recently", () => {
       const r = openRig(parentEntries());
       const hold = r.session.holdLevel(
-        levelKey(
-          { kind: "artifact", artifactId: "p0" },
-          SORT_BY_NAME,
-          NO_FILTER,
-        ),
+        levelKey({ kind: "artifact", artifactId: "p0" }, SORT_BY_NAME),
       );
       hold.setWindow({ start: 0, end: 10 });
       const keys = holdLevels(r, EPIC_INDEX_MAX_LEVELS);
@@ -308,11 +292,7 @@ describe("artifact index session: levels", () => {
       expect(
         levelOfKey(
           r,
-          levelKey(
-            { kind: "artifact", artifactId: "p0" },
-            SORT_BY_NAME,
-            NO_FILTER,
-          ),
+          levelKey({ kind: "artifact", artifactId: "p0" }, SORT_BY_NAME),
         )?.coverage.state,
       ).toBe("covered");
       expect(levelOfKey(r, keys[0])?.coverage.state).toBe("uncovered");
@@ -429,18 +409,17 @@ describe("artifact index session: levels", () => {
 
 describe("artifact index session: locate", () => {
   const SORT = ROOT_LEVEL.sort;
-  const cases: ReadonlyArray<[string, string, EpicIndexFilter, string]> = [
-    ["found", "a00001", NO_FILTER, "found"],
-    ["filteredOut", "a00001", { ...NO_FILTER, kinds: ["file"] }, "filteredOut"],
-    ["deleted", "gone", NO_FILTER, "deleted"],
-    ["unknownId", "nope", NO_FILTER, "unknownId"],
+  const cases: ReadonlyArray<[string, string, string]> = [
+    ["found", "a00001", "found"],
+    ["deleted", "gone", "deleted"],
+    ["unknownId", "nope", "unknownId"],
   ];
 
-  it.each(cases)("resolves %s", async (_label, artifactId, filter, result) => {
+  it.each(cases)("resolves %s", async (_label, artifactId, result) => {
     const r = openRig(rootEntries(3));
     r.lane.remove([markerOf("gone")]);
 
-    const outcome = await r.session.locate("goto", artifactId, SORT, filter);
+    const outcome = await r.session.locate("goto", artifactId, SORT);
 
     expect(outcome.kind).toBe("answer");
     expect(outcome.kind === "answer" ? outcome.answer.result : null).toBe(
@@ -451,9 +430,9 @@ describe("artifact index session: locate", () => {
   it("cancels an older locate with the same purpose when a newer one is asked", async () => {
     const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "queued" });
     const r = rig(lane, rootEntries(3));
-    const older = r.session.locate("goto", "a00000", SORT, NO_FILTER);
-    const newer = r.session.locate("goto", "a00001", SORT, NO_FILTER);
-    const other = r.session.locate("reveal", "a00002", SORT, NO_FILTER);
+    const older = r.session.locate("goto", "a00000", SORT);
+    const newer = r.session.locate("goto", "a00001", SORT);
+    const other = r.session.locate("reveal", "a00002", SORT);
 
     lane.flush();
 
@@ -769,6 +748,7 @@ describe("artifact index session: coverage", () => {
         levelId: "L1",
         revision: "retired",
         total: 0,
+        folders: 0,
         start: 0,
         rows: [],
       });
@@ -875,7 +855,6 @@ describe("artifact index session: coverage", () => {
       const first = levelKey(
         { kind: "artifact", artifactId: "p0" },
         SORT_BY_NAME,
-        NO_FILTER,
       );
       const hold = r.session.holdLevel(first);
       hold.setWindow(PAGE);
@@ -986,14 +965,6 @@ describe("artifact index session: coverage", () => {
   describe("cached levels", () => {
     /** The bound on cached rows: `CACHED_INDEX_ROWS`, a full coverage of `EPIC_INDEX_MAX_RANGES` pages of 100 rows. */
     const CACHE_BOUND = EPIC_INDEX_MAX_RANGES * 100;
-    const OTHER_KINDS = [
-      "canvas",
-      "file",
-      "html",
-      "review",
-      "story",
-      "ticket",
-    ] as const;
     const SORTS: readonly EpicIndexSort[] = (
       ["name", "updated", "created"] as const
     ).flatMap((field) => [
@@ -1001,29 +972,46 @@ describe("artifact index session: coverage", () => {
       { field, direction: "desc" as const },
     ]);
 
-    /** `count` distinct levels of the task root, each reading every `spec` child: they differ by sort and kinds filter alone. */
+    /**
+     * `count` distinct levels, each reading 400 `spec` children: one level per
+     * sort of each of as many parent artifacts as it takes.
+     */
     function heavyLevelKeys(count: number): EpicIndexLevelKey[] {
       const keys: EpicIndexLevelKey[] = [];
-      for (let subset = 0; subset < 2 ** OTHER_KINDS.length; subset += 1) {
-        const kinds: EpicIndexFilter["kinds"] = [
-          "spec",
-          ...OTHER_KINDS.filter((_, index) => (subset >> index) % 2 === 1),
-        ];
-        kinds.sort();
+      for (let parent = 0; keys.length < count; parent += 1) {
         for (const sort of SORTS) {
-          keys.push(levelKey({ kind: "root" }, sort, { statuses: [], kinds }));
+          keys.push(
+            levelKey(
+              { kind: "artifact", artifactId: heavyParentId(parent) },
+              sort,
+            ),
+          );
         }
       }
       return keys.slice(0, count);
     }
 
-    /** One `spec` child per row of a 400-row level. */
-    const FOUR_PAGES = { start: 0, end: 400 };
-    function fourHundredChildren(): FakeIndexEntry[] {
-      return Array.from({ length: 400 }, (_, index) =>
-        entryOf(`h${String(index).padStart(3, "0")}`, {}),
-      );
+    function heavyParentId(index: number): string {
+      return `p${String(index).padStart(3, "0")}`;
     }
+
+    /** The parents of `levels` levels, each with 400 `spec` children: four pages of 100 rows. */
+    function heavyEntries(levels: number): FakeIndexEntry[] {
+      const parents = Math.ceil(levels / SORTS.length);
+      return Array.from({ length: parents }, (_, parent) => [
+        entryOf(heavyParentId(parent), {}),
+        ...Array.from({ length: 400 }, (_, index) =>
+          entryOf(
+            `h${String(parent).padStart(3, "0")}-${String(index).padStart(3, "0")}`,
+            {
+              parentId: heavyParentId(parent),
+            },
+          ),
+        ),
+      ]).flat();
+    }
+
+    const FOUR_PAGES = { start: 0, end: 400 };
 
     function rowsHeld(r: Rig, exceptKey: EpicIndexLevelKey | null): number {
       const except =
@@ -1042,7 +1030,7 @@ describe("artifact index session: coverage", () => {
       // More levels than the lane covers at once, each holding four full pages
       // that its reader's window draws: 92,000 rows, far past the bound.
       const keys = heavyLevelKeys(230);
-      const r = openRig(fourHundredChildren());
+      const r = openRig(heavyEntries(keys.length));
       for (const key of keys) {
         r.session.holdLevel(key).setWindow(FOUR_PAGES);
         r.settle();
@@ -1061,7 +1049,7 @@ describe("artifact index session: coverage", () => {
 
     it("never holds more cached rows than the bound, however many levels are read", () => {
       const keys = heavyLevelKeys(3 * EPIC_INDEX_MAX_LEVELS);
-      const r = openRig(fourHundredChildren());
+      const r = openRig(heavyEntries(keys.length));
       for (const key of keys) {
         const hold = r.session.holdLevel(key);
         hold.setWindow(FOUR_PAGES);
@@ -1085,7 +1073,7 @@ describe("artifact index session: coverage", () => {
     it("trims the pages a moved window leaves behind once the flush has run", () => {
       const keys = heavyLevelKeys(CACHE_BOUND / 400 + 1);
       const [moved] = keys.slice(-1);
-      const r = openRig(fourHundredChildren());
+      const r = openRig(heavyEntries(keys.length));
       for (const key of keys.slice(0, -1)) {
         const hold = r.session.holdLevel(key);
         hold.setWindow(FOUR_PAGES);
@@ -1111,7 +1099,7 @@ describe("artifact index session: coverage", () => {
       // 230 levels each read a page while newest, then the lane covers fewer:
       // the rest keep what they read only as cache.
       const keys = heavyLevelKeys(230);
-      const r = openRig(fourHundredChildren());
+      const r = openRig(heavyEntries(keys.length));
       for (const key of keys) {
         r.session.holdLevel(key).setWindow(null);
         r.settle();
@@ -1176,7 +1164,7 @@ describe("artifact index session: coverage", () => {
 
     it("a new authority epoch drops the levels it leaves empty, in the same update", () => {
       const keys = heavyLevelKeys(CACHE_BOUND / 400);
-      const r = openRig(fourHundredChildren());
+      const r = openRig(heavyEntries(keys.length));
       for (const key of keys) {
         const hold = r.session.holdLevel(key);
         hold.setWindow(FOUR_PAGES);
@@ -1197,7 +1185,7 @@ describe("artifact index session: coverage", () => {
     it("a level just released is kept over levels released before it", () => {
       const keys = heavyLevelKeys(CACHE_BOUND / 400 + 1);
       const [longHeld, ...others] = keys;
-      const r = openRig(fourHundredChildren());
+      const r = openRig(heavyEntries(keys.length));
       const hold = r.session.holdLevel(longHeld);
       hold.setWindow(FOUR_PAGES);
       r.settle();
@@ -1222,7 +1210,7 @@ describe("artifact index session: coverage", () => {
     it("shrinking a covered window trims before the lane's answers to the new watch are published", () => {
       const keys = heavyLevelKeys(CACHE_BOUND / 400 + 1);
       const [held] = keys.slice(-1);
-      const r = openRig(fourHundredChildren());
+      const r = openRig(heavyEntries(keys.length));
       for (const key of keys.slice(0, -1)) {
         const hold = r.session.holdLevel(key);
         hold.setWindow(FOUR_PAGES);
@@ -1314,7 +1302,7 @@ describe("artifact index session: coverage", () => {
     it("uncovering a level trims the cache in the same update", () => {
       const keys = heavyLevelKeys(CACHE_BOUND / 400 + 1);
       const [last] = keys.slice(-1);
-      const r = openRig(fourHundredChildren());
+      const r = openRig(heavyEntries(keys.length));
       // 32 levels read and released fill the cache to the bound exactly.
       for (const key of keys.slice(0, -1)) {
         const hold = r.session.holdLevel(key);
@@ -1369,7 +1357,6 @@ describe("artifact index session: coverage", () => {
           path: "c",
         },
         SORT_BY_NAME,
-        NO_FILTER,
       );
       const second = levelKey(
         {
@@ -1378,7 +1365,6 @@ describe("artifact index session: coverage", () => {
           path: "b:c",
         },
         SORT_BY_NAME,
-        NO_FILTER,
       );
 
       r.session.holdLevel(first).setWindow(PAGE);
@@ -1390,23 +1376,13 @@ describe("artifact index session: coverage", () => {
       expect(levelOfKey(r, second)?.coverage).toEqual({ state: "covered" });
     });
 
-    it("tell levels that differ only in a status, a kind or a sort direction from each other", () => {
+    it("tell levels that differ only in a sort field or a sort direction from each other", () => {
       const r = openRig([]);
       const keys: EpicIndexLevelKey[] = [
         ROOT_LEVEL,
-        levelKey({ kind: "root" }, SORT_BY_NAME, {
-          statuses: [1],
-          kinds: [],
-        }),
-        levelKey({ kind: "root" }, SORT_BY_NAME, {
-          statuses: [],
-          kinds: ["file"],
-        }),
-        levelKey(
-          { kind: "root" },
-          { field: "name", direction: "desc" },
-          NO_FILTER,
-        ),
+        levelKey({ kind: "root" }, { field: "name", direction: "desc" }),
+        levelKey({ kind: "root" }, { field: "updated", direction: "asc" }),
+        levelKey({ kind: "root" }, { field: "created", direction: "asc" }),
       ];
 
       for (const key of keys) r.session.holdLevel(key).setWindow(PAGE);

@@ -10,7 +10,6 @@ import {
 const ROOT_LEVEL_KEY: EpicIndexLevelKey = {
   position: { kind: "root" },
   sort: { field: "updated", direction: "desc" },
-  filter: { statuses: [], kinds: [] },
 };
 const ROOT_LEVEL_CANONICAL_KEY = canonicalIndexLevelKey(ROOT_LEVEL_KEY);
 

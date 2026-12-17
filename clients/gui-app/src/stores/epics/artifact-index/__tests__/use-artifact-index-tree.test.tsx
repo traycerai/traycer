@@ -14,7 +14,6 @@ import {
   type FakeIndexEntry,
 } from "@traycer-clients/shared/epic-lanes/__testing__/fake-epic-index-lane";
 import {
-  NO_FILTER,
   ROOT_LEVEL,
   SORT_BY_NAME,
   entryOf,
@@ -93,7 +92,7 @@ function mount(opened: Opened, expanded: ReadonlySet<string>) {
 }
 
 function under(artifactId: string): EpicIndexLevelKey {
-  return levelKey({ kind: "artifact", artifactId }, SORT_BY_NAME, NO_FILTER);
+  return levelKey({ kind: "artifact", artifactId }, SORT_BY_NAME);
 }
 
 /** The ranges a level was last declared with, by its key. */

@@ -6,7 +6,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { FakeEpicIndexLane } from "@traycer-clients/shared/epic-lanes/__testing__/fake-epic-index-lane";
 import {
-  NO_FILTER,
   ROOT_LEVEL,
   indexStreamClientFactory,
   levelKey,
@@ -29,7 +28,6 @@ const SHOWN = { start: 0, end: 5 };
 const CACHED_LEVEL = levelKey(
   { kind: "root" },
   { field: "name", direction: "desc" },
-  NO_FILTER,
 );
 const NOTHING_MORE_THAN_ENOUGH = Number.MAX_SAFE_INTEGER;
 

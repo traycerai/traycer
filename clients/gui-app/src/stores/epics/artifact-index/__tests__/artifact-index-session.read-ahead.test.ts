@@ -9,15 +9,14 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   EPIC_INDEX_MAX_RANGES,
   EPIC_INDEX_MAX_RANGES_PER_LEVEL,
-  type EpicIndexFilter,
   type EpicIndexLevelKey,
+  type EpicIndexSort,
 } from "@traycer/protocol/host/epic/index-subscribe";
 import {
   FakeEpicIndexLane,
   type FakeIndexEntry,
 } from "@traycer-clients/shared/epic-lanes/__testing__/fake-epic-index-lane";
 import {
-  NO_FILTER,
   ROOT_LEVEL,
   SORT_BY_NAME,
   entryOf,
@@ -125,7 +124,6 @@ function watchCount(r: Rig): number {
 const DOCS = levelKey(
   { kind: "folder", parent: { kind: "root" }, path: "docs" },
   SORT_BY_NAME,
-  NO_FILTER,
 );
 
 function indexEntries(): FakeIndexEntry[] {
@@ -134,6 +132,46 @@ function indexEntries(): FakeIndexEntry[] {
     return entryOf(id, { relativePath: `docs/${id}` });
   });
   return [...docs, ...rootEntries(1_000)];
+}
+
+const CHILD_SORTS: readonly EpicIndexSort[] = (
+  ["name", "updated", "created"] as const
+).flatMap((field) => [
+  { field, direction: "asc" as const },
+  { field, direction: "desc" as const },
+]);
+
+function parentId(index: number): string {
+  return `p${String(index).padStart(3, "0")}`;
+}
+
+/** `count` distinct levels: each sort of as many parent artifacts as it takes. */
+function childLevelKeys(count: number): EpicIndexLevelKey[] {
+  const keys: EpicIndexLevelKey[] = [];
+  for (let parent = 0; keys.length < count; parent += 1) {
+    for (const sort of CHILD_SORTS) {
+      keys.push(
+        levelKey({ kind: "artifact", artifactId: parentId(parent) }, sort),
+      );
+    }
+  }
+  return keys.slice(0, count);
+}
+
+/** The parents of `levels` levels of {@link childLevelKeys}, each with 1,000 children. */
+function childrenOfParents(levels: number): FakeIndexEntry[] {
+  const parents = Math.ceil(levels / CHILD_SORTS.length);
+  return Array.from({ length: parents }, (_, parent) => [
+    entryOf(parentId(parent), {}),
+    ...Array.from({ length: 1_000 }, (_, index) =>
+      entryOf(
+        `c${String(parent).padStart(3, "0")}-${String(index).padStart(4, "0")}`,
+        {
+          parentId: parentId(parent),
+        },
+      ),
+    ),
+  ]).flat();
 }
 
 afterEach(() => {
@@ -306,7 +344,6 @@ describe("a reply is timed from the moment its watch goes out", () => {
     const level = levelKey(
       { kind: "root" },
       { field: "updated", direction: "desc" },
-      NO_FILTER,
     );
     // One holder of the level asks start 200, another start 0.
     const low = r.session.holdLevel(level);
@@ -329,7 +366,6 @@ describe("a reply is timed from the moment its watch goes out", () => {
     const next = levelKey(
       { kind: "root" },
       { field: "created", direction: "desc" },
-      NO_FILTER,
     );
     const holder = r.session.holdLevel(next);
     r.move(holder, 20_000, 0, 50);
@@ -549,10 +585,10 @@ describe("the page grows with the lead", () => {
 });
 
 describe("a level no holder draws", () => {
-  const TOTAL_ONLY = levelKey({ kind: "root" }, SORT_BY_NAME, {
-    statuses: [],
-    kinds: ["spec"],
-  });
+  const TOTAL_ONLY = levelKey(
+    { kind: "root" },
+    { field: "created", direction: "desc" },
+  );
 
   function grown(): Rig {
     const r = openRig(indexEntries());
@@ -582,43 +618,6 @@ describe("a level no holder draws", () => {
 });
 
 describe("the budgets under read-ahead", () => {
-  const SORTS = ["name", "updated", "created"] as const;
-  const KINDS = [
-    "canvas",
-    "file",
-    "html",
-    "review",
-    "story",
-    "ticket",
-  ] as const;
-
-  /** `count` distinct levels of the task root, each listing every spec. */
-  function rootLevels(count: number): EpicIndexLevelKey[] {
-    const keys: EpicIndexLevelKey[] = [];
-    for (let subset = 0; subset < 2 ** KINDS.length; subset += 1) {
-      const kinds: EpicIndexFilter["kinds"] = [
-        "spec",
-        ...KINDS.filter((_, index) => (subset >> index) % 2 === 1),
-      ];
-      kinds.sort();
-      for (const field of SORTS) {
-        for (const direction of ["asc", "desc"] as const) {
-          keys.push(
-            levelKey(
-              { kind: "root" },
-              { field, direction },
-              {
-                statuses: [],
-                kinds,
-              },
-            ),
-          );
-        }
-      }
-    }
-    return keys.slice(0, count);
-  }
-
   it("reads at most four pages of a level, on the starting grid and the grown one", () => {
     const r = openRig(indexEntries());
     const root = r.session.holdLevel(ROOT_LEVEL);
@@ -646,10 +645,10 @@ describe("the budgets under read-ahead", () => {
   });
 
   it("covers at most 128 ranges over all levels once the page has grown", () => {
-    const r = openRig(indexEntries());
+    const keys = childLevelKeys(40);
+    const r = openRig([...indexEntries(), ...childrenOfParents(keys.length)]);
     measureReplies(r, { first: 100, extensions: [] });
     expect(rootPageRowsAfterMoving(r, 1_000)).toEqual([200]);
-    const keys = rootLevels(40);
     for (const key of keys) {
       r.move(r.session.holdLevel(key), 2_000, 0, 800);
     }
@@ -678,7 +677,6 @@ describe("the pages planned for a long jump", () => {
     const fresh = levelKey(
       { kind: "root" },
       { field: "updated", direction: "desc" },
-      NO_FILTER,
     );
     const hold = r.session.holdLevel(fresh);
     r.move(hold, 1_000, 0, 50);
@@ -736,43 +734,16 @@ describe("a new subscription after the page grew", () => {
 });
 
 describe("one reading of the clock per flush", () => {
-  const SPEC_PLUS = ["canvas", "file", "html", "review"] as const;
-
-  /** `count` distinct levels of the task root that each list every root spec. */
-  function fullLevels(count: number): EpicIndexLevelKey[] {
-    const keys: EpicIndexLevelKey[] = [];
-    for (let subset = 0; subset < 2 ** SPEC_PLUS.length; subset += 1) {
-      const kinds: EpicIndexFilter["kinds"] = [
-        "spec",
-        ...SPEC_PLUS.filter((_, index) => (subset >> index) % 2 === 1),
-      ];
-      kinds.sort();
-      for (const direction of ["asc", "desc"] as const) {
-        keys.push(
-          levelKey(
-            { kind: "root" },
-            { field: "name", direction },
-            {
-              statuses: [],
-              kinds,
-            },
-          ),
-        );
-      }
-    }
-    return keys.slice(0, count);
-  }
-
   /**
    * The coverage of 33 levels held, 127 ranges on 32 of them, after a holder
    * of the 33rd moved to `[80,100)` `ageMs` after `[140,160)` and back, with a
    * clock that moves on at every read.
    */
   function coverageAfterMoving(ageMs: number): string[] {
-    const r = openRig(indexEntries());
+    const r = openRig([...indexEntries(), ...childrenOfParents(32)]);
     measureReplies(r, { first: 100, extensions: [] });
     // 31 levels cover four pages and one covers three: 127 of the 128 ranges.
-    const others = fullLevels(32);
+    const others = childLevelKeys(32);
     others.forEach((key, index) => {
       r.move(r.session.holdLevel(key), 5_000, 0, index === 0 ? 300 : 400);
     });

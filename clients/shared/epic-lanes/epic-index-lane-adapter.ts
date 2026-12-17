@@ -40,7 +40,6 @@ import {
   EPIC_INDEX_MAX_RANGES_PER_LEVEL,
   EPIC_INDEX_MAX_ROWS_PER_RANGE,
   type EpicIndexBudget,
-  type EpicIndexFilter,
   type EpicIndexLevelKey,
   type EpicIndexLevelRow,
   type EpicIndexLocatedAnswer,
@@ -103,7 +102,6 @@ export interface EpicIndexLocateRequest {
   readonly requestId: string;
   readonly artifactId: string;
   readonly sort: EpicIndexSort;
-  readonly filter: EpicIndexFilter;
 }
 
 /** The connection as the consumer should present it. */
@@ -508,7 +506,6 @@ export function createEpicIndexLaneAdapter(
       requestId: request.requestId,
       artifactId: request.artifactId,
       sort: request.sort,
-      filter: request.filter,
     });
   }
 
