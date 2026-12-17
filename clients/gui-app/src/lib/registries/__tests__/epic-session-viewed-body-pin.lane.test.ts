@@ -6,7 +6,14 @@
  * the last holder is.
  */
 import { act, waitFor } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+} from "vitest";
 import { FakeEpicIndexLane } from "@traycer-clients/shared/epic-lanes/__testing__/fake-epic-index-lane";
 import { entryOf } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
 import { fakeDurableStreamTransports } from "@/lib/host/test-support/fake-durable-stream-transport";
@@ -128,6 +135,31 @@ describe("a body viewed on a handle that reads the index lane", () => {
       "named once on the wire",
     ).toHaveLength(1);
     expect(unpinned().filter((id) => id === viewed.artifactId)).toHaveLength(1);
+  });
+});
+
+describe("two views of a body on a handle that reads the index lane", () => {
+  it("keeps the remaining view's record hold, and gives it its writer when the pin answers, after the first view is stopped twice", async () => {
+    const viewed = await viewedOnLane("viewed-body-double-stop", "queued");
+    const index = indexOf(viewed);
+    const handle = __getOpenEpicRegistryForTests().peek(viewed.epicId);
+    if (handle === null) throw new Error("the task is not open");
+    // Only the two views below show the body, and its pin has no answer yet.
+    viewed.rig.closeTile();
+    const stopFirst = handle.observeMountedBody?.(viewed.artifactId, "spec");
+    const stopSecond = handle.observeMountedBody?.(viewed.artifactId, "spec");
+    onTestFinished(() => stopSecond?.());
+    expect(writerOf(viewed)).not.toBe("writable");
+
+    stopFirst?.();
+    stopFirst?.();
+
+    expect(
+      indexPinOf(index.store.getState(), viewed.artifactId),
+      "the remaining view still holds the pin",
+    ).not.toBeNull();
+    act(() => viewed.lane.flush());
+    await waitFor(() => expect(writerOf(viewed)).toBe("writable"));
   });
 });
 

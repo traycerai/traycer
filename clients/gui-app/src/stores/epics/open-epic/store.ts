@@ -3081,7 +3081,8 @@ export function createOpenEpicStore(
   /**
    * Each viewer of a body and the kind it shows the body as, latest mounted
    * last. A viewer is removed by its own identity, so closing one view never
-   * changes what a later view of the same body shows.
+   * changes what a later view of the same body shows, and it counts in
+   * `viewedBodies` exactly while it is listed here.
    */
   const shownBodyViews = new Map<string, readonly ShownBodyView[]>();
   const viewedBodyListeners = new Set<() => void>();
@@ -3187,10 +3188,12 @@ export function createOpenEpicStore(
       notifyViewedBodies();
     }
     return () => {
+      // A view is stopped once: a second stop finds it gone and leaves the
+      // other views, their count and their record hold as they are.
+      const shown = shownBodyViews.get(artifactId) ?? [];
+      if (!shown.includes(view)) return;
       releaseRecord();
-      const views = (shownBodyViews.get(artifactId) ?? []).filter(
-        (shown) => shown !== view,
-      );
+      const views = shown.filter((other) => other !== view);
       if (views.length > 0) shownBodyViews.set(artifactId, views);
       else shownBodyViews.delete(artifactId);
       const count = viewedBodies.get(artifactId) ?? 0;
