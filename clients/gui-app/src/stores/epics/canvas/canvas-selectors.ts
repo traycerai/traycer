@@ -184,7 +184,8 @@ export function isTileRefRecordLive(
   projectionHostId: string | null,
 ): boolean {
   if (!isTileRefRecordBacked(ref)) return true;
-  if (chatRemovalOutranksPresence(ref, liveness)) return false;
+  const removal = ref.type === "chat" ? liveness.chatRemoval(ref) : null;
+  if (removalOutranksPresence(removal)) return false;
   // With no projection host yet, a disabled record query cannot classify a
   // ref as same-host or cross-host and therefore cannot prove it disappeared.
   if (isHostAuthoritativeRef(ref) && projectionHostId === null) return true;
@@ -207,7 +208,7 @@ export function isTileRefRecordLive(
   if (pendingCreateArtifactIds.has(ref.id)) return true;
   if (liveness.hasLiveRecord(ref.id)) return true;
   if (ref.type !== "chat") return false;
-  return liveness.chatRemoval(ref) === null;
+  return removal === null;
 }
 
 export function makeSelectEpicCanvas(tabId: string | undefined) {

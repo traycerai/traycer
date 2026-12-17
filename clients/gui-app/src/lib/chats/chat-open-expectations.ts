@@ -128,8 +128,16 @@ function keyOf(address: ChatOpenAddress): string {
   return [address.epicId, address.chatId, address.hostId].join("\u0000");
 }
 
+let revision = 0;
+
 function notify(): void {
+  revision += 1;
   for (const listener of listeners) listener();
+}
+
+/** Moves with every change to the held opens and their instances. */
+export function readChatOpenExpectationsRevision(): number {
+  return revision;
 }
 
 /**

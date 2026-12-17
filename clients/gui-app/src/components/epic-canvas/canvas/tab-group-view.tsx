@@ -2440,8 +2440,9 @@ function poolCopySurfaceProps(
  * and is simply not this viewer's to read any more.
  *
  * A retraction names a bare id. Under `unarchived` coverage it speaks only
- * for a chat bound to the session's host (`sessionHostId`), as in the sweep:
- * another host's chat that shares the id keeps its surface.
+ * for a chat no exemption keeps, as in the sweep: one bound to the session's
+ * host (`sessionHostId`) whose create is not still pending here. Another
+ * host's chat that shares the id keeps its surface.
  *
  * Other tabs answer `null` without the store ever being asked about them.
  * Extracted from `ActiveTabBody` rather than inlined for the same reason
@@ -2452,11 +2453,13 @@ function useTabRetraction(
   activeTab: EpicCanvasTileRef,
   coverage: ChatListCoverage,
   sessionHostId: string | null,
+  pendingCreate: boolean,
 ): ChatRecordRemovalReason | null {
   const retraction = useEpicChatRetraction(
     activeTab.type === "chat" ? activeTab.id : null,
   );
-  return coverage === "whole" || activeTab.hostId === sessionHostId
+  return coverage === "whole" ||
+    (activeTab.hostId === sessionHostId && !pendingCreate)
     ? retraction
     : null;
 }
@@ -2502,15 +2505,6 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
   // machinery at epic-view altitude, not a chat tab - hence the canvas host,
   // not `useTabHostId()`.
   const activeHostIdForRecordGate = useCanvasHostId();
-  const tabRetraction = useTabRetraction(
-    activeTab,
-    chatRemovalFacts.chatListCoverage,
-    activeHostIdForRecordGate,
-  );
-  const isRetractedAsRevoked = tabRetraction === "revoked";
-  const revokedChatKind = useChatTitleKind(
-    isRetractedAsRevoked ? activeTab.id : null,
-  );
   // Per-tab membership selectors: each tab only re-renders when its own
   // entry flips, not when any other tab is marked/unmarked.
   const isSelfDeleted = useEpicCanvasStore((s) =>
@@ -2524,6 +2518,16 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
           activeTab.id,
         )
       : s.pendingCreateArtifactIds.has(activeTab.id),
+  );
+  const tabRetraction = useTabRetraction(
+    activeTab,
+    chatRemovalFacts.chatListCoverage,
+    activeHostIdForRecordGate,
+    isPendingCreate,
+  );
+  const isRetractedAsRevoked = tabRetraction === "revoked";
+  const revokedChatKind = useChatTitleKind(
+    isRetractedAsRevoked ? activeTab.id : null,
   );
   // Terminals, browser surfaces, diff/PR tiles, workspace files, output
   // windows, the comm graph, and blank tabs are renderer-only, so a cloud

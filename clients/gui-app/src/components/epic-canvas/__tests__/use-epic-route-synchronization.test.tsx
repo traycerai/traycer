@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import {
   act,
+  cleanup,
   fireEvent,
   render,
   renderHook,
@@ -4650,8 +4651,16 @@ describe("useEpicRouteSynchronization closing a chat tab on a removal fact", () 
 
   const OWNER = "user-1";
 
-  beforeEach(resetStores);
-  afterEach(resetStores);
+  // The sweep re-renders when a held open changes, so a hook an earlier test
+  // left mounted must be gone before this suite files one.
+  beforeEach(() => {
+    cleanup();
+    resetStores();
+  });
+  afterEach(() => {
+    cleanup();
+    resetStores();
+  });
 
   function chatTabOn(id: string, hostId: string): EpicCanvasTileRef {
     return {
@@ -5189,6 +5198,62 @@ describe("useEpicRouteSynchronization closing a chat tab on a removal fact", () 
             holdOwnDeleteAndRetraction(remote.id);
 
             mount(routeIntent(tabId, undefined, undefined));
+
+            await waitFor(() => {
+              expect(tileOf(store, tabId, instanceId)).toBeUndefined();
+            });
+          },
+        );
+      });
+
+      it("closes an untagged tab once its open is confirmed after the sweep has already kept it", async () => {
+        await withRealCanvas(
+          "Late confirmation",
+          async ({ store, tabId, mount }) => {
+            testState.autoOpenTarget = null;
+            const remote: EpicCanvasTileRef = {
+              id: "late-confirmed-chat",
+              instanceId: "inst-late-confirmed-chat",
+              type: "chat",
+              name: "Remote chat",
+              hostId: REMOTE_HOST,
+            };
+            const instanceId = placeAdmitted(store, tabId, remote, false);
+            const control: EpicCanvasTileRef = {
+              id: "late-confirmed-control",
+              instanceId: "inst-late-confirmed-control",
+              type: "spec",
+              name: "Removed spec",
+              hostId: "host-1",
+            };
+            store
+              .getState()
+              .placeTileInTabFromSource(tabId, control, "direct_ui", {
+                preview: false,
+                authority: undefined,
+              });
+            holdOwnDeleteAndRetraction(remote.id);
+            mount(routeIntent(tabId, undefined, undefined));
+            await waitFor(() => {
+              expect(
+                Object.values(
+                  store.getState().canvasByTabId[tabId]?.tilesByInstanceId ??
+                    {},
+                ).some((tile) => tile?.id === control.id),
+              ).toBe(false);
+            });
+            expect(tileOf(store, tabId, instanceId)).toBeDefined();
+
+            const address = {
+              epicId: EPIC_ID,
+              chatId: remote.id,
+              hostId: remote.hostId,
+            };
+            const held = readChatOpenExpectation(address);
+            if (held === null) throw new Error("no expectation is held");
+            act(() => {
+              markChatOpenInstanceMatched(address, held.token, instanceId);
+            });
 
             await waitFor(() => {
               expect(tileOf(store, tabId, instanceId)).toBeUndefined();

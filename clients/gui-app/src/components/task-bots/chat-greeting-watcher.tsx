@@ -4,7 +4,7 @@ import { useSnapshotLoading } from "@/components/epic-canvas/snapshots/snapshot-
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { openAskedNewBot } from "@/lib/bots-in-tasks/start-thread";
 import {
-  chatRemovalFact,
+  chatAbsenceFact,
   chatRemovalStateOf,
   NO_CLOUD_EVIDENCE,
 } from "@/lib/chats/chat-removal-fact";
@@ -64,21 +64,17 @@ export function ChatGreetingWatcher(props: {
     }
   }, [chatIds, epicId, tabId]);
 
-  // A chat is gone only on a removal fact: until the chat list has answered,
-  // a reload's rows can lag its snapshot. The prune re-runs when the held
-  // chats, the list's answer or an `unarchived` fact changes, never on a
-  // rename.
+  // A greeting goes once no chat of its id is visible: until the chat list
+  // has answered, a reload's rows can lag its snapshot. It names a bare chat
+  // id, so a retraction or an own delete, which could be another host's chat,
+  // does not remove it. The prune re-runs when the held chats, the list's
+  // answer or an `unarchived` fact changes, never on a rename.
   useEffect(() => {
     if (!snapshotLoaded) return;
     const state = chatRemovalStateOf(handle.store.getState());
     pruneChatGreetings(
       epicId,
-      (chatId) =>
-        chatRemovalFact(
-          state,
-          { chatId, ownerUserId: null, hostId: null },
-          NO_CLOUD_EVIDENCE,
-        ) !== null,
+      (chatId) => chatAbsenceFact(state, chatId, NO_CLOUD_EVIDENCE) !== null,
       Date.now(),
     );
   }, [

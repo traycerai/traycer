@@ -196,7 +196,7 @@ describe("ChatGreetingWatcher forgetting the greeting of a removed chat", () => 
       expect(readChatGreeting("held-chat")).not.toBeNull();
     });
 
-    it("re-checks greetings when a retraction arrives", () => {
+    it("keeps a greeting on a retraction of its id, and forgets it once the session also holds the id as absent", () => {
       holdFacts({
         chatListCoverage: "unarchived",
         chatRecordListAuthoritative: true,
@@ -206,9 +206,11 @@ describe("ChatGreetingWatcher forgetting the greeting of a removed chat", () => 
       vi.setSystemTime(now - GRACE_MS - 1);
       greet("late-chat");
       vi.setSystemTime(now);
-      expect(readChatGreeting("late-chat")).not.toBeNull();
 
       holdFacts({ chatRetractions: { "late-chat": "deleted" } });
+      expect(readChatGreeting("late-chat")).not.toBeNull();
+
+      holdFacts({ absentIds: new Set(["late-chat"]) });
 
       expect(readChatGreeting("late-chat")).toBeNull();
     });

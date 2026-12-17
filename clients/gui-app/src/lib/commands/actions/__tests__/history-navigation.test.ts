@@ -2039,6 +2039,18 @@ describe("back and forward over a closed chat tile and its removal facts", () =>
       expect(requirePreviewTabId(tabId)).toBe(otherHost.instanceId);
     });
 
+    it("restores another host's chat that shares the marked id when Forward lands on it after a park, under unarchived coverage", () => {
+      const { tabId, paneId, otherHost } = closeOtherHostChat("unarchived");
+      expect(getOpenEpicRegistry().park("e1")).toBe(true);
+
+      const landing = nestedHref("e1", tabId, paneId, otherHost.instanceId);
+      const history = seedPersistentHistory([`/epics/e1/${tabId}`, landing], 0);
+      vi.spyOn(history, "go").mockImplementation(() => {});
+      goForward({ history });
+
+      expect(requirePreviewTabId(tabId)).toBe(otherHost.instanceId);
+    });
+
     it("discards that chat after a park, under whole coverage", () => {
       const { tabId, paneId, otherHost } = closeOtherHostChat("whole");
       expect(getOpenEpicRegistry().park("e1")).toBe(true);

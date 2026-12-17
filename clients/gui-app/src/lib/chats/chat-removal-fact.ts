@@ -140,7 +140,23 @@ export function chatRemovalFact(
   if (state.chatListCoverage === "unarchived") {
     const removal = removalOf(state, subject);
     if (removal !== null) return removal;
-    return state.absentIds.has(subject.chatId) &&
+  }
+  return chatAbsenceFact(state, subject.chatId, cloud);
+}
+
+/**
+ * Whether no chat of `chatId` is visible to this reader, whatever else it
+ * holds for that id: the `absent` that `chatRemovalFact` answers when no
+ * retraction or own delete comes first. For a reader that knows only a bare
+ * id, which a retraction or an own delete cannot be pinned to.
+ */
+export function chatAbsenceFact(
+  state: ChatRemovalState,
+  chatId: string,
+  cloud: ChatCloudEvidence,
+): "absent" | null {
+  if (state.chatListCoverage === "unarchived") {
+    return state.absentIds.has(chatId) &&
       cloud.answered &&
       cloud.authorized &&
       !cloud.known
@@ -150,7 +166,19 @@ export function chatRemovalFact(
   if (!state.chatRecordListAuthoritative || !cloud.answered || cloud.known) {
     return null;
   }
-  return state.heldChatIds.includes(subject.chatId) ? null : "absent";
+  return holds(state.heldChatIds, chatId) ? null : "absent";
+}
+
+const heldChatIdSets = new WeakMap<readonly string[], ReadonlySet<string>>();
+
+/** Membership in `heldChatIds`, built once per held list. */
+function holds(heldChatIds: readonly string[], chatId: string): boolean {
+  let held = heldChatIdSets.get(heldChatIds);
+  if (held === undefined) {
+    held = new Set(heldChatIds);
+    heldChatIdSets.set(heldChatIds, held);
+  }
+  return held.has(chatId);
 }
 
 /**

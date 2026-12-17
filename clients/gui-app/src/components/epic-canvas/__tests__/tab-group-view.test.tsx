@@ -3639,6 +3639,27 @@ describe("<TabGroupView /> published-copy fallback for a same-host chat with no 
       });
     });
 
+    it("keeps the live surface of a same-host chat on a revoked retraction while its create is pending, with no banner", async () => {
+      testState.sessionHostId = CHAT.hostId;
+      testState.chatRetractionByChatId.set(CHAT.id, "revoked");
+      useEpicCanvasStore.getState().markArtifactPendingCreate(CHAT.id);
+      seedCanvas([CHAT], CHAT.instanceId);
+      holdRetraction("revoked");
+      const { container } = renderInSession();
+
+      await waitFor(() => {
+        expect(
+          container.querySelector(`[data-testid="tile-${CHAT.id}"]`),
+        ).not.toBeNull();
+      });
+      expect(
+        container.querySelector(`[data-testid="chat-dead-tile-${CHAT.id}"]`),
+      ).toBeNull();
+      expect(
+        container.querySelector('[data-testid="deleted-node-body"]'),
+      ).toBeNull();
+    });
+
     it("keeps the live surface of a same-host chat on a deleted retraction while this app's own delete mark is set", async () => {
       testState.sessionHostId = CHAT.hostId;
       testState.chatRetractionByChatId.set(CHAT.id, "deleted");

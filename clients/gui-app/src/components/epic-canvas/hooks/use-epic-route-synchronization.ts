@@ -79,6 +79,8 @@ import {
   openAgreesWithHeldExpectation,
   placeChatOpenTile,
   readChatOpenExpectation,
+  readChatOpenExpectationsRevision,
+  subscribeChatOpenExpectations,
   useHeldChatOpenExpectation,
 } from "@/lib/chats/chat-open-expectations";
 import { TILE_NOT_PLACED } from "@/stores/epics/canvas/actions";
@@ -1107,6 +1109,15 @@ export function useEpicRouteSynchronization(
     handle.store,
     useShallow(selectChatRemovalFacts),
   );
+  // Under `unarchived` coverage an open confirmed later can name the owner an
+  // own delete matches, so a change to the held opens re-runs the sweep.
+  const chatOpensRevision = useSyncExternalStore(
+    subscribeChatOpenExpectations,
+    () =>
+      chatRemovalFacts.chatListCoverage === "unarchived"
+        ? readChatOpenExpectationsRevision()
+        : 0,
+  );
   // Under `unarchived` coverage a retraction or an own delete closes a chat
   // tab whatever the cloud list says, and absence waits for that list inside
   // `chatRemovalFact`, so nothing here waits for it.
@@ -1197,6 +1208,7 @@ export function useEpicRouteSynchronization(
     chatRecordListAuthoritative,
     cloudChatsAuthorizeSweep,
     cloudChatsCloudAuthorized,
+    chatOpensRevision,
     canvas,
     records,
     heldRecordIds,
