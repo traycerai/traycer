@@ -15,7 +15,6 @@ import {
 } from "../__testing__/fake-epic-index-lane";
 import {
   ROOT_LEVEL,
-  NO_FILTER,
   entryOf,
   indexStreamClientFactory,
   levelKey,
@@ -70,7 +69,6 @@ function harness(options: {
 const OTHER_ROOT_LEVEL: EpicIndexLevelKey = levelKey(
   { kind: "root" },
   { field: "updated", direction: "desc" },
-  NO_FILTER,
 );
 
 const FIRST_TEN: readonly EpicIndexRange[] = [{ start: 0, count: 10 }];
@@ -296,7 +294,6 @@ describe("epic index lane adapter", () => {
         requestId: "r1",
         artifactId: "a00002",
         sort: ROOT_LEVEL.sort,
-        filter: ROOT_LEVEL.filter,
       });
       const generationsBefore = [
         ...session(h).sentOfKind("watch"),

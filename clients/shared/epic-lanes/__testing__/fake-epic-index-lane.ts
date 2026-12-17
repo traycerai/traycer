@@ -7,8 +7,7 @@
  * parsed by the real client against the server schema. It keeps a whole index
  * and serves it by the contract's rules: levels by range under the fixed
  * order, each row placed by its effective parent ({@link effectiveParents}),
- * folder rows from `relativePath`, filters with the ancestors that reach a
- * match, `childCount` per row, pins at two grades with their ancestor chains
+ * folder rows from `relativePath`, `childCount` per row, pins at two grades with their ancestor chains
  * and content coverage (`local` only while it plays a computer serving the
  * task), `locate`, budgets and their refusals, generations, and a new
  * authority epoch.
@@ -49,7 +48,6 @@ import {
   type EpicIndexContent,
   type EpicIndexContentRefs,
   type EpicIndexDeletedArtifact,
-  type EpicIndexFilter,
   type EpicIndexLevelKey,
   type EpicIndexLevelRow,
   type EpicIndexLocalContentRefs,
@@ -181,7 +179,6 @@ class IndexView {
   private readonly parents: ReadonlyMap<string, string | null>;
   /** Children by effective parent id, the task root under `""`. */
   private readonly childrenBySlot = new Map<string, FakeIndexEntry[]>();
-  private readonly matchMemo = new Map<string, boolean>();
 
   constructor(readonly entries: ReadonlyMap<string, FakeIndexEntry>) {
     this.parents = effectiveParents(entries);
@@ -203,50 +200,20 @@ class IndexView {
     return this.childrenBySlot.get(parentId ?? "") ?? [];
   }
 
-  matchesSelf(entry: FakeIndexEntry, filter: EpicIndexFilter): boolean {
-    const artifact = entry.artifact;
-    if (filter.kinds.length > 0 && !filter.kinds.includes(artifact.kind)) {
-      return false;
-    }
-    if (filter.statuses.length > 0) {
-      if (artifact.kind !== "ticket" && artifact.kind !== "story") return false;
-      if (!filter.statuses.includes(artifact.status)) return false;
-    }
-    return true;
-  }
-
-  /** Whether `entry` is listed under `filter`: it matches, or leads to a match. */
-  listed(entry: FakeIndexEntry, filter: EpicIndexFilter): boolean {
-    if (filter.kinds.length === 0 && filter.statuses.length === 0) return true;
-    const memoKey = `${filter.kinds.join(",")}|${filter.statuses.join(",")}\u0000${entry.artifact.id}`;
-    const memo = this.matchMemo.get(memoKey);
-    if (memo !== undefined) return memo;
-    this.matchMemo.set(memoKey, false);
-    const answer =
-      this.matchesSelf(entry, filter) ||
-      this.children(entry.artifact.id).some((child) =>
-        this.listed(child, filter),
-      );
-    this.matchMemo.set(memoKey, answer);
-    return answer;
-  }
-
   /**
    * The rows of the level at `parentId` (`null`: the task root, which lists
    * every artifact whose effective parent it is), inside the folder at
-   * `folder` (`""` for the parent itself), under `filter` and `sort`.
+   * `folder` (`""` for the parent itself), under `sort`.
    */
   levelRows(
     parentId: string | null,
     folder: string,
-    filter: EpicIndexFilter,
     sort: EpicIndexSort,
   ): EpicIndexLevelRow[] {
     const folderRows = new Map<string, { path: string; name: string }>();
     const artifactRows: FakeIndexEntry[] = [];
     const prefix = folder === "" ? "" : `${folder}/`;
     for (const entry of this.children(parentId)) {
-      if (!this.listed(entry, filter)) continue;
       const path = folderPathOf(entry.artifact);
       if (path === folder) {
         artifactRows.push(entry);
@@ -272,14 +239,14 @@ class IndexView {
         row: "folder",
         path: row.path,
         name: row.name,
-        childCount: this.levelRows(parentId, row.path, filter, sort).length,
+        childCount: this.levelRows(parentId, row.path, sort).length,
       });
     }
     for (const entry of artifactRows) {
       rows.push({
         row: "artifact",
         artifact: entry.artifact,
-        childCount: this.levelRows(entry.artifact.id, "", filter, sort).length,
+        childCount: this.levelRows(entry.artifact.id, "", sort).length,
       });
     }
     return rows;
@@ -695,7 +662,6 @@ type LocatedStep = Extract<
 >["steps"][number];
 
 const UTF8 = new TextEncoder();
-const NO_FILTER: EpicIndexFilter = { statuses: [], kinds: [] };
 const ANY_SORT: EpicIndexSort = { field: "updated", direction: "desc" };
 
 /**
@@ -1157,8 +1123,7 @@ export class FakeEpicIndexLane implements IStreamClient<HostStreamRpcRegistry> {
     }
     const row = {
       artifact: entry.artifact,
-      childCount: view.levelRows(entry.artifact.id, "", NO_FILTER, ANY_SORT)
-        .length,
+      childCount: view.levelRows(entry.artifact.id, "", ANY_SORT).length,
       ancestors: view.ancestors(entry),
     };
     if (grade === "row") return { state: "live", row };
@@ -1185,12 +1150,7 @@ export class FakeEpicIndexLane implements IStreamClient<HostStreamRpcRegistry> {
       hasBinaryPayload: false,
       authorityEpoch: this.authorityEpoch,
       requestId: frame.requestId,
-      answer: this.locate(
-        connection,
-        frame.artifactId,
-        frame.sort,
-        frame.filter,
-      ),
+      answer: this.locate(connection, frame.artifactId, frame.sort),
     });
   }
 
@@ -1198,7 +1158,6 @@ export class FakeEpicIndexLane implements IStreamClient<HostStreamRpcRegistry> {
     connection: ServedConnection,
     artifactId: string,
     sort: EpicIndexSort,
-    filter: EpicIndexFilter,
   ): EpicIndexLocatedAnswer {
     const entry = this.entries.get(artifactId);
     if (entry === undefined) {
@@ -1207,9 +1166,6 @@ export class FakeEpicIndexLane implements IStreamClient<HostStreamRpcRegistry> {
         : { result: "unknownId" };
     }
     const view = this.viewFor();
-    if (!view.listed(entry, filter)) {
-      return { result: "filteredOut" };
-    }
     // The artifacts from the outermost one down to the target, by effective
     // parents.
     const chain: FakeIndexEntry[] = [];
@@ -1235,7 +1191,7 @@ export class FakeEpicIndexLane implements IStreamClient<HostStreamRpcRegistry> {
         steps.push(
           this.locatedStep(
             connection,
-            { position, sort, filter },
+            { position, sort },
             (row) => row.row === "folder" && row.path === path,
           ),
         );
@@ -1245,7 +1201,7 @@ export class FakeEpicIndexLane implements IStreamClient<HostStreamRpcRegistry> {
       steps.push(
         this.locatedStep(
           connection,
-          { position, sort, filter },
+          { position, sort },
           (row) =>
             row.row === "artifact" && row.artifact.id === link.artifact.id,
         ),
@@ -1315,16 +1271,15 @@ export class FakeEpicIndexLane implements IStreamClient<HostStreamRpcRegistry> {
     let rows: EpicIndexLevelRow[];
     switch (position.kind) {
       case "root":
-        rows = view.levelRows(null, "", key.filter, key.sort);
+        rows = view.levelRows(null, "", key.sort);
         break;
       case "artifact":
-        rows = view.levelRows(position.artifactId, "", key.filter, key.sort);
+        rows = view.levelRows(position.artifactId, "", key.sort);
         break;
       case "folder":
         rows = view.levelRows(
           position.parent.kind === "root" ? null : position.parent.artifactId,
           position.path,
-          key.filter,
           key.sort,
         );
         break;

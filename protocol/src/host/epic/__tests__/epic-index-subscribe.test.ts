@@ -411,7 +411,7 @@ describe("epic.index.subscribe@1.0 server frames", () => {
     ).toBe(true);
   });
 
-  it("answers a locate as found, filteredOut, deleted or unknownId, and no other result", () => {
+  it("answers a locate as found, deleted or unknownId, and no other result", () => {
     const located = (answer: object) => ({
       kind: "located",
       ...text,
@@ -426,7 +426,6 @@ describe("epic.index.subscribe@1.0 server frames", () => {
     };
     const accepted = [
       { result: "found", steps: [step] },
-      { result: "filteredOut" },
       { result: "deleted" },
       { result: "unknownId" },
     ];
@@ -435,6 +434,9 @@ describe("epic.index.subscribe@1.0 server frames", () => {
     }
     expect(
       serverFrame.safeParse(located({ result: "unreachable" })).success,
+    ).toBe(false);
+    expect(
+      serverFrame.safeParse(located({ result: "filteredOut" })).success,
     ).toBe(false);
   });
 
@@ -463,7 +465,6 @@ const level = {
   key: {
     position: { kind: "root" },
     sort: { field: "updated", direction: "desc" },
-    filter: { statuses: [], kinds: [] },
   },
   ranges: [{ start: 0, count: 10, heldRevision: null }],
 } as const;
@@ -504,20 +505,6 @@ describe("epic.index.subscribe@1.0 client frames", () => {
       clientFrame.safeParse(watchFrame([level, { ...level, levelId: "m" }]))
         .success,
     ).toBe(true);
-  });
-
-  it("sends status and kind filter sets strictly ascending", () => {
-    const withFilter = (filter: object) =>
-      clientFrame.safeParse(
-        watchFrame([{ ...level, key: { ...level.key, filter } }]),
-      ).success;
-    const base = { statuses: [], kinds: [] } as const;
-    expect(
-      withFilter({ ...base, statuses: [0, 2], kinds: ["html", "spec"] }),
-    ).toBe(true);
-    expect(withFilter({ ...base, statuses: [2, 0] })).toBe(false);
-    expect(withFilter({ ...base, statuses: [1, 1] })).toBe(false);
-    expect(withFilter({ ...base, kinds: ["spec", "html"] })).toBe(false);
   });
 });
 
@@ -703,7 +690,7 @@ describe("epic.index.subscribe@1.0 standing", () => {
     ).toBe(false);
   });
 
-  it("serves rows and filters without a read facet", () => {
+  it("serves rows without a read facet", () => {
     const parsed = serverFrame.safeParse(
       rangeFrame({
         total: 1,
@@ -713,16 +700,26 @@ describe("epic.index.subscribe@1.0 standing", () => {
 
     expect(parsed.success).toBe(true);
     expect(parsed.data).toMatchObject({ rows: [artifactRow()] });
+  });
+
+  it("drops a filter a client still sends on a level key or a locate", () => {
     const filter = { statuses: [], kinds: [], read: "unread" };
     const watch = clientFrame.safeParse(
       watchFrame([{ ...level, key: { ...level.key, filter } }]),
     );
     expect(watch.success).toBe(true);
-    expect(watch.data).toMatchObject({
-      levels: [{ key: { filter: { statuses: [], kinds: [] } } }],
+    expect(watch.data).toMatchObject({ levels: [{ key: level.key }] });
+    expect(JSON.stringify(watch.data)).not.toContain("filter");
+
+    const locate = clientFrame.safeParse({
+      kind: "locate",
+      ...clientText,
+      requestId: "q",
+      artifactId: "a00001",
+      sort: level.key.sort,
+      filter,
     });
-    expect(watch.data).not.toMatchObject({
-      levels: [{ key: { filter: { read: "unread" } } }],
-    });
+    expect(locate.success).toBe(true);
+    expect(JSON.stringify(locate.data)).not.toContain("filter");
   });
 });

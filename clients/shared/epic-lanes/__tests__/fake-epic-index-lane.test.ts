@@ -14,7 +14,6 @@ import type {
 import { FakeEpicIndexLane } from "../__testing__/fake-epic-index-lane";
 import type { FakeIndexEntry } from "../__testing__/fake-epic-index-lane";
 import {
-  NO_FILTER,
   ROOT_LEVEL,
   SORT_BY_NAME,
   entryOf,
@@ -73,14 +72,13 @@ function childCountOf(r: Rig, levelId: string, id: string): number | null {
 }
 
 function under(artifactId: string): EpicIndexLevelKey {
-  return levelKey({ kind: "artifact", artifactId }, SORT_BY_NAME, NO_FILTER);
+  return levelKey({ kind: "artifact", artifactId }, SORT_BY_NAME);
 }
 
 function folderOf(path: string): EpicIndexLevelKey {
   return levelKey(
     { kind: "folder", parent: { kind: "root" }, path },
     SORT_BY_NAME,
-    NO_FILTER,
   );
 }
 
@@ -209,7 +207,6 @@ describe("effective parent (epicIndexLevelKeySchema): a loop of live artifacts",
       requestId: "where",
       artifactId: "t",
       sort: SORT_BY_NAME,
-      filter: NO_FILTER,
     });
     const located = r.eventsOfKind("located").at(-1);
     expect(located?.answer.result).toBe("found");

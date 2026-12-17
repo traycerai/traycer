@@ -39,7 +39,6 @@ import {
   EPIC_INDEX_MAX_RANGES,
   EPIC_INDEX_MAX_RANGES_PER_LEVEL,
   EPIC_INDEX_MAX_ROWS_PER_RANGE,
-  type EpicIndexFilter,
   type EpicIndexLevelKey,
   type EpicIndexLocatedAnswer,
   type EpicIndexPinGrade,
@@ -200,14 +199,13 @@ export interface ArtifactIndexSession {
     signal: AbortSignal | null,
   ): Promise<ArtifactPinOutcome>;
   /**
-   * Where an artifact is under a sort and filter. A newer `locate` with the
-   * same `purpose` cancels the older one.
+   * Where an artifact is under a sort. A newer `locate` with the same
+   * `purpose` cancels the older one.
    */
   locate(
     purpose: string,
     artifactId: string,
     sort: EpicIndexSort,
-    filter: EpicIndexFilter,
   ): Promise<IndexLocateOutcome>;
   /** Send the coverage gathered since the last flush now. */
   flush(): void;
@@ -1284,7 +1282,7 @@ export function createArtifactIndexSession(
     acquirePin,
     awaitPinAnswer,
 
-    locate(purpose, artifactId, sort, filter) {
+    locate(purpose, artifactId, sort) {
       const previous = locates.get(purpose);
       if (previous !== undefined) {
         adapter.cancelLocate(previous.requestId);
@@ -1300,7 +1298,7 @@ export function createArtifactIndexSession(
       return new Promise<IndexLocateOutcome>((resolve) => {
         locates.set(purpose, { requestId, resolve });
         purposeByRequest.set(requestId, purpose);
-        adapter.locate({ requestId, artifactId, sort, filter });
+        adapter.locate({ requestId, artifactId, sort });
       });
     },
 

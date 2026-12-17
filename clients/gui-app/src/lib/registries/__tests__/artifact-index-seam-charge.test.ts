@@ -11,7 +11,6 @@ import {
   type FakeIndexEntry,
 } from "@traycer-clients/shared/epic-lanes/__testing__/fake-epic-index-lane";
 import {
-  NO_FILTER,
   ROOT_LEVEL,
   entryOf,
   levelKey,
@@ -45,7 +44,6 @@ const SHOWN = { start: 0, end: 5 };
 const CACHED_LEVEL = levelKey(
   { kind: "root" },
   { field: "name", direction: "desc" },
-  NO_FILTER,
 );
 
 function runtime() {

@@ -5,7 +5,6 @@
 import type {
   EpicIndexArtifact,
   EpicIndexDeletedArtifact,
-  EpicIndexFilter,
   EpicIndexLevelKey,
   EpicIndexPosition,
   EpicIndexSort,
@@ -20,11 +19,6 @@ import {
 } from "../epic-index-lane-adapter";
 import type { FakeEpicIndexLane, FakeIndexEntry } from "./fake-epic-index-lane";
 
-export const NO_FILTER: EpicIndexFilter = {
-  statuses: [],
-  kinds: [],
-};
-
 export const SORT_BY_NAME: EpicIndexSort = {
   field: "name",
   direction: "asc",
@@ -33,16 +27,14 @@ export const SORT_BY_NAME: EpicIndexSort = {
 export function levelKey(
   position: EpicIndexPosition,
   sort: EpicIndexSort,
-  filter: EpicIndexFilter,
 ): EpicIndexLevelKey {
-  return { position, sort, filter };
+  return { position, sort };
 }
 
-/** The task root, by name, unfiltered. */
+/** The task root, by name. */
 export const ROOT_LEVEL: EpicIndexLevelKey = levelKey(
   { kind: "root" },
   SORT_BY_NAME,
-  NO_FILTER,
 );
 
 export interface EntryFields {

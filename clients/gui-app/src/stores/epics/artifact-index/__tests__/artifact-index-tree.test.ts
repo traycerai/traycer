@@ -14,7 +14,6 @@ import {
   type FakeIndexEntry,
 } from "@traycer-clients/shared/epic-lanes/__testing__/fake-epic-index-lane";
 import {
-  NO_FILTER,
   ROOT_LEVEL,
   SORT_BY_NAME,
   entryOf,
@@ -87,14 +86,14 @@ function openRig(entries: readonly FakeIndexEntry[]): Rig {
 }
 
 function under(artifactId: string): EpicIndexLevelKey {
-  return levelKey({ kind: "artifact", artifactId }, SORT_BY_NAME, NO_FILTER);
+  return levelKey({ kind: "artifact", artifactId }, SORT_BY_NAME);
 }
 
 function folderLevel(
   parent: EpicIndexFolderParent,
   path: string,
 ): EpicIndexLevelKey {
-  return levelKey({ kind: "folder", parent, path }, SORT_BY_NAME, NO_FILTER);
+  return levelKey({ kind: "folder", parent, path }, SORT_BY_NAME);
 }
 
 function rowsOf(layout: ArtifactIndexTreeLayout): ArtifactIndexTreeRow[] {

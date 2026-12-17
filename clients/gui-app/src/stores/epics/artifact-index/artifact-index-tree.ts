@@ -231,14 +231,11 @@ function openedBy(
   };
 }
 
-/** The tree has no filter: every level is read unfiltered. */
-const UNFILTERED: EpicIndexLevelKey["filter"] = { statuses: [], kinds: [] };
-
 function levelKeyAt(
   position: EpicIndexPosition,
   view: ArtifactIndexTreeView,
 ): EpicIndexLevelKey {
-  return { position, sort: view.sort, filter: UNFILTERED };
+  return { position, sort: view.sort };
 }
 
 /** Where a row that opens a level is drawn. */
