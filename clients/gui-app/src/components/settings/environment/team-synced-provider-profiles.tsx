@@ -25,11 +25,13 @@ import {
   type ProfilePinResolution,
 } from "@/components/providers/provider-profile-model";
 import { profileStatusText } from "@traycer-clients/shared/providers/profile-status";
-import { ProfileIdentity } from "@/components/settings/panels/provider-profile-scoped-section";
+import {
+  ProfileIdentity,
+  ProfilePlanBadge,
+} from "@/components/settings/panels/provider-profile-scoped-section";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import {
   providerDisplayName,
   providerIdToGuiHarnessId,
@@ -446,7 +448,6 @@ function TeamSelectedProfileSummary(props: {
       ? props.liveProfile
       : null;
   const tier = props.liveProfile?.identity?.tier ?? null;
-  const planText = tier !== null && tier.length > 0 ? tier : null;
   return (
     <div className="flex min-w-0 flex-auto flex-wrap items-center gap-x-2 gap-y-1 text-ui-xs text-muted-foreground">
       {liveEmailProfile === null ? null : (
@@ -458,22 +459,7 @@ function TeamSelectedProfileSummary(props: {
       <Badge variant="outline" size="xs" wrap className="shrink-0">
         {teamProfileStatusLabel(props.profile)}
       </Badge>
-      {planText === null ? null : (
-        <TooltipWrapper
-          label={planText}
-          side="top"
-          sideOffset={undefined}
-          align="end"
-        >
-          <Badge
-            variant="outline"
-            size="xs"
-            className="max-w-[min(28vw,14rem)] shrink-0"
-          >
-            <span className="truncate">{planText}</span>
-          </Badge>
-        </TooltipWrapper>
-      )}
+      <ProfilePlanBadge tier={tier} />
     </div>
   );
 }

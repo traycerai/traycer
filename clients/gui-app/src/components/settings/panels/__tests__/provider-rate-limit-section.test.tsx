@@ -1,4 +1,5 @@
 import type { ProviderRateLimits as ProviderRateLimitSnapshot } from "@traycer/protocol/host";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
   cleanup,
@@ -791,5 +792,80 @@ describe("ProviderRateLimitForProvider", () => {
     expect(
       screen.getByRole("button", { name: "Refresh usage limits" }),
     ).toHaveProperty("disabled", false);
+  });
+
+  it("withholds Codex reset-credit actions when canResetCredit is false on both wrappers", () => {
+    mocks.data = envelope({
+      ...CODEX_RATE_LIMITS,
+      resetCredits: { availableCount: 2, credits: null },
+    });
+    const queryClient = new QueryClient();
+    const view = render(
+      <QueryClientProvider client={queryClient}>
+        <EmbeddedProviderRateLimitForProvider
+          providerId="codex"
+          profileId="work-profile"
+          usageUpdatedAt={null}
+          canResetCredit={false}
+          fetchEligible
+        />
+      </QueryClientProvider>,
+    );
+    expect(screen.queryByRole("button", { name: "Use reset" })).toBeNull();
+
+    view.rerender(
+      <QueryClientProvider client={queryClient}>
+        <ProviderRateLimitForProvider
+          providerId="codex"
+          profileId="work-profile"
+          usageUpdatedAt={null}
+          canResetCredit={false}
+          fetchEligible
+        />
+      </QueryClientProvider>,
+    );
+    expect(screen.queryByRole("button", { name: "Use reset" })).toBeNull();
+
+    view.rerender(
+      <QueryClientProvider client={queryClient}>
+        <EmbeddedProviderRateLimitForProvider
+          providerId="codex"
+          profileId="work-profile"
+          usageUpdatedAt={null}
+          canResetCredit
+          fetchEligible
+        />
+      </QueryClientProvider>,
+    );
+    expect(screen.getByRole("button", { name: "Use reset" })).toBeTruthy();
+  });
+
+  it("uses an explicit hostName override instead of PersonalPageContext hostName", () => {
+    mocks.data = envelope(CODEX_RATE_LIMITS);
+    render(
+      <PersonalPageContext.Provider
+        value={{
+          section: "providers",
+          pick: PERSONAL_PICK,
+          state: { kind: "unknown" },
+          hostName: "Window Mac",
+          hostId: "host-window",
+          client: null,
+          notices: NO_NOTICES,
+        }}
+      >
+        <EmbeddedProviderRateLimitForProvider
+          providerId="codex"
+          profileId="work-profile"
+          usageUpdatedAt={null}
+          hostName="Studio"
+          canResetCredit
+          fetchEligible
+        />
+      </PersonalPageContext.Provider>,
+    );
+
+    expect(screen.getByText(/as reported by Studio/)).toBeTruthy();
+    expect(screen.queryByText(/Window Mac/)).toBeNull();
   });
 });

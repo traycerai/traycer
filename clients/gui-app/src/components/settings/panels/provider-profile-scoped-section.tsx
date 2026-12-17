@@ -762,22 +762,7 @@ function ProfileSummary({
         <Badge variant="outline" size="xs" wrap className="shrink-0">
           {inventory.badge}
         </Badge>
-        {planText !== null ? (
-          <TooltipWrapper
-            label={planText}
-            side="top"
-            sideOffset={undefined}
-            align="end"
-          >
-            <Badge
-              variant="outline"
-              size="xs"
-              className="max-w-[min(28vw,14rem)] shrink-0"
-            >
-              <span className="truncate">{planText}</span>
-            </Badge>
-          </TooltipWrapper>
-        ) : null}
+        <ProfilePlanBadge tier={planText} />
       </div>
       <div>
         {terminalLine === null ? null : (
@@ -797,6 +782,24 @@ function ProfileSummary({
         )}
       </div>
     </div>
+  );
+}
+
+export function ProfilePlanBadge(props: {
+  readonly tier: string | null;
+}): ReactNode {
+  const { tier } = props;
+  if (tier === null || tier.length === 0) return null;
+  return (
+    <TooltipWrapper label={tier} side="top" sideOffset={undefined} align="end">
+      <Badge
+        variant="outline"
+        size="xs"
+        className="max-w-[min(28vw,14rem)] shrink-0"
+      >
+        <span className="truncate">{tier}</span>
+      </Badge>
+    </TooltipWrapper>
   );
 }
 

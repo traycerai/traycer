@@ -32,7 +32,7 @@ import {
   matchedHostProfileForRow,
 } from "./environment-provider-accounts";
 import { TeamContentNeedsHost } from "./team-content-needs-host";
-import { usePickedTeamLabel } from "./team-pick-label";
+import { useConfigurationName } from "./team-pick-label";
 import {
   useTeamProviderRecords,
   type TeamProviderRecords,
@@ -61,10 +61,7 @@ function useViewingComputerLimitGuard(
   onOpenHostPicker: () => void,
 ): ViewingComputerLimitGuard {
   const scope = useTeamViewingHost();
-  const source = useConfigurationSource();
-  const configurationName =
-    usePickedTeamLabel(source.kind === "pool" ? source.environmentId : "") ??
-    "this team";
+  const configurationName = useConfigurationName();
   const viewingHostId = scope.viewingHost?.hostId ?? null;
   const offlineMessage =
     computer?.offline === true ? `${unreachableNoticeTitle(computer)}.` : null;

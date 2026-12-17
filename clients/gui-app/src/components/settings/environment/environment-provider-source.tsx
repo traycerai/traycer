@@ -95,7 +95,7 @@ import {
   EnvironmentSelectedProfileLimits,
 } from "./environment-selected-profile-limits";
 import { TeamViewingHostPicker } from "./team-viewing-host-picker";
-import { usePickedTeamLabel } from "./team-pick-label";
+import { useConfigurationName } from "./team-pick-label";
 import { FallbackCrossLinkRow } from "../panels/fallback/fallback-cross-link-row";
 import { TraycerSubscriptionSection } from "../panels/traycer-subscription-section";
 import { ConfigurationProfiles } from "./team-configuration-profiles";
@@ -231,7 +231,7 @@ export function EnvironmentProviderSource(): ReactNode {
   const [personalFocus, setPersonalFocus] = useState<string | null>(null);
   const [hostPickerOpen, setHostPickerOpen] = useState(false);
   const [os, setOs] = useState<EnvironmentOs>("any");
-  const configurationName = useEnvironmentConfigurationName(source);
+  const configurationName = useConfigurationName();
   const [issue, setIssue] = useState<ConfigurationWriteIssue>(null);
   const writes = useConfigurationItemWrites(query, (result) =>
     setIssue(configurationWriteIssue(result)),
@@ -788,13 +788,6 @@ function useComputerSections(input: {
       />
     ),
   };
-}
-
-function useEnvironmentConfigurationName(source: ConfigurationSource): string {
-  const label = usePickedTeamLabel(
-    source.kind === "pool" ? source.environmentId : "",
-  );
-  return label ?? "this team";
 }
 
 function activeTeamProfileSignInRequest(

@@ -78,7 +78,7 @@ vi.mock("@/components/settings/environment/team-viewing-host-binding", () => ({
   }) => (reads.bound ? props.children : props.unavailable),
 }));
 vi.mock("@/components/settings/environment/team-pick-label", () => ({
-  usePickedTeamLabel: () => "Acme",
+  useConfigurationName: () => "Acme",
 }));
 vi.mock("@/components/settings/panels/provider-rate-limit-section", () => ({
   EmbeddedProviderRateLimitForProvider: (props: {
@@ -396,7 +396,6 @@ describe("EnvironmentSelectedProfileLimits", () => {
           profileRowsById={new Map([["team-plan", "team-plan"]])}
           computer={{
             ...computer,
-            offline: false,
             query: { ...computer.query, isError: true, refetch: null },
           }}
           onSignInProfile={null}
@@ -471,7 +470,7 @@ describe("EnvironmentSelectedProfileLimits", () => {
           computer={{
             ...computer,
             offline: true,
-            query: { ...computer.query, isError: false, refetch: null },
+            query: { ...computer.query, refetch: null },
           }}
           onSignInProfile={null}
           onOpenHostPicker={() => undefined}
@@ -546,5 +545,26 @@ describe("EnvironmentSelectedProfileLimits", () => {
 
     expect(reads.cards).toEqual([]);
     expect(container.textContent).toBe("");
+  });
+
+  it("shows the host-needed notice when no viewing host is bound", () => {
+    reads.bound = false;
+    render(
+      <ConfigurationSourceContext.Provider value={TEAM_POOL}>
+        <EnvironmentSelectedProfileLimits
+          providerId="claude-code"
+          selectedRowKey="team-plan"
+          profileRowsById={new Map([["team-plan", "team-plan"]])}
+          computer={null}
+          onSignInProfile={null}
+          onOpenHostPicker={() => undefined}
+        />
+      </ConfigurationSourceContext.Provider>,
+    );
+
+    expect(
+      screen.getByText(/Rate limits need a host running Acme\./),
+    ).toBeTruthy();
+    expect(reads.cards).toEqual([]);
   });
 });

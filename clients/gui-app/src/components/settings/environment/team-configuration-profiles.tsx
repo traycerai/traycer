@@ -14,11 +14,13 @@ import {
   resolveProfilePin,
   type RemovedProviderProfile,
 } from "@/components/providers/provider-profile-model";
-import { ProfileIdentity } from "@/components/settings/panels/provider-profile-scoped-section";
+import {
+  ProfileIdentity,
+  ProfilePlanBadge,
+} from "@/components/settings/panels/provider-profile-scoped-section";
 import { ProfileSummaryActions } from "@/components/settings/panels/profile-summary-actions";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { ProfileEditDialogPresentation } from "@/components/settings/panels/profile-edit-dialog-presentation";
 import { configurationProfileValueSchema } from "@/hooks/environment/team/configuration-item-values";
 import { useConfigurationItemMutations } from "@/hooks/environment/team/use-configuration-item-mutations";
@@ -244,15 +246,16 @@ function ConfigurationProfileSummary(props: {
         {profileAuthStatusText(liveProfile)}
       </Badge>
     );
-  const planChip = renderProfilePlanChip(liveProfile.identity?.tier ?? null);
-  if (identityNode === null && statusBadge === null && planChip === null) {
+  const planTier = liveProfile.identity?.tier ?? null;
+  const hasPlan = planTier !== null && planTier.length > 0;
+  if (identityNode === null && statusBadge === null && !hasPlan) {
     return null;
   }
   return (
     <div className="flex min-w-0 flex-auto flex-wrap items-center gap-x-2 gap-y-1 text-ui-xs text-muted-foreground">
       {identityNode}
       {statusBadge}
-      {planChip}
+      <ProfilePlanBadge tier={planTier} />
     </div>
   );
 }
@@ -272,21 +275,6 @@ function renderConfigurationIdentity(
     <span className="min-w-0 flex-auto whitespace-normal break-words">
       {accountIdentity}
     </span>
-  );
-}
-
-function renderProfilePlanChip(tier: string | null): ReactNode {
-  if (tier === null || tier.length === 0) return null;
-  return (
-    <TooltipWrapper label={tier} side="top" sideOffset={undefined} align="end">
-      <Badge
-        variant="outline"
-        size="xs"
-        className="max-w-[min(28vw,14rem)] shrink-0"
-      >
-        <span className="truncate">{tier}</span>
-      </Badge>
-    </TooltipWrapper>
   );
 }
 
