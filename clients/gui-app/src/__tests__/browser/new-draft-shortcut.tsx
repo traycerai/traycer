@@ -1,9 +1,4 @@
-import {
-  useEffect,
-  useLayoutEffect,
-  type ReactElement,
-  type ReactNode,
-} from "react";
+import { useLayoutEffect, type ReactElement, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { create } from "zustand";
 import { DndContext } from "@dnd-kit/core";
@@ -473,25 +468,6 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) => {
   return messenger;
 };
 
-export function SignedIn(props: {
-  readonly children: ReactNode;
-}): ReactElement {
-  const authStatus = useAuthStore((state) => state.status);
-  useEffect(() => {
-    if (authStatus === "signed-in") return;
-    useAuthStore.getState().setSignedIn(
-      {
-        userId: FIXTURE_USER_ID,
-        userName: "Shortcut User",
-        email: "shortcut@example.invalid",
-      },
-      { userId: FIXTURE_USER_ID, username: "Shortcut User" },
-      ownerTeam ? TEAM_SHAREABLE : [],
-    );
-  }, [authStatus]);
-  return <>{props.children}</>;
-}
-
 /**
  * Every ownership read this window starts stays in flight until a spec
  * settles it. Only the authn round trip is replaced: the era the read is
@@ -658,6 +634,17 @@ function seedStartPage(): string {
   return draftId;
 }
 
+// Signed in before any draft is made: landing drafts are per account, and a
+// sign-in after the seeding below would reset them as an account change.
+useAuthStore.getState().setSignedIn(
+  {
+    userId: FIXTURE_USER_ID,
+    userName: "Shortcut User",
+    email: "shortcut@example.invalid",
+  },
+  { userId: FIXTURE_USER_ID, username: "Shortcut User" },
+  ownerTeam ? TEAM_SHAREABLE : [],
+);
 const firstDraftId = seedStartPage();
 if (pendingMode || ackHeld) {
   useLandingDraftStore.getState().setDraftIntro(firstDraftId, {
@@ -750,14 +737,12 @@ function buildRouter() {
                   fallback={<div data-testid="new-draft-shortcut-fallback" />}
                 >
                   <WindowsBridgeContext.Provider value={windowsBridgeValue}>
-                    <SignedIn>
-                      <TabNavigationRouteBridge />
-                      <NewTaskActionHost />
-                      <EpicSessionControllerBridge />
-                      <OwnershipAnswer>
-                        <AppSurface />
-                      </OwnershipAnswer>
-                    </SignedIn>
+                    <TabNavigationRouteBridge />
+                    <NewTaskActionHost />
+                    <EpicSessionControllerBridge />
+                    <OwnershipAnswer>
+                      <AppSurface />
+                    </OwnershipAnswer>
                   </WindowsBridgeContext.Provider>
                 </HostRuntimeProvider>
               </RoutedKeybindings>

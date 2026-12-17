@@ -33,6 +33,7 @@ import { openChatSearchResult } from "@/lib/chat-search/open-chat-search-result"
 import { basenameOfPath } from "@/lib/path";
 import { useRelativeTimestamp } from "@/lib/relative-time";
 import { cn } from "@/lib/utils";
+import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
 
 const REMOVED_NOTE = "Removed. The agent may ask you next time.";
@@ -464,6 +465,8 @@ function RuleAllowRow(props: {
   const { allow, onNote } = props;
   const remove = usePermissionAllowRemoveRuleMutation();
   const place = placeLine(allow.place, "Anywhere in this repo");
+  // A synced rule's repo is `<host>/<owner>/<name>`, shown whole; an older host sends no
+  // `synced` and gets no scope note, since it cannot say.
   return (
     <AllowedRowShell
       subject={allow.subject}
@@ -471,9 +474,24 @@ function RuleAllowRow(props: {
       notes={place === null ? [] : [place]}
       allowedAt={allow.allowedAt}
       conversation={
-        <span className="truncate text-ui-sm text-foreground">
-          Every conversation in {basenameOfPath(allow.repo)}
-        </span>
+        <>
+          <TooltipWrapper
+            label={allow.synced === true ? allow.repo : null}
+            side="top"
+            sideOffset={4}
+            align="start"
+          >
+            <span className="truncate text-ui-sm text-foreground">
+              Every conversation in{" "}
+              {allow.synced === true ? allow.repo : basenameOfPath(allow.repo)}
+            </span>
+          </TooltipWrapper>
+          {allow.synced === undefined ? null : (
+            <div className="truncate text-ui-xs text-muted-foreground">
+              {allow.synced ? "On all your computers" : "This computer only"}
+            </div>
+          )}
+        </>
       }
       remove={
         props.canRemove ? (

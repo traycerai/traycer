@@ -2,7 +2,10 @@ import { describe, expect, it } from "vitest";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import { makeMessageAt } from "@/components/chat/__tests__/chat-message-fixtures";
 import { courierExchangeOf } from "@/components/courier/courier-bot-exchanges";
-import { projectCourierTranscript } from "@/components/courier/courier-transcript-projection";
+import {
+  joinCourierLinesAcrossRows,
+  projectCourierTranscript,
+} from "@/components/courier/courier-transcript-projection";
 import {
   courierSegmentKey,
   courierThreadMarks,
@@ -193,5 +196,135 @@ describe("courierThreadMarks exchange lines", () => {
         courierSegmentKey(crossingTurn.id, "crossing-bubble"),
       )?.at,
     ).toBe(afterMidnight);
+  });
+
+  it("ends the run on the received row that holds the merged line", () => {
+    const sentThenReceived = {
+      ...makeMessageAt(1, "assistant", AT),
+      completedAt: AT + 10,
+      segments: [
+        { ...send(COURIER_PERSON_RECIPIENT, AT + 1), id: "before-line" },
+        { ...send("peer-agent", AT + 2), id: "last-line" },
+      ],
+    };
+    const received = {
+      ...makeMessageAt(2, "user", AT + 3),
+      agentSenderInfo: {
+        agentId: "peer-agent",
+        senderTitle: "Peer bot",
+        expectReply: false,
+        responseId: null,
+      },
+    };
+    const nextTurn = {
+      ...makeMessageAt(3, "assistant", AT + 4),
+      completedAt: AT + 5,
+      segments: [
+        { ...send(COURIER_PERSON_RECIPIENT, AT + 5), id: "next-bubble" },
+      ],
+    };
+    const messages = [sentThenReceived, received, nextTurn];
+    const projected = projectCourierTranscript({
+      messages,
+      judgingApprovalIds: new Set(),
+      exchangePeers: new Map([["peer-agent", "peer-chat"]]),
+    });
+    const joinedRows = transcriptListRows({
+      window: null,
+      rendered: joinCourierLinesAcrossRows(projected, () => true),
+      splitLongTurns: true,
+      oldHistory: null,
+    });
+    const sentTurn = joinedRows[0];
+    const receivedLine = joinedRows[1];
+    if (sentTurn.kind !== "hydrated" || sentTurn.model.role !== "assistant") {
+      throw new Error("the sending turn is missing");
+    }
+    if (
+      receivedLine.kind !== "hydrated" ||
+      receivedLine.model.role !== "user"
+    ) {
+      throw new Error("received line row is missing");
+    }
+    expect(courierExchangeOf(receivedLine.model)).toMatchObject({
+      direction: "both",
+      messages: 2,
+    });
+    const marks = courierThreadMarks(joinedRows, context);
+    const nextRow = joinedRows.at(-1);
+    if (nextRow === undefined) throw new Error("the next turn is missing");
+    expect(marks.afterRunEnd.has(receivedLine.key)).toBe(true);
+    expect(marks.authorStart.has(nextRow.key)).toBe(true);
+  });
+
+  it("keeps run marks off the second bubble part when a received line joins", () => {
+    const firstTurn = {
+      ...makeMessageAt(1, "assistant", AT),
+      completedAt: AT + 10,
+      segments: [
+        { ...send(COURIER_PERSON_RECIPIENT, AT + 1), id: "bubble-one" },
+        { ...send(COURIER_PERSON_RECIPIENT, AT + 2), id: "bubble-two" },
+        { ...send("peer-agent", AT + 3), id: "send-peer" },
+      ],
+    };
+    const received = {
+      ...makeMessageAt(2, "user", AT + 4),
+      agentSenderInfo: {
+        agentId: "peer-agent",
+        senderTitle: "Peer bot",
+        expectReply: false,
+        responseId: null,
+      },
+    };
+    const nextTurn = {
+      ...makeMessageAt(3, "assistant", AT + 5),
+      completedAt: AT + 6,
+      segments: [
+        { ...send(COURIER_PERSON_RECIPIENT, AT + 6), id: "next-bubble" },
+      ],
+    };
+    const messages = [firstTurn, received, nextTurn];
+    const projected = projectCourierTranscript({
+      messages,
+      judgingApprovalIds: new Set(),
+      exchangePeers: new Map([["peer-agent", "peer-chat"]]),
+    });
+    const joined = joinCourierLinesAcrossRows(projected, () => true);
+    const unjoined = joinCourierLinesAcrossRows(projected, () => false);
+    const listRows = (rendered: ReadonlyArray<ChatMessage>) =>
+      transcriptListRows({
+        window: null,
+        rendered,
+        splitLongTurns: true,
+        oldHistory: null,
+      });
+    const joinedRows = listRows(joined);
+    const unjoinedRows = listRows(unjoined);
+    const joinedMarks = courierThreadMarks(joinedRows, context);
+    const unjoinedMarks = courierThreadMarks(unjoinedRows, context);
+    const unjoinedKeys = new Set(unjoinedRows.map(({ key }) => key));
+    const sharedKeys = joinedRows
+      .map(({ key }) => key)
+      .filter((key) => unjoinedKeys.has(key));
+
+    for (const key of sharedKeys) {
+      expect(joinedMarks.afterRunEnd.has(key)).toBe(
+        unjoinedMarks.afterRunEnd.has(key),
+      );
+      expect(joinedMarks.authorStart.has(key)).toBe(
+        unjoinedMarks.authorStart.has(key),
+      );
+      expect(joinedMarks.cardRunTime.get(key)).toBe(
+        unjoinedMarks.cardRunTime.get(key),
+      );
+    }
+    const secondBubblePart = joinedRows.find(
+      (row) =>
+        row.kind === "hydrated" &&
+        row.model.segments.some(({ id }) => id === "bubble-two"),
+    );
+    if (secondBubblePart === undefined)
+      throw new Error("second bubble part is missing");
+    expect(joinedMarks.afterRunEnd.has(secondBubblePart.key)).toBe(false);
   });
 });
