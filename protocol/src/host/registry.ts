@@ -1204,6 +1204,7 @@ import {
   browserScreencastV24,
   browserScreencastV25,
   browserScreencastV26,
+  browserScreencastV27,
   browserSessionsV20,
   browserSessionsV21,
   browserSessionsV22,
@@ -16814,7 +16815,7 @@ const HOST_STREAM_RPC_REGISTRY_CORE_TAIL_DEFINITION = {
       },
     },
     2: {
-      latestMinor: 6,
+      latestMinor: 7,
       versions: {
         0: {
           contract: browserScreencastV20,
@@ -16837,6 +16838,7 @@ const HOST_STREAM_RPC_REGISTRY_CORE_TAIL_DEFINITION = {
           contract: browserScreencastV25,
         },
         6: { contract: browserScreencastV26 },
+        7: { contract: browserScreencastV27 },
       },
     },
   },
