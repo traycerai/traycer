@@ -11,7 +11,10 @@ import type { NestedFocusProvenance } from "@/lib/epic-nested-focus-navigation";
 import type { AuthenticatedUser } from "@traycer/protocol/auth";
 import type { TaskHostRow } from "@traycer/protocol/host/task-host-summary";
 import type { DraftsPutBlobResponseV12 } from "@traycer/protocol/host/drafts/schemas";
-import { sandboxSettingsEvidence } from "@traycer/protocol/host/sandbox-settings";
+import {
+  sandboxSettingsEvidence,
+  sandboxSettingsFailed,
+} from "@traycer/protocol/host/sandbox-settings";
 import { useSyncExternalStore } from "react";
 import { installLegendListTestClock } from "@/components/chat/__tests__/legend-list-test-environment";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
@@ -1094,7 +1097,8 @@ vi.mock("@/hooks/sandboxes/use-sandbox-settings-status", () => ({
     readyNow: () => mocks.settingsStatus === undefined,
     data: mocks.settingsStatus,
     failure:
-      row?.guestConfigured === false || mocks.settingsStatus !== undefined
+      row?.guestConfigured === false ||
+      sandboxSettingsFailed(mocks.settingsStatus?.items ?? [])
         ? sandboxSettingsEvidence(
             mocks.settingsStatus?.items ?? [],
             row?.guestConfigured ?? null,

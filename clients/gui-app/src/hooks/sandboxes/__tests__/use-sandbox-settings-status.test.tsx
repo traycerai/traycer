@@ -538,3 +538,17 @@ describe("useSandboxSettingsStatus readiness", () => {
     });
   });
 });
+
+it("a captured readiness callback sees a replacement receipt without a new callback", async () => {
+  const view = mount(
+    [() => APPLIED, () => status([{ kind: "variable", status: "pending" }])],
+    [() => HOST_STATUS],
+  );
+  await waitFor(() => expect(view.result.current.ready).toBe(true));
+  const { readyNow } = view.result.current;
+  expect(readyNow()).toBe(true);
+  await act(async () => {
+    await view.result.current.refetch();
+  });
+  expect(readyNow()).toBe(false);
+});

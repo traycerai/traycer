@@ -1319,6 +1319,7 @@ function preparePendingReadySend(input: {
   if (hostId === null) return;
   if (send.request.kind === "fork")
     deliverPendingFork({
+      settingsCurrent: input.settingsCurrent,
       send,
       request: send.request,
       stage,
@@ -2277,6 +2278,7 @@ function deliverPendingSend(input: {
 
 /** Fork boundary and destination are fixed in the same durable dispatch claim. */
 function deliverPendingFork(input: {
+  readonly settingsCurrent: (latest: StagedSandbox) => boolean;
   readonly send: PendingSandboxSend;
   readonly request: Extract<PendingSandboxSendRequest, { kind: "fork" }>;
   readonly stage: StagedSandbox;
@@ -2308,6 +2310,7 @@ function deliverPendingFork(input: {
     );
     return;
   }
+  if (!input.settingsCurrent(stage)) return;
   claimPendingDispatch(send, stage, {
     epicId: send.epicId,
     hostId,
