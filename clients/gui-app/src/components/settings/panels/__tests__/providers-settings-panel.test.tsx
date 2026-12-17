@@ -1520,10 +1520,10 @@ vi.mock(
     }),
   }),
 );
-// The team page has its own suite (`team-providers.test.tsx`); here it only
-// shows where a Providers link landed, and whether it was ever drawn: drawn,
-// it would take the link.
-const teamPage = vi.hoisted(() => ({ drawn: false }));
+// The environment page has its own suites (`team-providers.test.tsx` and
+// beside it); here it only shows where a Providers link landed, and whether it
+// was ever drawn: drawn, it would take the link.
+const environmentPage = vi.hoisted(() => ({ drawn: false }));
 vi.mock(
   "@/components/settings/environment/environment-provider-source",
   async (importOriginal) => ({
@@ -1531,8 +1531,8 @@ vi.mock(
       typeof import("@/components/settings/environment/environment-provider-source")
     >()),
     EnvironmentProviderSource: () => {
-      teamPage.drawn = true;
-      return <div data-testid="team-providers-page" />;
+      environmentPage.drawn = true;
+      return <div data-testid="environment-providers-page" />;
     },
   }),
 );
@@ -2419,7 +2419,7 @@ beforeEach(() => {
 afterEach(() => {
   useSettingsEnvironmentPickStore.setState({ pick: null });
   useSettingsHostScopeStore.getState().reset();
-  teamPage.drawn = false;
+  environmentPage.drawn = false;
 });
 
 describe("<ProvidersSettingsPanel />", () => {
@@ -4040,7 +4040,7 @@ describe("<ProvidersSettingsPanel />", () => {
       hostId: "host-a",
       hostName: "host-a",
     });
-    expect(screen.queryByTestId("team-providers-page")).toBeNull();
+    expect(screen.queryByTestId("environment-providers-page")).toBeNull();
     await waitFor(() => {
       expect(providerMocks.startLoginMutate).toHaveBeenCalledWith(
         {
@@ -4124,7 +4124,7 @@ describe("<ProvidersSettingsPanel />", () => {
     expect(railProviderRow(/^Cursor/, false).getAttribute("aria-current")).toBe(
       "true",
     );
-    expect(teamPage.drawn).toBe(false);
+    expect(environmentPage.drawn).toBe(false);
   });
 
   /** host-a's status read: the read before the link fails, then `later`. */
@@ -4215,7 +4215,7 @@ describe("<ProvidersSettingsPanel />", () => {
       </QueryClientProvider>,
     );
 
-    await screen.findByTestId("team-providers-page");
+    await screen.findByTestId("environment-providers-page");
     expect(status.reads()).toBe(2);
     expect(useSettingsHostScopeStore.getState().pendingHostId).toBeNull();
     expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({

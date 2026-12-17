@@ -105,6 +105,7 @@ import { ConfigurationReadFailed } from "./team-read-failed";
 import { PROVIDER_ENV_TAB_SUBTITLE } from "@/components/settings/panels/provider-env-subtitle";
 import {
   canManageTeamProviderAccounts,
+  mayChangeConfiguration,
   useCanEditConfiguration,
   useConfigurationIsPersonal,
   useConfigurationSource,
@@ -203,11 +204,13 @@ export function EnvironmentProviderSource(): ReactNode {
   const items = query.data ?? [];
   const [providerId, setProviderId] = useState<ProviderId>("claude-code");
   const [preferredTab, setPreferredTab] = useState<ProviderTabKey | null>(null);
-  const [signInRequest, setSignInRequest] = useState<TeamSignInRequest | null>(
-    null,
-  );
-  const [personalLogin, setPersonalLogin] =
-    useState<PersonalProfileLoginRequest | null>(null);
+  const {
+    canEditSignIns,
+    signInRequest,
+    setSignInRequest,
+    personalLogin,
+    setPersonalLogin,
+  } = useSignInRequests(source);
   const [personalFocus, setPersonalFocus] = useState<string | null>(null);
   const [os, setOs] = useState<EnvironmentOs>("any");
   const [issue, setIssue] = useState<ConfigurationWriteIssue>(null);
@@ -221,14 +224,16 @@ export function EnvironmentProviderSource(): ReactNode {
       setProviderId(request.providerId);
       setPreferredTab("usage");
       if (personal && request.profileId !== AMBIENT_PROFILE_ID_SENTINEL) {
-        if (canEdit) setPersonalLogin(request);
+        if (canEditSignIns) setPersonalLogin(request);
         return;
       }
       const allowed =
-        request.profileId === AMBIENT_PROFILE_ID_SENTINEL ? canEdit : canSignIn;
+        request.profileId === AMBIENT_PROFILE_ID_SENTINEL
+          ? canEditSignIns
+          : canSignIn;
       setSignInRequest(allowed ? request : null);
     },
-    [canSignIn, canEdit, personal],
+    [canSignIn, canEditSignIns, personal, setSignInRequest, setPersonalLogin],
   );
   useTeamSignInIntent(scope, personal, onSignInIntent);
   const [seenRailKey, setSeenRailKey] = useState<string | null>(null);
@@ -305,7 +310,7 @@ export function EnvironmentProviderSource(): ReactNode {
     });
   const localSignIns = {
     rows: accounts.localSignIns,
-    canEdit,
+    canEdit: canEditSignIns,
     onSignIn: requestLocalSignIn,
   };
   const accountDropdown = {
@@ -339,7 +344,9 @@ export function EnvironmentProviderSource(): ReactNode {
       accounts={accountDropdown}
       focusProfileKey={personalFocusKey}
       onProfileSignIn={
-        personal && canEdit && providerSupportsManagedProfiles(providerId)
+        personal &&
+        canEditSignIns &&
+        providerSupportsManagedProfiles(providerId)
           ? (profileId) =>
               setPersonalLogin({ providerId, profileId, hostId: null })
           : undefined
@@ -431,13 +438,7 @@ export function EnvironmentProviderSource(): ReactNode {
             <div className="flex-1 md:min-h-0">
               <ProvidersLayout
                 providerId={providerId}
-                rows={rows.map((row) => ({
-                  ...row,
-                  enabled: computerProviderState(
-                    viewingComputer,
-                    row.providerId,
-                  )?.enabled,
-                }))}
+                rows={computerRailRows(rows, viewingComputer)}
                 onSelect={(next) => {
                   const focus = useProvidersFocusStore.getState();
                   focus.clearFocusHarnessId();
@@ -455,7 +456,8 @@ export function EnvironmentProviderSource(): ReactNode {
                   tabs={tabs}
                   activeTab={activeTab}
                   onActiveTabChange={setPreferredTab}
-                  detailPaneInert={false}
+                  inertTabs={offComputerTabs(viewingComputer, providerId, tabs)}
+                  offHintNamesKey={false}
                   renderSection={renderSection}
                 />
               </ProvidersLayout>
@@ -467,7 +469,7 @@ export function EnvironmentProviderSource(): ReactNode {
         computers={computers}
         source={source}
         personal={personal}
-        canEdit={canEdit}
+        canEdit={canEditSignIns}
         signInRequest={signInRequest}
         personalLogin={personalLogin}
         profileRowsById={profileRowsById}
@@ -485,6 +487,76 @@ export function EnvironmentProviderSource(): ReactNode {
       />
     </TeamProviderRecordsContext.Provider>
   );
+}
+
+interface SignInRequests {
+  readonly canEditSignIns: boolean;
+  readonly signInRequest: TeamSignInRequest | null;
+  readonly setSignInRequest: (request: TeamSignInRequest | null) => void;
+  readonly personalLogin: PersonalProfileLoginRequest | null;
+  readonly setPersonalLogin: (
+    request: PersonalProfileLoginRequest | null,
+  ) => void;
+}
+
+function useSignInRequests(source: ConfigurationSource): SignInRequests {
+  // A sign-in runs on the person's own session, so a computer that serves this
+  // window read-only (Personal on a team computer) does not withhold it.
+  const canEditSignIns =
+    source.kind === "pool" && mayChangeConfiguration(source.effectiveRole);
+  const [signInRequest, setSignInRequest] = useState<TeamSignInRequest | null>(
+    null,
+  );
+  const [personalLogin, setPersonalLogin] =
+    useState<PersonalProfileLoginRequest | null>(null);
+  // A sign-in dialog starts its login on mount, so a request kept across a
+  // lost permission would start again unpressed when the permission returns.
+  if (
+    !canEditSignIns &&
+    (personalLogin !== null ||
+      signInRequest?.profileId === AMBIENT_PROFILE_ID_SENTINEL)
+  ) {
+    setPersonalLogin(null);
+    setSignInRequest(null);
+  }
+  return {
+    canEditSignIns,
+    signInRequest,
+    setSignInRequest,
+    personalLogin,
+    setPersonalLogin,
+  };
+}
+
+/** The rail as the viewed computer reports it: a provider it has off reads "off". */
+function computerRailRows<
+  Row extends {
+    readonly providerId: ProviderId;
+    readonly subtitle: string | null;
+  },
+>(
+  rows: readonly Row[],
+  computer: EnvironmentProviderComputer | null,
+): readonly (Row & { readonly enabled: boolean | undefined })[] {
+  return rows.map((row) => {
+    const enabled = computerProviderState(computer, row.providerId)?.enabled;
+    return {
+      ...row,
+      enabled,
+      subtitle: enabled === false ? "off" : row.subtitle,
+    };
+  });
+}
+
+/** The viewed computer's own sections, inert while the provider is off there. */
+function offComputerTabs(
+  computer: EnvironmentProviderComputer | null,
+  providerId: ProviderId,
+  tabs: readonly ProviderTabKey[],
+): readonly ProviderTabKey[] {
+  return computerProviderState(computer, providerId)?.enabled === false
+    ? tabs.filter(isComputerTab)
+    : [];
 }
 
 function ProviderSignInDialogs(props: {
@@ -621,6 +693,7 @@ function useComputerSections(input: {
                 providers={viewingComputer.list.providers}
                 hostId={viewingComputer.hostId}
                 accountContext={null}
+                packVersionMenu={false}
               />
             </fieldset>
           </TeamViewingHostBinding>
@@ -674,6 +747,18 @@ function EnvironmentEnablement(props: {
       />
     </TeamViewingHostBinding>
   );
+}
+
+const ENVIRONMENT_TABS: ReadonlySet<ProviderTabKey> = new Set([
+  "usage",
+  "account",
+  "env",
+  "mcp",
+]);
+
+/** A tab that shows the viewed computer's own settings, not the environment's. */
+function isComputerTab(tab: ProviderTabKey): boolean {
+  return !ENVIRONMENT_TABS.has(tab);
 }
 
 /** Environment-backed sections remain available while every computer is offline. */

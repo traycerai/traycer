@@ -25,6 +25,12 @@ import { Switch } from "@/components/ui/switch";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useProvidersSetEnabled } from "@/hooks/providers/use-providers-set-enabled-mutation";
 
+/**
+ * The provider's enable/disable control: one switch, and the label that names
+ * its state. Enablement is a choice, so it is a switch and stays where it is
+ * put: a derived "Auto" state let a provider switch itself off when a
+ * background probe answered, moving the row a person had just clicked.
+ */
 export function ProviderEnabledAction(props: {
   readonly state: ProviderCliState;
   readonly providers: readonly ProviderCliState[];
@@ -117,12 +123,14 @@ export function ComputerProviderSection({
   providers,
   hostId,
   accountContext: antigravityAccountContext,
+  packVersionMenu,
 }: {
   readonly tab: Exclude<ProviderTabKey, "usage" | "account" | "mcp" | "env">;
   readonly state: ProviderCliState;
   readonly providers: readonly ProviderCliState[];
   readonly hostId: string | null;
   readonly accountContext: AntigravityAccountTabContext | null;
+  readonly packVersionMenu: boolean;
 }): ReactNode {
   switch (tab) {
     case "general":
@@ -132,6 +140,7 @@ export function ComputerProviderSection({
             state={state}
             providers={providers}
             hostId={hostId}
+            packVersionMenu={packVersionMenu}
           />
           {/* Keyed by provider: the group holds a local echo of the user's
               flip while the host's read-back is in flight, and that echo

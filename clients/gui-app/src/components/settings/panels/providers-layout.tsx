@@ -86,6 +86,12 @@ export function ProvidersShell(props: {
     <SettingsPanelShell
       title={props.title}
       description={mobile ? undefined : props.description}
+      // Desktop only, and this is the whole mobile scroll model. `fillHeight`
+      // stretches the card to the settings scroll container and lets the active
+      // pane own an internal scroll, which needs `min-h-0` at every level
+      // between the two. A phone has one scroll container already, the
+      // settings surface: without `fillHeight` the card is sized by its
+      // contents and the surface scrolls the lot.
       fillHeight={!mobile}
       headerAction={props.headerAction ?? undefined}
     >
@@ -117,6 +123,9 @@ export function ProvidersLayout({
   );
   const visibleProviders = filterProviderRail(rows, railView);
   return (
+    // Below md the rail collapses into one select of every provider. It lists
+    // `rows`, not the filtered `visibleProviders`: search is a pointer
+    // affordance and must never narrow what a phone can reach.
     <SettingsMasterDetail
       railLabel="Providers"
       mobileSelect={
@@ -231,14 +240,34 @@ function railButtonClass(selected: boolean): string {
 /** The reason a dimmed, inert pane gives: the provider is off. */
 function ProviderOffHint(props: {
   readonly providerId: ProviderId;
+  readonly namesKey: boolean;
 }): ReactNode {
+  const name = PROVIDER_DISPLAY_NAMES[props.providerId];
   return (
     <p className="px-0 pb-2 text-ui-xs text-muted-foreground">
-      {PROVIDER_DISPLAY_NAMES[props.providerId]} is off. Turn it on to add a key
-      or change its settings.
+      {props.namesKey
+        ? `${name} is off. Turn it on to add a key or change its settings.`
+        : `${name} is off. Turn it on to change its settings.`}
     </p>
   );
 }
+
+// NOTE: the per-tab "has content" dot that used to render here is gone on
+// purpose, not by oversight. It claimed "this tab holds something" but could
+// not tell the truth about it: `general` lit up for every CLI-backed provider
+// (candidates are never empty) INCLUDING cursor/amp, whose tab rendered
+// nothing; `usage` lit up unconditionally for every rate-limit-capable
+// provider whether or not anything was configured; and mcp/plugins/skills -
+// the only three tabs that hold user-installed content - were hardcoded to
+// never light up, so the tabs with real content were the ones that looked
+// empty. It also drew in `bg-primary`, reading as "needs attention" for what
+// was at best "is configured", using the same 1.5-unit dot the provider rail
+// already spends on "provider disabled".
+//
+// If a per-tab signal comes back, split the two meanings and keep them split:
+// a muted COUNT on mcp/plugins/skills once their list query is cached, and a
+// warning-toned dot reserved for genuine attention (expired auth, config
+// parse failure). Never one glyph for both.
 
 /** Only the selected section scrolls on desktop. Phones scroll the settings surface. */
 export function ProviderSections(props: {
@@ -250,11 +279,14 @@ export function ProviderSections(props: {
   readonly tabs: readonly ProviderTabKey[];
   readonly activeTab: ProviderTabKey;
   readonly onActiveTabChange: (tab: ProviderTabKey) => void;
-  readonly detailPaneInert: boolean;
+  /** Tabs dimmed and inert because the provider is off on this computer. */
+  readonly inertTabs: readonly ProviderTabKey[];
+  /** Whether turning the provider on is also what lets a key be added. */
+  readonly offHintNamesKey: boolean;
   readonly renderSection: (tab: ProviderTabKey) => ReactNode;
 }): ReactNode {
-  const { providerId, tabs, activeTab, onActiveTabChange, detailPaneInert } =
-    props;
+  const { providerId, tabs, activeTab, onActiveTabChange } = props;
+  const inertTabs = new Set(props.inertTabs);
   const isMobile = useIsMobileViewport();
   const tabLabel = (tab: ProviderTabKey): string =>
     tab === "usage" && providerId === "antigravity"
@@ -285,8 +317,11 @@ export function ProviderSections(props: {
           // by the body, the clip edge and the rule are the same line.
           className="flex flex-1 flex-col gap-0 md:min-h-0"
         >
-          {detailPaneInert && activeTab !== "usage" ? (
-            <ProviderOffHint providerId={providerId} />
+          {inertTabs.has(activeTab) ? (
+            <ProviderOffHint
+              providerId={providerId}
+              namesKey={props.offHintNamesKey}
+            />
           ) : null}
           {isMobile ? (
             <ProviderSectionSelect
@@ -312,7 +347,10 @@ export function ProviderSections(props: {
             <TabsContent
               key={tab}
               value={tab}
-              // The phone select replaces the trigger Radix references.
+              // Radix names a pane after the trigger that selects it, which on a
+              // phone does not exist: the select replaces the whole TabsList.
+              // So the phone arm labels the pane by its section and drops the
+              // dangling reference; the desktop arm keeps Radix's wiring.
               {...(isMobile
                 ? {
                     "aria-labelledby": undefined,
@@ -321,11 +359,9 @@ export function ProviderSections(props: {
                 : {})}
               className={cn(
                 "-mx-5 mt-0 px-5 pt-4 pb-5 transition-opacity duration-150 md:min-h-0 md:overflow-y-auto",
-                detailPaneInert &&
-                  tab !== "usage" &&
-                  "pointer-events-none opacity-50",
+                inertTabs.has(tab) && "pointer-events-none opacity-50",
               )}
-              {...(detailPaneInert && tab !== "usage" ? { inert: true } : {})}
+              {...(inertTabs.has(tab) ? { inert: true } : {})}
             >
               {props.renderSection(tab)}
             </TabsContent>

@@ -917,10 +917,21 @@ Local, Personal and teams. A filter only changes which rows the rail shows.
 The selected computer supplies enablement and supported sections. An unknown
 enablement state appears under All only. Environment profiles, keys, variables
 and MCP remain available without a connected computer. **CLI & Args** includes
-the saved pack policy when the selected computer reports a pack.
+the saved pack policy when the selected computer reports a pack; the
+computer's own version menu is hidden there, since a computer refuses a pack
+change its environment holds. The header does not link to Secrets.
+The rail reads **off** when the provider is off on the selected computer, and
+that computer's own sections (CLI & Args, Permissions, Plugins, Skills, Model
+Providers) are dimmed and inert until it is turned on. Otherwise a subtitle
+reads **key** when a live key is set, and with no profiles or linked plan
+**local sign-in** or **not signed in** from the computers' answers.
+Admins and editors change the selected computer's own sections; the computer
+refuses a person once it no longer serves that team.
 Viewers can navigate sections and inspect profiles, including disabled ones.
 They cannot change settings, toggle profiles or start sign-ins. The Account
-tab shows key status without an editable field for team viewers.
+tab shows key status without an editable field for team viewers. Sign-ins run
+on the person's session, so a computer that serves the window read-only does
+not withhold them.
 
 Environment controls use the persisted configuration. MCP rows expose the
 server id and tool toggles; declarations and Add are absent. Provider Details

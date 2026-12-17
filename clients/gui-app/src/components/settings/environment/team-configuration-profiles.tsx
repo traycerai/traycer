@@ -58,8 +58,8 @@ export function ConfigurationProfiles(props: {
   readonly providerLabel: string;
   readonly profiles: readonly ConfigurationItem[];
   readonly accounts: EnvironmentAccountDropdown;
-  readonly focusProfileKey?: string | null;
-  readonly onProfileSignIn?: ((profileKey: string | null) => void) | undefined;
+  readonly focusProfileKey: string | null;
+  readonly onProfileSignIn: ((profileKey: string | null) => void) | undefined;
   readonly onOutcome: (
     result: EnvironmentConfigurationItemWriteResponse,
   ) => void;

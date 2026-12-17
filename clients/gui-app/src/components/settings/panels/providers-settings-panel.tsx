@@ -329,23 +329,6 @@ function focusedSettingsProfile(
   );
 }
 
-// NOTE: the per-tab "has content" dot that used to render here is gone on
-// purpose, not by oversight. It claimed "this tab holds something" but could
-// not tell the truth about it: `general` lit up for every CLI-backed provider
-// (candidates are never empty) INCLUDING cursor/amp, whose tab rendered
-// nothing; `usage` lit up unconditionally for every rate-limit-capable
-// provider whether or not anything was configured; and mcp/plugins/skills -
-// the only three tabs that hold user-installed content - were hardcoded to
-// never light up, so the tabs with real content were the ones that looked
-// empty. It also drew in `bg-primary`, reading as "needs attention" for what
-// was at best "is configured", using the same 1.5-unit dot the provider rail
-// already spends on "provider disabled".
-//
-// If a per-tab signal comes back, split the two meanings and keep them split:
-// a muted COUNT on mcp/plugins/skills once their list query is cached, and a
-// warning-toned dot reserved for genuine attention (expired auth, config
-// parse failure). Never one glyph for both.
-
 function hasPendingProviderProbe(
   providers: readonly ProviderCliState[],
 ): boolean {
@@ -1747,7 +1730,8 @@ function ProviderDetail({
         tabs={tabs}
         activeTab={activeTab}
         onActiveTabChange={onActiveTabChange}
-        detailPaneInert={detailPaneInert}
+        inertTabs={detailPaneInert ? tabs.filter((tab) => tab !== "usage") : []}
+        offHintNamesKey
         renderSection={(tab) => (
           <ProviderTabBody
             tab={tab}
@@ -1957,6 +1941,7 @@ function ProviderTabBody({
           providers={providers}
           hostId={hostId}
           accountContext={antigravityAccountContext}
+          packVersionMenu
         />
       );
   }

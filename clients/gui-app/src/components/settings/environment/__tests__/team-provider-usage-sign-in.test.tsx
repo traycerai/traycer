@@ -1304,7 +1304,7 @@ it("routes the named account after refreshing an older Team host list", async ()
     profileId: TEAM_PROFILE_ID,
     startSignIn: true,
   });
-  // The parent has placed the link on this Team page.
+  // The parent has placed the link on this environment's Providers page.
   useProvidersFocusStore.getState().clearFocusHostId();
   render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
