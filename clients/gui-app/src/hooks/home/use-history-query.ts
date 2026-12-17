@@ -49,6 +49,7 @@ import type {
   ListTasksCompleteness,
   ListTasksResponse,
 } from "@traycer/protocol/host/epic/unary-schemas";
+import { labelNameKey } from "@traycer/protocol/host/organization/label-name";
 import type { WorktreeHostEntryV12 } from "@traycer/protocol/host/worktree-schemas";
 import type { HistorySearchState } from "@/lib/history-search";
 import {
@@ -757,7 +758,7 @@ function filterHistoryItemsLocally(
   items: ReadonlyArray<HistoryItem>,
   search: HistorySearchState,
 ): ReadonlyArray<HistoryItem> {
-  return filterHistoryItems(items, {
+  const filtered = filterHistoryItems(items, {
     repoNames: search.repos,
     repoMatchMode: search.repoMode,
     workspaces: search.workspaces,
@@ -769,17 +770,17 @@ function filterHistoryItemsLocally(
     chatHosts: search.chatHosts,
     chatHostMatchMode: search.chatHostMode,
     ownershipScopes: search.ownershipScopes,
-  }).filter((item) => {
-    const labels = search.labelNames ?? [];
-    const names = new Set(
-      item.organization?.labels.map((label) => label.name.toLowerCase()) ?? [],
+  });
+  const selectedLabelKeys = search.labelNames?.map(labelNameKey) ?? [];
+  if (selectedLabelKeys.length === 0) return filtered;
+
+  return filtered.filter((item) => {
+    const itemLabelKeys = new Set(
+      item.organization?.labels.map((label) => labelNameKey(label.name)) ?? [],
     );
-    return (
-      labels.length === 0 ||
-      (search.labelMode === "all"
-        ? labels.every((name) => names.has(name.toLowerCase()))
-        : labels.some((name) => names.has(name.toLowerCase())))
-    );
+    return search.labelMode === "all"
+      ? selectedLabelKeys.every((key) => itemLabelKeys.has(key))
+      : selectedLabelKeys.some((key) => itemLabelKeys.has(key));
   });
 }
 

@@ -29,6 +29,12 @@ import type {
   DesktopPerWindowSnapshot,
   DesktopPerWindowStatePatch,
 } from "@/lib/windows/types";
+import {
+  useTileFindStore,
+  type TileFindAdapter,
+  type TileFindInput,
+} from "@/stores/tile-find";
+import { CHAT_A } from "./canvas-test-fixtures";
 
 const TAB_ID = "view-tab-1";
 const EPIC_ID = "epic-1";
@@ -137,6 +143,102 @@ function rawCanvasFor(snapshot: DesktopPerWindowSnapshot): {
   return raw;
 }
 
+function registerChatFindTarget(
+  tabId: string,
+  chat: typeof CHAT_A,
+  searchInputs: TileFindInput[],
+): () => void {
+  const capabilities = new Set(["find", "replace", "replaceAll"] as const);
+  const adapter: TileFindAdapter = {
+    tileInstanceId: chat.instanceId,
+    tileKind: "chat",
+    replace: {
+      replaceCurrent: () => undefined,
+      replaceAll: () => undefined,
+    },
+    getSnapshot: () => ({
+      requestId: 0,
+      status: "idle",
+      capabilities,
+      query: "",
+      matchCase: false,
+      replaceText: "",
+      current: 0,
+      total: 0,
+      coverageMessage: null,
+      errorMessage: null,
+      activeUnitId: null,
+      exactHighlight: "none",
+    }),
+    subscribe: () => () => undefined,
+    search: (input) => {
+      searchInputs.push(input);
+    },
+    next: () => undefined,
+    previous: () => undefined,
+    clear: () => undefined,
+  };
+  return useTileFindStore.getState().registerTarget({
+    tileInstanceId: chat.instanceId,
+    contentId: chat.id,
+    viewTabId: tabId,
+    tileId: chat.id,
+    epicId: EPIC_ID,
+    tileKind: "chat",
+    isEligible: true,
+    adapter,
+  });
+}
+
+function openChatFindSession(
+  chat: typeof CHAT_A,
+  query: string,
+  replaceText: string,
+): {
+  readonly paneId: string;
+  readonly searches: TileFindInput[];
+  readonly unregister: () => void;
+} {
+  useEpicCanvasStore.getState().openTileInTab(TAB_ID, chat);
+  const canvas = useEpicCanvasStore.getState().canvasByTabId[TAB_ID];
+  if (canvas === undefined || canvas.activePaneId === null) {
+    throw new Error("expected the chat pane");
+  }
+  const searches: TileFindInput[] = [];
+  const unregister = registerChatFindTarget(TAB_ID, chat, searches);
+  useTileFindStore.getState().setQuery(chat.instanceId, query);
+  useTileFindStore.getState().setReplaceText(chat.instanceId, replaceText);
+  useTileFindStore.getState().setReplaceExpanded(chat.instanceId, true);
+  useTileFindStore.getState().openForTile(chat.instanceId);
+  useTileFindStore.getState().search(chat.instanceId);
+  return { paneId: canvas.activePaneId, searches, unregister };
+}
+
+function projectEmptyAccountSnapshot(): void {
+  applyEpicCanvasDesktopProjection({
+    ...echoSnapshot(),
+    epicTabs: [],
+    activeTabId: null,
+    canvasByTabId: {},
+    landingAccountChanged: true,
+  });
+}
+
+function reopenChatForFind(
+  tabId: string,
+  instanceId: string,
+): {
+  readonly chat: typeof CHAT_A;
+  readonly searches: TileFindInput[];
+  readonly unregister: () => void;
+} {
+  const chat = { ...CHAT_A, instanceId };
+  useEpicCanvasStore.getState().openTileInTab(tabId, chat);
+  const searches: TileFindInput[] = [];
+  const unregister = registerChatFindTarget(tabId, chat, searches);
+  return { chat, searches, unregister };
+}
+
 describe("buildDesktopProjectionPatch", () => {
   beforeEach(() => {
     seedCanvasTab();
@@ -144,6 +246,7 @@ describe("buildDesktopProjectionPatch", () => {
 
   afterEach(() => {
     useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+    useTileFindStore.getState().resetForTests();
   });
 
   it("retains a live pending browser tile across its own echo (raw slot null, current serialize behavior)", () => {
@@ -326,6 +429,125 @@ describe("buildDesktopProjectionPatch", () => {
     expect(
       patch.canvasByTabId?.[TAB_ID]?.tilesByInstanceId[node.instanceId],
     ).toMatchObject({ sessionId: "sess-1", tabId: "tab-1" });
+  });
+
+  it("resets the store's hidden tabs and canvases on an account change", () => {
+    const store = useEpicCanvasStore.getState();
+    store.openTileInTab(
+      TAB_ID,
+      makeOpenableNodeRef({
+        id: "spec-a",
+        instanceId: "inst-a",
+        type: "spec",
+        name: "A",
+        hostId: "host-1",
+      }),
+    );
+    useEpicCanvasStore.getState().closeTab(TAB_ID);
+    const hidden = useEpicCanvasStore.getState();
+    expect(hidden.openTabOrder).not.toContain(TAB_ID);
+    expect(hidden.tabsById[TAB_ID]).toBeDefined();
+    expect(hidden.canvasByTabId[TAB_ID]).toBeDefined();
+
+    applyEpicCanvasDesktopProjection({
+      ...echoSnapshot(),
+      epicTabs: [],
+      activeTabId: null,
+      canvasByTabId: {},
+      landingAccountChanged: true,
+    });
+
+    const reset = useEpicCanvasStore.getState();
+    expect(reset.tabsById).toEqual({});
+    expect(reset.canvasByTabId).toEqual({});
+    expect(reset.mostRecentTabIdByEpicId).toEqual({});
+    expect(reset.artifactTreeByEpicId).toEqual({});
+    expect(reset.closedTilePayloadsByTabId).toEqual({});
+  });
+
+  it("does not replay an active chat find session after an account projection", () => {
+    const active = openChatFindSession(
+      CHAT_A,
+      "private-query",
+      "private-replacement",
+    );
+    expect(active.searches).toHaveLength(1);
+    projectEmptyAccountSnapshot();
+    active.unregister();
+
+    const nextStore = useEpicCanvasStore.getState();
+    const nextTabId = nextStore.openEpicTabWithId(
+      "returned-tab",
+      EPIC_ID,
+      "Epic 1",
+    );
+    const returned = reopenChatForFind(nextTabId, "inst-chat-returned");
+
+    expect(returned.searches).toEqual([]);
+    expect(
+      useTileFindStore.getState().uiByTileInstanceId[returned.chat.instanceId],
+    ).toMatchObject({
+      query: "",
+      replaceText: "",
+      replaceExpanded: false,
+      isOpen: false,
+    });
+    returned.unregister();
+  });
+
+  it("does not restore a previously closed chat find session after an account projection", () => {
+    const active = openChatFindSession(
+      CHAT_A,
+      "private-query",
+      "private-replacement",
+    );
+    useEpicCanvasStore
+      .getState()
+      .closeCanvasTab(TAB_ID, active.paneId, CHAT_A.instanceId);
+    active.unregister();
+    projectEmptyAccountSnapshot();
+
+    const nextStore = useEpicCanvasStore.getState();
+    const nextTabId = nextStore.openEpicTabWithId(
+      "returned-tab",
+      EPIC_ID,
+      "Epic 1",
+    );
+    const returned = reopenChatForFind(nextTabId, "inst-chat-returned");
+
+    expect(returned.searches).toEqual([]);
+    expect(
+      useTileFindStore.getState().uiByTileInstanceId[returned.chat.instanceId],
+    ).toMatchObject({
+      query: "",
+      replaceText: "",
+      replaceExpanded: false,
+      isOpen: false,
+    });
+    returned.unregister();
+  });
+
+  it("restores find and replace state after an ordinary chat close", () => {
+    const active = openChatFindSession(CHAT_A, "search-query", "replacement");
+    useEpicCanvasStore
+      .getState()
+      .closeCanvasTab(TAB_ID, active.paneId, CHAT_A.instanceId);
+    active.unregister();
+
+    const returned = reopenChatForFind(TAB_ID, "inst-chat-reopened");
+
+    expect(returned.searches).toEqual([
+      { requestId: 1, query: "search-query", matchCase: false },
+    ]);
+    expect(
+      useTileFindStore.getState().uiByTileInstanceId[returned.chat.instanceId],
+    ).toMatchObject({
+      query: "search-query",
+      replaceText: "replacement",
+      replaceExpanded: true,
+      isOpen: true,
+    });
+    returned.unregister();
   });
 });
 

@@ -41,6 +41,10 @@ import {
   type Place,
 } from "./skill-store-test-support";
 
+/** What the built-in group says, in place of built-ins, while no computer can be read from. */
+const BUILT_INS_SHOW_WHEN_ONLINE =
+  "Built-in skills show when a computer in Acme is online.";
+
 /** The page reads built-ins from a computer it picks itself, and names none. */
 function expectNoHostChoice(): void {
   expect(screen.queryByText(/as reported by/)).toBeNull();
@@ -308,9 +312,7 @@ describe("built-ins on the Skills tab", () => {
       });
     });
 
-    expect(
-      await screen.findByText("Skills need a host running Acme."),
-    ).toBeTruthy();
+    expect(await screen.findByText(BUILT_INS_SHOW_WHEN_ONLINE)).toBeTruthy();
     const stillOpen = await screen.findByRole("dialog", {
       name: "traycer-changed",
     });
@@ -482,14 +484,12 @@ describe("built-ins on the Skills tab", () => {
     ).toBe("true");
   });
 
-  it("shows the host-needed state when built-in skills are not served", async () => {
+  it("says when built-in skills show when no computer serves them", async () => {
     mountBuiltInPageWithOptions(shellWith(), true, "admin", {
       listNotServed: true,
     });
 
-    expect(
-      await screen.findByText("Skills need a host running Acme."),
-    ).toBeTruthy();
+    expect(await screen.findByText(BUILT_INS_SHOW_WHEN_ONLINE)).toBeTruthy();
   });
 
   it("names no computer and offers no host choice while built-ins are listed from a computer, with another one reachable", async () => {
@@ -503,15 +503,13 @@ describe("built-ins on the Skills tab", () => {
     expectNoHostChoice();
   });
 
-  it("says built-ins need a host without offering to pick one, though another host is reachable", async () => {
+  it("says when built-ins show without offering to pick a computer, though another host is reachable", async () => {
     mountBuiltInPageWithOptions(shellWith(), true, "admin", {
       hosts: [OLD_HOST, NEW_HOST],
       listNotServed: true,
     });
 
-    expect(
-      await screen.findByText("Skills need a host running Acme."),
-    ).toBeTruthy();
+    expect(await screen.findByText(BUILT_INS_SHOW_WHEN_ONLINE)).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Pick one." })).toBeNull();
     expectNoHostChoice();
   });

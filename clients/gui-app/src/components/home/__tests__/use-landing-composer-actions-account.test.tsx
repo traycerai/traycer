@@ -25,6 +25,7 @@ import type { HostOwnershipResult } from "@traycer-clients/shared/host-client/ho
 import type { ComposerPromptEditorHandle } from "@/components/chat/composer/composer-prompt-editor";
 import { useLandingComposerActions } from "@/components/home/hooks/use-landing-composer-actions";
 import type { LandingPlacementTarget } from "@/lib/composer/landing-placement";
+import { scopedPersistKey, STORE_KEYS } from "@/lib/persist";
 import * as landingSendsPort from "@/lib/persist/landing-sends-port";
 import { DesktopStateTestAuthSession } from "@/lib/persist/__tests__/desktop-state-test-bridge";
 import {
@@ -443,7 +444,12 @@ describe("home Send across an account change", () => {
       });
 
       expect(host.sent()).toEqual([]);
-      expect(draftsHoldingTheSend()).toBe(1);
+      expect(draftsHoldingTheSend()).toBe(0);
+      expect(
+        window.localStorage.getItem(
+          scopedPersistKey(STORE_KEYS.landingDraft, "account", "user-a"),
+        ),
+      ).toContain(PROMPT);
 
       send(editor);
       await waitFor(() => {
@@ -492,6 +498,12 @@ describe("home Send across an account change", () => {
       { method: "drafts.putBlob", account: "user-a" },
       { method: "epic.create", account: "user-a" },
     ]);
+    expect(draftsHoldingTheSend()).toBe(0);
+    await act(async () => {
+      if (signIn === null) throw new Error("sign-in binding is missing");
+      await signIn.switchTo("user-a");
+      host.signIn("user-a");
+    });
     expect(draftsHoldingTheSend()).toBe(1);
     expect(useLandingDraftStore.getState().drafts).toHaveLength(1);
   });
@@ -520,6 +532,12 @@ describe("home Send across an account change", () => {
 
     expect(host.sent()).toEqual([]);
     expect(vi.mocked(toast.error)).not.toHaveBeenCalled();
+    expect(draftsHoldingTheSend()).toBe(0);
+    await act(async () => {
+      if (signIn === null) throw new Error("sign-in binding is missing");
+      await signIn.switchTo("user-a");
+      host.signIn("user-a");
+    });
     expect(draftsHoldingTheSend()).toBe(1);
   });
 
@@ -624,6 +642,12 @@ describe("home Send across an account change", () => {
         epicId: originalHandoff.epicId,
       }),
     ).toBeNull();
+    expect(draftContainingPrompt()).toBeUndefined();
+    await act(async () => {
+      if (signIn === null) throw new Error("sign-in binding is missing");
+      await signIn.switchTo("user-a");
+      host.signIn("user-a");
+    });
     expect(draftContainingPrompt()?.id).toBe(originalDraft?.id);
   });
 
@@ -739,6 +763,12 @@ describe("home Send across an account change", () => {
         epicId: originalHandoff.epicId,
       }),
     ).toBeNull();
+    expect(draftContainingPrompt()).toBeUndefined();
+    await act(async () => {
+      if (signIn === null) throw new Error("sign-in binding is missing");
+      await signIn.switchTo("user-a");
+      host.signIn("user-a");
+    });
     expect(draftContainingPrompt()?.id).toBe(originalDraft?.id);
     expect(vi.mocked(toast.error)).not.toHaveBeenCalled();
   });

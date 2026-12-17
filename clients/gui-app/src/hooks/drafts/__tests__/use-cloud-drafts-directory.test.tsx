@@ -6,7 +6,7 @@ import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
-import type { ListCloudChatsResponse } from "@traycer/protocol/host/epic/cloud-chat";
+import type { ListCloudChatsResponseV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { createAppQueryClient } from "@/lib/query-client";
@@ -35,7 +35,7 @@ type Fixture = {
   readonly queryClient: QueryClient;
   readonly Wrapper: (props: { readonly children: ReactNode }) => ReactNode;
   readonly requests: { value: number };
-  readonly resolve: (response: ListCloudChatsResponse) => void;
+  readonly resolve: (response: ListCloudChatsResponseV13) => void;
 };
 
 function createFixture(): Fixture {
@@ -43,9 +43,9 @@ function createFixture(): Fixture {
   // A holder, not a narrowed `let`: TS narrows the local to `null` after the
   // assignment and the lint then calls the check below unnecessary.
   const resolver: {
-    handler: ((response: ListCloudChatsResponse) => void) | null;
+    handler: ((response: ListCloudChatsResponseV13) => void) | null;
   } = { handler: null };
-  const pending = new Promise<ListCloudChatsResponse>((resolve) => {
+  const pending = new Promise<ListCloudChatsResponseV13>((resolve) => {
     resolver.handler = resolve;
   });
   const queryClient = createAppQueryClient();

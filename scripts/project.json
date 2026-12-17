@@ -25,6 +25,9 @@
         "{workspaceRoot}/**/package.json",
         "{workspaceRoot}/**/project.json",
         "{workspaceRoot}/clients/gui-app/scripts/lint-files.mjs",
+        "{workspaceRoot}/protocol/scripts/generate-search-fold.mjs",
+        "{workspaceRoot}/protocol/scripts/search-fold-*",
+        "{workspaceRoot}/protocol/src/common/search-fold-*",
         "sharedGlobals",
         "{projectRoot}/**/*.ts",
         "{workspaceRoot}/**/*vitest*config*.ts"

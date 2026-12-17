@@ -8,6 +8,7 @@ import {
 import {
   draftMirrorRequestLifetime,
   draftMirrorWriteSignal,
+  endDraftMirrorWrites,
   mirroredDraftWriteSignal,
 } from "./draft-mirror-write-lifetime";
 import type { LandingDraftDeleteTarget } from "@traycer-clients/shared/landing-send-operations";
@@ -252,8 +253,12 @@ let draftMirrorAccountLifetime = 0;
 
 export function readDesktopDraftMirrorAccountLifetime(): number | null {
   return landingDraftsUseDesktopProjection()
-    ? draftMirrorAccountLifetime
+    ? readDraftMirrorAccountLifetime()
     : null;
+}
+
+export function readDraftMirrorAccountLifetime(): number {
+  return draftMirrorAccountLifetime;
 }
 
 export function captureDraftMirrorApplyLifetime(): () => boolean {
@@ -1838,7 +1843,9 @@ function routeLocalDelete(draftId: string, press: WritePress | null): void {
   if (hostId === null) return;
   const session = sessions.get(hostId)?.session;
   if (session === undefined) return;
+  const current = captureDraftMirrorApplyLifetime();
   void session.deleteOnHostOutcome(draftId, press).then((outcome) => {
+    if (!current()) return;
     settleLandingDeleteOutcome(draftId, hostId, outcome);
   });
 }
@@ -1858,9 +1865,11 @@ async function retractDraftThroughHost(
   hostId: string,
   draftId: string,
 ): Promise<void> {
+  const current = captureDraftMirrorApplyLifetime();
   const session = sessions.get(hostId)?.session;
   if (session !== undefined) {
     const outcome = await session.retractOnHostOutcome(draftId);
+    if (!current()) return;
     if (outcome !== "failed") sink.settleDelete(hostId, draftId, outcome);
     return;
   }
@@ -1875,12 +1884,14 @@ async function retractDraftThroughHost(
         ...draftMirrorRequestLifetime(draftMirrorWriteSignal()),
       },
     );
+    if (!current()) return;
     sink.settleDelete(
       hostId,
       draftId,
       response.retracted ? "deleted" : "absent",
     );
   } catch (error: unknown) {
+    if (!current()) return;
     if (isDraftsCapabilityMissing(error)) {
       sink.settleDelete(hostId, draftId, "unsupported");
       return;
@@ -2095,8 +2106,7 @@ export function acquireDraftMirrorSession(
   const existing = sessions.get(args.hostId);
   if (
     existing !== undefined &&
-    (!landingDraftsUseDesktopProjection() ||
-      existing.accountId === currentDraftBlobOwnerId())
+    existing.accountId === currentDraftBlobOwnerId()
   ) {
     existing.refCount += 1;
     return existing.session;
@@ -2131,8 +2141,7 @@ export function retryDraftMirrorSession(args: AcquireDraftMirrorArgs): void {
   if (
     version === null ||
     entry === undefined ||
-    (landingDraftsUseDesktopProjection() &&
-      entry.accountId !== currentDraftBlobOwnerId())
+    entry.accountId !== currentDraftBlobOwnerId()
   )
     return;
 
@@ -2266,7 +2275,7 @@ useAuthStore.subscribe((state, previous) => {
   draftMirrorAccountLifetime += 1;
   if (cloudScopeIdByHost.delete(POOL_HOST_ID)) notifyCloudScopeListeners();
   endCloudDraftReadScope();
-  if (!landingDraftsUseDesktopProjection()) return;
+  endDraftMirrorWrites();
   // Preserve reading claims until their own effect cleans up. Expiring
   // them here would let an old cleanup abandon a fresh reader of that head.
   for (const [key, record] of cloudDraftHeads) {
@@ -2316,20 +2325,21 @@ export async function adoptUnadoptedLandingDraftsForHost(
   hostId: string,
   wanted: ReadonlySet<string> | null,
 ): Promise<void> {
-  if (landingAdoptionHostId !== hostId) return;
+  const owner = currentDraftBlobOwnerId();
+  if (landingAdoptionHostId !== hostId || owner === null) return;
+  const current = captureDraftMirrorApplyLifetime();
   const client = sessionClients.get(hostId);
   // `upsertDirty` awaits this before it collects a single write, so awaiting
   // each draft's blobs in turn put N serialized round trips in front of the
   // first upsert of every bootstrap flush. The uploads are independent.
   const uploads: Promise<ReadonlyArray<string>>[] = [];
   for (const draft of collectUnadoptedLandingDrafts()) {
+    if (!current()) break;
     if (wanted !== null && !wanted.has(draft.id)) continue;
     adoptLandingDraft(draft.id, hostId);
-    if (client === undefined) continue;
+    if (client === undefined || !current()) continue;
     const hashes = blobHashesFromContent(draft.content);
-    uploads.push(
-      putDraftBlobs(hostId, client, hashes, currentDraftBlobOwnerId()),
-    );
+    uploads.push(putDraftBlobs(hostId, client, hashes, owner));
   }
   await Promise.all(uploads);
 }
@@ -2792,8 +2802,9 @@ export function deleteLandingDraftThroughHost(
   hostId: string,
   client: VersionedHostRequester<HostRpcRegistry> | null,
 ): void {
+  const current = captureDraftMirrorApplyLifetime();
   deleteLandingDraftOnHost(draftId, hostId);
-  if (sessions.has(hostId) || client === null) return;
+  if (!current() || sessions.has(hostId) || client === null) return;
   if (pendingLandingDraftDeleteHostId(draftId) !== hostId) return;
   void client
     .requestAsVersion(
@@ -2805,6 +2816,7 @@ export function deleteLandingDraftThroughHost(
       },
     )
     .then((response) => {
+      if (!current()) return;
       settleLandingDeleteOutcome(
         draftId,
         hostId,
@@ -2812,6 +2824,7 @@ export function deleteLandingDraftThroughHost(
       );
     })
     .catch((error: unknown) => {
+      if (!current()) return;
       if (isDraftDeleteAbsent(error)) {
         settleLandingDeleteOutcome(draftId, hostId, "absent");
         return;

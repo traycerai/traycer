@@ -510,7 +510,7 @@ function filedLanes<Row extends TaskListGroupInput>(
 ): ReadonlyArray<{
   readonly key: string;
   readonly heading: string | undefined;
-  readonly rows: readonly Row[];
+  readonly rows: readonly TaskListGroupInput[];
 }> {
   const lane = (
     kind: "factory" | "task",
@@ -518,7 +518,9 @@ function filedLanes<Row extends TaskListGroupInput>(
   ) => ({
     key: `${kind}:${section.key}`,
     heading: section.heading?.title,
-    rows: kind === "factory" ? section.factories : section.tasks,
+    rows: section.rows.filter((row) =>
+      kind === "factory" ? row.kind === "factory" : row.kind !== "factory",
+    ),
   });
   return [
     ...model.environmentSections.map((section) => lane("factory", section)),
@@ -1127,7 +1129,7 @@ describe("a task kept only on one computer, seen from the app on another", () =>
     });
   });
 
-  it("is classified only by the host serving it: the app host's factory of the same id never moves it under Factories", async () => {
+  it("is classified only by the host serving it: the app host's factory of the same id never marks it as a factory", async () => {
     connect(HOST_A, "Ada's Mac").keeps.add("epic-x");
     hosts.get(HOST_B)?.factories.add("epic-x");
     // The app host's own listing has its own factory of that id, kept on it.
@@ -1372,7 +1374,7 @@ describe("a computer's group, as the list lays it out", () => {
     expect(
       model.environmentSections.map((section) => [
         section.heading?.title,
-        section.tasks.map((listed) => listed.id),
+        section.rows.map((listed) => listed.id),
       ]),
     ).toEqual([
       ["Personal", ["mine"]],

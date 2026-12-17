@@ -8,6 +8,7 @@ import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
 import { toastFromHostError } from "@/lib/host-error-toast";
 import {
   cloudEpicTasksQueryKeyMatchesScope,
+  epicListPinnedQueryKeyMatchesScope,
   epicTaskContextsQueryKeyMatchesScope,
 } from "@/lib/cloud-epic-tasks-query/cache";
 import { isTaskListReadKey } from "@/lib/query-keys/host-query-keys";
@@ -27,12 +28,14 @@ function invalidateTaskListsAfterKindChange(
   queryClient: QueryClient,
   epicId: string,
 ): void {
-  const userId = useAuthStore.getState().profile?.userId ?? null;
+  const auth = useAuthStore.getState();
+  const userId = auth.profile?.userId ?? auth.contextMetadata?.userId ?? null;
   if (userId === null) return;
   const scope = { hostId: null, userId };
   void queryClient.invalidateQueries({
     predicate: (query) =>
       cloudEpicTasksQueryKeyMatchesScope(query.queryKey, scope) ||
+      epicListPinnedQueryKeyMatchesScope(query.queryKey, scope) ||
       (epicTaskContextsQueryKeyMatchesScope(query.queryKey, scope) &&
         readsTask(query.queryKey, epicId)),
   });

@@ -78,8 +78,8 @@ import { fallbackSeedSource } from "@/lib/composer/composer-seed-source";
 import { openCreatedChatWhenProjectedWithNavigation } from "@/lib/commands/actions/new-chat";
 import { chatForkSource } from "@/lib/chats/chat-fork-source";
 import {
+  forkDestinationOf,
   openForkedThread,
-  sideConversationOf,
 } from "@/lib/bots-in-tasks/start-thread";
 import {
   pendingForkChatStagingKey,
@@ -1150,7 +1150,7 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
       // A fork of the viewer's bot, or of a thread of it, on the bot's own
       // host is a thread of that bot. Such a fork attaches no team: that host
       // is the source's.
-      const side = sideConversationOf(epicId, target.sourceChatId, hostId);
+      const side = forkDestinationOf(epicId, target.sourceChatId, hostId);
       if (side.kind === "refused") {
         toast.error(side.message);
         return;

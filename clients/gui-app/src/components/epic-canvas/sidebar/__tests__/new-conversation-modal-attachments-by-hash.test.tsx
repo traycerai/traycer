@@ -1393,6 +1393,11 @@ describe("new-conversation modal: an account change during the image read", () =
       createdAs.push(host.client.getRequestContextUserId());
       return Promise.resolve({ initialTurnStarted: false });
     });
+    // Listening before any press: an account change can end the preparation
+    // before the held read is released.
+    const settled = new Promise<void>((resolve) => {
+      testState.preparationSettled = resolve;
+    });
     return {
       host,
       signIn: signInBinding,
@@ -1400,9 +1405,6 @@ describe("new-conversation modal: an account change during the image read", () =
       reading: reading.promise,
       releaseInitialRead: () => release.resolve(),
       finishRead: async () => {
-        const settled = new Promise<void>((resolve) => {
-          testState.preparationSettled = resolve;
-        });
         await act(async () => {
           release.resolve();
           await settled;
@@ -1510,6 +1512,56 @@ describe("new-conversation modal: an account change during the image read", () =
     } finally {
       placed.releaseInitialRead();
       releaseInlining.resolve(undefined);
+    }
+  });
+
+  it("ends the preparation as soon as the account changes during the image read, uploading and creating nothing and keeping the draft and its image", async () => {
+    const placed = await placeOnRealHost();
+    let settled = false;
+    const settledOnce = new Promise<void>((resolve) => {
+      testState.preparationSettled = () => {
+        settled = true;
+        resolve();
+      };
+    });
+    renderModal(byHashImageDoc("kept across the switch"));
+    act(() => {
+      testState.bodySubmit?.();
+    });
+    await act(async () => {
+      await placed.reading;
+    });
+
+    try {
+      await act(async () => {
+        await placed.signIn.switchTo("user-b");
+        placed.host.signIn("user-b");
+      });
+
+      await waitFor(() => {
+        expect(settled).toBe(true);
+      });
+      expect(placed.host.sent()).toEqual([]);
+      expect(testState.createRequests).toHaveLength(0);
+      expect(testState.onSubmitted).not.toHaveBeenCalled();
+
+      // The dialog kept its draft and image: the next press sends both, as B.
+      act(() => {
+        testState.bodySubmit?.();
+      });
+      await waitFor(() => {
+        expect(testState.createRequests).toHaveLength(1);
+      });
+      expect(placed.createdAs).toEqual(["user-b"]);
+      const content = sentInitialMessage(testState.createRequests[0]).content;
+      expect(JSON.stringify(content)).toContain("kept across the switch");
+      expect(collectImageAtoms(content)).toHaveLength(1);
+    } finally {
+      // Its own settle ends the case, so no late one reaches the next case.
+      await act(async () => {
+        placed.releaseInitialRead();
+        await settledOnce;
+      });
     }
   });
 

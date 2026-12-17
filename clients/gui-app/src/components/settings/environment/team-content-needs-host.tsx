@@ -13,14 +13,12 @@ import { useConfigurationIsPersonal } from "./configuration-source";
 /** What a card needs a host for, as its line opens. */
 export type TeamHostNeed =
   | "guide"
-  | "skills"
   | "rate-limits"
   | "live-values"
   | "model-tiers";
 
 const NEED_OPENING: Readonly<Record<TeamHostNeed, string>> = {
   guide: "The guide needs",
-  skills: "Skills need",
   "rate-limits": "Rate limits need",
   "live-values": "Live values need",
   "model-tiers": "Model tiers need",
@@ -51,13 +49,12 @@ const NEED_OPENING: Readonly<Record<TeamHostNeed, string>> = {
  *
  * `Pick one.` is offered on `canSwitchViewingHost` — the same answer the
  * switch itself is drawn on — so the verb is never drawn where the picker
- * would open with nothing in it. A page that offers no host choice passes no
- * `onPickHost`, and its line never offers one.
+ * would open with nothing in it.
  */
 export function TeamContentNeedsHost(props: {
   readonly content: TeamHostNeed;
   readonly teamName: string;
-  readonly onPickHost: (() => void) | null;
+  readonly onPickHost: () => void;
 }): ReactNode {
   const scope = useTeamViewingHost();
   const personal = useConfigurationIsPersonal();

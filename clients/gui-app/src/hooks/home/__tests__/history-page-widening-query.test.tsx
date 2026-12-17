@@ -32,6 +32,7 @@ import {
 } from "@/lib/history-search";
 import { armHistoryModalScope } from "@/lib/history-scope-handoff";
 import { createPersistentMemoryHistory } from "@/lib/persistent-history";
+import { bindAccountPreferences } from "@/lib/persist/preference-storage";
 import { epicPathname } from "@/lib/routes";
 import { systemTabOverlaySearchSchema } from "@/lib/system-tab-overlay-search";
 import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
@@ -149,11 +150,14 @@ function historyFor(kind: HistoryKind, entries: ReadonlyArray<string>) {
       initialEntries: [...entries],
       initialIndex: entries.length - 1,
     });
+  // History is reached signed in: the saved stack is that account's own.
   const windowId = "history-widening-query";
+  const accountId = "history-widening-account";
   window.localStorage.setItem(
     `traycer-gui-app:last-route:${windowId}`,
-    JSON.stringify({ entries, index: entries.length - 1 }),
+    JSON.stringify({ entries, index: entries.length - 1, account: accountId }),
   );
+  bindAccountPreferences({ accountId, legacyEmail: null });
   return createPersistentMemoryHistory(null, windowId);
 }
 
@@ -182,6 +186,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  bindAccountPreferences(null);
   clearModalApi();
   restoreWindowWidth();
   vi.restoreAllMocks();

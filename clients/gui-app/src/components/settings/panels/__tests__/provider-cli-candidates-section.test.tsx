@@ -2107,7 +2107,7 @@ describe("ProviderCliCandidatesSection: Antigravity CLI picker (negotiated floor
         antigravityCliPicker: true,
         packId: "antigravity-cli",
         selected: { kind: "bundled" },
-        candidates: [bundledCandidate({ available: true, version: "1.5.23" })],
+        candidates: [bundledCandidate({ available: true, version: "1.5.31" })],
       }),
     );
 
@@ -2219,11 +2219,11 @@ describe("ProviderCliCandidatesSection: Antigravity CLI picker (negotiated floor
   });
 
   it.each([
-    ["path", "1.5.22", "Needs agy 1.5.23 or later. Run `agy update`."],
-    ["custom", "1.5.22", "Needs agy 1.5.23 or later. Run `agy update`."],
-    ["path", "1.5.23", null],
+    ["path", "1.5.30", "Needs agy 1.5.31 or later. Run `agy update`."],
+    ["custom", "1.5.30", "Needs agy 1.5.31 or later. Run `agy update`."],
+    ["path", "1.5.31", null],
     ["custom", "1.6.0", null],
-    ["bundled", "1.5.22", null],
+    ["bundled", "1.5.30", null],
   ] as const)(
     "explains an unavailable %s candidate at %s with %s",
     (kind, version, reason) => {
@@ -2274,7 +2274,7 @@ describe("ProviderCliCandidatesSection: a refused Antigravity custom path", () =
         antigravityCliPicker: true,
         packId: "antigravity-cli",
         selected: { kind: "bundled" },
-        candidates: [bundledCandidate({ available: true, version: "1.5.23" })],
+        candidates: [bundledCandidate({ available: true, version: "1.5.31" })],
       }),
     );
     fireEvent.click(screen.getByRole("button", { name: "Add custom path" }));

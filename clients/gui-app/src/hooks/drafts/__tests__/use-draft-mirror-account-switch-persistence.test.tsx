@@ -388,7 +388,8 @@ it("saves a browser install that exactly fits the existing storage quota", async
     () => [],
     null,
   );
-  const { LANDING_DRAFT_PERSIST_KEY, resetLandingDraftsForTests } =
+  const { landingDraftKey } = await import("@/lib/persist");
+  const { resetLandingDraftsForTests } =
     await import("@/stores/home/landing-draft-store");
   const id = "browser-install";
   browser.installDraft(id);
@@ -405,7 +406,7 @@ it("saves a browser install that exactly fits the existing storage quota", async
   localStorage.clear();
   const quota = 5_000_000;
   const paddingKey = "quota-padding";
-  const available = expected.length + LANDING_DRAFT_PERSIST_KEY.length;
+  const available = expected.length + landingDraftKey(previous).length;
   localStorage.setItem(
     paddingKey,
     "x".repeat(quota - paddingKey.length - available),

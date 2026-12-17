@@ -7,6 +7,7 @@ import type {
 import {
   createScreencastController,
   type ScreencastController,
+  type KeyboardBandPan,
   type ScreencastDialog,
   type ScreencastFieldInput,
   type ScreencastPresentedFrame,
@@ -118,6 +119,8 @@ export interface MountedController {
   /** Each `onFieldInputChange`, in order. */
   readonly fieldInputs: ScreencastFieldInput[];
   readonly overlay: HTMLElement;
+  /** What a tile's frame sets while a phone keyboard covers part of its box. */
+  readonly keyboardPanRef: { current: KeyboardBandPan | null };
   readonly image: HTMLImageElement;
   readonly video: HTMLVideoElement;
   readonly imeInput: HTMLTextAreaElement;
@@ -177,6 +180,7 @@ export function mountController(
   const fieldConflicts: boolean[] = [];
   const fieldInputs: ScreencastFieldInput[] = [];
   const captured: { current: ScreencastController | null } = { current: null };
+  const keyboardPanRef: { current: KeyboardBandPan | null } = { current: null };
 
   function Harness(): React.JSX.Element {
     const tileRef = useRef<HTMLDivElement | null>(null);
@@ -200,6 +204,7 @@ export function mountController(
         imageRef,
         videoRef,
         imeInputRef,
+        keyboardPanRef,
       },
       sendFrame: (frame) => sent.push(frame),
       listeners: {
@@ -263,6 +268,7 @@ export function mountController(
     fieldConflicts,
     fieldInputs,
     overlay,
+    keyboardPanRef,
     image,
     video,
     imeInput,

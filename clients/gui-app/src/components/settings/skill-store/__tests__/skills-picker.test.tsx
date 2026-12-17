@@ -607,6 +607,59 @@ describe("a bot's row", () => {
   });
 });
 
+describe("a kind with nothing in it", () => {
+  /** The page opened on Acme, with the server knowing no place of `kind`. */
+  function mountOnAcmeWithout(
+    shell: SkillStoreShell,
+    kind: PlaceRow["kind"],
+  ): void {
+    mountOnAcme(shell);
+    shell.places = shell.places.filter((row) => row.kind !== kind);
+  }
+
+  it.each([
+    { chosen: "Tasks", kind: "task", says: "No tasks yet." },
+    { chosen: "Bots", kind: "bot", says: "No bots yet." },
+  ] as const)(
+    "says $says, with nothing to clear, when $chosen is chosen and nothing is typed",
+    async ({ chosen, kind, says }) => {
+      mountOnAcmeWithout(new SkillStoreShell(), kind);
+      const user = typingUser();
+      const panel = await openPicker(user, "Acme");
+
+      await user.click(filter(panel, chosen));
+
+      expect(await within(panel).findByText(says)).toBeTruthy();
+      expect(within(panel).queryByText("No matches")).toBeNull();
+      expect(
+        within(panel).queryByRole("button", {
+          name: "Clear search and filters",
+        }),
+      ).toBeNull();
+    },
+  );
+
+  it("keeps saying No matches until the pause after the search is cleared, then says No bots yet.", async () => {
+    mountOnAcmeWithout(new SkillStoreShell(), "bot");
+    const user = typingUser();
+    const panel = await openPicker(user, "Acme");
+    await user.click(filter(panel, "Bots"));
+    await typeAndPause(user, panel, "zzz");
+    expect(await within(panel).findByText("No matches")).toBeTruthy();
+
+    await user.clear(searchField(panel));
+
+    // The list still holds the answer to "zzz", so a field that is already
+    // empty must not turn it into "No bots yet.".
+    expect(within(panel).getByText("No matches")).toBeTruthy();
+    expect(within(panel).queryByText("No bots yet.")).toBeNull();
+
+    await vi.advanceTimersByTimeAsync(TYPING_PAUSE_MS);
+
+    expect(await within(panel).findByText("No bots yet.")).toBeTruthy();
+  });
+});
+
 describe("what the picker's rows say is waiting", () => {
   function waitingSkill(skillId: string, waiting: number, reviewer: boolean) {
     return listedSkill({

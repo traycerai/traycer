@@ -16,9 +16,12 @@ import {
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
   applyLandingHostDocument,
-  LANDING_DRAFT_PERSIST_KEY,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
+import {
+  browserLandingDraftKey,
+  installBrowserDraftOwner,
+} from "@/stores/home/__tests__/browser-draft-storage.fixture";
 import { bindLandingAdoptionHost } from "@/lib/drafts/draft-mirror-coordinator";
 import {
   landingDocument,
@@ -445,6 +448,7 @@ describe("useCloseTabFlow", () => {
   it.each([OWNER_HOST_ID, "placement-host"])(
     "keeps a pending draft closed from Close Other Tabs through reload and placement on %s",
     async (placement) => {
+      installBrowserDraftOwner(crypto.randomUUID());
       const kept = useEpicCanvasStore
         .getState()
         .openEpicTab("kept-epic", "Kept");
@@ -488,13 +492,13 @@ describe("useCloseTabFlow", () => {
         useLandingDraftStore.getState().omittedDrafts.get(ref.id)?.closed,
       ).toBe("requested");
 
-      const saved = window.localStorage.getItem(LANDING_DRAFT_PERSIST_KEY);
+      const saved = window.localStorage.getItem(browserLandingDraftKey());
       if (saved === null) throw new Error("the pending close was not saved");
       useLandingDraftStore.setState(
         useLandingDraftStore.getInitialState(),
         true,
       );
-      window.localStorage.setItem(LANDING_DRAFT_PERSIST_KEY, saved);
+      window.localStorage.setItem(browserLandingDraftKey(), saved);
       await useLandingDraftStore.persist.rehydrate();
       expect(
         useLandingDraftStore.getState().omittedDrafts.get(ref.id)?.closed,

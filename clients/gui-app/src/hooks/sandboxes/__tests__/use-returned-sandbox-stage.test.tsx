@@ -495,7 +495,7 @@ describe("useLandingReturnedSandbox", () => {
     expect(readStagedSandbox(WINDOW_SURFACE)).toBeNull();
   });
 
-  it("restores the owner's stage through the real identity teardown, and keeps the record across the switch", () => {
+  it("holds the owner's draft and stage only while the owner is signed in, and restores both when the owner returns", () => {
     installReturnedDraft("draft-a", RETURNED);
     function Composer(): null {
       useLandingReturnedSandbox(WINDOW_SURFACE, "draft-a", true);
@@ -510,16 +510,23 @@ describe("useLandingReturnedSandbox", () => {
 
     act(() => signInAs("user-b"));
     expect(readStagedSandbox(WINDOW_SURFACE)).toBeNull();
-    expect(landingReturned("draft-a")).toEqual(stored(RETURNED));
+    expect(landingDraftIds()).not.toContain("draft-a");
 
     act(() => signInAs("user-a"));
+    expect(landingDraftContent("draft-a")).toEqual(MESSAGE);
+    expect(landingReturned("draft-a")).toEqual(stored(RETURNED));
     expect(readStagedSandbox(WINDOW_SURFACE)?.target).toEqual(RETURNED.target);
 
     act(() =>
       useAuthStore.setState({ status: "signed-out", contextMetadata: null }),
     );
     expect(readStagedSandbox(WINDOW_SURFACE)).toBeNull();
+    expect(landingDraftIds()).not.toContain("draft-a");
+
+    act(() => signInAs("user-a"));
+    expect(landingDraftContent("draft-a")).toEqual(MESSAGE);
     expect(landingReturned("draft-a")).toEqual(stored(RETURNED));
+    expect(readStagedSandbox(WINDOW_SURFACE)?.target).toEqual(RETURNED.target);
   });
 
   it("never writes the window's host pin when it restores", () => {
@@ -643,6 +650,16 @@ function mountLanding(
     { initialProps: { shown: null } },
   );
   return (draftId) => composers.rerender({ shown: draftId });
+}
+
+function landingDraftIds(): readonly string[] {
+  return useLandingDraftStore.getState().drafts.map((draft) => draft.id);
+}
+
+function landingDraftContent(draftId: string): unknown {
+  return useLandingDraftStore
+    .getState()
+    .drafts.find((draft) => draft.id === draftId)?.content;
 }
 
 function landingReturned(

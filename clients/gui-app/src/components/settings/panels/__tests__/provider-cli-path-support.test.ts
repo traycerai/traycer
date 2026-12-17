@@ -68,10 +68,10 @@ describe("antigravityCliCustomPathHeldReason", () => {
 
 describe("isBelowAntigravityCliMinVersion", () => {
   it.each([
-    ["1.5.22", true],
-    ["1.5.23-beta.1", true],
-    ["1.5.23", false],
-    ["1.5.23+build.1", false],
+    ["1.5.30", true],
+    ["1.5.31-beta.1", true],
+    ["1.5.31", false],
+    ["1.5.31+build.1", false],
     ["1.6.0", false],
     [null, false],
     ["invalid", false],

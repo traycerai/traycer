@@ -13,6 +13,9 @@ import { useHostOptions } from "@/components/settings/host-scope/use-host-option
 import { useEpicNodeHostIds } from "@/hooks/epic/use-epic-node-host-ids";
 import { useTaskHostsView } from "@/hooks/epic/use-task-hosts-view";
 import type { StageConfiguration } from "@/lib/sandboxes/sandbox-stage-model";
+import { readTerminalRequest } from "@/lib/sandboxes/pending-stage-storage";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { isTaskTerminalSurface } from "@/stores/host/surface-host-selection-store";
 import {
   readStagedSandbox,
   useStagedSandboxStore,
@@ -90,7 +93,26 @@ function restingConfiguration(
   return null;
 }
 
-/** A default stages the same first action as picking the row, with no wake on open. */
+/** The resting sandbox `surfaceKey` stages by default: none while a task tab's saved terminal request takes its place. */
+function taskDefaultTarget(
+  surfaceKey: string,
+  host: HostScopeOption | null,
+  userId: string | null,
+): Extract<StagedSandboxTarget, { kind: "existing" }> | null {
+  if (host === null) return null;
+  if (
+    isTaskTerminalSurface(surfaceKey) &&
+    readTerminalRequest(userId, surfaceKey) !== null
+  )
+    return null;
+  return restingTargetFor(host);
+}
+
+/**
+ * A default stages the same first action as picking the row, with no wake on
+ * open. A task tab's saved terminal request takes its place: the picker
+ * stages that request again (`useTaskTerminalRequest`).
+ */
 export function useStageTaskSandboxDefault(
   surfaceKey: string,
   host: HostScopeOption | null,
@@ -99,8 +121,9 @@ export function useStageTaskSandboxDefault(
     StagedSandboxTarget,
     { kind: "existing" }
   > | null>(null);
+  const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
   useLayoutEffect(() => {
-    const target = host === null ? null : restingTargetFor(host);
+    const target = taskDefaultTarget(surfaceKey, host, userId);
     const previous = applied.current;
     if (
       previous?.sandboxId === target?.sandboxId &&
@@ -118,7 +141,7 @@ export function useStageTaskSandboxDefault(
     } else if (stage === null || ownsStage || suggestionIsEditable(stage)) {
       store.stage(surfaceKey, target);
     }
-  }, [host, surfaceKey]);
+  }, [host, surfaceKey, userId]);
   useLayoutEffect(
     () => () => {
       const stage = readStagedSandbox(surfaceKey);

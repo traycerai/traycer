@@ -1851,4 +1851,43 @@ describe("optimistic activity history projection", () => {
     filtered.unmount();
     unfiltered.unmount();
   });
+
+  it("keeps pinned arrival order with local pins after cloud pins even when a later pinned row has newer activity", () => {
+    const userId = `pinned-order-${crypto.randomUUID()}`;
+    observeActiveHistoryEdges(
+      userId,
+      new Set(["cloud-second", "local-pin"]),
+      500,
+    );
+    const projected = projectOptimisticHistoryItems(
+      userId,
+      [
+        {
+          ...historyItem("local-pin", 400, 400),
+          isPinned: true,
+          isLocalHome: true,
+        },
+        {
+          ...historyItem("cloud-first", 10, 10),
+          isPinned: true,
+          isLocalHome: false,
+        },
+        {
+          ...historyItem("cloud-second", 200, 200),
+          isPinned: true,
+          isLocalHome: false,
+        },
+        historyItem("unpinned", 900, 900),
+      ],
+      [],
+      500,
+    );
+
+    expect(projected.map((item) => item.epicId)).toEqual([
+      "cloud-first",
+      "cloud-second",
+      "local-pin",
+      "unpinned",
+    ]);
+  });
 });

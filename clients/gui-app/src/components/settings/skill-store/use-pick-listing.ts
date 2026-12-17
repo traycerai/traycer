@@ -56,20 +56,27 @@ export function usePickListing(
   });
   const listed =
     shipped.data?.outcome === "listed" ? shipped.data.skills : null;
-  // With no computer picked yet, built-ins read as loading until the
-  // environment's computers have answered that none can be viewed.
-  const read = shippedRead(
-    scope.viewingHost === null
-      ? !scope.hosts.isLoading
-      : shipped.data?.outcome === "not_served",
-    listed !== null,
-    shipped.isError,
-    () => void shipped.refetch(),
-  );
   const noComputer =
     scope.viewingHost === null
       ? scope.hosts.isSuccess
       : shipped.data?.outcome === "not_served";
+  // With no computer to view, the built-ins wait on the environment's
+  // computer list: only its answer says none can be viewed, and a list that
+  // could not be read is said as a failed read, retried by reading it again.
+  const read =
+    scope.viewingHost === null
+      ? shippedRead(
+          noComputer,
+          false,
+          scope.hosts.isError,
+          () => void scope.hosts.refetch(),
+        )
+      : shippedRead(
+          noComputer,
+          listed !== null,
+          shipped.isError,
+          () => void shipped.refetch(),
+        );
   if (skills === null || skills === undefined || removed === undefined)
     return { list: undefined, shipped: read, noComputer, client: scope.client };
   const rows = listRows(pick.environment, skills.skills, listed, removed);

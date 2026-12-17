@@ -37,7 +37,6 @@ import {
 } from "./team-configuration-test-support";
 import {
   negotiateMethods,
-  negotiateMethodsOn,
   reachableHost,
   WINDOW_HOST_ID,
 } from "./mcp-skills-test-support";
@@ -52,11 +51,30 @@ import {
   openProfileEditor,
   handlers,
   claudeLoginProviderRow,
+  personalClaudeSignInHandlers,
 } from "./team-providers-test-support";
 
 afterEach(() => {
   vi.useRealTimers();
 });
+
+const DESKTOP_HOST = { hostId: "host-a", hostLabel: "Desktop" };
+const STUDIO_HOST = { hostId: "host-b", hostLabel: "Studio" };
+
+async function signInFromAddProfile(): Promise<void> {
+  await userEvent.click(
+    await screen.findByRole("button", { name: "Add a profile" }),
+  );
+  // The dialog is replaced once the computer's provider list admits it, so
+  // each attempt reads the dialog that is open now.
+  const signIn = await waitFor(() =>
+    within(screen.getByRole("dialog", { name: "Add a profile" })).getByRole(
+      "button",
+      { name: "Sign in" },
+    ),
+  );
+  await userEvent.click(signIn);
+}
 
 describe("EnvironmentProviderSource profiles", () => {
   it("reads only team records through the real boundary and verified app session", async () => {
@@ -366,7 +384,7 @@ describe("EnvironmentProviderSource profiles", () => {
   });
 
   it("keeps a Personal add attempt on its named computer while its directory row returns", async () => {
-    const hostId = "host-b";
+    const hostId = STUDIO_HOST.hostId;
     const startResolution: {
       resolve: ((answer: TeamStartLoginWireAnswer) => void) | null;
     } = { resolve: null };
@@ -374,49 +392,15 @@ describe("EnvironmentProviderSource profiles", () => {
       startResolution.resolve = resolve;
     });
     let awaitCount = 0;
-    const harness = mountPersonalProvidersThroughBoundary({
-      ...handlers(() => [profile(true, 4)]),
-      "environment.host.list": () => ({
-        hosts: [{ ...reachableHost, hostId, hostLabel: "Studio" }],
+    const harness = mountPersonalProvidersThroughBoundary(
+      personalClaudeSignInHandlers([STUDIO_HOST], {
+        "providers.startLogin": () => startAnswer,
+        "providers.awaitLogin": (): Promise<TeamAwaitLoginWireAnswer> => {
+          awaitCount += 1;
+          return new Promise(() => {});
+        },
       }),
-      "providers.list": () => ({
-        native: null,
-        offersSignIns: true,
-        providers: [
-          {
-            ...claudeLoginProviderRow(),
-            cliBinaryResolved: true,
-            loginCapability: {
-              oauthArgs: ["login"],
-              token: null,
-              codePaste: null,
-              terminalLogin: null,
-              remoteSafe: {},
-              selfOpensBrowser: null,
-            },
-            profiles: [
-              teamProviderProfile({
-                profileId: "prof-1",
-                label: "Work",
-                authStatus: "authenticated",
-                personNotice: null,
-                apiKeyConfigured: false,
-              }),
-            ],
-          },
-        ],
-      }),
-      "providers.startLogin": () => startAnswer,
-      "providers.awaitLogin": (): Promise<TeamAwaitLoginWireAnswer> => {
-        awaitCount += 1;
-        return new Promise(() => {});
-      },
-    });
-    negotiateMethodsOn(hostId, {
-      "providers.list": { major: 10, minor: 20 },
-      "providers.startLogin": { major: 1, minor: 5 },
-      "providers.awaitLogin": { major: 2, minor: 5 },
-    });
+    );
     useSettingsEnvironmentPickStore.setState({ pick: { kind: "personal" } });
     render(
       <PersonalPageFrame section="providers">
@@ -425,18 +409,7 @@ describe("EnvironmentProviderSource profiles", () => {
       { wrapper: harness.Wrapper },
     );
 
-    await userEvent.click(
-      await screen.findByRole("button", { name: "Add a profile" }),
-    );
-    await userEvent.click(
-      await screen.findByRole("button", { name: "Studio" }),
-    );
-    const addDialog = await screen.findByRole("dialog", {
-      name: "Add a profile",
-    });
-    await userEvent.click(
-      within(addDialog).getByRole("button", { name: "Sign in" }),
-    );
+    await signInFromAddProfile();
     await waitFor(() => {
       expect(hostIdsOf(harness, "providers.startLogin")).toEqual([hostId]);
     });
@@ -468,6 +441,46 @@ describe("EnvironmentProviderSource profiles", () => {
     expect(hostIdsOf(harness, "providers.startLogin")).toEqual([hostId]);
     expect(harness.paramsOf("providers.startLogin")).toHaveLength(1);
     expect(harness.paramsOf("providers.awaitLogin")).toHaveLength(1);
+  });
+
+  it("signs a Personal profile in on the computer the page reads, and on the other once the page switches", async () => {
+    const harness = mountPersonalProvidersThroughBoundary(
+      personalClaudeSignInHandlers([DESKTOP_HOST, STUDIO_HOST], {
+        "providers.startLogin": () => teamLoginStartedAnswer(),
+      }),
+    );
+    useSettingsEnvironmentPickStore.setState({ pick: { kind: "personal" } });
+    render(
+      <PersonalPageFrame section="providers">
+        <ProvidersSettingsPanel />
+      </PersonalPageFrame>,
+      { wrapper: harness.Wrapper },
+    );
+
+    await screen.findByText("as reported by Desktop");
+    await signInFromAddProfile();
+    await waitFor(() => {
+      expect(hostIdsOf(harness, "providers.startLogin")).toEqual([
+        DESKTOP_HOST.hostId,
+      ]);
+    });
+
+    await userEvent.keyboard("{Escape}");
+    await userEvent.click(
+      await screen.findByRole("combobox", { name: "Use another host" }),
+    );
+    const choice = await screen.findByRole("dialog", {
+      name: "Use another host",
+    });
+    await userEvent.click(within(choice).getByText("Studio"));
+    await screen.findByText("as reported by Studio");
+    await signInFromAddProfile();
+    await waitFor(() => {
+      expect(hostIdsOf(harness, "providers.startLogin")).toEqual([
+        DESKTOP_HOST.hostId,
+        STUDIO_HOST.hostId,
+      ]);
+    });
   });
 
   it("keeps a team's picker on the account it first showed when an account arrives ahead of it, and forgets it once an answered read has none", async () => {

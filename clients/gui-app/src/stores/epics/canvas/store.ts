@@ -85,7 +85,7 @@ import {
 } from "@/stores/chats/subagent-open-store";
 import { useAnchoredDraftStore } from "@/stores/comments/anchored-draft-store";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
-import { evictTileFindUi } from "@/stores/tile-find/tile-find-store";
+import { evictTileFindUi, resetFind } from "@/stores/tile-find/tile-find-store";
 import { promoteChatTabPersistenceToDurable } from "@/stores/chats/chat-tab-persistence-eviction";
 import type { ChatTabPersistenceIdentity } from "@/stores/chats/chat-tab-persistence-key";
 import { selectMobileTile } from "@/components/epic-canvas/mobile/mobile-tile-selection";
@@ -4859,12 +4859,17 @@ export function applyEpicCanvasDesktopProjection(
   const wasApplyingDesktopProjection = applyingDesktopProjection;
   applyingDesktopProjection = true;
   try {
+    if (snapshot.landingAccountChanged === true) resetFind();
     // The guarded public `setState` wrapper validates this patch itself -
     // no separate guard call needed here, it would just re-check the
     // identical patch a second time.
-    useEpicCanvasStore.setState((state) =>
-      buildDesktopProjectionPatch(state, snapshot),
-    );
+    useEpicCanvasStore.setState((state) => {
+      // Hidden tabs, pending titles and closed tile payloads are personal too.
+      if (snapshot.landingAccountChanged !== true)
+        return buildDesktopProjectionPatch(state, snapshot);
+      const initial = useEpicCanvasStore.getInitialState();
+      return { ...initial, ...buildDesktopProjectionPatch(initial, snapshot) };
+    });
   } finally {
     // Always release the suppression flag, even when the dev/test guard
     // throws mid-`setState` - otherwise every later outbound projection is

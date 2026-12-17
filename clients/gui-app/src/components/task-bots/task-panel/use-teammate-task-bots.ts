@@ -3,14 +3,12 @@ import { useCloudChatList } from "@/hooks/chats/use-cloud-chat-queries";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { EMPTY_PROJECTED_SLICES } from "@/stores/epics/open-epic/types";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
-import { useCloudChatRowsStateKinds } from "@/lib/bots-in-tasks/unlabelled-cloud-chat";
 import { teammateTaskBots, type TeammateTaskBot } from "./teammate-task-chats";
 
 /**
  * The open task's teammates' bots, from the same cloud chat list the side
  * list shows them from (one cached read, no request of its own). Empty while
- * the list has not answered and when the session's host cannot serve it. A
- * host whose list states no kinds lists none by position.
+ * the list has not answered and when the session's host cannot serve it.
  */
 export function useTeammateTaskBots(
   epicId: string,
@@ -22,20 +20,10 @@ export function useTeammateTaskBots(
     enabled: epicId.length > 0,
   });
   const rows = list.data?.chats;
-  const statesKinds = useCloudChatRowsStateKinds({
-    taskId: epicId,
-    dataUpdatedAt: list.dataUpdatedAt,
-    isFetching: list.isFetching,
-    hasData: rows !== undefined,
-    refetch: list.refetch,
-  });
   const artifactIds = useTaskArtifactIds();
   return useMemo(
-    () =>
-      rows === undefined
-        ? []
-        : teammateTaskBots(rows, { statesKinds, artifactIds }),
-    [artifactIds, rows, statesKinds],
+    () => (rows === undefined ? [] : teammateTaskBots(rows, { artifactIds })),
+    [artifactIds, rows],
   );
 }
 

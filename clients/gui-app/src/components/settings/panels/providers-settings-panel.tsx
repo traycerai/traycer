@@ -1885,6 +1885,7 @@ function ProviderTabBody({
                 onSignIn={profileTab.onUsageSignIn}
                 profileId={null}
                 usageUpdatedAt={null}
+                canResetCredit
                 fetchEligible={resolveRateLimitFetchEligibility(state).ambient}
                 onOpenModelProviders={() => onActiveTabChange("modelProviders")}
               />

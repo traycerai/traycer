@@ -1,5 +1,9 @@
 import type { DesktopWindowsBridge } from "@/lib/windows/types";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
+import {
+  accountWriteLifetimeCurrent,
+  captureAccountWriteLifetime,
+} from "@/lib/persist/preference-storage";
 
 export interface OpenEpicInNewWindowInput {
   readonly epicId: string;
@@ -45,7 +49,9 @@ export async function openEpicInNewWindow(
   Analytics.getInstance().track(AnalyticsEvent.TaskOpened, {
     source: "history",
   });
+  const lifetime = captureAccountWriteLifetime();
   const owned = await bridge.ownership.snapshot();
+  if (!accountWriteLifetimeCurrent(lifetime)) return;
   const existing = owned.find(
     (entry) =>
       entry.epicId === input.epicId && entry.windowId !== bridge.windowId,

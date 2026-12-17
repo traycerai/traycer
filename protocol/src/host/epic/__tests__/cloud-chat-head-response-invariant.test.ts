@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import { hostRpcRegistry, hostStreamRpcRegistry } from "../../registry";
-import { epicListCloudChatsUpgradeV12ToV13 } from "../contracts";
 import {
   resolveCloudChatHeadResponseSchema,
   type CloudChatSummary,
@@ -69,7 +68,7 @@ describe("resolveCloudChatHeadResponseSchema chat/outcome invariant", () => {
   });
 });
 
-describe("cloud chat creator attribution on the 1.1 read surfaces", () => {
+describe("cloud chat creator attribution on the read surfaces", () => {
   const creatorSummary: CloudChatSummary = {
     ...SUMMARY,
     identity: { ...SUMMARY.identity, ownerUserId: "owner-2" },
@@ -81,15 +80,14 @@ describe("cloud chat creator attribution on the 1.1 read surfaces", () => {
     creatorUserId: null,
   };
 
-  it("retains creator, explicit null, and legacy omission on the registered list", () => {
+  it("retains creator, explicit null, and omission on the registered list", () => {
     const line = hostRpcRegistry["epic.listCloudChats"][1];
-    const v11 = line.versions[1].contract;
-    const v10 = line.versions[0].contract;
+    const v13 = line.versions[3].contract;
     const response = {
       chats: [creatorSummary, nullCreatorSummary, SUMMARY],
     };
 
-    const current = v11.responseSchema.parse(response);
+    const current = v13.responseSchema.parse(response);
     expect(line.latestMinor).toBe(3);
     expect(current.chats.map((chat) => chat.creatorUserId)).toEqual([
       "creator-1",
@@ -98,14 +96,6 @@ describe("cloud chat creator attribution on the 1.1 read surfaces", () => {
     ]);
     expect(current.chats[2]).not.toHaveProperty("creatorUserId");
     expect(current.chats[0]).toMatchObject({
-      identity: { ownerUserId: "owner-2" },
-      visibility: "task",
-      isOwnedByViewer: false,
-    });
-
-    const released = v10.responseSchema.parse(response);
-    expect(released.chats[0]).not.toHaveProperty("creatorUserId");
-    expect(released.chats[0]).toMatchObject({
       identity: { ownerUserId: "owner-2" },
       visibility: "task",
       isOwnedByViewer: false,
@@ -152,25 +142,9 @@ describe("cloud chat creator attribution on the 1.1 read surfaces", () => {
     });
   });
 
-  it("keeps head resolution on its frozen 1.0 response schema", () => {
+  it("retains creator states on the registered 1.2 resolve with its outcome invariant", () => {
     const line = hostRpcRegistry["epic.resolveCloudChatHead"][1];
-    const resolved = line.versions[0].contract.responseSchema.parse({
-      chat: creatorSummary,
-      outcome: { status: "unpublished" },
-    });
-
-    expect(line.latestMinor).toBe(2);
-    expect(resolved.chat).not.toHaveProperty("creatorUserId");
-    expect(resolved.chat).toMatchObject({
-      identity: { ownerUserId: "owner-2" },
-      visibility: "task",
-      isOwnedByViewer: false,
-    });
-  });
-
-  it("retains creator states on the registered 1.1 resolve with its outcome invariant", () => {
-    const line = hostRpcRegistry["epic.resolveCloudChatHead"][1];
-    const responseSchema = line.versions[1].contract.responseSchema;
+    const responseSchema = line.versions[2].contract.responseSchema;
     const responses = [creatorSummary, nullCreatorSummary, SUMMARY].map(
       (chat) =>
         responseSchema.parse({
@@ -210,9 +184,9 @@ describe("cloud chat creator attribution on the 1.1 read surfaces", () => {
     ).toBe(true);
   });
 
-  it("keeps visibility updates on their frozen 1.0 summary schema", () => {
+  it("keeps visibility updates on their 1.1 summary schema without creatorUserId", () => {
     const line = hostRpcRegistry["epic.setCloudChatVisibility"][1];
-    const response = line.versions[0].contract.responseSchema.parse({
+    const response = line.versions[1].contract.responseSchema.parse({
       chat: creatorSummary,
     });
 
@@ -264,21 +238,6 @@ describe("epic.listCloudChats 1.3 rows state what each chat is", () => {
     expect(current.chats[2]).not.toHaveProperty("threadOf");
   });
 
-  it("drops both keys on the registered 1.2 line, which cannot state them", () => {
-    const line = hostRpcRegistry["epic.listCloudChats"][1];
-
-    const released = line.versions[2].contract.responseSchema.parse(response);
-
-    expect(line.versions[2].contract.schemaVersion).toEqual({
-      major: 1,
-      minor: 2,
-    });
-    for (const chat of released.chats) {
-      expect(chat).not.toHaveProperty("chatKind");
-      expect(chat).not.toHaveProperty("threadOf");
-    }
-  });
-
   it("refuses a kind the line does not know", () => {
     const line = hostRpcRegistry["epic.listCloudChats"][1];
 
@@ -287,17 +246,5 @@ describe("epic.listCloudChats 1.3 rows state what each chat is", () => {
     });
 
     expect(parsed.success).toBe(false);
-  });
-
-  it("upgrades a 1.2 response to 1.3 unchanged, and a 1.2 request too", () => {
-    const upgraded = epicListCloudChatsUpgradeV12ToV13.upgradeResponse({
-      chats: [SUMMARY],
-    });
-    const request = { taskId: SUMMARY.identity.taskId };
-
-    expect(upgraded).toEqual({ chats: [SUMMARY] });
-    expect(epicListCloudChatsUpgradeV12ToV13.upgradeRequest(request)).toEqual(
-      request,
-    );
   });
 });
