@@ -7,7 +7,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
 import { createElement } from "react";
-import * as Y from "yjs";
 
 vi.mock("sonner", () => ({
   toast: Object.assign(vi.fn(), {
@@ -68,53 +67,23 @@ import {
 } from "@/hooks/epic/use-epic-chat-mutations";
 import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
-import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
-import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import {
   filterDeletedCloudChats,
   useCloudChatDeletions,
 } from "@/lib/chats/cloud-chat-deletions";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import type {
-  EpicStreamClientFactory,
-  OpenEpicStoreHandle,
-} from "@/stores/epics/open-epic/store";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import {
+  answeringWorkspaceContext,
+  createLaneSessionDriver,
+  emptyWorkspaceContext,
+  laneTask,
+} from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 
 const ENV = "env_team";
 const OWNER_HOST = "owner-host";
-
-function encodeBase64(bytes: Uint8Array): string {
-  return btoa(String.fromCharCode(...bytes));
-}
-
-function makeMeta(): SnapshotMetaEpic {
-  return {
-    schemaVersion: "1.0",
-    epicLight: {
-      id: "epic-1",
-      title: "Epic",
-      initialUserPrompt: "",
-      ticketCount: 0,
-      specCount: 0,
-      storyCount: 0,
-      reviewCount: 0,
-      status: "open",
-      createdAt: 0,
-      updatedAt: 0,
-      createdBy: "u",
-      version: "1",
-    },
-    permissionRole: "editor",
-    repos: [],
-    workspaces: [],
-    repoMapping: [],
-    workspaceFolders: [],
-    unresolvedRepos: [],
-    hostStateVectorBase64: encodeBase64(Y.encodeStateVector(new Y.Doc())),
-  };
-}
 
 function record(
   overrides: Partial<ChatRecordSummaryV17>,
@@ -144,28 +113,25 @@ function record(
 function openEpicWith(
   rows: readonly ChatRecordSummaryV17[],
 ): OpenEpicStoreHandle {
-  const captured: { value: EpicStreamCallbacks | null } = { value: null };
-  const factory: EpicStreamClientFactory = (_id, callbacks) => {
-    captured.value = callbacks;
-    return {
-      applyUpdate: () => undefined,
-      awareness: () => undefined,
-      applyArtifactRoomUpdate: () => undefined,
-      artifactRoomAwareness: () => undefined,
-      retryMigration: () => undefined,
-      close: () => undefined,
-    };
-  };
+  const lanes = createLaneSessionDriver({
+    onLanesOpened: null,
+    unaries: answeringWorkspaceContext(
+      emptyWorkspaceContext({
+        epicId: "epic-1",
+        title: "Epic",
+        permissionRole: "editor",
+      }),
+    ),
+  });
   const handle = getOpenEpicRegistry().acquire("epic-1", (id) =>
     openStoreForTest({
       epicId: id,
       userId: null,
-      factories: { streamClientFactory: factory, laneSelection: null },
+      factories: lanes.factories,
       writeCommand: null,
     }),
   );
-  if (captured.value === null) throw new Error("factory not invoked");
-  captured.value.onSnapshot(makeMeta(), Y.encodeStateAsUpdate(new Y.Doc()));
+  lanes.serve(laneTask({ title: "Epic", permissionRole: "editor" }));
   handle.store.getState().applyChatRecords([...rows], null);
   return handle;
 }

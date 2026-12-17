@@ -6,7 +6,7 @@ import {
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { mountWriteGateFleet } from "@/lib/host/test-support/write-gate-fleet";
-import { type EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import {
   openStoreForTest,
   type OpenedStoreForTest,
@@ -24,15 +24,6 @@ import {
 } from "@/hooks/epic/use-chat-sharing-support";
 
 const SESSION_HOST_ID = "epic-session-host-sharing";
-const noopStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
-
 let sessionHandle: OpenedStoreForTest;
 
 function SessionWrapper(props: { readonly children: ReactNode }): ReactNode {
@@ -48,15 +39,7 @@ beforeEach(() => {
   sessionHandle = openStoreForTest({
     epicId: "epic-sharing-support-test",
     userId: null,
-    // The factories go to the COMPOSITION now, not the store:
-    // `createOpenEpicStore` stopped constructing a runtime, so a
-    // suite that used to hand it a `streamClientFactory` has nothing
-    // to hand it. `handle.doc` still resolves because this harness
-    // builds the runtime in THIS thread.
-    factories: {
-      streamClientFactory: noopStreamClientFactory,
-      laneSelection: null,
-    },
+    factories: silentLaneFactories(),
     // Explicit: `null` means this suite never writes, so a write in
     // one that said so fails rather than resolving quietly.
     writeCommand: null,

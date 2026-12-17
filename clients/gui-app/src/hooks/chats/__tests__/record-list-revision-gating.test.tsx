@@ -37,6 +37,7 @@ import {
 } from "@tanstack/react-query";
 import { act, cleanup, render, renderHook } from "@testing-library/react";
 import * as Y from "yjs";
+import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
 import type {
   RecordListRecencyPatch,
   RecordListStamp,
@@ -48,8 +49,6 @@ import {
   type ChatRecordSummaryV18,
 } from "@traycer/protocol/host/epic/chat-records";
 import { epicListChatRecordsV112 } from "@traycer/protocol/host/epic/contracts";
-import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
-import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
 import {
   HostRpcError,
   type RequestOfMethod,
@@ -89,6 +88,12 @@ import {
   type EpicStreamClientFactory,
   type OpenEpicState,
 } from "@/stores/epics/open-epic/store";
+import {
+  answeringWorkspaceContext,
+  createLaneSessionDriver,
+  emptyWorkspaceContext,
+  laneTask,
+} from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import {
   openStoreForTest,
   openStoreForTestWithQueuedBridge,
@@ -213,39 +218,38 @@ function chatRow(
   };
 }
 
-function encodeBase64(bytes: Uint8Array): string {
-  return btoa(String.fromCharCode(...bytes));
-}
-
-function makeMeta(): SnapshotMetaEpic {
-  return {
-    schemaVersion: "1.0",
-    epicLight: {
-      id: EPIC_ID,
-      title: "Epic revision gating",
-      initialUserPrompt: "",
-      ticketCount: 0,
-      specCount: 0,
-      storyCount: 0,
-      reviewCount: 0,
-      status: "open",
-      createdAt: 0,
-      updatedAt: 0,
-      createdBy: VIEWER_ID,
-      version: "1",
-    },
-    permissionRole: "editor",
-    repos: [],
-    workspaces: [],
-    repoMapping: [],
-    workspaceFolders: [],
-    unresolvedRepos: [],
-    hostStateVectorBase64: encodeBase64(Y.encodeStateVector(new Y.Doc())),
-  };
-}
-
 /** A fresh open-epic session, one "generation", with an empty doc replica. */
 function newSession(queuedBridge: boolean): OpenedStoreForTest {
+  const lanes = createLaneSessionDriver({
+    onLanesOpened: null,
+    unaries: answeringWorkspaceContext(
+      emptyWorkspaceContext({
+        epicId: EPIC_ID,
+        title: "Epic revision gating",
+        permissionRole: "editor",
+      }),
+    ),
+  });
+  const options = {
+    epicId: EPIC_ID,
+    userId: VIEWER_ID,
+    factories: lanes.factories,
+    writeCommand: null,
+  };
+  const handle = queuedBridge
+    ? openStoreForTestWithQueuedBridge(options)
+    : openStoreForTest(options);
+  lanes.serve(
+    laneTask({ title: "Epic revision gating", permissionRole: "editor" }),
+  );
+  return handle;
+}
+
+/**
+ * A session over the `epic.subscribe@1` stream with an empty doc `chats` map.
+ * Only a case about doc-only chats uses it: the lane arm never feeds the doc.
+ */
+function newLegacyDocSession(queuedBridge: boolean): OpenedStoreForTest {
   const captured: { value: EpicStreamCallbacks | null } = { value: null };
   const factory: EpicStreamClientFactory = (_id, callbacks) => {
     captured.value = callbacks;
@@ -261,10 +265,7 @@ function newSession(queuedBridge: boolean): OpenedStoreForTest {
   const options = {
     epicId: EPIC_ID,
     userId: VIEWER_ID,
-    factories: {
-      streamClientFactory: factory,
-      laneSelection: null,
-    },
+    factories: { streamClientFactory: factory, laneSelection: null },
     writeCommand: null,
   };
   const handle = queuedBridge
@@ -273,7 +274,35 @@ function newSession(queuedBridge: boolean): OpenedStoreForTest {
   if (captured.value === null) throw new Error("stream factory not invoked");
   const seed = new Y.Doc();
   seed.getMap("epic").set("chats", new Y.Map<unknown>());
-  captured.value.onSnapshot(makeMeta(), Y.encodeStateAsUpdate(seed));
+  captured.value.onSnapshot(
+    {
+      schemaVersion: "1.0",
+      epicLight: {
+        id: EPIC_ID,
+        title: "Epic revision gating",
+        initialUserPrompt: "",
+        ticketCount: 0,
+        specCount: 0,
+        storyCount: 0,
+        reviewCount: 0,
+        status: "open",
+        createdAt: 0,
+        updatedAt: 0,
+        createdBy: VIEWER_ID,
+        version: "1",
+      },
+      permissionRole: "editor",
+      repos: [],
+      workspaces: [],
+      repoMapping: [],
+      workspaceFolders: [],
+      unresolvedRepos: [],
+      hostStateVectorBase64: btoa(
+        String.fromCharCode(...Y.encodeStateVector(new Y.Doc())),
+      ),
+    },
+    Y.encodeStateAsUpdate(seed),
+  );
   return handle;
 }
 
@@ -359,7 +388,10 @@ function useBothRecordSyncHooks(): void {
   useEpicSyncChatRecords(EPIC_ID);
 }
 
-function createFixture(queuedBridge: boolean): Fixture {
+function createFixture(
+  queuedBridge: boolean,
+  legacyDocSession: boolean,
+): Fixture {
   const chatHandler: HandlerBox<ChatListRequest, ChatListResponse> = {
     impl: () => ({
       kind: "snapshot",
@@ -426,7 +458,9 @@ function createFixture(queuedBridge: boolean): Fixture {
   );
   const client = spine.createRequester(mockLocalHostEntry);
   runtime.client = client;
-  const handle = newSession(queuedBridge);
+  const handle = legacyDocSession
+    ? newLegacyDocSession(queuedBridge)
+    : newSession(queuedBridge);
   sessionHandle = handle;
   recordNegotiatedHostManifest(HOST_ID, {
     "epic.listChatRecords": { major: 1, minor: 7 },
@@ -607,7 +641,7 @@ beforeEach(() => {
       email: "viewer@example.com",
     },
   });
-  fixture = createFixture(false);
+  fixture = createFixture(false, false);
 });
 
 afterEach(() => {
@@ -1886,6 +1920,8 @@ describe("publication targets follow the real chat-record revision", () => {
   });
 
   it("reads doc-only chats from the legacy target slot after an unsupported list answer", async () => {
+    fixture.handle.store.getState().dispose();
+    fixture = createFixture(false, true);
     const docChats = fixture.handle.doc.getMap("epic").get("chats");
     if (!(docChats instanceof Y.Map)) throw new Error("expected chat map");
     const docChat = new Y.Map<unknown>();
@@ -3010,7 +3046,7 @@ describe("publication targets follow the real chat-record revision", () => {
 
   it("heals on the first record poll after adoption and dispatches snapshot coverage before projection", async () => {
     fixture.handle.store.getState().dispose();
-    fixture = createFixture(true);
+    fixture = createFixture(true, false);
     await fixture.handle.flush();
     // The active app-wide client points elsewhere, while this wrapper keeps
     // the record session bound to the host that serves the epic.

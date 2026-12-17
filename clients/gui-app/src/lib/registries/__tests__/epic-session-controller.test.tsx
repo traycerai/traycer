@@ -52,7 +52,6 @@ import {
   type HostCopyShape,
 } from "@/stores/epics/open-epic/test-support/host-copy-after-stop";
 import { QueryClient } from "@tanstack/react-query";
-import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
 import { ArtifactStreamClient } from "@traycer-clients/shared/host-transport/artifact-stream-client";
 import type { EpicStatusStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-status-stream-client";
 import type {
@@ -177,7 +176,14 @@ import {
   closeTestEpicTab,
   notifyTestSelectionSubscribers,
   setTestEffectiveHost,
+  installTestLaneEpicSessions,
+  serveTestLaneEpicTask,
 } from "@/lib/registries/test-support/epic-session-controller-test-support";
+import {
+  laneTask,
+  NO_LANE_STATE_CHANGES,
+  type LaneSessionDriver,
+} from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 const { poolReplacementDisposition } = vi.hoisted(() => ({
   poolReplacementDisposition: {
@@ -3293,11 +3299,6 @@ async function replacePoolTaskWhileWriteHeld(
   return { wire, fixture, notice, noticeAtFrames };
 }
 
-interface ControlledEpicStream {
-  closeCount: number;
-  readonly callbacks: EpicStreamCallbacks;
-}
-
 function snapshotMeta(roomId: string): SnapshotMetaEpic {
   return {
     schemaVersion: "2.0.0",
@@ -4121,11 +4122,12 @@ const LIVE_SESSION = {
   hostTransportStatus: "open",
 } as const;
 
-function deliverSnapshot(stream: ControlledEpicStream, roomId: string): void {
-  // Open first, as a real stream does: the snapshot arrives on an open
-  // transport, and the write-throughs and the metadata hold both wait for it.
-  stream.callbacks.onConnectionStatus("open", null, false, null);
-  stream.callbacks.onSnapshot(snapshotMeta(roomId), new Uint8Array([0, 0]));
+/** The title the host states after the session's first snapshot. */
+function renameOnLane(lanes: LaneSessionDriver, title: string): void {
+  lanes.deliverStateDelta({
+    ...NO_LANE_STATE_CHANGES,
+    epicMeta: { revision: 1, meta: { title, updatedAt: 1 } },
+  });
 }
 
 /**
@@ -4143,36 +4145,6 @@ async function seedLocalRootEdit(
   donor.getMap("epic").set(key, value);
   await handle.applyRootUpdate(Y.encodeStateAsUpdate(donor), true);
   donor.destroy();
-}
-
-/**
- * Installs a REAL, in-process runtime worker (a genuine document core) with a
- * legacy stream client this test can drive by hand - needed only by the tests
- * that must observe an actual `epic.title` land in the store. Every entry this
- * factory serves records its `ControlledEpicStream` in `streams`, in
- * construction order.
- */
-function installLegacyStreamFactory(streams: ControlledEpicStream[]): void {
-  const factory: EpicStreamClientFactory = (_epicId, callbacks) => {
-    const stream: ControlledEpicStream = { closeCount: 0, callbacks };
-    streams.push(stream);
-    return {
-      applyUpdate: () => undefined,
-      awareness: () => undefined,
-      applyArtifactRoomUpdate: () => undefined,
-      artifactRoomAwareness: () => undefined,
-      retryMigration: () => undefined,
-      close: () => {
-        stream.closeCount += 1;
-      },
-    };
-  };
-  __setEpicRuntimeWorkerFactoryForTests(() =>
-    createInProcessEpicRuntimeWorker({
-      streamClientFactory: factory,
-      laneSelection: null,
-    }).createWorker(),
-  );
 }
 
 function installPoolStatusLaneFactory(
@@ -4502,9 +4474,9 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
   it.each(["enrolment_broken", "host_claimed", null] as const)(
     "does not revalidate sign-in when host-token epic closes (%s)",
     async (doorReason) => {
-      const streams: ControlledEpicStream[] = [];
+      const streams: LaneSessionDriver[] = [];
       const revalidateAuth = vi.fn();
-      installLegacyStreamFactory(streams);
+      installTestLaneEpicSessions(streams);
       installTestEpicSessionEnvironment({
         ...defaultTestEpicSessionEnvironment(),
         revalidateAuth,
@@ -4515,12 +4487,14 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       if (stream === undefined) throw new Error("expected an epic stream");
 
       act(() => {
-        stream.callbacks.onConnectionStatus(
-          "closed",
-          unauthorizedEpicClose(doorReason),
-          false,
-          null,
-        );
+        stream
+          .statusCallbacks()
+          .onConnectionStatus(
+            "closed",
+            unauthorizedEpicClose(doorReason),
+            null,
+            null,
+          );
       });
 
       expect(revalidateAuth).not.toHaveBeenCalled();
@@ -4567,13 +4541,13 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     const controller = getEpicSessionController();
     const registry = __getOpenEpicRegistryForTests();
     const legacyOpenEpicIds: string[] = [];
-    const computerStreams: ControlledEpicStream[] = [];
-    installLegacyStreamFactory(computerStreams);
+    const computerStreams: LaneSessionDriver[] = [];
+    installTestLaneEpicSessions(computerStreams);
     openTestEpicTab("tab-pool-repoint", "epic-pool-repoint", "");
     controller.attachSurface("epic-pool-repoint", "tab-pool-repoint");
     await waitFor(() => expect(computerStreams).toHaveLength(1));
     const initialComputerStream = computerStreams[0];
-    act(() => deliverSnapshot(initialComputerStream, "computer-room"));
+    act(() => serveTestLaneEpicTask(initialComputerStream));
     const initialComputerHandle = registry.peek("epic-pool-repoint");
     assertTestFixture(
       initialComputerHandle,
@@ -4631,12 +4605,12 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     ).toBe(poolHandle);
     expect(legacyOpenEpicIds).toEqual([]);
 
-    const returningLegacyStreams: ControlledEpicStream[] = [];
-    installLegacyStreamFactory(returningLegacyStreams);
+    const returningLegacyStreams: LaneSessionDriver[] = [];
+    installTestLaneEpicSessions(returningLegacyStreams);
     setTestEffectiveHost("host-b", true);
     await waitFor(() => expect(returningLegacyStreams).toHaveLength(1));
     const returningComputerStream = returningLegacyStreams[0];
-    act(() => deliverSnapshot(returningComputerStream, "computer-room-2"));
+    act(() => serveTestLaneEpicTask(returningComputerStream));
     await waitFor(() => {
       const current = registry.peek("epic-pool-repoint");
       expect(current).not.toBeNull();
@@ -5392,7 +5366,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     const TAB_ID = "tab-pool-deficient-reconnect-before-snapshot";
     const controller = getEpicSessionController();
     const registry = __getOpenEpicRegistryForTests();
-    const computerStreams: ControlledEpicStream[] = [];
+    const computerStreams: LaneSessionDriver[] = [];
     const originalHostClient = createTestHostClient({
       hostId: "host-a",
       taskCalls: [],
@@ -5404,7 +5378,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       resolveHostClient: (hostId) =>
         hostId === "host-a" ? originalHostClient : null,
     });
-    installLegacyStreamFactory(computerStreams);
+    installTestLaneEpicSessions(computerStreams);
     setTestEffectiveHost("host-a", true);
     openTestEpicTab(TAB_ID, EPIC_ID, "Loaded computer task");
     controller.attachSurface(EPIC_ID, TAB_ID);
@@ -5412,7 +5386,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     await waitFor(() => expect(computerStreams).toHaveLength(1));
     const computerStream = computerStreams.at(0);
     assertTestFixture(computerStream, "expected the loaded computer stream");
-    act(() => deliverSnapshot(computerStream, "computer-room"));
+    act(() => serveTestLaneEpicTask(computerStream));
     await waitFor(() => expect(registry.peek(EPIC_ID)).not.toBeNull());
     const outgoingHandle = registry.peek(EPIC_ID);
     assertTestFixture(outgoingHandle, "expected the loaded computer handle");
@@ -5425,14 +5399,12 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       const state = outgoingHandle.store.getState();
       return {
         permissionRole: state.permissionRole,
-        roomId: state.snapshotMeta?.roomId ?? null,
         cloudSyncStatus: state.cloudSyncStatus,
         connectionStatus: state.connectionStatus,
       };
     };
     const heldProjectionBefore = readHeldProjection();
     expect(heldProjectionBefore.permissionRole).toBe("editor");
-    expect(heldProjectionBefore.roomId).toBe("computer-room");
     const observedViews: Array<{
       registryHandle: OpenEpicStoreHandle | null;
       controllerHandle: OpenEpicStoreHandle | null;
@@ -17784,8 +17756,8 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     const EPIC_ID = "epic-metadata-hold-real-title";
     const TAB_ID = "tab-metadata-hold-real-title";
     const controller = getEpicSessionController();
-    const streams: ControlledEpicStream[] = [];
-    installLegacyStreamFactory(streams);
+    const streams: LaneSessionDriver[] = [];
+    installTestLaneEpicSessions(streams);
 
     openTestEpicTab(TAB_ID, EPIC_ID, "");
 
@@ -17800,14 +17772,14 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     });
     const stream = streams.at(0);
     if (stream === undefined) throw new Error("expected a stream");
-    deliverSnapshot(stream, "room-metadata-hold");
+    act(() => serveTestLaneEpicTask(stream));
 
     // A SINGLE local edit: two independent, causally-unrelated `Y.Doc` donor
     // writes to the same map key race in Yjs's own conflict resolution (which
     // one "wins" depends on the donors' randomly-assigned client ids, not on
     // call order), so this suite never chains two `seedLocalRootEdit` calls
     // against the same key - see the module doc's note on placeholder titles.
-    await seedLocalRootEdit(handle, "title", "A Generated Title");
+    act(() => renameOnLane(stream, "A Generated Title"));
 
     await waitFor(
       () => {
@@ -17838,8 +17810,8 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     const EPIC_ID = "epic-metadata-hold-host-placeholder";
     const TAB_ID = "tab-metadata-hold-host-placeholder";
     const controller = getEpicSessionController();
-    const streams: ControlledEpicStream[] = [];
-    installLegacyStreamFactory(streams);
+    const streams: LaneSessionDriver[] = [];
+    installTestLaneEpicSessions(streams);
 
     openTestEpicTab(TAB_ID, EPIC_ID, "");
     const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
@@ -17849,13 +17821,9 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     const stream = streams.at(0);
     if (stream === undefined) throw new Error("expected a stream");
 
-    const donor = new Y.Doc();
-    donor.getMap("epic").set("title", "Untitled");
-    stream.callbacks.onSnapshot(
-      snapshotMeta("room-host-placeholder"),
-      Y.encodeStateAsUpdate(donor),
-    );
-    donor.destroy();
+    act(() => {
+      stream.serve(laneTask({ title: "Untitled", permissionRole: "editor" }));
+    });
 
     await waitFor(
       () => {
@@ -17872,8 +17840,8 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
   it("a second controller boot over that persisted record constructs nothing", async () => {
     const EPIC_ID = "epic-metadata-hold-reboot";
     const TAB_ID = "tab-metadata-hold-reboot";
-    const streams: ControlledEpicStream[] = [];
-    installLegacyStreamFactory(streams);
+    const streams: LaneSessionDriver[] = [];
+    installTestLaneEpicSessions(streams);
 
     openTestEpicTab(TAB_ID, EPIC_ID, "");
     const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
@@ -17881,8 +17849,10 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     await waitFor(() => expect(streams).toHaveLength(1));
     const stream = streams.at(0);
     if (stream === undefined) throw new Error("expected a stream");
-    deliverSnapshot(stream, "room-metadata-hold-reboot");
-    await seedLocalRootEdit(handle, "title", "Reboot Title");
+    act(() => {
+      serveTestLaneEpicTask(stream);
+      renameOnLane(stream, "Reboot Title");
+    });
     await waitFor(
       () => {
         expect(
@@ -17934,8 +17904,8 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     const EPIC_ID = "epic-metadata-hold-mixed-names";
     const TAB_UNNAMED = "tab-metadata-hold-mixed-unnamed";
     const TAB_NAMED = "tab-metadata-hold-mixed-named";
-    const streams: ControlledEpicStream[] = [];
-    installLegacyStreamFactory(streams);
+    const streams: LaneSessionDriver[] = [];
+    installTestLaneEpicSessions(streams);
 
     openTestEpicTab(TAB_UNNAMED, EPIC_ID, "");
     openTestEpicTab(TAB_NAMED, EPIC_ID, "My own name");
@@ -17945,8 +17915,10 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     await waitFor(() => expect(streams).toHaveLength(1));
     const stream = streams.at(0);
     if (stream === undefined) throw new Error("expected a stream");
-    deliverSnapshot(stream, "room-mixed-names");
-    await seedLocalRootEdit(handle, "title", "Observed Title");
+    act(() => {
+      serveTestLaneEpicTask(stream);
+      renameOnLane(stream, "Observed Title");
+    });
 
     await waitFor(
       () => {
@@ -18579,8 +18551,8 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     const EPIC_ID = "epic-hold-survives-surface-detach";
     const TAB_ID = "tab-hold-survives-surface-detach";
     const controller = getEpicSessionController();
-    const streams: ControlledEpicStream[] = [];
-    installLegacyStreamFactory(streams);
+    const streams: LaneSessionDriver[] = [];
+    installTestLaneEpicSessions(streams);
 
     // The surface attaches FIRST, so the acquisition below happens with a
     // surface present - the metadata hold must not depend on that surface
@@ -18608,8 +18580,10 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     });
     const stream = streams.at(0);
     if (stream === undefined) throw new Error("expected a stream");
-    deliverSnapshot(stream, "room-hold-survives-detach");
-    await seedLocalRootEdit(handle, "title", "Detached Hold Title");
+    act(() => {
+      serveTestLaneEpicTask(stream);
+      renameOnLane(stream, "Detached Hold Title");
+    });
 
     await waitFor(
       () => {

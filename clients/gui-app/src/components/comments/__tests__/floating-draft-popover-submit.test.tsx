@@ -38,10 +38,8 @@ import { ThreadAnchor } from "@/editor-core/extensions/thread-anchor";
 import { editorYjsBinding } from "@/editor-core/yjs-editor-positions";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import {
-  type EpicStreamClientFactory,
-  type OpenEpicStoreHandle,
-} from "@/stores/epics/open-epic/store";
+import { type OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import {
   composerEditorAt,
@@ -96,15 +94,6 @@ interface RecordedCreate {
   readonly request: CreateCommentThreadRequest;
   readonly answer: Deferred<CreateCommentThreadResponse>;
 }
-
-const noopEpicStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
 
 let queryClient: QueryClient;
 let epicHandle: OpenEpicStoreHandle;
@@ -166,10 +155,7 @@ beforeEach(() => {
   epicHandle = openStoreForTest({
     epicId: EPIC_ID,
     userId: "user-1",
-    factories: {
-      streamClientFactory: noopEpicStreamClientFactory,
-      laneSelection: null,
-    },
+    factories: silentLaneFactories(),
     writeCommand: null,
   });
   epicHandle.store.setState({ durabilityStatus: null });

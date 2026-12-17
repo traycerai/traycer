@@ -1,4 +1,3 @@
-import * as Y from "yjs";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -10,8 +9,6 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
-import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
 import { isUnknownHost } from "@/lib/host/constants";
 import { TestRouterProvider } from "@/__tests__/with-test-router";
 import { EpicSurface } from "@/components/epic-tabs/epic-surface";
@@ -28,16 +25,17 @@ import {
   getEpicRuntimeWorkerFactoryOverride,
 } from "@/lib/registries/epic-runtime-worker-factory-slot";
 import { createInProcessEpicRuntimeWorker } from "@/stores/epics/open-epic/test-support/in-process-epic-runtime-worker";
+import {
+  answeringWorkspaceContext,
+  createLaneSessionDriver,
+  emptyWorkspaceContext,
+  laneTask,
+} from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import type { RuntimeWorkerLike } from "@/stores/epics/open-epic/runtime/worker/spawn-epic-runtime-worker";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import type { BrowserSessionsState } from "@/components/epic-canvas/renderers/browser-sessions-context";
-
-interface FakeStream {
-  readonly callbacks: EpicStreamCallbacks;
-  readonly epicId: string;
-}
 
 /** The jsdom setup file's coreless worker, put back in `afterEach`. */
 let previousWorkerFactory: (() => RuntimeWorkerLike) | null = null;
@@ -278,38 +276,6 @@ const EPIC_B = "epic-b";
 const TAB_A = "tab-a";
 const TAB_B = "tab-b";
 
-function encodeBase64(bytes: Uint8Array): string {
-  return btoa(String.fromCharCode(...bytes));
-}
-
-function snapshotMeta(epicId: string): SnapshotMetaEpic {
-  const hostDoc = new Y.Doc();
-  return {
-    schemaVersion: "1.0",
-    epicLight: {
-      id: epicId,
-      title: `Epic ${epicId}`,
-      initialUserPrompt: "",
-      ticketCount: 0,
-      specCount: 0,
-      storyCount: 0,
-      reviewCount: 0,
-      status: "open",
-      createdAt: 0,
-      updatedAt: 0,
-      createdBy: "test-user",
-      version: "1",
-    },
-    permissionRole: "editor",
-    repos: [],
-    workspaces: [],
-    repoMapping: [],
-    workspaceFolders: [],
-    unresolvedRepos: [],
-    hostStateVectorBase64: encodeBase64(Y.encodeStateVector(hostDoc)),
-  };
-}
-
 function terminalRef(id: string, hostId: string) {
   return {
     id,
@@ -432,48 +398,35 @@ describe("<EpicSurface /> split isolation", () => {
   });
 
   it("keeps two live Epic bodies isolated across sessions, sidebars, canvases, hosts, and scrolling", async () => {
-    const streams: FakeStream[] = [];
+    const openedEpicIds: string[] = [];
     // A FRESH in-process worker per spawn, which is the whole point in this
     // file: the two Epic surfaces are two sessions, and one helper instance
     // owns one bridge pair and one composition - sharing it would give both
     // sessions the same runtime and quietly defeat the isolation this suite
-    // exists to pin. The stream factory itself is unchanged and still
-    // accumulates into one `streams` array, exactly as the deleted stream
-    // override did when the provider called it once per session.
-    __setEpicRuntimeWorkerFactoryForTests(() =>
-      createInProcessEpicRuntimeWorker({
-        streamClientFactory: (epicId, callbacks) => {
-          streams.push({ epicId, callbacks });
-          return {
-            applyUpdate: () => undefined,
-            awareness: () => undefined,
-            applyArtifactRoomUpdate: () => undefined,
-            artifactRoomAwareness: () => undefined,
-            retryMigration: () => undefined,
-            close: () => undefined,
-          };
+    // exists to pin.
+    __setEpicRuntimeWorkerFactoryForTests(() => {
+      const driver = createLaneSessionDriver({
+        unaries: answeringWorkspaceContext(
+          emptyWorkspaceContext({
+            epicId: "epic-served",
+            title: "",
+            permissionRole: "editor",
+          }),
+        ),
+        onLanesOpened: (epicId) => {
+          openedEpicIds.push(epicId);
+          setTimeout(() => {
+            driver.serve(laneTask({ title: "" }));
+          }, 0);
         },
-        laneSelection: null,
-      }).createWorker(),
-    );
+      });
+      return createInProcessEpicRuntimeWorker(driver.factories).createWorker();
+    });
 
     renderTwoEpicSurfaces();
 
     await waitFor(() => {
-      expect(streams.map((stream) => stream.epicId).sort()).toEqual([
-        EPIC_A,
-        EPIC_B,
-      ]);
-    });
-
-    act(() => {
-      streams.forEach((stream) => {
-        stream.callbacks.onConnectionStatus("open", null, true, null);
-        stream.callbacks.onSnapshot(
-          snapshotMeta(stream.epicId),
-          Y.encodeStateAsUpdate(new Y.Doc()),
-        );
-      });
+      expect([...openedEpicIds].sort()).toEqual([EPIC_A, EPIC_B]);
     });
 
     await waitFor(() => {

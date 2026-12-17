@@ -10,7 +10,7 @@ import {
   type MockInstance,
 } from "vitest";
 import type { ReactElement } from "react";
-import { type EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import {
   openStoreForTest,
   type OpenedStoreForTest,
@@ -31,17 +31,6 @@ import {
  * through `vitest.react-compiler.config.ts` can see this; the plain config
  * does not run the compiler at all.
  */
-
-function fakeFactory(): EpicStreamClientFactory {
-  return () => ({
-    applyUpdate: () => {},
-    awareness: () => {},
-    applyArtifactRoomUpdate: () => {},
-    artifactRoomAwareness: () => {},
-    retryMigration: () => {},
-    close: () => {},
-  });
-}
 
 function TestHarness(props: { readonly renderKey: number }): ReactElement {
   // `art-1` is the artifact the pending command below names: `isPending` is
@@ -91,10 +80,7 @@ describe("use-epic-node-mutations under React Compiler", () => {
     handle = openStoreForTest({
       epicId: "epic-compiler-pin",
       userId: null,
-      factories: {
-        streamClientFactory: fakeFactory(),
-        laneSelection: null,
-      },
+      factories: silentLaneFactories(),
       writeCommand: null,
     });
     consoleErrorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
