@@ -61,7 +61,7 @@ const FRAME_CONTENT_CLASS =
 /**
  * Shared floating-modal chrome for the system overlays (Settings, History):
  * dimmed overlay, centered frame, and a title bar with Close and, for a
- * surface that can also be a tab (Settings), "Open as tab". Callers supply the
+ * surface that can also be a tab (Settings, History), "Open as tab". Callers supply the
  * sizing and body.
  *
  * Render inside a `<DialogPrimitive.Root>` whose open state the caller owns.

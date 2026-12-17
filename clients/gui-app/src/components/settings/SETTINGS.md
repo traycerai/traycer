@@ -55,7 +55,7 @@ modal on that section over the page beneath (`showSystemModal` in
 it into the Settings tab, marked `openedAsTab` (`useSystemModalPromotion`):
 while that tab is open, every way into Settings selects it instead of the
 modal (`systemTabHeldAsTab`), and the strip shows it as a row above the
-task list's header, under Home, drawn like a task row (`SideSettingsTabRow`).
+task list's header, under Home, drawn like a task row (`SideSystemTabRow`).
 The routes are that tab's and the phone's Settings page. A new section must
 be added in BOTH places - the route file under `src/routes/` AND the modal
 `switch` - or the modal renders a blank pane for that section.

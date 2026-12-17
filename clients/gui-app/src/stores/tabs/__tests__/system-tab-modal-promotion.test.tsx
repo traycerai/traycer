@@ -32,6 +32,13 @@ import {
   settingsTabIntent,
 } from "@/lib/tab-navigation";
 import { systemTabOverlaySearchSchema } from "@/lib/system-tab-overlay-search";
+import {
+  DEFAULT_HISTORY_SEARCH,
+  historySearchParamsSchema,
+} from "@/lib/history-search";
+import { historyScopeParamsSchema } from "@/lib/history-scope";
+import { armHistoryModalScope } from "@/lib/history-scope-handoff";
+import { useHistorySearchStore } from "@/stores/home/history-search-store";
 import { setSystemModalsAvailable } from "@/stores/tabs/system-tab-modal-bridge";
 import { useSettingsSectionStore } from "@/stores/tabs/settings-section-store";
 import { useTabsStore } from "@/stores/tabs/store";
@@ -110,6 +117,13 @@ function Controls(): ReactNode {
       </button>
       <button
         type="button"
+        data-testid="open-history"
+        onClick={() => modal.openHistory()}
+      >
+        Open History
+      </button>
+      <button
+        type="button"
         data-testid="supersede-navigation"
         onClick={() =>
           activateTabIntent(
@@ -141,7 +155,10 @@ function seedTask(): { readonly path: string; readonly itemId: string } {
 
 function buildRouter(initialPath: string) {
   const root = createRootRoute({
-    validateSearch: (raw) => systemTabOverlaySearchSchema.parse(raw),
+    validateSearch: (raw) => ({
+      ...raw,
+      ...systemTabOverlaySearchSchema.parse(raw),
+    }),
     component: () => (
       <>
         <ModalHost />
@@ -160,6 +177,15 @@ function buildRouter(initialPath: string) {
     path: "/settings/permissions",
     component: () => <div data-testid="permissions-page" />,
   });
+  const history = createRoute({
+    getParentRoute: () => root,
+    path: "/epics",
+    validateSearch: (raw) => ({
+      ...historySearchParamsSchema.parse(raw),
+      ...historyScopeParamsSchema.parse(raw),
+    }),
+    component: () => <div data-testid="history-page" />,
+  });
   const task = createRoute({
     getParentRoute: () => root,
     path: "/epics/$epicId/$tabId",
@@ -171,7 +197,7 @@ function buildRouter(initialPath: string) {
     component: () => <div data-testid="general-page" />,
   });
   return createRouter({
-    routeTree: root.addChildren([home, permissions, general, task]),
+    routeTree: root.addChildren([home, permissions, general, task, history]),
     history: createMemoryHistory({ initialEntries: [initialPath] }),
   });
 }
@@ -182,6 +208,8 @@ beforeEach(() => {
   useTabsStore.setState(useTabsStore.getInitialState(), true);
   useSettingsSectionStore.setState({ section: null });
   resetRulesEditForTests();
+  useHistorySearchStore.setState({ search: DEFAULT_HISTORY_SEARCH });
+  armHistoryModalScope("all");
   __resetTabNavigationControllerForTesting();
 });
 
@@ -192,6 +220,8 @@ afterEach(() => {
   useTabsStore.setState(useTabsStore.getInitialState(), true);
   useSettingsSectionStore.setState({ section: null });
   resetRulesEditForTests();
+  useHistorySearchStore.setState({ search: DEFAULT_HISTORY_SEARCH });
+  armHistoryModalScope("all");
   __resetTabNavigationControllerForTesting();
 });
 
@@ -225,6 +255,68 @@ describe("Settings modal promotion", () => {
     await waitFor(() => expect(router.state.location.pathname).toBe(task.path));
     expect(router.state.location.search).not.toHaveProperty("settingsOverlay");
     expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("promotes History with its search and scope in the History tab route", async () => {
+    const task = seedTask();
+    const router = buildRouter(task.path);
+    render(<RouterProvider router={router} />);
+    fireEvent.click(await screen.findByTestId("open-history"));
+    await screen.findByRole("dialog");
+    useHistorySearchStore.setState({
+      search: {
+        ...DEFAULT_HISTORY_SEARCH,
+        query: "compiler",
+        repos: ["repo-a"],
+      },
+    });
+    armHistoryModalScope("tasks");
+    fireEvent.click(
+      screen.getByRole("button", { name: "Open History as a tab" }),
+    );
+
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe("/epics");
+      expect(useTabsStore.getState().systemTabs.history).toMatchObject({
+        openedAsTab: true,
+        lastPath: "/epics",
+      });
+    });
+    expect(router.state.location.search).toMatchObject({
+      historyQuery: "compiler",
+      historyRepos: ["repo-a"],
+      historyScope: "tasks",
+    });
+    expect(router.state.location.search).not.toHaveProperty("historyOverlay");
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    act(() => router.history.back());
+    await waitFor(() => expect(router.state.location.pathname).toBe(task.path));
+    expect(router.state.location.search).not.toHaveProperty("historyOverlay");
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("queue supersession reopens the History modal without keeping a History tab", async () => {
+    __resetTabNavigationHydrationForTesting();
+    const router = buildRouter("/");
+    render(<RouterProvider router={router} />);
+    fireEvent.click(await screen.findByTestId("open-history"));
+    await screen.findByRole("dialog");
+    fireEvent.click(
+      screen.getByRole("button", { name: "Open History as a tab" }),
+    );
+    await waitFor(() =>
+      expect(router.state.location.search).not.toHaveProperty("historyOverlay"),
+    );
+    fireEvent.click(screen.getByTestId("supersede-navigation"));
+
+    await waitFor(() => {
+      expect(router.state.location.search).toMatchObject({
+        historyOverlay: true,
+      });
+      expect(screen.getByRole("dialog")).toBeTruthy();
+    });
+    expect(useTabsStore.getState().systemTabs.history).toBeNull();
   });
 
   it("removes a refused tab and returns the Rules edit to the open modal", async () => {

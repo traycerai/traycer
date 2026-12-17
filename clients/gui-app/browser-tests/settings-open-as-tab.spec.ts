@@ -5,12 +5,16 @@ test.use({ colorScheme: "dark" });
 
 interface SettingsOpenAsTabState {
   readonly settings: { readonly openedAsTab?: boolean } | null;
+  readonly history: { readonly openedAsTab?: boolean } | null;
   readonly pathname: string;
+  readonly search: Readonly<Record<string, unknown>>;
 }
 
 interface SettingsOpenAsTabProbe {
   readonly ready: true;
   readonly openSettings: () => void;
+  readonly openHistory: () => void;
+  readonly navigateToAlpha: () => void;
   readonly navigateToSettingsIndex: () => void;
   readonly state: () => SettingsOpenAsTabState;
 }
@@ -163,4 +167,111 @@ test("Close Tabs Below in a grouped list leaves the held Settings tab open", asy
   await expect(
     page.getByRole("menuitem", { name: "Close Tabs Below" }),
   ).toHaveAttribute("data-disabled", "");
+});
+
+test("History can be promoted to a tab and closed from the strip", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto(fixture("settings-open-as-tab"));
+  await page.waitForFunction(() => window.__settingsOpenAsTab?.ready === true);
+  await page.evaluate(() => window.__settingsOpenAsTab?.openHistory());
+  await page.getByRole("tab", { name: "Tasks" }).click();
+  const historySearch = page.getByRole("searchbox", {
+    name: "Search by title, repo, branch, or PR",
+  });
+  await historySearch.fill("compiler");
+  await page.getByRole("button", { name: "Filter" }).click();
+  await page.getByRole("checkbox", { name: "Mine" }).click();
+  await expect(
+    page.getByTestId("system-tab-modal-promote-history"),
+  ).toBeVisible();
+  await page.getByTestId("system-tab-modal-promote-history").click();
+
+  const row = page.getByTestId("tab-history-history");
+  await expect(row).toBeVisible();
+  await expect(row).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect
+    .poll(async () => (await settingsState(page)).pathname)
+    .toBe("/epics");
+  const historyState = await settingsState(page);
+  expect(historyState.search).toMatchObject({
+    historyQuery: "compiler",
+    historyOwnership: ["mine"],
+    historyScope: "tasks",
+  });
+  await expect(
+    page.getByRole("searchbox", {
+      name: "Search by title, repo, branch, or PR",
+    }),
+  ).toHaveValue("compiler");
+  await expect(page.getByRole("tab", { name: "Tasks" })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+  await page.getByRole("button", { name: "Filter" }).click();
+  await expect(page.getByRole("checkbox", { name: "Mine" })).toHaveAttribute(
+    "aria-checked",
+    "true",
+  );
+  await expect
+    .poll(async () => (await settingsState(page)).history)
+    .toMatchObject({ openedAsTab: true });
+
+  const carriedSearch = page.getByRole("searchbox", {
+    name: "Search by title, repo, branch, or PR",
+  });
+  await carriedSearch.fill("unsaved");
+  await page.evaluate(() => window.__settingsOpenAsTab?.navigateToAlpha());
+  await expect
+    .poll(async () => (await settingsState(page)).pathname)
+    .toBe("/epics/fixture-alpha/fixture-alpha");
+  await row.click();
+  const resumedSearch = page.getByRole("searchbox", {
+    name: "Search by title, repo, branch, or PR",
+  });
+  await expect(resumedSearch).toHaveValue("unsaved");
+  await resumedSearch.fill("changed");
+  await expect
+    .poll(async () => (await settingsState(page)).search.historyQuery)
+    .toBe("changed");
+
+  await page.evaluate(() => window.__settingsOpenAsTab?.navigateToAlpha());
+  await expect
+    .poll(async () => (await settingsState(page)).pathname)
+    .toBe("/epics/fixture-alpha/fixture-alpha");
+  await page.getByTestId("tab-close-history-history").click();
+  await expect(row).toHaveCount(0);
+  await page.evaluate(() => window.__settingsOpenAsTab?.openHistory());
+  await expect(page.getByRole("dialog")).toBeVisible();
+  await expect(page.getByRole("dialog").getByRole("searchbox")).toHaveValue(
+    "changed",
+  );
+  await expect.poll(async () => (await settingsState(page)).history).toBeNull();
+});
+
+test("Close Tabs Below in a grouped list leaves the held History tab open", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto(`${fixture("settings-open-as-tab")}?group=environment`);
+  await page.waitForFunction(() => window.__settingsOpenAsTab?.ready === true);
+  await page.evaluate(() => window.__settingsOpenAsTab?.openHistory());
+  await page.getByTestId("system-tab-modal-promote-history").click();
+  const historyRow = page.getByTestId("tab-history-history");
+  await expect(historyRow).toBeVisible();
+
+  const taskRows = page.locator("[data-task-list-row]");
+  const targetTask = taskRows.nth(2);
+  const lowerTask = taskRows.nth(3);
+  await targetTask.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Close Tabs Below" }).click();
+
+  await expect(lowerTask).toHaveCount(0);
+  await expect(targetTask).toBeVisible();
+  await expect(historyRow).toBeVisible();
+  await expect
+    .poll(async () => (await settingsState(page)).history)
+    .toMatchObject({ openedAsTab: true });
 });

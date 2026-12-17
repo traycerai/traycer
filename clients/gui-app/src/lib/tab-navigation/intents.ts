@@ -127,6 +127,14 @@ export type TabActivationIntent =
        */
       readonly kind: "promote-settings";
       readonly section: SettingsSectionId;
+    }
+  | {
+      /**
+       * "Open History as a tab": the History tab, marked as the person's
+       * (`openedAsTab`) by the activation that opens it, as
+       * `promote-settings` does for Settings.
+       */
+      readonly kind: "promote-history";
     };
 
 const DEFAULT_EPIC_FOCUS: EpicRouteFocus = {
@@ -321,6 +329,13 @@ export function promoteSettingsTabIntent(
   section: SettingsSectionId,
 ): Extract<TabActivationIntent, { kind: "promote-settings" }> {
   return { kind: "promote-settings", section };
+}
+
+export function promoteHistoryTabIntent(): Extract<
+  TabActivationIntent,
+  { kind: "promote-history" }
+> {
+  return { kind: "promote-history" };
 }
 
 export function settingsTabIntent(

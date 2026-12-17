@@ -1,4 +1,4 @@
-import { fixedSettingsItemId } from "@/stores/tabs/fixed-system-tabs";
+import { fixedSystemTabItemId } from "@/stores/tabs/fixed-system-tabs";
 import { batchHeaderTabRecovery } from "@/lib/tab-recovery/history";
 import { useCallback, useMemo, type ReactNode } from "react";
 import { useNavigate, useRouter } from "@tanstack/react-router";
@@ -195,10 +195,12 @@ export function tabsDrawnAfter(
   const targetItem = findStripItemForRef(layout, target);
   if (targetItem === null) return [];
   const ownItem = new Set(flattenStripItemRefs(targetItem).map(tabRefKey));
-  // The fixed Settings row is drawn above every task, never below one.
-  const fixedSettings = fixedSettingsItemId(layout);
+  // The fixed Settings and History rows are drawn above every task, never
+  // below one.
   const drawn = inVisualOrder(getHeaderTabs()).filter(
-    (tab) => fixedSettings === null || tab.kind !== "settings",
+    (tab) =>
+      (tab.kind !== "settings" && tab.kind !== "history") ||
+      fixedSystemTabItemId(layout, tab.kind) === null,
   );
   const lastOwnIndex = drawn.findLastIndex((tab) =>
     ownItem.has(tabRefKey(tab)),

@@ -23,6 +23,7 @@ import {
 import {
   activateTabIntent,
   dropSystemTab,
+  promoteHistoryTabIntent,
   promoteSettingsTabIntent,
   prepareSystemPageModal,
   systemModalReplacesPath,
@@ -30,7 +31,11 @@ import {
   systemTabHeldAsTab,
   tabNavigationController,
 } from "@/lib/tab-navigation";
-import { resolveSettingsTabIntent } from "@/lib/commands/actions/open-system-tab";
+import {
+  resolveHistoryTabIntent,
+  resolveSettingsTabIntent,
+} from "@/lib/commands/actions/open-system-tab";
+import { historyScopeToParams } from "@/lib/history-scope";
 import type { SystemTab } from "@/stores/tabs/types";
 import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
 import {
@@ -48,7 +53,10 @@ import {
   type SystemTabOverlayView,
 } from "@/lib/system-tab-overlay-search";
 import type { SettingsSectionId } from "@/lib/settings-sections";
-import { armHistoryModalScope } from "@/lib/history-scope-handoff";
+import {
+  armHistoryModalScope,
+  useHistoryModalScopeStore,
+} from "@/lib/history-scope-handoff";
 import { historySearchToParams, isHistoryPath } from "@/lib/history-search";
 import { useHistorySearchStore } from "@/stores/home/history-search-store";
 import {
@@ -176,6 +184,14 @@ export function useSystemTabModalActions(): SystemTabModalActions {
       });
       return;
     }
+    // History the person opened as a tab is one instance with the modal:
+    // opening History selects that tab, where it left off.
+    if (systemTabHeldAsTab("history")) {
+      activateTabIntent(router.navigate, resolveHistoryTabIntent(), {
+        search: (prev) => withOverlayCleared(prev),
+      });
+      return;
+    }
     // Opens on all scopes, adding no history entry, so Back never reopens it.
     armHistoryModalScope("all");
     if (parseSystemTabOverlayView(router.state.location.search).historyOverlay)
@@ -274,25 +290,43 @@ export function useSystemTabModalController(): SystemTabModalApi {
 
 /**
  * "Open as a tab" for the open modal: Settings moves into its tab on the
- * section it shows, and the modal closes. `null` while no modal that can be a
- * tab is open. The modal's flag comes off the entry it was opened over first,
- * so Back returns to that page rather than to the dialog; then the tab opens
- * through the tab navigation like any other, marked as the person's
- * (`promoteSettingsTabIntent`). A refused navigation runs `onRejected` and
- * opens the modal again.
+ * section it shows, History into its tab with the search, filters and scope
+ * it shows, and the modal closes. `null` while no modal is open. The modal's
+ * flag comes off the entry it was opened over first, so Back returns to that
+ * page rather than to the dialog; then the tab opens through the tab
+ * navigation like any other, marked as the person's
+ * (`promoteSettingsTabIntent`, `promoteHistoryTabIntent`). A refused
+ * navigation runs `onRejected` and opens the modal again.
  */
 export function useSystemModalPromotion(
   active: SystemModalActive | null,
 ): ((onRejected: () => void) => void) | null {
   const router = useRouter();
+  const kind = active?.kind ?? null;
   const section = active?.kind === "settings" ? active.section : null;
-  const promotable = active?.kind === "settings";
   const promote = useCallback(
     (onRejected: () => void) => {
-      const target = resolveSettingsTabIntent({
+      if (kind === null) return;
+      const reopen = (): void => {
+        onRejected();
+        void router.navigate({
+          to: ".",
+          replace: true,
+          search: (prev) => ({
+            ...withOverlayCleared(prev),
+            [kind === "settings" ? "settingsOverlay" : "historyOverlay"]: true,
+          }),
+        });
+      };
+      // Read before the modal closes: what the tab opens on.
+      const settingsSection = resolveSettingsTabIntent({
         subSection: section,
         resetToGeneral: false,
       }).section;
+      const historyParams = {
+        ...historySearchToParams(useHistorySearchStore.getState().search),
+        ...historyScopeToParams(useHistoryModalScopeStore.getState().scope),
+      };
       void router
         .navigate({
           to: ".",
@@ -300,24 +334,23 @@ export function useSystemModalPromotion(
           search: (prev) => withOverlayCleared(prev),
         })
         .then(() => {
-          activateTabIntent(router.navigate, promoteSettingsTabIntent(target), {
-            onRejected: () => {
-              onRejected();
-              void router.navigate({
-                to: ".",
-                replace: true,
-                search: (prev) => ({
-                  ...withOverlayCleared(prev),
-                  settingsOverlay: true,
-                }),
-              });
-            },
-          });
+          if (kind === "history") {
+            activateTabIntent(router.navigate, promoteHistoryTabIntent(), {
+              search: historyParams,
+              onRejected: reopen,
+            });
+            return;
+          }
+          activateTabIntent(
+            router.navigate,
+            promoteSettingsTabIntent(settingsSection),
+            { onRejected: reopen },
+          );
         });
     },
-    [router, section],
+    [kind, router, section],
   );
-  return promotable ? promote : null;
+  return kind === null ? null : promote;
 }
 
 function activeFromOverlayFlags(

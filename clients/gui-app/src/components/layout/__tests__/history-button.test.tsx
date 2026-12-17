@@ -11,6 +11,8 @@ import {
 import { HistoryButton } from "@/components/layout/header/history-button";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { formatChordForDisplay } from "@/lib/keybindings/chord";
+import { openHeldHistoryTab } from "@/stores/tabs/__tests__/system-tab-test-support";
+import { useTabsStore } from "@/stores/tabs/store";
 
 async function renderHistoryButton(initialPath: "/epics" | `/epics/${string}`) {
   const rootRoute = createRootRoute({
@@ -43,6 +45,7 @@ async function renderHistoryButton(initialPath: "/epics" | `/epics/${string}`) {
 describe("<HistoryButton />", () => {
   afterEach(() => {
     cleanup();
+    useTabsStore.getState().closeSystemTab("history");
   });
 
   it("shows as active on the /epics history route", async () => {
@@ -58,6 +61,21 @@ describe("<HistoryButton />", () => {
 
     expect(button.getAttribute("aria-expanded")).toBe("false");
   });
+
+  it.each([
+    ["/epics", "true"],
+    ["/epics/epic-1", "false"],
+  ] as const)(
+    "uses pressed state for a held History tab at %s",
+    async (path, pressed) => {
+      openHeldHistoryTab();
+      const button = await renderHistoryButton(path);
+
+      expect(button.hasAttribute("aria-haspopup")).toBe(false);
+      expect(button.hasAttribute("aria-expanded")).toBe(false);
+      expect(button.getAttribute("aria-pressed")).toBe(pressed);
+    },
+  );
 
   it("shows the current History shortcut in its tooltip", async () => {
     const button = await renderHistoryButton("/epics");

@@ -27,7 +27,11 @@ import { useWindowsBridgeHydrated } from "@/providers/windows-bridge-context";
 import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
 import { useTitleBarDraggingSuppressed } from "@/stores/layout/title-bar-drag-store";
 import { useTabsStore } from "@/stores/tabs/store";
-import { fixedSettingsItemId } from "@/stores/tabs/fixed-system-tabs";
+import { fixedSystemTabItemId } from "@/stores/tabs/fixed-system-tabs";
+import {
+  FixedSystemItemsContext,
+  NO_FIXED_SYSTEM_ITEMS,
+} from "./fixed-system-items";
 import {
   useMobileStripForm,
   useSideStripCollapseOffered,
@@ -86,12 +90,9 @@ export function SideTabStrip(props: {
   const hydrated = useWindowsBridgeHydrated();
   const persistedStripCount = useTabsStore((state) => state.stripOrder.length);
   const mobileForm = useMobileStripForm();
-  // The desktop list's rail and sections leave out the fixed Settings row's
-  // item; the phone's open-tab rows keep every tab.
-  const listController = useWithoutFixedSettings(
-    controller,
-    mobileForm === null,
-  );
+  // The desktop list's rail and sections leave out the fixed Settings and
+  // History rows' items; the phone's open-tab rows keep every tab.
+  const fixedSystemItems = useFixedSystemItemIds(mobileForm === null);
   const collapsed = useSideStripDrawnCollapsed();
   const storedWidthPx = useSideTabStripStore((state) => state.widthPx);
   const widthPx =
@@ -179,25 +180,27 @@ export function SideTabStrip(props: {
               />
             </TooltipProvider>
             <TabStripIndicatorScope indicators={controller.indicators}>
-              <StripSectionsScope controller={listController}>
-                {mobileForm !== null && hydrated ? (
-                  // The phone shell switches and starts tasks from its rows,
-                  // so it keeps the open tabs, collapsed or not.
-                  <SideStripRowList
-                    controller={controller}
-                    edge={edge}
-                    variant={variant}
-                  />
-                ) : (
-                  <TaskListBody
-                    controller={listController}
-                    edge={edge}
-                    hydrated={hydrated}
-                    skeletonCount={persistedStripCount}
-                    variant={variant}
-                  />
-                )}
-              </StripSectionsScope>
+              <FixedSystemItemsContext value={fixedSystemItems}>
+                <StripSectionsScope controller={controller}>
+                  {mobileForm !== null && hydrated ? (
+                    // The phone shell switches and starts tasks from its rows,
+                    // so it keeps the open tabs, collapsed or not.
+                    <SideStripRowList
+                      controller={controller}
+                      edge={edge}
+                      variant={variant}
+                    />
+                  ) : (
+                    <TaskListBody
+                      controller={controller}
+                      edge={edge}
+                      hydrated={hydrated}
+                      skeletonCount={persistedStripCount}
+                      variant={variant}
+                    />
+                  )}
+                </StripSectionsScope>
+              </FixedSystemItemsContext>
             </TabStripIndicatorScope>
           </StripNeedsYouScope>
           {/* A direct child of the nav: Electron honours a drag region reliably
@@ -256,29 +259,23 @@ function TaskListBody(props: {
 }
 
 /**
- * `controller` without the fixed Settings row's item, when `desktop`: the top
- * block draws that row (and its tile on the rail), so the rail's tiles and
- * sections leave it out - it is drawn once, and is no tile to reorder or drop
- * onto. Other items keep their strip indexes, so drops still land where the
- * layout has them.
+ * The ids of the strip items the desktop list draws as fixed rows
+ * (`FixedSystemItemsContext`); none when `desktop` is false.
  */
-function useWithoutFixedSettings(
-  controller: TabStripController,
-  desktop: boolean,
-): TabStripController {
-  const fixedItemId = useTabsStore(fixedSettingsItemId);
-  return useMemo(
-    () =>
-      !desktop || fixedItemId === null
-        ? controller
-        : {
-            ...controller,
-            headerItemIds: controller.headerItemIds.filter(
-              (itemId) => itemId !== fixedItemId,
-            ),
-          },
-    [controller, desktop, fixedItemId],
+function useFixedSystemItemIds(desktop: boolean): ReadonlySet<string> {
+  const fixedSettings = useTabsStore((state) =>
+    fixedSystemTabItemId(state, "settings"),
   );
+  const fixedHistory = useTabsStore((state) =>
+    fixedSystemTabItemId(state, "history"),
+  );
+  return useMemo(() => {
+    if (!desktop || (fixedSettings === null && fixedHistory === null))
+      return NO_FIXED_SYSTEM_ITEMS;
+    return new Set(
+      [fixedSettings, fixedHistory].filter((id): id is string => id !== null),
+    );
+  }, [desktop, fixedHistory, fixedSettings]);
 }
 
 /**
