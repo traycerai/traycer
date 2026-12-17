@@ -162,8 +162,13 @@ const TILE_RENDERERS: TileRendererRegistry = {
   "deleted-artifacts": ({ node }) => <DeletedArtifactsTile node={node} />,
   // Epic-scoped like the communication graph, whose log it reads: the
   // surrounding `TabHostProvider` carries the ref's inert placeholder.
-  "agent-conversation": ({ node, isActive }) => (
-    <AgentConversationTile node={node} isActive={isActive} />
+  "agent-conversation": ({ node, viewTabId, tileId, isActive }) => (
+    <AgentConversationTile
+      node={node}
+      viewTabId={viewTabId}
+      paneId={tileId}
+      isActive={isActive}
+    />
   ),
   // The ordinary chat surface fed from a published copy - see the tile's own
   // note. Bound, like every tile, to the tab's host: that host SERVES the cloud

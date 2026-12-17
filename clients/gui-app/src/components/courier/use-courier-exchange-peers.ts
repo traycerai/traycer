@@ -173,7 +173,8 @@ function listedThreadParent(
  * The chats that stand for `chat` in its conversation with `other`, by the
  * same rules a line names them: a bot with the threads the task panel lists
  * under it, when `other` is not one of its own chats; any other chat alone.
- * An id another owner's chat also has never stands for anything. So a bot and
+ * A thread whose id another owner's chat also has stands for nothing, and a
+ * bot with such an id stands alone, with none of its threads. So a bot and
  * one of its own threads have an exact conversation, and two bots have one
  * that holds their threads too, whichever of them it was opened from.
  */
@@ -185,6 +186,9 @@ export function conversationSideOf(
   if (chatTitleKindIn(state, chat) !== "bot") return [chat];
   if (botOfChat(state, other) === chat) return [chat];
   const ambiguous = ambiguousChatIds(state);
+  // A bot whose id another owner's chat also has could be either, so no
+  // thread stands for it.
+  if (ambiguous.has(chat)) return [chat];
   const threads = state.chats.allIds.filter(
     (chatId) =>
       !ambiguous.has(chatId) &&

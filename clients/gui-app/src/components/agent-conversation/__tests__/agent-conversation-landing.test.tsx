@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   cleanup,
+  act,
   fireEvent,
   render,
   screen,
@@ -40,6 +41,8 @@ const graph = vi.hoisted(() => ({
   messages: [] as Array<ReadonlyArray<ChatMessage>>,
   instanceIds: [] as Array<string>,
   visible: [] as Array<boolean>,
+  historyComplete: true,
+  closeCalls: [] as Array<string>,
 }));
 
 vi.mock("@/components/epic-canvas/comm-graph/use-comm-graph-agents", () => ({
@@ -48,9 +51,16 @@ vi.mock("@/components/epic-canvas/comm-graph/use-comm-graph-agents", () => ({
 vi.mock("@/components/epic-canvas/comm-graph/use-comm-graph-snapshot", () => ({
   useCommGraphComposition: () => ({
     snapshot: { events: graph.events },
-    historyComplete: true,
+    historyComplete: graph.historyComplete,
   }),
 }));
+vi.mock(
+  "@/components/epic-canvas/renderers/use-close-canvas-tile-with-nested-focus",
+  () => ({
+    useCloseCanvasTileWithNestedFocus: () => (provenance: string) =>
+      graph.closeCalls.push(provenance),
+  }),
+);
 vi.mock("@/components/chat/chat-messages", () => ({
   ChatMessages: (props: {
     readonly scrollRequest: unknown;
@@ -112,6 +122,8 @@ interface TileHarnessOptions {
   readonly isActive: boolean;
   readonly paneVisible: boolean;
   readonly tabSelected: boolean;
+  readonly snapshotLoaded: boolean | undefined;
+  readonly chatRecordListAuthoritative: boolean;
 }
 
 interface TileRenderOptions {
@@ -161,7 +173,12 @@ function conversationEvent(
 
 function tileUI(options: TileRenderOptions): ReactNode {
   return (
-    <AgentConversationTile node={options.node} isActive={options.isActive} />
+    <AgentConversationTile
+      node={options.node}
+      viewTabId="conversation-view-tab"
+      paneId="conversation-pane"
+      isActive={options.isActive}
+    />
   );
 }
 
@@ -183,7 +200,12 @@ function renderTile(options: TileRenderOptions): RenderResult {
     );
   }
   return render(
-    <AgentConversationTile node={options.node} isActive={options.isActive} />,
+    <AgentConversationTile
+      node={options.node}
+      viewTabId="conversation-view-tab"
+      paneId="conversation-pane"
+      isActive={options.isActive}
+    />,
     { wrapper: Providers },
   );
 }
@@ -198,7 +220,8 @@ function mount(options: TileHarnessOptions): {
   handleHostIds.set(handle, "host-a");
   handle.store.setState({
     chatRecordRefs: options.chatRecordRefs,
-    snapshotLoaded: true,
+    snapshotLoaded: options.snapshotLoaded ?? true,
+    chatRecordListAuthoritative: options.chatRecordListAuthoritative,
   });
   return {
     handle,
@@ -220,6 +243,8 @@ function baseOptions(node: typeof TILE): TileHarnessOptions {
     isActive: true,
     paneVisible: true,
     tabSelected: true,
+    snapshotLoaded: undefined,
+    chatRecordListAuthoritative: false,
   };
 }
 
@@ -231,6 +256,8 @@ afterEach(() => {
   graph.messages = [];
   graph.instanceIds = [];
   graph.visible = [];
+  graph.historyComplete = true;
+  graph.closeCalls = [];
   useAgentConversationFocus.setState({ targets: {} });
 });
 
@@ -319,8 +346,18 @@ describe("agent conversation landing and tile context", () => {
     graph.instanceIds = [];
     view.rerender(
       <>
-        <AgentConversationTile node={TILE} isActive />
-        <AgentConversationTile node={second} isActive={false} />
+        <AgentConversationTile
+          node={TILE}
+          viewTabId="view-tab"
+          paneId="pane"
+          isActive
+        />
+        <AgentConversationTile
+          node={second}
+          viewTabId="view-tab"
+          paneId="pane"
+          isActive={false}
+        />
       </>,
     );
 
@@ -453,5 +490,56 @@ describe("agent conversation landing and tile context", () => {
     const list = screen.getByTestId("conversation-list");
     expect(list.getAttribute("data-visible")).toBe("false");
     expect(document.querySelector('[data-active="false"]')).not.toBeNull();
+  });
+
+  it("shows no notice for a side missing from the task's lists without a retraction", () => {
+    graph.events = [conversationEvent(1, "launch", "changelog")];
+    mount({
+      ...baseOptions(TILE),
+      chats: [BASE_CHATS[0]],
+      chatRecordListAuthoritative: true,
+      snapshotLoaded: true,
+    });
+    expect(screen.queryByTestId("agent-conversation-gone")).toBeNull();
+    expect(screen.getByTestId("conversation-list")).toBeTruthy();
+    expect(graph.messages.at(-1)).toHaveLength(1);
+  });
+
+  it("keeps loaded messages visible when the missing chat is retracted", () => {
+    graph.events = [conversationEvent(1, "launch", "changelog")];
+    const { handle } = mount({
+      ...baseOptions(TILE),
+      chats: BASE_CHATS,
+      snapshotLoaded: true,
+    });
+    const listBefore = screen.getByTestId("conversation-list");
+    act(() => {
+      handle.store.setState({ chatRetractions: { changelog: "deleted" } });
+    });
+    expect(
+      screen.getByText(
+        "A bot or thread in this conversation is no longer in the task.",
+      ),
+    ).toBeTruthy();
+    // The same list, not a new one: the reader keeps their place.
+    expect(screen.getByTestId("conversation-list")).toBe(listBefore);
+    expect(graph.messages.at(-1)).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    expect(graph.closeCalls).toEqual(["user"]);
+  });
+
+  it("keeps a missing side in loading state until the snapshot is loaded", () => {
+    graph.historyComplete = false;
+    mount({
+      ...baseOptions(TILE),
+      chats: [BASE_CHATS[0]],
+      snapshotLoaded: false,
+    });
+    expect(screen.getByText("Loading earlier messages…")).toBeTruthy();
+    expect(
+      screen.queryByText(
+        "A bot or thread in this conversation is no longer in the task.",
+      ),
+    ).toBeNull();
   });
 });

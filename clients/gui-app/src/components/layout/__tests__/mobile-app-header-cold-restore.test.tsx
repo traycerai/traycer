@@ -17,14 +17,21 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import * as Y from "yjs";
 import { MobileAppHeader } from "@/components/layout/header/mobile-app-header";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
-import { type EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import {
   openStoreForTest,
   type OpenedStoreForTest,
 } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import {
+  answeringWorkspaceContext,
+  createLaneSessionDriver,
+  emptyWorkspaceContext,
+  laneTask,
+  NO_LANE_STATE_CHANGES,
+  silentLaneFactories,
+  type LaneSessionDriver,
+} from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import { dispatchEpicWriteCommand } from "@/stores/epics/open-epic/runtime/epic-write-command-dispatch";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useMobileHeaderStore } from "@/stores/layout/mobile-header-store";
@@ -40,7 +47,6 @@ import {
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { AUTHENTICATED_USER_FIXTURE_ID } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
-import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
 import type { UpdateEpicRequest } from "@traycer/protocol/host/epic/unary-schemas";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
@@ -80,27 +86,12 @@ vi.mock("@/hooks/epic/use-epic-title-mutation", () => ({
 const EPIC_ID = "epic-cold";
 const TAB_ID = "tab-cold";
 
-const fakeStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => {},
-  awareness: () => {},
-  applyArtifactRoomUpdate: () => {},
-  artifactRoomAwareness: () => {},
-  retryMigration: () => {},
-  close: () => {},
-});
-
 /** The session the epic surface's provider has registered by now. */
 function registerSession(title: string): OpenedStoreForTest {
   const handle = openStoreForTest({
     epicId: EPIC_ID,
     userId: null,
-    // The factories go to the COMPOSITION now: the store stopped
-    // constructing a runtime, so a `streamClientFactory` has nowhere
-    // else to go.
-    factories: {
-      streamClientFactory: fakeStreamClientFactory,
-      laneSelection: null,
-    },
+    factories: silentLaneFactories(),
     writeCommand: null,
   });
   handle.store.setState({
@@ -111,39 +102,19 @@ function registerSession(title: string): OpenedStoreForTest {
   return handle;
 }
 
-function encodeBase64(bytes: Uint8Array): string {
-  return btoa(String.fromCharCode(...bytes));
-}
-
 /**
  * A registered session whose write-command queue can actually SEND and
  * settle, for the one test that drives a rename through to commit. Unlike
- * {@link registerSession}, this seeds the epic title into the real Y.Doc and
- * opens the transport (`onConnectionStatus` before `onSnapshot` - the
- * control replica clears `hasFreshRootSnapshotForOpenCycle` on every
- * transport-status transition, including into "open", so opening first is
- * what lets the snapshot's own landing set it back to true) so the queue's
- * send gate (`transportStatus === "open" && hasFreshRootSnapshotForOpenCycle`)
- * is actually satisfied - `registerSession`'s bare `setState` never touches
- * that gate, so a rename fired against it would sit "queued" forever.
+ * {@link registerSession}, this serves the task on the status and records lanes,
+ * so the queue's send gate is satisfied - `registerSession`'s bare `setState`
+ * never touches it, so a rename fired against it would sit "queued" forever.
  */
 function registerCommittableSession(title: string): {
   readonly handle: OpenedStoreForTest;
+  readonly lanes: LaneSessionDriver;
   readonly titleCalls: () => readonly UpdateEpicRequest[];
   readonly settleTitleUpdate: () => void;
 } {
-  const captured: { value: EpicStreamCallbacks | null } = { value: null };
-  const factory: EpicStreamClientFactory = (_id, callbacks) => {
-    captured.value = callbacks;
-    return {
-      applyUpdate: () => undefined,
-      awareness: () => undefined,
-      applyArtifactRoomUpdate: () => undefined,
-      artifactRoomAwareness: () => undefined,
-      retryMigration: () => undefined,
-      close: () => undefined,
-    };
-  };
   const titleCalls: UpdateEpicRequest[] = [];
   const pendingSettles: (() => void)[] = [];
   const entry: HostDirectoryEntry = {
@@ -179,16 +150,20 @@ function registerCommittableSession(title: string): {
   const commandRequester: HostRequester<HostRpcRegistry> =
     spine.createRequester(entry);
 
+  const lanes = createLaneSessionDriver({
+    onLanesOpened: null,
+    unaries: answeringWorkspaceContext(
+      emptyWorkspaceContext({
+        epicId: EPIC_ID,
+        title,
+        permissionRole: "owner",
+      }),
+    ),
+  });
   const handle = openStoreForTest({
     epicId: EPIC_ID,
     userId: null,
-    // The factories go to the COMPOSITION now: the store stopped
-    // constructing a runtime, so a `streamClientFactory` has nowhere
-    // else to go.
-    factories: {
-      streamClientFactory: factory,
-      laneSelection: null,
-    },
+    factories: lanes.factories,
     writeCommand: (commandId, intent) =>
       dispatchEpicWriteCommand(
         {
@@ -200,43 +175,11 @@ function registerCommittableSession(title: string): {
         intent,
       ),
   });
-  if (captured.value === null) throw new Error("factory not invoked");
-  // Seeded into the real Y.Doc BEFORE the snapshot lands, so the FULL
-  // projection the snapshot triggers reads it back as the epic header - the
-  // honest replacement for forcing the projected `epic` slice directly.
-  handle.doc.getMap("epic").set("title", title);
-  handle.doc.getMap("epic").set("updatedAt", 1);
-  captured.value.onConnectionStatus("open", null, false, null);
-  captured.value.onSnapshot(
-    {
-      schemaVersion: "1.0",
-      epicLight: {
-        id: EPIC_ID,
-        title,
-        initialUserPrompt: "",
-        ticketCount: 0,
-        specCount: 0,
-        storyCount: 0,
-        reviewCount: 0,
-        status: "open",
-        createdAt: 0,
-        updatedAt: 0,
-        createdBy: "u",
-        version: "1",
-      },
-      permissionRole: "owner",
-      repos: [],
-      workspaces: [],
-      repoMapping: [],
-      workspaceFolders: [],
-      unresolvedRepos: [],
-      hostStateVectorBase64: encodeBase64(Y.encodeStateVector(new Y.Doc())),
-    },
-    Y.encodeStateAsUpdate(new Y.Doc()),
-  );
+  lanes.serve(laneTask({ title, permissionRole: "owner" }));
   __getOpenEpicRegistryForTests().acquire(EPIC_ID, () => handle);
   return {
     handle,
+    lanes,
     titleCalls: () => titleCalls,
     settleTitleUpdate: () => pendingSettles[pendingSettles.length - 1]?.(),
   };
@@ -460,7 +403,7 @@ describe("MobileAppHeader on a cold-restored epic tab", () => {
 
   it("reopens the mobile title control after real task-title occupancy clears", async () => {
     seedTabRecord("Current title");
-    const { handle, titleCalls, settleTitleUpdate } =
+    const { handle, lanes, titleCalls, settleTitleUpdate } =
       registerCommittableSession("Current title");
     renderRestoredAtLanding();
 
@@ -489,11 +432,13 @@ describe("MobileAppHeader on a cold-restored epic tab", () => {
     expect(screen.queryByTestId("mobile-epic-header-title-input")).toBeNull();
 
     const terminal = handle.store.getState().waitForWriteCommand(commandId);
-    const epic = handle.doc.getMap("epic");
     await act(async () => {
-      handle.doc.transact(() => {
-        epic.set("title", "Occupied title");
-        epic.set("updatedAt", 2);
+      lanes.deliverStateDelta({
+        ...NO_LANE_STATE_CHANGES,
+        epicMeta: {
+          revision: 1,
+          meta: { title: "Occupied title", updatedAt: 2 },
+        },
       });
       await handle.flush();
       settleTitleUpdate();

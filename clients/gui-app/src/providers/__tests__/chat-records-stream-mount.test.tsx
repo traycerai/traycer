@@ -43,8 +43,8 @@ import { FakeStreamClient } from "@traycer-clients/shared/host-transport/__testi
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import { recordStreamClientViewer } from "@/lib/host/stream-runtime-context";
 import { HOST_STREAM_REOPEN_INITIAL_BACKOFF_MS } from "@traycer-clients/shared/host-client/host-connection-reconnect-engine";
-import { type EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import {
   getOpenEpicRegistry,
@@ -189,15 +189,6 @@ function pollRecord(
   };
 }
 
-const noopStreamFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
-
 /**
  * `hostId` is explicit at every call because it is load-bearing: the mount
  * applies a delta only to a session stamped with the stream's own host, which
@@ -211,15 +202,7 @@ function openEpic(epicId: string, hostId: string | null): OpenEpicStoreHandle {
     openStoreForTest({
       epicId: id,
       userId: null,
-      // The factories go to the COMPOSITION now, not the store:
-      // `createOpenEpicStore` stopped constructing a runtime, so a
-      // suite that used to hand it a `streamClientFactory` has nothing
-      // to hand it. `handle.doc` still resolves because this harness
-      // builds the runtime in THIS thread.
-      factories: {
-        streamClientFactory: noopStreamFactory,
-        laneSelection: null,
-      },
+      factories: silentLaneFactories(),
       // Explicit: `null` means this suite never writes, so a write in
       // one that said so fails rather than resolving quietly.
       writeCommand: null,
