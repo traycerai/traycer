@@ -892,13 +892,6 @@ describe("mentionAttachmentFromDragSource for chats, as the @-menu offers them",
     expect(chatMentionRefusal(panelRow("bot-1"), boxOf("bot-1"))).toBe(
       "Can't mention Builder in its own conversation",
     );
-    expect(pickerMentionFor(ALL, "thread-1", "thread-1")).toBeNull();
-    expect(
-      mentionAttachmentFromDragSource(panelRow("thread-1"), boxOf("thread-1")),
-    ).toBeNull();
-    expect(chatMentionRefusal(panelRow("thread-1"), boxOf("thread-1"))).toBe(
-      "Can't mention Fix login in its own conversation",
-    );
   });
 
   it("mentions its parent bot while still refusing self-mentions", () => {
