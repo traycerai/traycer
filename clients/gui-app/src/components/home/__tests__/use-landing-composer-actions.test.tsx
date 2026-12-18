@@ -2744,6 +2744,69 @@ describe("useLandingComposerActions", () => {
     queryClient.clear();
   });
 
+  it("opens the created task when the draft's model changes between Send and the create's answer", async () => {
+    const draftId = useLandingDraftStore
+      .getState()
+      .createDraftWithId("draft-model-changed", null);
+    const draftRef = { kind: "draft" as const, id: draftId };
+    useTabsStore.setState({
+      items: [{ kind: "tab", id: tabItemId(draftRef), ref: draftRef }],
+      activeItemId: tabItemId(draftRef),
+      systemTabs: { history: null, settings: null },
+      stripOrder: [draftRef],
+    });
+    const createGate = deferred<unknown>();
+    landingMocks.request.mockImplementation((method) =>
+      method === "epic.create" ? createGate.promise : Promise.resolve({}),
+    );
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    });
+    const { result } = renderHook(
+      () => useLandingComposerActions(useTestPlacementTarget()),
+      { wrapper: queryClientWrapper(queryClient) },
+    );
+
+    act(() => {
+      result.current.submit({
+        draftId,
+        editor: editorHandleForPrompt(SUBMITTED_PROMPT),
+        slashCatalog: null,
+        owner: null,
+        settled: null,
+        toolbar: defaultToolbar(),
+      });
+    });
+    await waitFor(() => {
+      expect(
+        landingMocks.request.mock.calls.some(
+          (call) => call[0] === "epic.create",
+        ),
+      ).toBe(true);
+    });
+    act(() => {
+      useLandingDraftStore.getState().setDraftSettings(draftId, {
+        ultracode: false,
+        harnessId: "codex",
+        model: "gpt-5-codex",
+        permissionMode: "supervised",
+        reasoningEffort: "high",
+        serviceTier: null,
+        agentMode: "regular",
+        profileId: null,
+      });
+    });
+    createGate.resolve({ roomInfo: null });
+
+    await waitFor(() => {
+      expect(landingMocks.navigate).toHaveBeenCalledTimes(1);
+    });
+    expect(toast.info).not.toHaveBeenCalledWith(
+      "Task created in the background.",
+    );
+    queryClient.clear();
+  });
+
   it.each([{ outcome: "resolves" }, { outcome: "rejects" }])(
     "frees a setup-fix draft edited while its file is prepared once the preparation $outcome, and sends no create",
     async ({ outcome }) => {
