@@ -2,12 +2,21 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import * as Sentry from "@sentry/node";
 import {
+  SANDBOX_HOST_KIND_MARKER_FILENAME,
+  crashReportSpoolDir,
+} from "@traycer/protocol/config/crash-report-spool";
+import {
   scrubSentryEventInPlace,
   scrubSentrySpanInPlace,
   scrubSentryTransactionInPlace,
 } from "@traycer-clients/shared/platform/sentry-scrub";
 import { config } from "./config";
-import { trackingHttpModule } from "./sentry-transport";
+import type { Environment } from "./runner/environment";
+import {
+  sandboxSentryTransport,
+  spoolSentryEnvelopesTo,
+  trackingHttpModule,
+} from "./sentry-transport";
 import { hostHomeDir } from "./store/paths";
 
 const dsn = process.env.TRAYCER_CLI_SENTRY_DSN;
@@ -16,7 +25,9 @@ const dsn = process.env.TRAYCER_CLI_SENTRY_DSN;
 function inSandbox(): boolean {
   if (process.env.TRAYCER_SANDBOX === "1") return true;
   try {
-    return existsSync(join(hostHomeDir(config.environment), "host-kind"));
+    return existsSync(
+      join(hostHomeDir(config.environment), SANDBOX_HOST_KIND_MARKER_FILENAME),
+    );
   } catch {
     // An unusable location record is `traycer data`'s to report, and this
     // import must not throw. Counted as a computer: a sandbox in that state
@@ -24,7 +35,9 @@ function inSandbox(): boolean {
     return false;
   }
 }
-if (dsn && !inSandbox()) {
+// A build without a reporting address reads no file.
+const sandbox = dsn ? inSandbox() : false;
+if (dsn) {
   const isProd = config.environment === "production";
   const samplingRate = isProd ? 0.1 : 1.0;
 
@@ -38,6 +51,9 @@ if (dsn && !inSandbox()) {
     // the event loop open past `Sentry.close()`. This hands it a module that
     // tracks its requests; see sentry-transport.ts and runner/exit.ts.
     transportOptions: { httpModule: trackingHttpModule },
+    // Inside a sandbox the client dials nothing: its reports wait in the
+    // host's spool for the host to deliver.
+    transport: sandbox ? sandboxSentryTransport : Sentry.makeNodeTransport,
     tracesSampleRate: samplingRate,
     profilesSampleRate: samplingRate,
     attachStacktrace: true,
@@ -65,4 +81,18 @@ if (dsn && !inSandbox()) {
       Sentry.onUnhandledRejectionIntegration({ mode: "strict" }),
     ],
   });
+}
+
+/**
+ * Once this invocation is admitted to the data root: inside a sandbox, send
+ * its reports to the host's spool there. Elsewhere, and in a build without a
+ * reporting address, it does nothing. Never throws.
+ */
+export function selectSandboxReportSpool(environment: Environment): void {
+  if (!sandbox) return;
+  try {
+    spoolSentryEnvelopesTo(crashReportSpoolDir(hostHomeDir(environment)));
+  } catch {
+    // An unusable location record: the reports stay dropped.
+  }
 }

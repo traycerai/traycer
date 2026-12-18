@@ -45,8 +45,9 @@ function runCliWithEnv(
   delete env.TRAYCER_DATA_DIR;
   delete env.TRAYCER_AGENT_CLI_SURFACE;
   // A runner that is itself a sandbox carries the mark, and the mark ends the
-  // client's lookup before it reads the location record.
-  delete env.TRAYCER_SANDBOX;
+  // client's lookup before it reads the location record. A case that asks for
+  // the mark gets it.
+  if (extraEnv.TRAYCER_SANDBOX === undefined) delete env.TRAYCER_SANDBOX;
   return new Promise((resolve, reject) => {
     const child = spawn("bun", [INDEX_PATH, ...args], {
       env,
@@ -184,6 +185,20 @@ describe.skipIf(SKIP)(
       expect(location.code).toBe("record-malformed");
       expect(listTree(bootstrap)).toEqual(["location.json"]);
       expect(listTree(home)).toEqual(before);
+      expectNoSideEffects();
+    });
+
+    it("data status --json inside a sandbox with a reporting address prints one ok result and creates nothing, no spool included", async () => {
+      const result = await runCliWithEnv(home, ["data", "status", "--json"], {
+        TRAYCER_SANDBOX: "1",
+        TRAYCER_CLI_SENTRY_DSN: "https://public@sentry.invalid/1",
+      });
+
+      expect(result.code, result.stderr).toBe(0);
+      const envelope = singleEnvelope(result.stdout);
+      expect(envelope.type).toBe("result");
+      expect(envelope.status).toBe("ok");
+      expect(listTree(home)).toEqual([]);
       expectNoSideEffects();
     });
 
