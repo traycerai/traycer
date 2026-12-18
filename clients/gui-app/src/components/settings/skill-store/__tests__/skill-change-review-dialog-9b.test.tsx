@@ -593,7 +593,11 @@ describe("Traycer's update review", () => {
 
   it.each([
     { button: "Decline both", resultVersion: "ours-v1", reason: "Declined" },
-    { button: "Accept Scribe's", resultVersion: "agent-v1", reason: "Accepted" },
+    {
+      button: "Accept Scribe's",
+      resultVersion: "agent-v1",
+      reason: "Accepted",
+    },
   ] as const)(
     "an agent's $button also drops the waiting Traycer update",
     async ({ button, resultVersion, reason }) => {
