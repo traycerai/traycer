@@ -355,6 +355,9 @@ describe("NotificationsBell", () => {
     useNotificationsPopoverStore.getState().setOpen(false);
     useTitleBarDragStore.setState({ suppressors: new Set() });
     useNeedsYouTaskCountStore.setState({ count: 0 });
+    useSettingsStore.setState({
+      notificationNotify: DEFAULT_NOTIFICATION_NOTIFY,
+    });
   });
 
   it("keeps bell click open and close behavior unchanged", async () => {

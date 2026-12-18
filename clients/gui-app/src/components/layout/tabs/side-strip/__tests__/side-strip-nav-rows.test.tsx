@@ -192,6 +192,7 @@ function resetSharedState(): void {
   __resetNotificationsStoreForTests();
   __resetHostNotificationsStoreForTests();
   __resetAppLocalNotificationsStoreForTests();
+  resetSkillBell();
   useKeybindingStore.getState().resetAll();
   window.localStorage.clear();
 }
@@ -550,10 +551,6 @@ describe("SideStripNavRows", () => {
     });
 
     describe("over waiting skill rows and changed-without-approval lines", () => {
-      afterEach(() => {
-        resetSkillBell();
-      });
-
       it.each([
         {
           mix: "waiting rows only",
