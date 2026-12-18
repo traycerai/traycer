@@ -28,6 +28,7 @@ import {
   minutesAgo,
   signInAsPerson,
   SIGNED_IN_USER,
+  tooltipOf,
   waitingChange,
   whenQueryState,
   type ListedSkill,
@@ -1386,7 +1387,7 @@ describe("built-ins on the Skills tab", () => {
     expect(shell.writes()).toEqual([]);
   });
 
-  it("keeps remove and reset unavailable while a change waits", async () => {
+  it("draws the ⋯ button off, saying why, with no Reset or Remove to choose, while a change waits on a customized built-in", async () => {
     const shell = shellWith(
       changedSkill({
         waiting: [waitingChange({ version: "w1", name: "traycer-changed" })],
@@ -1396,8 +1397,16 @@ describe("built-ins on the Skills tab", () => {
     const user = userEvent.setup();
     const dialog = await openShippedSkill(user, "traycer-changed");
 
-    expect(within(dialog).queryByRole("button", { name: "More" })).toBeNull();
+    const more = within(dialog).getByRole("button", { name: "More" });
+    expect(more.getAttribute("aria-disabled")).toBe("true");
+    expect(more.hasAttribute("disabled")).toBe(false);
+    expect(await tooltipOf(more)).toBe(
+      "Unavailable while a change waits for approval.",
+    );
+    await user.click(more);
+    expect(screen.queryByRole("menuitem")).toBeNull();
     expect(within(dialog).getByRole("button", { name: "Review" })).toBeTruthy();
+    expect(shell.writes()).toEqual([]);
   });
 });
 
