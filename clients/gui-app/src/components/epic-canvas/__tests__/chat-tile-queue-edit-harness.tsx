@@ -14,12 +14,14 @@ import {
   OpeningBotContext,
   type OpeningBot,
 } from "@/components/courier/chat-history-fact";
+import { SubstitutedChatOccurrenceContext } from "@/components/epic-canvas/renderers/use-chat-tile-load-wait";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { WorktreeIntent } from "@traycer/protocol/host/worktree-schemas";
 import type { ManagedCommand } from "@traycer/protocol/host/managed-command/unary-schemas";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import type { Chat } from "@traycer/protocol/persistence/epic/schemas";
 import type {
   ChatQueuedItem,
   ChatQueuedPromptItem,
@@ -60,6 +62,7 @@ import {
 } from "./test-epic-session-harness";
 import { listedChatRecord } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import { resetFocusedComposerControlsForTests } from "@/lib/commands/composer-controls-registry";
+import { useChatTileHistoryViewStore } from "@/stores/courier/chat-tile-history-view-store";
 import {
   selectorCapture,
   submitCapture,
@@ -274,6 +277,10 @@ export const hostState: {
    * transcript holds each, while its queue can still list the row.
    */
   begunQueuedMessageIds: ReadonlyArray<string>;
+  /** Assistant transcript rows for tests that need data in the first snapshot. */
+  initialAssistantMessages: ReadonlyArray<
+    Extract<Chat["messages"][number], { role: "assistant" }>
+  >;
   /** Whether the host has parked the queue, as Stop, a sign-out or a restart leaves it. */
   queuePaused: boolean;
   /** Whether the connected host negotiates `chat.subscribe@1.63` access verdicts. */
@@ -286,6 +293,7 @@ export const hostState: {
   sessionOwnerUserId: "owner-1",
   folderless: false,
   begunQueuedMessageIds: [],
+  initialAssistantMessages: [],
   queuePaused: false,
   accessPublicationSupported: true,
 };
@@ -336,6 +344,7 @@ export function emitChatSnapshot(
             timestamp: 1,
             sessionAnchor: null,
           },
+          ...hostState.initialAssistantMessages,
           ...hostState.begunQueuedMessageIds.map((messageId) => ({
             role: "user" as const,
             messageId,
@@ -518,6 +527,8 @@ export function emitPendingQuestion(question: string): void {
 }
 
 export function resetQueueEditTileTest(): void {
+  // Each test opens the same tile instance; its view decision is per tile.
+  useChatTileHistoryViewStore.setState({ personReplyByTileInstanceId: {} });
   // The person made the fixture chat in this window, so it is open before its
   // host states a kind; a suite about a chat's reasons forgets that.
   noteChatCreatedHere(CHAT_ARTIFACT.id);
@@ -555,6 +566,7 @@ export function resetQueueEditTileTest(): void {
   hostState.folderless = false;
   hostState.shells = [];
   hostState.begunQueuedMessageIds = [];
+  hostState.initialAssistantMessages = [];
   hostState.queuePaused = false;
   hostState.accessPublicationSupported = true;
   classicChat.forced = false;
@@ -575,7 +587,7 @@ export function cleanUpQueueEditTileTest(): void {
 }
 
 export function renderChatTile(): { rerender: () => void } {
-  return renderChatTileForOwner(undefined);
+  return renderChatTileForInstance(CHAT_ARTIFACT.instanceId);
 }
 
 export function renderChatTileForOwner(ownerUserId: string | undefined): {
@@ -588,21 +600,48 @@ export function renderChatTileWithSession(
   ownerUserId: string | undefined,
   session: import("@/stores/epics/open-epic/store").OpenEpicStoreHandle | null,
 ): { rerender: () => void } {
-  return renderChatTileIn(ownerUserId, session, null);
+  return renderChatTileIn(ownerUserId, session, null, {
+    instanceId: CHAT_ARTIFACT.instanceId,
+    occurrenceId: null,
+  });
 }
 
 /** The tile drawn as a new task's opening chat. */
 export function renderChatTileOpening(opening: OpeningBot): {
   rerender: () => void;
 } {
-  return renderChatTileIn(undefined, null, opening);
+  return renderChatTileIn(undefined, null, opening, {
+    instanceId: CHAT_ARTIFACT.instanceId,
+    occurrenceId: null,
+  });
+}
+
+export function renderChatTileForInstance(instanceId: string): {
+  rerender: () => void;
+} {
+  return renderChatTileIn(undefined, null, null, {
+    instanceId,
+    occurrenceId: null,
+  });
+}
+
+export function renderChatTileForSubstitutedOccurrence(
+  instanceId: string,
+  occurrenceId: string,
+): { rerender: () => void } {
+  return renderChatTileIn(undefined, null, null, { instanceId, occurrenceId });
 }
 
 function renderChatTileIn(
   ownerUserId: string | undefined,
   session: import("@/stores/epics/open-epic/store").OpenEpicStoreHandle | null,
   opening: OpeningBot | null,
+  identity: {
+    readonly instanceId: string;
+    readonly occurrenceId: string | null;
+  },
 ): { rerender: () => void } {
+  const { instanceId, occurrenceId } = identity;
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: 0 } },
   });
@@ -616,20 +655,22 @@ function renderChatTileIn(
     traycerCli: undefined,
   });
   const tile = () => (
-    <TabHostProvider hostId={CHAT_ARTIFACT.hostId}>
-      <OpeningBotContext value={opening}>
-        <ChatTile
-          node={
-            ownerUserId === undefined
-              ? CHAT_ARTIFACT
-              : { ...CHAT_ARTIFACT, ownerUserId }
-          }
-          viewTabId="tab-queue-edit-steer"
-          tileId="pane-queue-edit-steer"
-          isActive
-        />
-      </OpeningBotContext>
-    </TabHostProvider>
+    <SubstitutedChatOccurrenceContext value={occurrenceId}>
+      <TabHostProvider hostId={CHAT_ARTIFACT.hostId}>
+        <OpeningBotContext value={opening}>
+          <ChatTile
+            node={
+              ownerUserId === undefined
+                ? { ...CHAT_ARTIFACT, instanceId }
+                : { ...CHAT_ARTIFACT, instanceId, ownerUserId }
+            }
+            viewTabId="tab-queue-edit-steer"
+            tileId="pane-queue-edit-steer"
+            isActive
+          />
+        </OpeningBotContext>
+      </TabHostProvider>
+    </SubstitutedChatOccurrenceContext>
   );
   const tree = () => (
     <TestRouterProvider>

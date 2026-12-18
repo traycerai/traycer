@@ -4,6 +4,7 @@ import { createJSONStorage, persist } from "zustand/middleware";
 import {
   PublishedCloudChatHistoryContext,
   useChatHistoryHostId,
+  useChatHistoryWithholdsViews,
   useLiveSessionChatRole,
   useResolvedChatHistoryFact,
 } from "@/components/courier/chat-history-fact";
@@ -21,8 +22,10 @@ import { useReservedChatDetailedView } from "@/stores/home/pending-task";
  * How this device shows each bot chat: the person's own choice of the
  * Detailed view (the full transcript) or the conversation, by chat id. A bot
  * chat the person never chose for opens from its history fact: Focused for
- * `new`, Detailed for `unfolded` or `folded`, and neither while `pending` or
- * `unavailable`. Only chosen chats are kept, so the record grows with the
+ * `new`, and for `pending` or `unavailable` once its bot has replied to the
+ * person; Detailed for `unfolded` or `folded`; neither for a `pending` or
+ * `unavailable` chat with no such reply (`useChatHistoryWithholdsViews`).
+ * Only chosen chats are kept, so the record grows with the
  * chats a person switched.
  *
  * A write changes only its own chat, against the record as stored now: two
@@ -290,10 +293,11 @@ function viewChoiceOf(
 }
 
 /**
- * Whether this chat shows the Detailed view on this device: `pending` and
- * `unavailable` histories select neither view; otherwise the person's own
- * choice when they made one, else Detailed for a bot whose history is
- * `unfolded` or `folded` and Focused for `new`.
+ * Whether this chat shows the Detailed view on this device: a history that
+ * keeps the chat out of both views (`useChatHistoryWithholdsViews`) selects
+ * neither; otherwise the person's own choice when they made one, else
+ * Detailed for a bot whose history is `unfolded` or `folded` and Focused
+ * otherwise.
  */
 export function useCourierDetailedView(chatId: string): boolean {
   const choice = useCourierDetailedViewStore((state) =>
@@ -312,9 +316,8 @@ export function useCourierDetailedView(chatId: string): boolean {
     },
     "none",
   );
-  if (history?.state === "pending" || history?.state === "unavailable") {
-    return false;
-  }
+  const withheld = useChatHistoryWithholdsViews(chatId, history);
+  if (withheld) return false;
   if (choice !== null) return choice === "detailed";
   if (reserved !== null) return reserved;
   const isBot =

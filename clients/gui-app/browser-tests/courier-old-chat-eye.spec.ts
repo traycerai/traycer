@@ -7,7 +7,9 @@ import { fixture } from "./support/fixtures.ts";
 // chat's host states about its old conversation. While nothing has been sent
 // since the update the bots view draws the same classic rows as the Detailed
 // view, so the chat offers no switch; her first message folds it and the eye
-// comes. Each step keeps a full screenshot in the test's output.
+// comes. An unverified history (`unavailable`) opens in the conversation only
+// when the bot has replied to the person. Each step keeps a full screenshot in
+// the test's output.
 
 test.use({
   colorScheme: "light",
@@ -16,12 +18,15 @@ test.use({
 });
 
 const OLD_ROW = "Thanks. Summarise what we did.";
+const OLD_REPLY =
+  "We renamed a branch and learned how to undo the last commit while keeping its changes.";
+const PLAIN_LINE = "Work on this step.";
 const NEW_ROW = "Now add a tag to it";
 const CHAT_ID = "chat-old-chat-eye";
 
 async function openOldChat(
   page: Page,
-  history: "new" | "unfolded" | "folded" | "none",
+  history: "new" | "unfolded" | "folded" | "unavailable" | "none",
   waitFor: string | null,
   extra: string,
 ): Promise<void> {
@@ -169,6 +174,44 @@ test("folded: opens in Detailed view with the eye, and leaving it shows the fold
   await expect(eye(page)).toHaveAttribute("aria-label", "Detailed view");
   await expect(page.getByText("Noted: Now add a tag to it")).toBeVisible();
   await shot(page, testInfo, "folded-default");
+});
+
+test("unavailable with replies sent to the person opens in its conversation with the notice and eye; its plain assistant text shows only in Detailed", async ({
+  page,
+}, testInfo) => {
+  await openOldChat(page, "unavailable", OLD_ROW, "&replies=sent");
+
+  await expect(page.getByTestId("chat-history-issue-notice")).toBeVisible();
+  await expect(page.locator("[data-courier-bubble-box]").first()).toBeVisible();
+  await expect(page.getByRole("button", { name: "Edit message" })).toHaveCount(
+    0,
+  );
+  await expectDrawn(page, OLD_REPLY);
+  await expect(page.getByText(PLAIN_LINE, { exact: true })).toHaveCount(0);
+  await expect(eye(page)).toHaveAttribute("aria-label", "Detailed view");
+  await shot(page, testInfo, "unavailable-conversation-eye");
+
+  await eye(page).click();
+  await expect(eye(page)).toHaveAttribute("aria-label", "Leave detailed view");
+  await expect(page.getByText(PLAIN_LINE, { exact: true })).toHaveCount(3);
+  await expect(
+    page.getByText(PLAIN_LINE, { exact: true }).last(),
+  ).toBeVisible();
+  await shot(page, testInfo, "unavailable-detailed-work");
+});
+
+test("unavailable without a person reply stays in the plain transcript without an eye", async ({
+  page,
+}, testInfo) => {
+  await openOldChat(page, "unavailable", OLD_ROW, "");
+
+  await expect(page.getByTestId("chat-history-issue-notice")).toBeVisible();
+  await expectDrawn(page, OLD_REPLY);
+  await expect(page.getByRole("button", { name: "Edit message" })).toHaveCount(
+    3,
+  );
+  await expect(eye(page)).toHaveCount(0);
+  await shot(page, testInfo, "unavailable-plain-transcript");
 });
 
 test("folded, in the tile the phone's header is for: the eye floats over the conversation and there is no top inset", async ({

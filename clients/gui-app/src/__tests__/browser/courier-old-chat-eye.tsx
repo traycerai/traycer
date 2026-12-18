@@ -72,8 +72,10 @@ import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-
  * The real `ChatTile` over the real chat session store and a real task store;
  * only the stream and the host's RPCs are fakes. The chat is the viewer's own
  * bot, made long ago, holding a few classic exchanges (or a fresh `new` bot).
- * `?history=new|unfolded|folded|none` is what its host states about its
- * history (`oldHistory`; none = absent/pending), `unfolded` by default.
+ * `?history=new|unfolded|folded|unavailable|none` is what its host states
+ * about its history (`oldHistory`; none = absent/pending), `unfolded` by default.
+ * `?replies=sent` makes each exchange include a plain work line and an answer
+ * sent to the person.
  *
  * `?thread=1` makes the tile a thread of that bot, and `?theme=dark` the dark
  * theme.
@@ -108,18 +110,21 @@ const BOT_ID = "chat-old-chat-eye";
 const OWNER_ID = "owner-old-chat-eye";
 const HOST_ID = "host-old-chat-eye";
 
-type HistoryParam = "new" | "unfolded" | "folded" | "none";
+type HistoryParam = "new" | "unfolded" | "folded" | "unavailable" | "none";
 const HISTORY_PARAM = new URLSearchParams(window.location.search).get(
   "history",
 );
 const HISTORY: HistoryParam =
   HISTORY_PARAM === "new" ||
   HISTORY_PARAM === "folded" ||
+  HISTORY_PARAM === "unavailable" ||
   HISTORY_PARAM === "none"
     ? HISTORY_PARAM
     : "unfolded";
 
 const PARAMS = new URLSearchParams(window.location.search);
+/** `?replies=sent`: each old exchange has a person-directed answer. */
+const REPLIES_SENT = PARAMS.get("replies") === "sent";
 /** `?thread=1`: the tile is a thread of the bot, a second chat the task lists. */
 const THREAD = PARAMS.get("thread") === "1";
 const CHAT_ID = THREAD ? "chat-old-chat-eye-thread" : BOT_ID;
@@ -154,6 +159,9 @@ function oldHistoryValueFor(state: HistoryParam): ChatOldHistory | null {
   if (state === "none") return null;
   if (state === "new") return { version: 1, state: "new" };
   if (state === "unfolded") return { version: 1, state: "unfolded" };
+  if (state === "unavailable") {
+    return { version: 1, state: "unavailable", reason: "no-evidence" };
+  }
   return {
     version: 1,
     state: "folded",
@@ -283,18 +291,32 @@ function oldMessages(): Chat["messages"] {
   for (let cycle = 0; cycle < repeats; cycle += 1) {
     for (const [offset, [question, answer]] of OLD_EXCHANGES.entries()) {
       const index = cycle * OLD_EXCHANGES.length + offset;
+      const startedAt = 100 + index * 10;
       result.push(
-        userMessage(
-          `message-old-user-${String(index)}`,
-          question,
-          100 + index * 10,
-        ),
-        assistantMessage(
-          `message-old-assistant-${String(index)}`,
-          answer,
-          101 + index * 10,
-        ),
+        userMessage(`message-old-user-${String(index)}`, question, startedAt),
       );
+      if (REPLIES_SENT) {
+        result.push(
+          assistantMessage(
+            `message-old-work-${String(index)}`,
+            "Work on this step.",
+            startedAt + 1,
+          ),
+          bubbleReply(
+            `message-old-reply-${String(index)}`,
+            answer,
+            startedAt + 2,
+          ),
+        );
+      } else {
+        result.push(
+          assistantMessage(
+            `message-old-assistant-${String(index)}`,
+            answer,
+            startedAt + 1,
+          ),
+        );
+      }
     }
   }
   return result;

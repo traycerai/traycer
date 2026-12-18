@@ -48,7 +48,9 @@ import { courierBotDoing } from "@/components/courier/courier-bot-doing";
 import { withHeldReplyQuote } from "@/components/courier/courier-reply-quote";
 import {
   ChatSessionHandleContext,
+  ChatTileHistoryViewContext,
   PublishedCloudChatHistoryContext,
+  useChatTileHistoryView,
   type PublishedCloudChatHistoryInfo,
 } from "@/components/courier/chat-history-fact";
 import { ChatHistoryIssueNotice } from "./chat-history-issue-notice";
@@ -646,7 +648,10 @@ import {
   chatPreContentStrip,
   type ChatTilePreContentFrame,
 } from "./chat-pre-content";
-import { useChatTileLoadWait } from "./use-chat-tile-load-wait";
+import {
+  SubstitutedChatOccurrenceContext,
+  useChatTileLoadWait,
+} from "./use-chat-tile-load-wait";
 import { useChatOriginalComputerRetryAction } from "./use-chat-original-computer-retry";
 import { useChatTileHostLabel } from "./use-chat-tile-host-label";
 import { SurfaceActivityProvider } from "@/components/home/composer/surface-activity-context";
@@ -2308,18 +2313,28 @@ export function ChatTileSessionView(props: ChatTileSessionViewProps) {
         restartRead: props.onRetryPublishedRead,
       };
     }, [props.cloudChat, props.node.id, props.onRetryPublishedRead]);
+  // A substituted published copy has a temporary ref of its own; the open tab
+  // the canvas knows keeps the decision, as it keeps the load wait.
+  const occurrence = use(SubstitutedChatOccurrenceContext);
+  const historyView = useChatTileHistoryView(
+    props.node.id,
+    occurrence ?? props.node.instanceId,
+    props.handle,
+  );
   return (
     <ChatSessionHandleContext value={props.handle}>
       <PublishedCloudChatHistoryContext value={cloudHistoryContext}>
-        <ChatOpencodeLineContext.Provider value={opencodeLine}>
-          <ChatOpencodeLineHeldContext.Provider value={opencodeLineHeld}>
-            <ChatRetirementHoldContext value={retirementHeld}>
-              <ChatTitleKindContext value={tileChatKind}>
-                <ChatTileSessionViewBody {...props} />
-              </ChatTitleKindContext>
-            </ChatRetirementHoldContext>
-          </ChatOpencodeLineHeldContext.Provider>
-        </ChatOpencodeLineContext.Provider>
+        <ChatTileHistoryViewContext value={historyView}>
+          <ChatOpencodeLineContext.Provider value={opencodeLine}>
+            <ChatOpencodeLineHeldContext.Provider value={opencodeLineHeld}>
+              <ChatRetirementHoldContext value={retirementHeld}>
+                <ChatTitleKindContext value={tileChatKind}>
+                  <ChatTileSessionViewBody {...props} />
+                </ChatTitleKindContext>
+              </ChatRetirementHoldContext>
+            </ChatOpencodeLineHeldContext.Provider>
+          </ChatOpencodeLineContext.Provider>
+        </ChatTileHistoryViewContext>
       </PublishedCloudChatHistoryContext>
     </ChatSessionHandleContext>
   );
