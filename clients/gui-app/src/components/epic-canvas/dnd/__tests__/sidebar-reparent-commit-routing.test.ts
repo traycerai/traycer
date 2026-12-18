@@ -65,6 +65,11 @@ vi.mock("@/lib/registries/epic-session-registry", () => ({
   getEpicSessionHandleHostId: () => "host-1",
 }));
 
+// The task has no index session: its drops decide from the projected tree.
+vi.mock("@/lib/registries/epic-session-controller", () => ({
+  getEpicSessionController: () => ({ readArtifactIndexSession: () => null }),
+}));
+
 const { commitSidebarReparentDrop } =
   await import("@/components/epic-canvas/dnd/root-dnd-commits");
 
@@ -99,6 +104,7 @@ function dropArtifact(): void {
     newParentId: "spec-parent",
     panelId: "artifacts",
     viewTabId: "tab-1",
+    hostId: "test-host",
   });
 }
 
@@ -153,6 +159,7 @@ describe("commitSidebarReparentDrop", () => {
       newParentId: parent,
       panelId: "chats",
       viewTabId: "tab-1",
+      hostId: "test-host",
     });
 
     expect(seam.request).not.toHaveBeenCalled();

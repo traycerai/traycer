@@ -673,7 +673,7 @@ describe("the drop check over drawn rows", () => {
     });
     try {
       return readSidebarIndexDrop({
-        epicId: rig.session.epicId,
+        session: rig.session,
         tabId: TAB,
         panelId: "artifacts",
         sourceId,
@@ -702,8 +702,8 @@ describe("the drop check over drawn rows", () => {
     const served = dropOn(rig, rig.layout(NO_INDEX_WRITES, "a", "c"), "a", "b");
     const drawn = dropOn(rig, rig.layout(moved, "a", "c"), "a", "b");
 
-    expect(served?.valid).toBe(true);
-    expect(drawn?.valid).toBe(false);
+    expect(served.valid).toBe(true);
+    expect(drawn.valid).toBe(false);
   });
 
   it("judges a drop under the row's drawn parent by the drawn chain", () => {
@@ -718,8 +718,8 @@ describe("the drop check over drawn rows", () => {
     const served = dropOn(rig, rig.layout(NO_INDEX_WRITES, "q"), "s", "q");
     const drawn = dropOn(rig, rig.layout(moved, "q"), "s", "q");
 
-    expect(served?.valid).toBe(true);
+    expect(served.valid).toBe(true);
     // Already drawn under `q`: nothing to move.
-    expect(drawn?.valid).toBe(false);
+    expect(drawn.valid).toBe(false);
   });
 });

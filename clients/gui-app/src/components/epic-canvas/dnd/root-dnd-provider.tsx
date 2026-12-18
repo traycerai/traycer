@@ -1684,6 +1684,7 @@ export function RootDndProvider(props: RootDndProviderProps) {
             newParentId: reparent.newParentId,
             panelId: reparent.panelId,
             viewTabId: reparent.viewTabId,
+            hostId: reparent.hostId,
           });
         } catch (error: unknown) {
           appLogger.error(

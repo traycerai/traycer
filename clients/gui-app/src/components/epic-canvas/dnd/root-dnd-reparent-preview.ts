@@ -1,3 +1,4 @@
+import { sidebarDragSession } from "./sidebar-index-drag";
 import {
   readSidebarIndexDrop,
   type SidebarIndexDrop,
@@ -63,6 +64,8 @@ export interface LastReparentDrop {
   readonly panelId: RootCreatePanelId;
   /** Scopes the post-commit expand of `newParentId` (see commit). */
   readonly viewTabId: string;
+  /** The host the drag began on (`sidebarDragSession`). */
+  readonly hostId: string;
 }
 
 export interface SpringLoadEntry {
@@ -116,8 +119,8 @@ function armSpringLoad(
 }
 
 /**
- * A VALID reparent row spring-loads only when it has children (read from the
- * projected tree).
+ * A VALID reparent row of a task read from its projection spring-loads only
+ * when it has children there.
  */
 function armSpringLoadForRow(
   target: Extract<
@@ -183,8 +186,8 @@ function isSidebarReparentValid(
 }
 
 /**
- * Reparent preview for a `sidebar-node` over a sidebar-reparent target. Reads
- * the live doc (`peek`), pre-flights validity, and on success lights the
+ * Reparent preview for a `sidebar-node` over a sidebar-reparent target.
+ * Pre-flights validity (`readSidebarReparentDrop`), and on success lights the
  * row/panel highlight while CLEARING every canvas-side preview channel (and
  * vice-versa) so the two never co-render. Records / clears the commit ref the
  * drag-end handler reads.
@@ -225,19 +228,8 @@ export function updateSidebarReparentPreview(
   }
   const newParentId =
     target.kind === "sidebar-reparent-row" ? target.nodeId : null;
-  const indexed = readSidebarIndexDrop({
-    epicId: source.epicId,
-    tabId: source.viewTabId,
-    panelId: target.panelId,
-    sourceId: source.nodeId,
-    nextParent: newParentId,
-  });
-  const tree = getOpenEpicRegistry().peek(source.epicId)?.store.getState().tree;
-  if (
-    indexed?.valid === false ||
-    tree === undefined ||
-    !isSidebarReparentValid(tree, source.nodeId, target, newParentId)
-  ) {
+  const drop = readSidebarReparentDrop(source, target, newParentId);
+  if (drop === null) {
     clearSidebarReparentPreview(refs);
     return;
   }
@@ -257,18 +249,53 @@ export function updateSidebarReparentPreview(
     newParentId,
     panelId: target.panelId,
     viewTabId: target.viewTabId,
+    hostId: source.hostId,
   };
-  springLoadReparentTarget(target, indexed, refs.springLoad);
+  springLoadReparentTarget(target, drop, refs.springLoad);
+}
+
+/**
+ * A valid drop, read from what the task reads its artifacts through
+ * (`sidebarDragSession`): the tab's sidebar drawing the task's index session,
+ * or `"projected"` where the task has none and the projected tree allows it.
+ * `null` when it is not valid. A task with an index session never reads its
+ * projection here, which holds no artifact rows.
+ */
+function readSidebarReparentDrop(
+  source: Extract<
+    EpicCanvasDragSourceData,
+    { readonly kind: typeof SIDEBAR_NODE_DND_TYPE }
+  >,
+  target: SidebarReparentTarget,
+  newParentId: string | null,
+): SidebarIndexDrop | "projected" | null {
+  const session = sidebarDragSession(source);
+  if (session === null) return null;
+  if (session !== "projection") {
+    const indexed = readSidebarIndexDrop({
+      session,
+      tabId: source.viewTabId,
+      panelId: target.panelId,
+      sourceId: source.nodeId,
+      nextParent: newParentId,
+    });
+    return indexed.valid ? indexed : null;
+  }
+  const tree = getOpenEpicRegistry().peek(source.epicId)?.store.getState().tree;
+  return tree !== undefined &&
+    isSidebarReparentValid(tree, source.nodeId, target, newParentId)
+    ? "projected"
+    : null;
 }
 
 function springLoadReparentTarget(
   target: SidebarReparentTarget,
-  indexed: SidebarIndexDrop | null,
+  drop: SidebarIndexDrop | "projected",
   springLoad: RefObject<SpringLoadEntry | null>,
 ): void {
   if (target.kind === "sidebar-reparent-row") {
-    if (indexed === null) armSpringLoadForRow(target, springLoad);
-    else if (indexed.targetHasChildren) {
+    if (drop === "projected") armSpringLoadForRow(target, springLoad);
+    else if (drop.targetHasChildren) {
       armSpringLoad(
         target.nodeId,
         target.panelId,

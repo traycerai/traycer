@@ -352,7 +352,7 @@ describe("the lane-backed artifact panel", () => {
       await screen.findByTestId("epic-sidebar-item-child");
       expect(
         readSidebarIndexDrop({
-          epicId: EPIC,
+          session,
           tabId: TAB,
           panelId: "artifacts",
           sourceId: "source",
@@ -361,7 +361,7 @@ describe("the lane-backed artifact panel", () => {
       ).toEqual({ valid: true, targetHasChildren: true });
       expect(
         readSidebarIndexDrop({
-          epicId: EPIC,
+          session,
           tabId: TAB,
           panelId: "artifacts",
           sourceId: "parent",

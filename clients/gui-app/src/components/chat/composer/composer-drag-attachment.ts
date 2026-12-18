@@ -1,6 +1,7 @@
 import { isEpicArtifactKind } from "@/lib/artifacts/node-display";
 import type { EpicArtifactKind } from "@traycer/protocol/common/registry";
 import { artifactMentionContextType } from "@traycer/protocol/common/composer-mention-attrs";
+import type { EpicIndexArtifact } from "@traycer/protocol/host/epic/index-subscribe";
 import { epicArtifactMentionToken } from "@traycer/protocol/host/epic/unary-schemas";
 import {
   ACTIVE_AGENT_DND_TYPE,
@@ -17,6 +18,7 @@ import {
   WORKSPACE_FOLDER_DND_TYPE,
   type EpicCanvasDragSourceData,
 } from "@/components/epic-canvas/dnd/dnd";
+import { readDraggedSidebarArtifact } from "@/components/epic-canvas/dnd/sidebar-index-drag";
 import {
   chatMentionableInBox,
   taskChatMentionEntry,
@@ -34,7 +36,6 @@ import type {
   PathKind,
 } from "@/lib/composer/types";
 import { epicTreeRecordForNodeId } from "@/lib/epic-selectors";
-import { displayTitle } from "@/lib/display-title";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import { readArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
 import {
@@ -130,15 +131,20 @@ function heldArtifact(
   const artifact = liveIndexArtifact(
     readArtifactPin(indexSession, artifactId, "row"),
   );
-  return artifact === null
-    ? null
-    : {
-        id: artifact.id,
-        kind: artifact.kind,
-        title: artifact.title,
-        status: indexArtifactStatus(artifact),
-        updatedAt: artifact.updatedAt,
-      };
+  return artifact === null ? null : mentionedIndexArtifact(artifact);
+}
+
+/** An index row's artifact, as the @-menu lists it. */
+function mentionedIndexArtifact(
+  artifact: EpicIndexArtifact,
+): MentionedArtifact {
+  return {
+    id: artifact.id,
+    kind: artifact.kind,
+    title: artifact.title,
+    status: indexArtifactStatus(artifact),
+    updatedAt: artifact.updatedAt,
+  };
 }
 
 /**
@@ -238,18 +244,18 @@ function sidebarNodeMention(
   const handle = getOpenEpicRegistry().peek(source.epicId);
   if (handle === null) return null;
   const state = handle.store.getState();
-  // An artifact row of a task read through the index lane: its pin, held by
-  // whatever shows the row.
-  if (
-    getEpicSessionController().readArtifactIndexSession(source.epicId) !== null
-  ) {
-    const held = heldArtifact(source.epicId, state, source.nodeId);
-    if (held === null || !isEpicArtifactKind(held.kind)) return null;
-    return artifactMention(source.epicId, {
-      id: held.id,
-      type: held.kind,
-      name: displayTitle(held.title, held.kind),
-    });
+  // An artifact row of a task read through the index lane: the row the drag's
+  // own tab draws now, bound to the host the drag began on.
+  const dragged = readDraggedSidebarArtifact(source);
+  if (dragged !== "projection") {
+    if (dragged === null || !isEpicArtifactKind(dragged.kind)) return null;
+    return mentionAttachmentFromSuggestion(
+      currentEpicArtifactMentionEntry(
+        mentionedIndexArtifact(dragged),
+        source.epicId,
+        state.epic.title,
+      ),
+    );
   }
   const record = epicTreeRecordForNodeId(state, source.nodeId, source.hostId);
   if (record === null || record.hostId !== source.hostId) return null;

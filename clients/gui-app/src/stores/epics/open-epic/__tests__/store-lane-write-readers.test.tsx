@@ -244,7 +244,7 @@ describe("the readers of a lane write made through the store", () => {
     mount();
     const drop = (nextParent: string | null) =>
       readSidebarIndexDrop({
-        epicId: rig.records.session.epicId,
+        session: rig.records.session,
         tabId: "tab-1",
         panelId: "artifacts",
         sourceId: "m1",
