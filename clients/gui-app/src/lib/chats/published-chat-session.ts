@@ -357,6 +357,8 @@ export function publishedChatSessionState(
     turnLifecycleRevision: 0,
     steerProtocolSupported: false,
     queuedSteerRestartConfirmationSupported: () => false,
+    steerWithOtherSettingsEndsTurn: () => false,
+
     // A published transcript has no live session at all, so it cannot say -
     // and nothing here offers a permission mode to gate in the first place.
     autoPermissionModeProtocolSupported: null,

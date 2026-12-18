@@ -204,6 +204,17 @@ every peer that passes the compatibility epoch speaks it. On
 `epic.resolveCloudChatHead`, a 1.2 peer sends none of these keys and the 1.2
 summary is unchanged.
 
+### Logged change: a steer with other settings ends the turn
+
+`chat.subscribe` 1.65 changes no schema: it is 1.64's. From 1.65, an
+`after_safe_point` send whose settings (model, reasoning effort, service tier,
+profile or harness) differ from the running turn's ends that turn at its next
+step gap instead of running next, and runs as the follow-up under its own
+settings. A send that switches folders still runs next. The host decides from
+the sending subscriber's line (`CHAT_SUBSCRIBE_STEER_SETTINGS_RESTART_MINOR`):
+a client below 1.65 may have told the person the message runs after the
+current turn, so for it such a send still runs next.
+
 ## Frozen epic-schema guard
 
 `epic-schema-surface-compat.test.ts` resolves the latest epic schema through the

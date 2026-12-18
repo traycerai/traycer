@@ -34,7 +34,8 @@ import type {
  * already accept implicitly.
  *
  * `changed` lists human-readable labels for the differing settings, for the
- * confirm dialog copy.
+ * confirm dialog copy: "agent" for another harness, "model" for another model
+ * on the same one. `agentSwitch` names both harnesses when they differ.
  */
 export type SteerSettingsDecision =
   | { readonly kind: "silent_inject" }
@@ -42,7 +43,14 @@ export type SteerSettingsDecision =
       readonly kind: "interrupt_restart";
       readonly newSettings: ChatRunSettings;
       readonly changed: ReadonlyArray<string>;
+      readonly agentSwitch: AgentSwitch | null;
     };
+
+/** The running turn's harness and the one the message asks for. */
+export interface AgentSwitch {
+  readonly from: string;
+  readonly to: string;
+}
 
 export function decideSteerSettings(
   activeTurn: ChatActiveTurn | null,
@@ -53,12 +61,12 @@ export function decideSteerSettings(
   }
 
   const changed: string[] = [];
-  if (
-    activeTurn.harnessId !== currentSettings.harnessId ||
-    activeTurn.model !== currentSettings.model
-  ) {
-    changed.push("model");
-  }
+  const agentSwitch =
+    activeTurn.harnessId === currentSettings.harnessId
+      ? null
+      : { from: activeTurn.harnessId, to: currentSettings.harnessId };
+  if (agentSwitch !== null) changed.push("agent");
+  else if (activeTurn.model !== currentSettings.model) changed.push("model");
   if (activeTurn.reasoningEffort !== currentSettings.reasoningEffort) {
     changed.push("reasoning effort");
   }
@@ -77,5 +85,6 @@ export function decideSteerSettings(
     kind: "interrupt_restart",
     newSettings: currentSettings,
     changed,
+    agentSwitch,
   };
 }

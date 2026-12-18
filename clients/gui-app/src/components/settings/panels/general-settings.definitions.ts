@@ -80,6 +80,18 @@ export const GENERAL = defineSettingsSection("general", {
       "shortcut",
     ],
   },
+  askBeforeEndingTurn: {
+    kind: "row",
+    group: "chatComposer",
+    search: { anchor: "general-ask-before-ending-turn" },
+    label: "Ask before ending a turn to send a message",
+    description:
+      "When off, a message that needs the running turn to end ends it at once.",
+
+    availableWhen: alwaysAvailable,
+    keywords: ["steer", "interrupt", "end turn", "confirm", "don't ask again"],
+  },
+
   // One group for everything about running agents. Each of its rows used to
   // have a heading and a card of its own (Running agents, When you quit
   // Traycer, Worktrees, Experimental), which drew four borders around four

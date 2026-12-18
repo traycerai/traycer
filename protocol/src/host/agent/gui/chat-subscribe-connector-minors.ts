@@ -23,3 +23,13 @@ export const CHAT_SUBSCRIBE_TRIGGER_PROPOSAL_MINOR = 62;
  * `retryHistoryBackfill` while history is `pending`.
  */
 export const CHAT_SUBSCRIBE_HISTORY_FACT_MINOR = 64;
+
+/**
+ * From this minor, a person's `after_safe_point` send whose settings (model,
+ * reasoning effort, service tier, profile or harness) differ from the running
+ * turn's ends that turn at its next step gap and runs as the follow-up under
+ * its own settings, instead of running next. A send that switches folders
+ * still runs next. The schema is 1.64's. Below it the host runs such a send
+ * next, which is what an older client told the person it would do.
+ */
+export const CHAT_SUBSCRIBE_STEER_SETTINGS_RESTART_MINOR = 65;

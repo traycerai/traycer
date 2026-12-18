@@ -69,7 +69,11 @@ import {
   composerModelUnresolved,
   composerSendRefusal,
 } from "@/lib/chats/composer-send-gates";
-import { decideSteerSettings } from "@/lib/chats/decide-steer-settings";
+import {
+  decideSteerSettings,
+  type AgentSwitch,
+} from "@/lib/chats/decide-steer-settings";
+import { useSettingsStore } from "@/stores/settings/settings-store";
 import {
   resolveSubmitDeliveryPolicy,
   type ChatComposerSubmitSource,
@@ -94,10 +98,10 @@ import type { DesktopDraftDelivery } from "@/lib/persist/landing-sends-port";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 
 /**
- * A default steer the running turn could take only by restarting goes after
- * the turn instead: in a bot's or a thread's chat, a person's send never
- * restarts a turn, and the save of a queued message's edit is only a save.
- * Every other policy is kept.
+ * A default steer the running turn can't take goes after the turn instead:
+ * in a bot's or a thread's chat, a person's send never asks before ending a
+ * turn, and the save of a queued message's edit is only a save. Every other
+ * policy is kept.
  */
 function defaultSteerOrNextTurn(input: {
   readonly policy: ChatQueueDeliveryPolicy;
@@ -149,9 +153,9 @@ interface UseChatComposerSubmitArgs {
   readonly steerEnabled: boolean;
   /**
    * A bot's or a thread's chat: every send while a turn runs is steered into
-   * it, whichever key sent it. A send the running turn could take only by
-   * restarting (its settings differ, or it switches folders) runs after the
-   * turn instead: a person's send never restarts a turn there.
+   * it, whichever key sent it, and nothing asks. A send that switches folders
+   * runs after the turn instead, and so does one with other settings on a
+   * host that does not end the turn for it.
    */
   readonly steerByDefault?: boolean;
   /** Whether a folder change is staged to ride the next send. */
@@ -239,6 +243,11 @@ interface UseChatComposerSubmitArgs {
    */
   readonly getDraftBlobBridgeSupported: () => boolean;
   readonly getQueuedSteerRestartConfirmationSupported?: () => boolean;
+  /**
+   * Reads the live session: a steer with other settings ends the running turn
+   * (`true`) rather than running after it. Absent reads as `false`.
+   */
+  readonly getSteerWithOtherSettingsEndsTurn?: () => boolean;
 }
 
 export interface ChatComposerSideChatInput {
@@ -249,6 +258,51 @@ export interface ChatComposerSideChatInput {
   readonly content: JsonContent;
   readonly settings: ChatRunSettings;
   readonly draftDeliveries?: readonly DesktopDraftDelivery[];
+}
+
+/**
+ * What a staged steer with other settings asks: whether to run after the turn
+ * (`runs_next`), to end the turn (`ends_turn`, where Wait queues it), or to
+ * end the turn for a queued message's edit (`edit_steer`).
+ */
+type SteerConflictQuestion = "runs_next" | "ends_turn" | "edit_steer";
+
+/**
+ * Whether a steer's settings are this composer's to ask about: not in a bot's
+ * or a thread's chat, which never asks, and not for a queued message's edit
+ * on a host that asks about it itself.
+ */
+function steerMayAsk(input: {
+  readonly deliveryPolicy: ChatQueueDeliveryPolicy;
+  readonly steerCapable: boolean;
+  readonly steerByDefault: boolean;
+  readonly queueEdit: boolean;
+  readonly hostAsksForEdit: (() => boolean) | undefined;
+}): boolean {
+  return (
+    input.deliveryPolicy === "after_safe_point" &&
+    input.steerCapable &&
+    !input.steerByDefault &&
+    !(input.queueEdit && input.hostAsksForEdit?.() === true)
+  );
+}
+
+/** The question to ask, or `null` where the person asked not to be asked. */
+
+function steerConflictQuestion(input: {
+  readonly queueEdit: boolean;
+  readonly endsTurn: boolean;
+}): SteerConflictQuestion | null {
+  if (!input.queueEdit && !input.endsTurn) return "runs_next";
+  if (!useSettingsStore.getState().askBeforeEndingTurn) return null;
+  return input.queueEdit ? "edit_steer" : "ends_turn";
+}
+
+/** What the dialog shows; kept after it closes so its closing frames don't change. */
+interface SteerConflictAsked {
+  readonly question: SteerConflictQuestion;
+  readonly changed: ReadonlyArray<string>;
+  readonly agentSwitch: AgentSwitch | null;
 }
 
 interface PendingSteerConflict {
@@ -263,7 +317,6 @@ interface PendingSteerConflict {
   readonly attachments: ReadonlyArray<Attachment>;
   readonly restore: ChatSendRestore;
   readonly settings: ChatRunSettings;
-  readonly changed: ReadonlyArray<string>;
   // The turnId this consent was DISPLAYED for. The composer persists across turn
   // replacement, so a dialog opened for turn T1 must never confirm into a
   // successor T2: at confirm time `onRestart` re-reads the live turn and only
@@ -285,8 +338,13 @@ export interface ChatComposerSubmitResult {
   readonly steerConflict: {
     readonly open: boolean;
     readonly changed: ReadonlyArray<string>;
+    readonly agentSwitch: AgentSwitch | null;
+    /** The send runs after the turn rather than ending it. */
+    readonly runsNext: boolean;
     readonly onOpenChange: (open: boolean) => void;
     readonly onRestart: () => void;
+    /** Wait sends it after the turn; `null` where Wait only closes. */
+    readonly onWait: (() => void) | null;
   };
 }
 
@@ -320,6 +378,7 @@ export function useChatComposerSubmit(
     queueEditTargetId,
     getDraftBlobBridgeSupported,
     getQueuedSteerRestartConfirmationSupported,
+    getSteerWithOtherSettingsEndsTurn,
   } = args;
   // The stored draft this submit reads: none for a box that takes text only,
   // whose draft is its editor's text and nothing else.
@@ -396,6 +455,11 @@ export function useChatComposerSubmit(
   }, [queueEditTargetId]);
   const [pendingConflict, setPendingConflict] =
     useState<PendingSteerConflict | null>(null);
+  const [conflictAsked, setConflictAsked] = useState<SteerConflictAsked>({
+    question: "runs_next",
+    changed: [],
+    agentSwitch: null,
+  });
   // The LIVE staged conflict, for the deferred confirm's continuation to
   // re-check. Its closure froze `pendingConflict` at the render that started
   // the read, which is precisely the value that cannot answer "is this consent
@@ -864,8 +928,9 @@ export function useChatComposerSubmit(
           wouldRestart: () =>
             queueEditTargetId !== null ||
             hasStagedWorktreeIntent?.() === true ||
-            decideSteerSettings(getActiveTurnForSteer(), settings).kind ===
-              "interrupt_restart",
+            (decideSteerSettings(getActiveTurnForSteer(), settings).kind ===
+              "interrupt_restart" &&
+              getSteerWithOtherSettingsEndsTurn?.() !== true),
         });
         const sendInput: ChatComposerSubmitInput = {
           content: submittedContent,
@@ -877,16 +942,31 @@ export function useChatComposerSubmit(
           restartConfirmed: false,
         };
         if (
-          deliveryPolicy === "after_safe_point" &&
-          liveSteerInputs.steerCapable &&
-          !(
-            queueEditTargetId !== null &&
-            getQueuedSteerRestartConfirmationSupported?.() === true
-          )
+          steerMayAsk({
+            deliveryPolicy,
+            steerCapable: liveSteerInputs.steerCapable,
+            steerByDefault: liveSteerInputs.steerByDefault,
+            queueEdit: queueEditTargetId !== null,
+            hostAsksForEdit: getQueuedSteerRestartConfirmationSupported,
+          })
         ) {
           const originTurn = getActiveTurnForSteer();
           const decision = decideSteerSettings(originTurn, settings);
           if (decision.kind === "interrupt_restart") {
+            const question = steerConflictQuestion({
+              queueEdit: queueEditTargetId !== null,
+              endsTurn: getSteerWithOtherSettingsEndsTurn?.() === true,
+            });
+            // Not asking ends the turn this press was made against.
+            if (question === null) {
+              finalizeSend({ ...sendInput, restartConfirmed: true });
+              return;
+            }
+            setConflictAsked({
+              question,
+              changed: decision.changed,
+              agentSwitch: decision.agentSwitch,
+            });
             setPendingConflict({
               press,
               content: submittedContent,
@@ -894,7 +974,6 @@ export function useChatComposerSubmit(
               attachments,
               restore,
               settings: decision.newSettings,
-              changed: decision.changed,
               originTurnId: originTurn?.turnId ?? null,
             });
             return;
@@ -1229,6 +1308,7 @@ export function useChatComposerSubmit(
       queueEditTargetId,
       getDraftBlobBridgeSupported,
       getQueuedSteerRestartConfirmationSupported,
+      getSteerWithOtherSettingsEndsTurn,
       noteRefusedSubmit,
       refusedSubmitLogDue,
       submitBlocked,
@@ -1290,7 +1370,7 @@ export function useChatComposerSubmit(
   }, [submitReentryTick, submitDraft, targetHostId, toolbarStore]);
 
   const restartStagedConflict = useCallback(
-    (pendingConflict: PendingSteerConflict): void => {
+    (pendingConflict: PendingSteerConflict, answer: ConflictAnswer): void => {
       if (writePressEnded(pendingConflict.press)) {
         setPendingConflict(null);
         return;
@@ -1312,20 +1392,22 @@ export function useChatComposerSubmit(
       // interrupt-restart a successor turn on stale consent. (Re-resolving also
       // degrades to "auto" if the host reconnected/downgraded while the dialog was
       // open.) It was always a `mod-enter` chord that opened this dialog.
+      // Wait sends it as a plain queued send, whatever turn runs now.
       const currentTurn = getActiveTurnForSteer();
       const sameTurn =
         currentTurn !== null &&
         pendingConflict.originTurnId !== null &&
         currentTurn.turnId === pendingConflict.originTurnId;
       const steerInputs = steerInputsRef.current;
-      const deliveryPolicy = sameTurn
-        ? resolveSubmitDeliveryPolicy({
-            source: "mod-enter",
-            activeTurnStatus: steerInputs.activeTurnStatus,
-            steerEnabled: steerInputs.steerEnabled,
-            steerProtocolSupported: steerInputs.steerProtocolSupported,
-          })
-        : "auto";
+      const deliveryPolicy =
+        answer === "restart" && sameTurn
+          ? resolveSubmitDeliveryPolicy({
+              source: "mod-enter",
+              activeTurnStatus: steerInputs.activeTurnStatus,
+              steerEnabled: steerInputs.steerEnabled,
+              steerProtocolSupported: steerInputs.steerProtocolSupported,
+            })
+          : "auto";
       if (
         finalizeSend({
           content: pendingConflict.content,
@@ -1334,7 +1416,7 @@ export function useChatComposerSubmit(
           settings: pendingConflict.settings,
           deliveryPolicy,
           restore: pendingConflict.restore,
-          restartConfirmed: true,
+          restartConfirmed: answer === "restart",
         })
       ) {
         setPendingConflict(null);
@@ -1343,114 +1425,126 @@ export function useChatComposerSubmit(
     [finalizeSend, getActiveTurnForSteer, noteRefusedSubmit, submitBlocked],
   );
 
-  const onRestart = useCallback((): void => {
-    if (pendingConflict === null) return;
-    if (writePressEnded(pendingConflict.press)) {
-      setPendingConflict(null);
-      return;
-    }
-    // The staged content was prepared when the dialog OPENED, and a steer
-    // conflict can sit open for as long as the user takes to read it. If the
-    // bridge capability has gone false in that time, whatever bare hashes this
-    // content carries can no longer be resolved by the stream it is about to
-    // go out on - the same staleness F5 fixes for the async submit path, one
-    // dialog further out. Re-inline through the one inlining path before
-    // dispatching, and only when it is actually needed.
-    // RR4: full ELIGIBILITY, not just the capability boolean. A dialog can sit
-    // open long enough for a mirror close or new bootstrap to invalidate the
-    // confirmation, or for another refusal to mark the hash unbridgeable,
-    // while the stream still speaks 1.12. Checking only the flag sent the old
-    // bare hash in all of those cases. `submitHostHeldImageHashes` is the one
-    // place that knows the whole question, so ask it rather than a piece of it.
-    const stagedHashes = hashOnlyImageHashes(pendingConflict.content);
-    const stillHeld = submitHostHeldImageHashes({
-      surfaceKey: taskId,
-      // `null` matches any incarnation, which is the right answer here: the
-      // staged content is frozen, so the question is whether its hashes are
-      // still eligible, not which editor instance is mounted now.
-      incarnation: null,
-      content: pendingConflict.content,
-      hostId: targetHostId,
-      bridgeSupported: getDraftBlobBridgeSupported(),
-      ownerUserId: currentDraftBlobOwnerId(),
-    });
-    if (stagedHashes.some((hash) => !stillHeld.has(hash))) {
-      // Single owner. A second confirmation while this read is outstanding
-      // must not start a second one, and must not dispatch: the click that
-      // opened this flight is the consent, and there is exactly one of it.
-      if (conflictInliningFlight.current) return;
-      conflictInliningFlight.current = true;
-      const staged = pendingConflict;
-      const intent = {
-        queueEditTargetId: queueEditTargetIdRef.current,
-        resetEpoch: readComposerDraftSnapshot(storedDraft).resetEpoch,
-      };
-      void reinlineRefusedSendContent({
-        content: staged.content,
+  const answerStagedConflict = useCallback(
+    (answer: ConflictAnswer): void => {
+      if (pendingConflict === null) return;
+      if (writePressEnded(pendingConflict.press)) {
+        setPendingConflict(null);
+        return;
+      }
+      // The staged content was prepared when the dialog OPENED, and a steer
+      // conflict can sit open for as long as the user takes to read it. If the
+      // bridge capability has gone false in that time, whatever bare hashes this
+      // content carries can no longer be resolved by the stream it is about to
+      // go out on - the same staleness F5 fixes for the async submit path, one
+      // dialog further out. Re-inline through the one inlining path before
+      // dispatching, and only when it is actually needed.
+      // RR4: full ELIGIBILITY, not just the capability boolean. A dialog can sit
+      // open long enough for a mirror close or new bootstrap to invalidate the
+      // confirmation, or for another refusal to mark the hash unbridgeable,
+      // while the stream still speaks 1.12. Checking only the flag sent the old
+      // bare hash in all of those cases. `submitHostHeldImageHashes` is the one
+      // place that knows the whole question, so ask it rather than a piece of it.
+      const stagedHashes = hashOnlyImageHashes(pendingConflict.content);
+      const stillHeld = submitHostHeldImageHashes({
+        surfaceKey: taskId,
+        // `null` matches any incarnation, which is the right answer here: the
+        // staged content is frozen, so the question is whether its hashes are
+        // still eligible, not which editor instance is mounted now.
+        incarnation: null,
+        content: pendingConflict.content,
         hostId: targetHostId,
-      })
-        .then(({ content }) => {
-          // Consent is re-checked OUTSIDE the state updater, and the dispatch
-          // is gated on that check rather than following it unconditionally.
-          // Guarding only the updater left the send running after the dialog
-          // was cancelled: the old prompt went out and cleared a replacement
-          // draft the user had typed in the meantime.
-          //
-          // `conflictStagedRef` is the live value, not the closed-over one -
-          // `pendingConflict` here is from the render that started the read.
-          if (conflictStagedRef.current !== staged) return;
-          // And the same submit intent the ordinary path re-checks: the
-          // queue-edit destination may have moved, or the document been
-          // replaced, across this newly added wait.
-          if (
-            queueEditTargetIdRef.current !== intent.queueEditTargetId ||
-            readComposerDraftSnapshot(storedDraft).resetEpoch !==
-              intent.resetEpoch
-          ) {
-            return;
-          }
-          // RR3: the BLOCKING guards, read live. `restartStagedConflict`
-          // closes over the `submitBlocked` of the render that staged this
-          // dialog, so a workspace that became blocked or a draft that became
-          // read-only during the byte read was invisible to it - the old
-          // prompt went out and the composer was cleared against a live block.
-          // Neither the staged identity nor `resetEpoch` moves for those.
-          if (submitBlockedRef.current()) {
-            noteRefusedSubmit("after-confirmation");
-            setPendingConflict(null);
-            return;
-          }
-          // Attachments are DERIVED from the content, so re-inlining above
-          // invalidates the staged ones: they still name hashes this document
-          // no longer carries, and the optimistic pending message keeps them
-          // for its gallery - which then renders an unavailable image beside
-          // the very bytes that were just put back. Rebuilt the same way the
-          // ordinary submit path builds them, sidecar records included, since
-          // those are attachments too and are not derivable from content.
-          restartStagedConflict({
-            ...staged,
-            content,
-            attachments: [
-              ...buildAttachmentsFromJSONContent(content),
-              ...staged.restore.browserAnnotations,
-            ],
-          });
+        bridgeSupported: getDraftBlobBridgeSupported(),
+        ownerUserId: currentDraftBlobOwnerId(),
+      });
+      if (stagedHashes.some((hash) => !stillHeld.has(hash))) {
+        // Single owner. A second confirmation while this read is outstanding
+        // must not start a second one, and must not dispatch: the click that
+        // opened this flight is the consent, and there is exactly one of it.
+        if (conflictInliningFlight.current) return;
+        conflictInliningFlight.current = true;
+        const staged = pendingConflict;
+        const intent = {
+          queueEditTargetId: queueEditTargetIdRef.current,
+          resetEpoch: readComposerDraftSnapshot(storedDraft).resetEpoch,
+        };
+        void reinlineRefusedSendContent({
+          content: staged.content,
+          hostId: targetHostId,
         })
-        .finally(() => {
-          conflictInliningFlight.current = false;
-        });
-      return;
-    }
-    restartStagedConflict(pendingConflict);
-  }, [
-    getDraftBlobBridgeSupported,
-    noteRefusedSubmit,
-    pendingConflict,
-    storedDraft,
-    restartStagedConflict,
-    targetHostId,
-    taskId,
-  ]);
+          .then(({ content }) => {
+            // Consent is re-checked OUTSIDE the state updater, and the dispatch
+            // is gated on that check rather than following it unconditionally.
+            // Guarding only the updater left the send running after the dialog
+            // was cancelled: the old prompt went out and cleared a replacement
+            // draft the user had typed in the meantime.
+            //
+            // `conflictStagedRef` is the live value, not the closed-over one -
+            // `pendingConflict` here is from the render that started the read.
+            if (conflictStagedRef.current !== staged) return;
+            // And the same submit intent the ordinary path re-checks: the
+            // queue-edit destination may have moved, or the document been
+            // replaced, across this newly added wait.
+            if (
+              queueEditTargetIdRef.current !== intent.queueEditTargetId ||
+              readComposerDraftSnapshot(storedDraft).resetEpoch !==
+                intent.resetEpoch
+            ) {
+              return;
+            }
+            // RR3: the BLOCKING guards, read live. `restartStagedConflict`
+            // closes over the `submitBlocked` of the render that staged this
+            // dialog, so a workspace that became blocked or a draft that became
+            // read-only during the byte read was invisible to it - the old
+            // prompt went out and the composer was cleared against a live block.
+            // Neither the staged identity nor `resetEpoch` moves for those.
+            if (submitBlockedRef.current()) {
+              noteRefusedSubmit("after-confirmation");
+              setPendingConflict(null);
+              return;
+            }
+            // Attachments are DERIVED from the content, so re-inlining above
+            // invalidates the staged ones: they still name hashes this document
+            // no longer carries, and the optimistic pending message keeps them
+            // for its gallery - which then renders an unavailable image beside
+            // the very bytes that were just put back. Rebuilt the same way the
+            // ordinary submit path builds them, sidecar records included, since
+            // those are attachments too and are not derivable from content.
+            restartStagedConflict(
+              {
+                ...staged,
+                content,
+                attachments: [
+                  ...buildAttachmentsFromJSONContent(content),
+                  ...staged.restore.browserAnnotations,
+                ],
+              },
+              answer,
+            );
+          })
+          .finally(() => {
+            conflictInliningFlight.current = false;
+          });
+        return;
+      }
+      restartStagedConflict(pendingConflict, answer);
+    },
+    [
+      getDraftBlobBridgeSupported,
+      noteRefusedSubmit,
+      pendingConflict,
+      storedDraft,
+      restartStagedConflict,
+      targetHostId,
+      taskId,
+    ],
+  );
+  const onRestart = useCallback((): void => {
+    answerStagedConflict("restart");
+  }, [answerStagedConflict]);
+  const onWait = useCallback((): void => {
+    answerStagedConflict("wait");
+  }, [answerStagedConflict]);
 
   const onOpenChange = useCallback((open: boolean): void => {
     if (open) return;
@@ -1462,12 +1556,18 @@ export function useChatComposerSubmit(
     annotationPreparationPending,
     steerConflict: {
       open: pendingConflict !== null,
-      changed: pendingConflict?.changed ?? [],
+      changed: conflictAsked.changed,
+      agentSwitch: conflictAsked.agentSwitch,
+      runsNext: conflictAsked.question === "runs_next",
       onOpenChange,
       onRestart,
+      onWait: conflictAsked.question === "ends_turn" ? onWait : null,
     },
   };
 }
+
+/** The staged steer's answer: end the turn and send, or send after it. */
+type ConflictAnswer = "restart" | "wait";
 
 /** A composer draft with something in it, read for a submit. */
 interface ReadDraft {

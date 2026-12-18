@@ -58,17 +58,20 @@ describe("decideSteerSettings", () => {
       kind: "interrupt_restart",
       newSettings: { ...SETTINGS, model: "gpt-5" },
       changed: ["model"],
+      agentSwitch: null,
     });
   });
 
-  it("treats a harness swap as a model change", () => {
+  it("reports a harness swap as an agent switch, not a model change", () => {
     const result = decideSteerSettings(TURN, {
       ...SETTINGS,
       harnessId: "claude",
     });
-    expect(result.kind).toBe("interrupt_restart");
-    if (result.kind !== "interrupt_restart") return;
-    expect(result.changed).toEqual(["model"]);
+    expect(result).toMatchObject({
+      kind: "interrupt_restart",
+      changed: ["agent"],
+      agentSwitch: { from: "codex", to: "claude" },
+    });
   });
 
   it("restarts on a reasoning or service-tier change", () => {
@@ -90,6 +93,7 @@ describe("decideSteerSettings", () => {
       kind: "interrupt_restart",
       newSettings: { ...SETTINGS, profileId: "profile-b" },
       changed: ["profile"],
+      agentSwitch: null,
     });
   });
 
@@ -117,6 +121,7 @@ describe("decideSteerSettings", () => {
       kind: "interrupt_restart",
       newSettings: { ...SETTINGS, profileId: "profile-a" },
       changed: ["profile"],
+      agentSwitch: null,
     });
   });
 });

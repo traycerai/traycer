@@ -34,6 +34,7 @@ import {
   normalizeV16InterviewFieldsInFrame,
   projectChatClientFrameForVersion,
   chatLineCarriesUltracode,
+  chatSubscribeSteerWithOtherSettingsEndsTurn,
   supportsAutoPermissionMode,
   supportsInterviewSettlementActions,
   type ProjectedChatSubscribeClientFrame,
@@ -581,6 +582,16 @@ export class ChatStreamClient {
       version !== null &&
       version.major === 1 &&
       version.minor >= CHAT_SUBSCRIBE_STEER_RESTART_CONFIRM_MINOR
+    );
+  }
+
+  /**
+   * Whether this session's host ends the running turn for a person's steer
+   * with other settings, instead of running it after the turn.
+   */
+  steerWithOtherSettingsEndsTurn(): boolean {
+    return chatSubscribeSteerWithOtherSettingsEndsTurn(
+      this.session.getNegotiatedSchemaVersion(),
     );
   }
 

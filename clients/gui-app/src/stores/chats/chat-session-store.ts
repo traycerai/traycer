@@ -534,6 +534,7 @@ export type ChatStreamClientHandle = Pick<
     Pick<
       ChatStreamClient,
       | "queuedSteerRestartConfirmationSupported"
+      | "steerWithOtherSettingsEndsTurn"
       | "interviewSettlementActionsProtocolSupported"
       // Optional for the same reason as its neighbour, and its ABSENCE is
       // read as `null` ("this handle cannot say") rather than `false`. A
@@ -1953,6 +1954,11 @@ export interface ChatSessionState {
   readonly draftBlobBridgeSupported: boolean;
   /** Read the live session before deferring queued-steer consent to the host. */
   readonly queuedSteerRestartConfirmationSupported: () => boolean;
+  /**
+   * Read the live session: a person's steer with other settings ends the
+   * running turn (`true`) or runs after it.
+   */
+  readonly steerWithOtherSettingsEndsTurn: () => boolean;
   /** `chat.subscribe@1.7` support for detached interview delivery retries. */
   readonly interviewDeliveryRetryProtocolSupported: boolean;
   /**
@@ -14891,6 +14897,11 @@ export function createChatSessionStoreWithNotificationDependencies(
         !disposed &&
         get().connectionStatus === "open" &&
         streamClient?.queuedSteerRestartConfirmationSupported?.() === true,
+      steerWithOtherSettingsEndsTurn: () =>
+        !disposed &&
+        get().connectionStatus === "open" &&
+        streamClient?.steerWithOtherSettingsEndsTurn?.() === true,
+
       interviewDeliveryRetryProtocolSupported: false,
       // `null`, not `false` - no session has answered yet, so the catalog line
       // decides alone rather than the mode being vetoed before a handshake.

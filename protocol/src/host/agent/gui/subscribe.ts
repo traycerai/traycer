@@ -5,6 +5,7 @@ import {
   CHAT_SUBSCRIBE_SKILL_CHANGE_MINOR,
   CHAT_SUBSCRIBE_TRIGGER_PROPOSAL_MINOR,
   CHAT_SUBSCRIBE_HISTORY_FACT_MINOR,
+  CHAT_SUBSCRIBE_STEER_SETTINGS_RESTART_MINOR,
 } from "./chat-subscribe-connector-minors";
 import { CHAT_SUBSCRIBE_HELD_RECORDS_MINOR } from "./chat-subscribe-held-records";
 import {
@@ -10856,6 +10857,22 @@ export const chatSubscribeV164 = defineStreamRpcContract({
   openRequestSchema: chatSubscribeV163.openRequestSchema,
   serverFrameSchema: openChatSubscribeWindowedServerFrameSchemaV164,
   clientFrameSchema: chatSubscribeWindowedClientFrameSchema,
+});
+
+/**
+ * 1.65 is 1.64's schema; a host serving it ends the running turn at its next
+ * step gap for a person's steer whose settings differ from the turn's
+ * (`CHAT_SUBSCRIBE_STEER_SETTINGS_RESTART_MINOR`).
+ */
+export const chatSubscribeV165 = defineStreamRpcContract({
+  method: "chat.subscribe",
+  schemaVersion: {
+    major: 1,
+    minor: CHAT_SUBSCRIBE_STEER_SETTINGS_RESTART_MINOR,
+  } as const,
+  openRequestSchema: chatSubscribeV164.openRequestSchema,
+  serverFrameSchema: chatSubscribeV164.serverFrameSchema,
+  clientFrameSchema: chatSubscribeV164.clientFrameSchema,
 });
 // The closed live common frames: the 1.54 action set and the request frames.
 const chatSubscribeCommonServerFrameSchemasLive = [

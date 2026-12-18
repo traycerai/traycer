@@ -1,6 +1,14 @@
-import { useEffect, useRef, type PointerEvent, type MouseEvent } from "react";
+import {
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type PointerEvent,
+  type MouseEvent,
+} from "react";
 import type { ChatQueueSteerRestartReason } from "@traycer/protocol/host/agent/gui/subscribe";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import {
   Dialog,
   DialogContent,
@@ -11,6 +19,9 @@ import {
 } from "@/components/ui/dialog";
 import { useTileChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind-context";
 import { chatNoun } from "@/lib/display-title";
+import type { AgentSwitch } from "@/lib/chats/decide-steer-settings";
+import { harnessLabel } from "@/components/settings/panels/fallback/fallback-harness-label";
+import { useSettingsStore } from "@/stores/settings/settings-store";
 
 /**
  * How the question for a person's message waiting for the running turn
@@ -32,12 +43,19 @@ interface SteerSettingsConflictDialogProps {
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
   readonly onRestart: () => void;
+  /**
+   * Wait's answer where it does more than close: a person's own send then
+   * goes after the turn. `null`: Wait closes, as Esc does.
+   */
+  readonly onWait: (() => void) | null;
   // Why sending now ends the running turn: the host's reasons for a queued
   // steer, or `["settings"]` for a settings change the renderer found itself.
   readonly reasons: ReadonlyArray<ChatQueueSteerRestartReason>;
   // Human-readable labels of the settings that differ from the running turn,
   // e.g. ["model", "reasoning effort"]. Names the settings reason when known.
   readonly changed: ReadonlyArray<string>;
+  /** The other harness the message asks for, when it asks for one. */
+  readonly agentSwitch: AgentSwitch | null;
   // A person's own send: its host runs it after the running turn rather than
   // ending that turn, so the dialog says that. Absent: the turn ends.
   readonly runsNext?: boolean;
@@ -84,8 +102,19 @@ function endsTurnCopy(input: {
   readonly settingsOnly: boolean;
   readonly reasons: ReadonlyArray<ChatQueueSteerRestartReason>;
   readonly changed: ReadonlyArray<string>;
+  readonly agentSwitch: AgentSwitch | null;
   readonly noun: string;
 }): ConflictCopy {
+  if (input.settingsOnly && input.agentSwitch !== null) {
+    const from = harnessLabel(input.agentSwitch.from);
+    const to = harnessLabel(input.agentSwitch.to);
+    return {
+      title: `End the current turn and switch to ${to}?`,
+      description: `The current turn is running on ${from}, so this message waits for it to end. Ending the turn now sends it at once on ${to}.`,
+      confirm: "End turn and send",
+      cancel: "Wait",
+    };
+  }
   return {
     title: input.settingsOnly
       ? "End the current turn to send with new settings?"
@@ -198,6 +227,78 @@ function useConfirmPressGuard(
 }
 
 /**
+ * The question's body and answers. Mounted only while the dialog is open, so
+ * "Don't ask again" starts unticked each time it asks; ticked, it takes
+ * effect only with the confirm.
+ */
+function ConflictAnswers(props: {
+  readonly open: boolean;
+  readonly copy: ConflictCopy;
+  readonly offerDontAsk: boolean;
+  readonly onRestart: () => void;
+  readonly onWait: () => void;
+}) {
+  const { copy, onRestart } = props;
+  const [dontAsk, setDontAsk] = useState(false);
+  const dontAskId = useId();
+  const setAskBeforeEndingTurn = useSettingsStore(
+    (s) => s.setAskBeforeEndingTurn,
+  );
+  const confirmPress = useConfirmPressGuard(props.open, () => {
+    if (dontAsk) setAskBeforeEndingTurn(false);
+    onRestart();
+  });
+  return (
+    <>
+      <div className="min-h-0 space-y-3 overflow-y-auto px-5 py-4">
+        <DialogDescription>{copy.description}</DialogDescription>
+        {props.offerDontAsk ? (
+          <div className="flex items-center gap-2">
+            <Checkbox
+              id={dontAskId}
+              checked={dontAsk}
+              onCheckedChange={(value) => {
+                setDontAsk(value === true);
+              }}
+              data-testid="steer-settings-conflict-dont-ask"
+            />
+            <label
+              htmlFor={dontAskId}
+              className="cursor-pointer text-ui-sm text-muted-foreground select-none"
+            >
+              Don&apos;t ask again
+            </label>
+          </div>
+        ) : null}
+      </div>
+
+      <DialogFooter className="mt-2">
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          onClick={props.onWait}
+          data-testid="steer-settings-conflict-wait"
+        >
+          {copy.cancel} <span className="text-muted-foreground/70">(esc)</span>
+        </Button>
+        {copy.confirm === null ? null : (
+          <Button
+            type="button"
+            size="sm"
+            onPointerDown={confirmPress.onPointerDown}
+            onClick={confirmPress.onClick}
+            data-testid="steer-settings-conflict-confirm"
+          >
+            {copy.confirm}
+          </Button>
+        )}
+      </DialogFooter>
+    </>
+  );
+}
+
+/**
  * Shown when the owner steers a queued prompt that the running turn can't
  * take: a turn-start-baked setting differs (model / reasoning / service tier /
  * profile), the harness can't steer mid-turn, or the prompt carries images.
@@ -207,20 +308,30 @@ function useConfirmPressGuard(
  * current turn and sends the prompt as a new one; Wait leaves the prompt
  * queued and the turn running. Enter activates the focused button and Esc
  * waits. No in-dialog pending state - the queue/turn reflects the result.
+ * A question that ends the turn offers "Don't ask again", which turns off
+ * `askBeforeEndingTurn` when confirmed.
  */
 export function SteerSettingsConflictDialog(
   props: SteerSettingsConflictDialogProps,
 ) {
-  const { changed, onOpenChange, onRestart, open, reasons, waiting } = props;
+  const { changed, onOpenChange, onRestart, onWait, open, reasons, waiting } =
+    props;
   const noun = chatNoun(useTileChatTitleKind());
   const changeList = changed.length > 0 ? changed.join(", ") : "settings";
   const settingsOnly = reasons.length === 1 && reasons[0] === "settings";
+  // Enter and Esc wait: focus opens on Wait, not on "Don't ask again".
   const asked = { reasons, changed, noun };
+  const endsTurn = waiting === null && props.runsNext !== true;
   let copy: ConflictCopy;
   if (waiting !== null) copy = waitingCopy({ ...asked, mode: waiting });
-  else if (props.runsNext === true) copy = runsNextCopy(changeList);
-  else copy = endsTurnCopy({ ...asked, settingsOnly });
-  const confirmPress = useConfirmPressGuard(open, onRestart);
+  else if (!endsTurn) copy = runsNextCopy(changeList);
+  else {
+    copy = endsTurnCopy({
+      ...asked,
+      settingsOnly,
+      agentSwitch: props.agentSwitch,
+    });
+  }
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
@@ -228,39 +339,33 @@ export function SteerSettingsConflictDialog(
         className="flex w-full min-w-0 flex-col overflow-hidden"
         style={{ maxWidth: "min(92vw, 34rem)" }}
         showCloseButton={false}
+        onOpenAutoFocus={(event) => {
+          event.preventDefault();
+          const content = event.target;
+          if (!(content instanceof HTMLElement)) return;
+          content
+            .querySelector<HTMLElement>(
+              '[data-testid="steer-settings-conflict-wait"]',
+            )
+            ?.focus();
+        }}
         data-testid="steer-settings-conflict-dialog"
       >
         <DialogHeader className="space-y-1">
           <DialogTitle>{copy.title}</DialogTitle>
         </DialogHeader>
-        <div className="min-h-0 overflow-y-auto px-5 py-4">
-          <DialogDescription>{copy.description}</DialogDescription>
-        </div>
-
-        <DialogFooter className="mt-2">
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            onClick={() => {
+        <ConflictAnswers
+          open={open}
+          copy={copy}
+          offerDontAsk={endsTurn}
+          onRestart={onRestart}
+          onWait={
+            onWait ??
+            (() => {
               onOpenChange(false);
-            }}
-          >
-            {copy.cancel}{" "}
-            <span className="text-muted-foreground/70">(esc)</span>
-          </Button>
-          {copy.confirm === null ? null : (
-            <Button
-              type="button"
-              size="sm"
-              onPointerDown={confirmPress.onPointerDown}
-              onClick={confirmPress.onClick}
-              data-testid="steer-settings-conflict-confirm"
-            >
-              {copy.confirm}
-            </Button>
-          )}
-        </DialogFooter>
+            })
+          }
+        />
       </DialogContent>
     </Dialog>
   );
