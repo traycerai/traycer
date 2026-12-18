@@ -12,7 +12,9 @@ import { toast } from "sonner";
 import {
   useCloseTabFlow,
   useCloseTabsAfter,
+  tabsDrawnAfter,
 } from "@/components/layout/dialogs/use-close-tab-flow";
+import { registerPinnedTabCloser } from "@/components/layout/dialogs/pinned-tab-close";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
   applyLandingHostDocument,
@@ -60,6 +62,9 @@ const windowsBridgeState = vi.hoisted(() => ({
     readonly requestClose: typeof requestCloseWindowSpy;
   } | null,
 }));
+const pinnedEpicIds = new Set<string>();
+const unpinPinnedTask = vi.fn<(epicId: string, title: string) => void>();
+let uninstallPinnedCloser: () => void = () => undefined;
 
 vi.mock("@tanstack/react-router", () => ({
   useNavigate: () => navigateSpy,
@@ -189,10 +194,17 @@ describe("useCloseTabFlow", () => {
     requestCloseWindowSpy.mockClear();
     windowsBridgeState.bridge = null;
     mockUnsynced.epicIds.clear();
+    pinnedEpicIds.clear();
+    unpinPinnedTask.mockClear();
+    uninstallPinnedCloser = registerPinnedTabCloser({
+      isPinned: (epicId) => pinnedEpicIds.has(epicId),
+      unpin: unpinPinnedTask,
+    });
     resetStores();
   });
   afterEach(() => {
     cleanup();
+    uninstallPinnedCloser();
     vi.restoreAllMocks();
     resetTabStructuralLockForTesting();
     resetStores();
@@ -391,6 +403,132 @@ describe("useCloseTabFlow", () => {
 
     expect(useEpicCanvasStore.getState().openTabOrder).not.toContain(b);
     expect(spy).not.toHaveBeenCalled();
+  });
+
+  it("unpins a pinned task when requestCloseTab closes its only tab", () => {
+    const tabId = useEpicCanvasStore
+      .getState()
+      .openEpicTab("epic-pin", "Pinned name");
+    pinnedEpicIds.add("epic-pin");
+    const tab = epicHeaderTab("epic-pin", tabId, "Pinned name");
+    const { result } = renderHook(() => useCloseTabFlow());
+
+    act(() => result.current.requestCloseTab(tab));
+
+    expect(useEpicCanvasStore.getState().openTabOrder).not.toContain(tabId);
+    expect(unpinPinnedTask).toHaveBeenCalledExactlyOnceWith(
+      "epic-pin",
+      "Pinned name",
+    );
+  });
+
+  it("unpins a pinned task closed through the active-tab shortcut path", () => {
+    const tabId = useEpicCanvasStore
+      .getState()
+      .openEpicTab("epic-pin", "Pinned name");
+    pinnedEpicIds.add("epic-pin");
+    routerState.pathname = `/epics/epic-pin/${tabId}`;
+    const { result } = renderHook(() => useCloseTabFlow());
+
+    act(() => result.current.closeActiveTab());
+
+    expect(useEpicCanvasStore.getState().openTabOrder).not.toContain(tabId);
+    expect(unpinPinnedTask).toHaveBeenCalledExactlyOnceWith(
+      "epic-pin",
+      "Pinned name",
+    );
+  });
+
+  it("does not unpin an unpinned task when its tab closes", () => {
+    const tabId = useEpicCanvasStore
+      .getState()
+      .openEpicTab("epic-open", "Open");
+    const { result } = renderHook(() => useCloseTabFlow());
+
+    act(() =>
+      result.current.requestCloseTab(epicHeaderTab("epic-open", tabId, "Open")),
+    );
+
+    expect(useEpicCanvasStore.getState().openTabOrder).not.toContain(tabId);
+    expect(unpinPinnedTask).not.toHaveBeenCalled();
+  });
+
+  it("does not close or unpin a pinned task when its unsynced close is cancelled", () => {
+    const tabId = useEpicCanvasStore
+      .getState()
+      .openEpicTab("epic-pin", "Pinned name");
+    pinnedEpicIds.add("epic-pin");
+    mockUnsynced.epicIds.add("epic-pin");
+    const tab = epicHeaderTab("epic-pin", tabId, "Pinned name");
+
+    render(<CloseTabHarness tab={tab} />);
+    fireEvent.click(screen.getByTestId("close-tab"));
+    fireEvent.click(
+      within(
+        screen.getByRole("dialog", {
+          name: "You have unsynced changes for this task.",
+        }),
+      ).getByRole("button", { name: "Keep open" }),
+    );
+
+    expect(useEpicCanvasStore.getState().openTabOrder).toContain(tabId);
+    expect(unpinPinnedTask).not.toHaveBeenCalled();
+  });
+
+  it("keeps pinned tabs open in Close Other Tabs and never unpins from bulk close", () => {
+    const keep = useEpicCanvasStore.getState().openEpicTab("epic-keep", "Keep");
+    const pinned = useEpicCanvasStore
+      .getState()
+      .openEpicTab("epic-pin", "Pinned");
+    const close = useEpicCanvasStore
+      .getState()
+      .openEpicTab("epic-close", "Close");
+    pinnedEpicIds.add("epic-pin");
+    const { result } = renderHook(() => useCloseTabFlow());
+
+    act(() =>
+      result.current.closeOtherTabs(epicHeaderTab("epic-keep", keep, "Keep")),
+    );
+
+    expect(useEpicCanvasStore.getState().openTabOrder).toEqual([keep, pinned]);
+    expect(useEpicCanvasStore.getState().openTabOrder).not.toContain(close);
+    expect(unpinPinnedTask).not.toHaveBeenCalled();
+  });
+
+  it("keeps pinned tabs below open, closes other tabs, and excludes pins from tabsDrawnAfter", () => {
+    const target = useEpicCanvasStore
+      .getState()
+      .openEpicTab("epic-target", "Target");
+    const pinned = useEpicCanvasStore
+      .getState()
+      .openEpicTab("epic-pin", "Pinned");
+    const close = useEpicCanvasStore
+      .getState()
+      .openEpicTab("epic-close", "Close");
+    pinnedEpicIds.add("epic-pin");
+    const targetTab = epicHeaderTab("epic-target", target, "Target");
+    const { result } = renderHook(() => useCloseTabsAfter());
+
+    act(() => result.current(targetTab));
+
+    expect(useEpicCanvasStore.getState().openTabOrder).toEqual([
+      target,
+      pinned,
+    ]);
+    expect(useEpicCanvasStore.getState().openTabOrder).not.toContain(close);
+    expect(unpinPinnedTask).not.toHaveBeenCalled();
+
+    const onlyTarget = useEpicCanvasStore
+      .getState()
+      .openEpicTab("epic-only-target", "Only target");
+    const onlyPinned = useEpicCanvasStore
+      .getState()
+      .openEpicTab("epic-only-pin", "Only pinned");
+    pinnedEpicIds.add("epic-only-pin");
+    expect(
+      tabsDrawnAfter({ kind: "epic", id: onlyTarget }, useTabsStore.getState()),
+    ).toEqual([]);
+    expect(useEpicCanvasStore.getState().openTabOrder).toContain(onlyPinned);
   });
 
   it("keeps every member of the invoked split when closing other strip items", () => {

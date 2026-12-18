@@ -30,6 +30,7 @@ import { useWindowsBridge } from "@/providers/windows-bridge-context";
 import { discardEpicDeviceCopyOnClose } from "@/lib/registries/epic-session-registry";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { isEmptyLandingDraftContent } from "@/lib/composer/landing-draft-empty";
+import { closeTabUnpinningLast, isPinnedTab } from "./pinned-tab-close";
 
 export interface CloseTabFlow {
   readonly requestCloseTab: (tab: HeaderTab) => void;
@@ -57,7 +58,7 @@ export function useCloseTabFlow(): CloseTabFlow {
         return;
       }
       const captured = picker.capture(tab);
-      closeTab(tab);
+      closeTabUnpinningLast(tab, closeTab);
       if (tab.kind === "epic") {
         Analytics.getInstance().track(AnalyticsEvent.TabClosed, {
           target: "task",
@@ -186,7 +187,8 @@ function pendingDraftRefs(layout: PersistedTabStripLayout): readonly TabRef[] {
  * them: the Activity view's sections when the side strip draws those, the
  * strip's own order otherwise. A split's other half belongs to the target's
  * item and stays. A tab that cannot close is left out, so the menu item is disabled when nothing
- * after the target can close; the pinned Tracy entry is one of those.
+ * after the target can close; the pinned Tracy entry is one of those, and so
+ * is a pinned task's tab, which a bulk close leaves open.
  */
 export function tabsDrawnAfter(
   target: TabRef,
@@ -206,14 +208,16 @@ export function tabsDrawnAfter(
     ownItem.has(tabRefKey(tab)),
   );
   if (lastOwnIndex < 0) return [];
-  return drawn.slice(lastOwnIndex + 1).filter((tab) => !isTabCloseLocked(tab));
+  return drawn
+    .slice(lastOwnIndex + 1)
+    .filter((tab) => !isTabCloseLocked(tab) && !isPinnedTab(tab));
 }
 
 /**
  * The close behind every multi-tab menu gesture. Nothing in it is prompted:
  * a tab holding unsynced edits is kept open and named in a toast instead,
- * and a close-locked tab is left out entirely, so it is never counted or
- * navigated away from. `layout` is the strip as it stood at the gesture, which
+ * and a close-locked tab or a pinned task's tab is left out entirely, so it
+ * is never counted or navigated away from. `layout` is the strip as it stood at the gesture, which
  * Reopen Closed Tab restores from. `afterClose` receives the tabs that
  * actually closed.
  */
@@ -228,7 +232,7 @@ function useCloseTabsInBulk(): (
     (candidates, pending, layout, afterClose) => {
       // Nothing here is ever prompted, so nothing here is ever confirmed.
       const { closing, held } = splitByUnsyncedEdits(
-        candidates.filter((tab) => !isTabCloseLocked(tab)),
+        candidates.filter((tab) => !isTabCloseLocked(tab) && !isPinnedTab(tab)),
         new Set<string>(),
       );
       batchHeaderTabRecovery(() => {
