@@ -16,9 +16,7 @@ import {
 import { observeNestedFocusTraversals } from "@/lib/nested-focus-history-traversal";
 import {
   lastExplicitNestedFocusIntentSeq,
-  lastReturnedNestedFocusRequest,
   lastReturnedToNestedFocusRequestSeq,
-  nestedFocusRequestIdentity,
   resetNestedFocusNavigationIntentsForTests,
 } from "@/lib/nested-focus-navigation-intent";
 
@@ -30,6 +28,9 @@ const REQUEST = `/epics/${EPIC_ID}/${TAB_ID}?focusArtifactId=a1&focusedAt=2800`;
 /** A destination naming a tile, under the SAME request key. */
 const TILE_Y = `${REQUEST}&focusPaneId=pane-1&focusTileInstanceId=inst-y`;
 const TILE_Z = `${REQUEST}&focusPaneId=pane-1&focusTileInstanceId=inst-z`;
+/** What a return to each request stamps it under. */
+const REQUEST_IDENTITY = "artifact:a1|2800";
+const AGENT_REQUEST_IDENTITY = "agent:agt-1|2800";
 /** An agent asked for by its public id, no tile named. */
 const AGENT_REQUEST = `/epics/${EPIC_ID}/${TAB_ID}?focusAgentPublicId=agt-1&focusedAt=2800`;
 /** A destination naming a tile, under the SAME agent request key. */
@@ -41,10 +42,11 @@ const AGENT_TILE_Y = `${AGENT_REQUEST}&focusPaneId=pane-1&focusTileInstanceId=in
  * does not erase the earlier choice; it outranks it, because both are stamped
  * from one sequence and the higher stamp is what happened last.
  */
-function claimsTheRequestWasLeft(): boolean {
+function claimsTheRequestWasLeft(request: string): boolean {
   const chose = lastExplicitNestedFocusIntentSeq(EPIC_ID, TAB_ID);
   return (
-    chose > 0 && chose > lastReturnedToNestedFocusRequestSeq(EPIC_ID, TAB_ID)
+    chose > 0 &&
+    chose > lastReturnedToNestedFocusRequestSeq(EPIC_ID, TAB_ID, request)
   );
 }
 
@@ -58,7 +60,7 @@ describe("observeNestedFocusTraversals", () => {
     history.back();
     history.forward();
 
-    expect(claimsTheRequestWasLeft()).toBe(true);
+    expect(claimsTheRequestWasLeft(REQUEST_IDENTITY)).toBe(true);
   });
 
   // A traversal ACTION is not proof that anything committed. Memory history
@@ -76,7 +78,7 @@ describe("observeNestedFocusTraversals", () => {
     history.forward();
     history.go(0);
 
-    expect(claimsTheRequestWasLeft()).toBe(false);
+    expect(claimsTheRequestWasLeft(REQUEST_IDENTITY)).toBe(false);
   });
 
   // `replaceNestedFocusRoute` writes the route on every tile focus, including
@@ -89,7 +91,7 @@ describe("observeNestedFocusTraversals", () => {
     history.replace(TILE_Y);
     history.push(TILE_Z);
 
-    expect(claimsTheRequestWasLeft()).toBe(false);
+    expect(claimsTheRequestWasLeft(REQUEST_IDENTITY)).toBe(false);
   });
 
   // The sequence that abstention alone does not fix. Retirement is
@@ -104,11 +106,11 @@ describe("observeNestedFocusTraversals", () => {
     history.push(TILE_Z);
 
     history.back();
-    expect(claimsTheRequestWasLeft()).toBe(true);
+    expect(claimsTheRequestWasLeft(REQUEST_IDENTITY)).toBe(true);
 
     history.back();
 
-    expect(claimsTheRequestWasLeft()).toBe(false);
+    expect(claimsTheRequestWasLeft(REQUEST_IDENTITY)).toBe(false);
   });
 
   // An agent request carries its public id and no artifact id. The return to
@@ -123,9 +125,13 @@ describe("observeNestedFocusTraversals", () => {
     history.back();
 
     expect(
-      lastReturnedToNestedFocusRequestSeq(EPIC_ID, TAB_ID),
+      lastReturnedToNestedFocusRequestSeq(
+        EPIC_ID,
+        TAB_ID,
+        AGENT_REQUEST_IDENTITY,
+      ),
     ).toBeGreaterThan(0);
-    expect(claimsTheRequestWasLeft()).toBe(false);
+    expect(claimsTheRequestWasLeft(AGENT_REQUEST_IDENTITY)).toBe(false);
   });
 
   it("reads an entry that names both an agent and a tile as the person's choice of the tile, not a return", () => {
@@ -137,8 +143,14 @@ describe("observeNestedFocusTraversals", () => {
     history.back();
     history.forward();
 
-    expect(lastReturnedToNestedFocusRequestSeq(EPIC_ID, TAB_ID)).toBe(0);
-    expect(claimsTheRequestWasLeft()).toBe(true);
+    expect(
+      lastReturnedToNestedFocusRequestSeq(
+        EPIC_ID,
+        TAB_ID,
+        AGENT_REQUEST_IDENTITY,
+      ),
+    ).toBe(0);
+    expect(claimsTheRequestWasLeft(AGENT_REQUEST_IDENTITY)).toBe(true);
   });
 
   it("stamps nothing for an entry whose public id is empty", () => {
@@ -152,7 +164,13 @@ describe("observeNestedFocusTraversals", () => {
 
     history.back();
 
-    expect(lastReturnedToNestedFocusRequestSeq(EPIC_ID, TAB_ID)).toBe(0);
+    expect(
+      lastReturnedToNestedFocusRequestSeq(
+        EPIC_ID,
+        TAB_ID,
+        AGENT_REQUEST_IDENTITY,
+      ),
+    ).toBe(0);
     expect(lastExplicitNestedFocusIntentSeq(EPIC_ID, TAB_ID)).toBe(0);
   });
 
@@ -164,7 +182,13 @@ describe("observeNestedFocusTraversals", () => {
     history.forward();
     history.go(0);
 
-    expect(lastReturnedToNestedFocusRequestSeq(EPIC_ID, TAB_ID)).toBe(0);
+    expect(
+      lastReturnedToNestedFocusRequestSeq(
+        EPIC_ID,
+        TAB_ID,
+        AGENT_REQUEST_IDENTITY,
+      ),
+    ).toBe(0);
   });
 
   // The stamp names the request it returned to, read as the router reads the
@@ -187,13 +211,9 @@ describe("observeNestedFocusTraversals", () => {
 
     history.back();
 
-    expect(lastReturnedNestedFocusRequest(EPIC_ID, TAB_ID)).toBe(
-      nestedFocusRequestIdentity({
-        focusArtifactId: undefined,
-        focusAgentPublicId: "123",
-        focusedAt: 5,
-      }),
-    );
+    expect(
+      lastReturnedToNestedFocusRequestSeq(EPIC_ID, TAB_ID, "agent:123|5"),
+    ).toBeGreaterThan(0);
   });
 
   it("records the bare id's request when an entry names both a bare id and a public id", () => {
@@ -208,12 +228,44 @@ describe("observeNestedFocusTraversals", () => {
 
     history.back();
 
-    expect(lastReturnedNestedFocusRequest(EPIC_ID, TAB_ID)).toBe(
-      nestedFocusRequestIdentity({
-        focusArtifactId: "a1",
-        focusAgentPublicId: undefined,
-        focusedAt: 5,
-      }),
+    expect(
+      lastReturnedToNestedFocusRequestSeq(EPIC_ID, TAB_ID, "artifact:a1|5"),
+    ).toBeGreaterThan(0);
+    expect(
+      lastReturnedToNestedFocusRequestSeq(EPIC_ID, TAB_ID, "agent:agt-1|5"),
+    ).toBe(0);
+  });
+
+  // The stamp is taken before the router commits the destination, so a route
+  // still showing another request reads it: each request's return is its own.
+  it("keeps returns to two requests apart: a return to one leaves the other's where it was", () => {
+    const history = createMemoryHistory({
+      initialEntries: [REQUEST, AGENT_REQUEST, AGENT_TILE_Y],
+    });
+    observeNestedFocusTraversals(history);
+
+    history.back();
+    const agentReturn = lastReturnedToNestedFocusRequestSeq(
+      EPIC_ID,
+      TAB_ID,
+      AGENT_REQUEST_IDENTITY,
     );
+    expect(agentReturn).toBeGreaterThan(0);
+    expect(
+      lastReturnedToNestedFocusRequestSeq(EPIC_ID, TAB_ID, REQUEST_IDENTITY),
+    ).toBe(0);
+
+    history.back();
+
+    expect(
+      lastReturnedToNestedFocusRequestSeq(EPIC_ID, TAB_ID, REQUEST_IDENTITY),
+    ).toBeGreaterThan(agentReturn);
+    expect(
+      lastReturnedToNestedFocusRequestSeq(
+        EPIC_ID,
+        TAB_ID,
+        AGENT_REQUEST_IDENTITY,
+      ),
+    ).toBe(agentReturn);
   });
 });

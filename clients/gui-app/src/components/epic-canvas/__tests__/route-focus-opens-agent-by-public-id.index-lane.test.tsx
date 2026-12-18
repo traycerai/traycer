@@ -1739,6 +1739,68 @@ describe("a route that names an agent by its public id, on a task read through t
     });
   });
 
+  describe("a request retired by the person's tile choice while its answer was ready", () => {
+    it("stays retired through a Back to another request the route has not rendered yet, and the request Back lands on is a fresh visit", async () => {
+      const { task, lane, holds, history } = await mountLatchedRequestA();
+      act(() => {
+        history.push(REQUEST_B_HREF);
+      });
+      act(() => {
+        view?.rerender(routeOn(task, INTENT_B));
+      });
+      await waitFor(() => {
+        expect(holds).toHaveLength(2);
+      });
+      const chosen = selectAnotherTile();
+      act(() => {
+        history.push(
+          `${REQUEST_B_HREF}&focusPaneId=${chosen.paneId}&focusTileInstanceId=${chosen.tileInstanceId}`,
+        );
+      });
+      act(() => {
+        view?.rerender(
+          routeOn(task, {
+            ...INTENT_B,
+            focusPaneId: chosen.paneId,
+            focusTileInstanceId: chosen.tileInstanceId,
+          }),
+        );
+      });
+      // B's answer is ready; the chosen tile's nested target keeps it from placing.
+      act(() => {
+        lane.flush();
+      });
+      await waitFor(() => {
+        expect(holds[1].released).toBe(true);
+      });
+      expect(openTiles().some((tile) => tile.id === CHAT_ID)).toBe(false);
+
+      act(() => {
+        history.go(-2);
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(AGENT_ARTIFACT_RECORD_WAIT_MS / 4);
+      });
+
+      expect(openTiles().some((tile) => tile.id === CHAT_ID)).toBe(false);
+      expect(holds, "B is not asked again").toHaveLength(2);
+
+      act(() => {
+        view?.rerender(routeOn(task, INTENT));
+      });
+      await waitFor(() => {
+        expect(holds).toHaveLength(3);
+      });
+      act(() => {
+        lane.flush();
+      });
+      await waitFor(() => {
+        expect(openTiles().some((tile) => tile.id === CHAT_ID)).toBe(true);
+      });
+      expect(toastError).toHaveBeenCalledTimes(1);
+    });
+  });
+
   describe("a return to a cold-landing refusal that held the landing", () => {
     it("seeds no bot in the commit where the return releases the latch, nor while the request asks again, and opens the chat when the record answers", async () => {
       historyState.enabled = true;
@@ -1799,6 +1861,89 @@ describe("a route that names an agent by its public id, on a task read through t
       await waitFor(() => {
         expect(openTiles().map((tile) => tile.id)).toEqual([CHAT_ID]);
       });
+      // The request's own open filed its expectation: the bot was not seeded
+      // ahead of it, which would have left it a tile to focus as it is.
+      expect(vi.mocked(installChatOpenExpectation)).toHaveBeenCalled();
+    });
+
+    it("keeps the landing held through a real Back to the refused request while its lookup cannot be asked and the renewed pin is pending, and after the renewed wait runs out", async () => {
+      historyState.enabled = true;
+      const history = createMemoryHistory({ initialEntries: [REQUEST_A_HREF] });
+      onTestFinished(observeNestedFocusTraversals(history));
+      const task = openTask(
+        {
+          readsThroughLane: true,
+          lane: laneOf([], "queued"),
+          arm: "lanes",
+        },
+        true,
+      );
+      listSettledBots(task, [CHAT_ID]);
+      const holds = trackHolds(task);
+      const session = task.session();
+      if (session === null) throw new Error("no index session is open");
+      answerNow();
+      view = render(routeOn(task, INTENT));
+      await waitFor(() => {
+        expect(holds).toHaveLength(1);
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(AGENT_ARTIFACT_RECORD_WAIT_MS);
+      });
+      await waitFor(() => {
+        expect(toastError).toHaveBeenCalledTimes(1);
+      });
+      // The lookup can no longer be asked: the hook publishes `NOT_ASKING`
+      // under the latch.
+      act(() => {
+        resetNegotiatedManifests();
+      });
+
+      act(() => {
+        history.push(
+          `${REQUEST_A_HREF}&focusPaneId=pane-moved&focusTileInstanceId=inst-moved`,
+        );
+      });
+      act(() => {
+        view?.rerender(
+          routeOn(task, {
+            ...INTENT,
+            focusPaneId: "pane-moved",
+            focusTileInstanceId: "inst-moved",
+          }),
+        );
+      });
+      act(() => {
+        history.back();
+      });
+      act(() => {
+        view?.rerender(routeOn(task, INTENT));
+      });
+      await waitFor(() => {
+        expect(holds).toHaveLength(2);
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(AGENT_ARTIFACT_RECORD_WAIT_MS / 4);
+      });
+
+      expect(holds[1].released).toBe(false);
+      expect(botsPaneChatIds() ?? []).toEqual([]);
+      expect(openTiles()).toEqual([]);
+      expect(toastError).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(AGENT_ARTIFACT_RECORD_WAIT_MS);
+      });
+
+      await waitFor(() => {
+        expect(holds[1].released).toBe(true);
+      });
+      await waitFor(() => {
+        expect(task.isPinned(session, CHAT_ID)).toBe(false);
+      });
+      expect(botsPaneChatIds() ?? []).toEqual([]);
+      expect(openTiles()).toEqual([]);
+      expect(holds).toHaveLength(2);
     });
   });
 

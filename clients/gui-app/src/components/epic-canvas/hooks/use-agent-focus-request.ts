@@ -193,11 +193,14 @@ export function canSpendAgentFocusAnswer(viewerUserId: string): boolean {
 const published = new Map<string, AgentFocusRequest>();
 const appliedRequests = new Set<string>();
 /**
- * The match each request's wait for its task's index lane latched, for good:
- * `pending` once its one budget ran out with the record unanswered,
- * `collides` once the lane answered a live artifact at the chat id.
+ * The match each request's wait for its task's index lane latched: `pending`
+ * once its one budget ran out with the record unanswered, `collides` once the
+ * lane answered a live artifact at the chat id. It stands until a wait the
+ * person renews by returning to the request answers the record.
  */
 const latchedMatches = new Map<string, "pending" | "collides">();
+/** Latched requests the person returned to, whose wait asks again under the latch. */
+const renewedLatches = new Set<string>();
 /** The refusal notice each request last said, until it stands otherwise. */
 const saidRefusals = new Map<string, string>();
 /** How many times each request was returned to: each return asks afresh. */
@@ -242,8 +245,10 @@ export function markAgentFocusRequestApplied(
 
 /**
  * The person came back to the request: it decides again, its wait with a new
- * budget. A match its wait latched no longer stands, and a refusal it said
- * on that latch may be said again. Called once per return.
+ * budget. A match its wait latched stands, the landing held, until that wait
+ * answers the record: the answer releases it, and a refusal said on it may be
+ * said again. A wait that runs out or meets a live artifact latches again.
+ * Called once per return.
  */
 export function returnToAgentFocusRequest(
   request: AgentFocusRequestKey | null,
@@ -252,13 +257,21 @@ export function returnToAgentFocusRequest(
   const key = keyOf(request);
   requestReturns.set(key, (requestReturns.get(key) ?? 0) + 1);
   appliedRequests.delete(key);
-  if (latchedMatches.delete(key)) saidRefusals.delete(key);
+  if (latchedMatches.has(key)) renewedLatches.add(key);
   for (const listener of listeners) listener();
 }
 
-function latchMatch(key: string, match: "pending" | "collides"): void {
-  if (latchedMatches.has(key)) return;
-  latchedMatches.set(key, match);
+/**
+ * Ends a request's wait on its match: latched `pending` or `collides`, or
+ * `null` once a wait renewed under its latch has the record answered.
+ */
+function endRecordWait(
+  key: string,
+  match: "pending" | "collides" | null,
+): void {
+  renewedLatches.delete(key);
+  if (match !== null) latchedMatches.set(key, match);
+  else if (latchedMatches.delete(key)) saidRefusals.delete(key);
   for (const listener of listeners) listener();
 }
 
@@ -301,9 +314,10 @@ function useAgentFocusRequest(input: {
 
 /**
  * A request whose wait latched its match refuses and holds the landing until
- * the person returns to it or the request changes, whatever it publishes
- * meanwhile: a lookup that can no longer be asked, is unsupported or fails
- * must not let the landing open the chat it refused.
+ * a wait the person renews by returning answers the record, or the request
+ * changes, whatever it publishes meanwhile: a lookup that can no longer be
+ * asked, is unsupported or fails must not let the landing open the chat it
+ * refused.
  */
 function routeStandingOf(key: string | null): AgentFocusRequest {
   if (key === null) return NONE;
@@ -614,7 +628,8 @@ function decideFocusVerdict(input: {
 /**
  * A refusal on the request's latched wait is published holding the landing.
  * The route reads the latch itself while it stands; this keeps the landing
- * held after a return releases the latch, until the request decides again.
+ * held after a renewed wait releases the latch, until the request publishes
+ * what it decides on the answer.
  */
 function withLatchedLanding(verdict: Verdict, latched: boolean): Verdict {
   return latched && verdict.kind === "refused"
@@ -879,12 +894,13 @@ function focusOpenRefusal(input: FocusOpenInput, notice: string): Verdict {
  * has spent the request (`applied`), the request ends, or the wait latches
  * its match: `pending` when its budget runs out with the record pending, or
  * `collides` when the lane answers a live artifact at the chat id. From a
- * latch on nothing is held again and the match stays latched, until the
- * person returns to the request. One budget per ask of the request (each
- * visit to `key`, and each return to it), counted from its first hold and
- * carried, with whether the record was pending, across a handle replacement.
- * An answer that cannot open for this request holds nothing. Returns the
- * latched match, `null` while none is.
+ * latch on nothing is held again, until the person returns to the request:
+ * the wait then holds again under the latch, which the answered record
+ * releases and a wait that runs out or meets a live artifact keeps. One
+ * budget per ask of the request (each visit to `key`, and each return to
+ * it), counted from its first hold and carried, with whether the record was
+ * pending, across a handle replacement. An answer that cannot open for this
+ * request holds nothing. Returns the latched match, `null` while none is.
  */
 function useAnsweredRecordWait(input: {
   readonly handle: OpenEpicStoreHandle;
@@ -903,6 +919,9 @@ function useAnsweredRecordWait(input: {
     subscribe,
     () => requestReturns.get(key) ?? 0,
   );
+  const renewing = useSyncExternalStore(subscribe, () =>
+    renewedLatches.has(key),
+  );
   const budget = useRef<{
     readonly ask: string;
     readonly budget: AgentArtifactRecordBudget;
@@ -917,7 +936,7 @@ function useAnsweredRecordWait(input: {
   );
   const chatId =
     !applied &&
-    latched === null &&
+    (latched === null || renewing) &&
     agent !== null &&
     answersFocusRequest(agent, input.epicId, input.publicId)
       ? agent.identity.chatId
@@ -936,9 +955,18 @@ function useAnsweredRecordWait(input: {
       budget: budget.current.budget,
       endsOnLive: true,
       onEnd: (end) => {
-        if (end === "expired") latchMatch(key, "pending");
-        else if (end === "collided") latchMatch(key, "collides");
+        if (end === "expired") endRecordWait(key, "pending");
+        else if (end === "collided") endRecordWait(key, "collides");
       },
+    });
+    void hold.settled.then(() => {
+      if (
+        !ended.signal.aborted &&
+        hold.ended() === null &&
+        renewedLatches.has(key)
+      ) {
+        endRecordWait(key, null);
+      }
     });
     return () => {
       ended.abort();
@@ -1016,8 +1044,9 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
     appliedRequests.has(key),
   );
   // From the moment this request's wait latched its match, the match stays
-  // latched, whatever answer arrives later, until the person returns to the
-  // request: `pending` is not checked, and `collides` refuses.
+  // latched, whatever answer arrives later, until a wait the person renews by
+  // returning answers the record: `pending` is not checked, and `collides`
+  // refuses.
   const listedLatched =
     useAnsweredRecordWait({
       handle,
@@ -1255,6 +1284,7 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
     () => () => {
       appliedRequests.delete(key);
       latchedMatches.delete(key);
+      renewedLatches.delete(key);
       saidRefusals.delete(key);
       requestReturns.delete(key);
       publish(key, null);

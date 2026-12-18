@@ -167,7 +167,6 @@ import {
   forgetExplicitNestedFocusIntents,
   getNestedRouteApplicationDeferralMs,
   lastExplicitNestedFocusIntentSeq,
-  lastReturnedNestedFocusRequest,
   lastReturnedToNestedFocusRequestSeq,
   nestedFocusRequestIdentity,
   subscribeExplicitNestedFocusIntents,
@@ -518,30 +517,25 @@ export function useEpicRouteSynchronization(
       [epicId, tabId],
     ),
   );
-  // The other half of the same question, read the same way. Two numbers rather
-  // than one object because a snapshot has to be referentially stable between
-  // renders; stamped from one sequence so the higher of the two is simply what
-  // happened last.
-  const lastReturnSeq = useSyncExternalStore(
-    subscribeExplicitNestedFocusIntents,
-    useCallback(
-      () => lastReturnedToNestedFocusRequestSeq(epicId, tabId),
-      [epicId, tabId],
-    ),
-  );
-  // The return is stamped before the router commits where it lands, so the
-  // request being left reads it too: it restores only the request it names.
   const routeRequest = nestedFocusRequestIdentity({
     focusArtifactId,
     focusAgentPublicId,
     focusedAt,
   });
-  const returnedHere = useSyncExternalStore(
+  // The other half of the same question, read the same way. Two numbers rather
+  // than one object because a snapshot has to be referentially stable between
+  // renders; stamped from one sequence so the higher of the two is simply what
+  // happened last. Only returns to this route's own request count: a return is
+  // stamped before the router commits where it lands, so the request being
+  // left reads the stamp too, and a return to another must not move its
+  // standing.
+  const lastReturnSeq = useSyncExternalStore(
     subscribeExplicitNestedFocusIntents,
     useCallback(
       () =>
-        routeRequest !== null &&
-        lastReturnedNestedFocusRequest(epicId, tabId) === routeRequest,
+        routeRequest === null
+          ? 0
+          : lastReturnedToNestedFocusRequestSeq(epicId, tabId, routeRequest),
       [epicId, tabId, routeRequest],
     ),
   );
@@ -573,7 +567,6 @@ export function useEpicRouteSynchronization(
   } = readFocusRequestState(focusRequestBaseline, focusRequestKey, {
     lastIntentSeq,
     lastReturnSeq,
-    returnedHere,
   });
 
   // The bare id or the public id's answer, less an optional request the
@@ -2096,24 +2089,21 @@ function readFocusRequestState(
   key: string | null,
   signals: {
     readonly lastIntentSeq: number;
+    /** The latest return to this route's own request. */
     readonly lastReturnSeq: number;
-    /** The latest return landed on this route's request. */
-    readonly returnedHere: boolean;
   },
 ): FocusRequestState {
   if (baseline === null || baseline.key !== key) {
     return { retired: false, restored: false, outranksNestedRoute: false };
   }
-  const { lastIntentSeq, lastReturnSeq, returnedHere } = signals;
+  const { lastIntentSeq, lastReturnSeq } = signals;
   // Newer than the baseline AND newer than the other signal: the first asks
   // whether it happened during this request's wait, the second which of the two
   // happened last.
   const retired =
     lastIntentSeq > baseline.lastIntentSeq && lastIntentSeq > lastReturnSeq;
   const restored =
-    returnedHere &&
-    lastReturnSeq > baseline.lastReturnSeq &&
-    lastReturnSeq > lastIntentSeq;
+    lastReturnSeq > baseline.lastReturnSeq && lastReturnSeq > lastIntentSeq;
   return {
     retired,
     restored,

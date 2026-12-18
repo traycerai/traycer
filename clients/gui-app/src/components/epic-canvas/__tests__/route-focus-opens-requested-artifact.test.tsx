@@ -1695,6 +1695,102 @@ describe("route focus opens the requested artifact", () => {
     expect(openArtifactIds(TAB_ID)).toContain(PENDING_ID);
   });
 
+  // The observer stamps a return before the router commits where it lands, so
+  // a route still showing request B reads the stamp for request A. A return to
+  // A must not undo B's retirement: B's record is ready and only the nested
+  // target the person chose keeps it from placing, so reading A's return as
+  // B's would open B over the tile the person chose.
+  it("keeps a retired request retired through a Back to another request the route has not rendered yet, and rendering that request then opens nothing over the chosen tile (nested history ON)", async () => {
+    persistentHistoryState.controller = {} as PersistentHistoryController;
+    const A_ID = "artifact-return-a";
+    const B_ID = "artifact-return-b";
+    const CHOSEN_ID = "artifact-return-chosen";
+    const A_AT = 3100;
+    const B_AT = 3200;
+    recordsStore.set([
+      record({ id: A_ID, type: "spec", name: "A" }),
+      record({ id: CHOSEN_ID, type: "spec", name: "Chosen" }),
+    ]);
+    const hook = mountHook(
+      baseIntent({ focusArtifactId: A_ID, focusedAt: A_AT }),
+    );
+    await waitFor(() => {
+      expect(activeArtifactId(TAB_ID)).toBe(A_ID);
+    });
+
+    // B arrives without a record, and the person then chooses a tile through
+    // the real boundary: B is retired and the route names that tile.
+    hook.rerender(baseIntent({ focusArtifactId: B_ID, focusedAt: B_AT }));
+    const { navigate, committed } = makeCommittingNavigate({
+      focusArtifactId: B_ID,
+      focusedAt: B_AT,
+    });
+    const router = makeNestedFocusRouter(navigate, true);
+    navigateNestedFocus(
+      router,
+      { epicId: EPIC_ID, tabId: TAB_ID },
+      prepareOpenArtifact(CHOSEN_ID, "inst-return-chosen"),
+      "user",
+    );
+    const { focusPaneId, focusTileInstanceId } = committedNestedFocus(
+      committed.search,
+    );
+    hook.rerender(
+      baseIntent({
+        focusArtifactId: B_ID,
+        focusedAt: B_AT,
+        focusPaneId,
+        focusTileInstanceId,
+      }),
+    );
+    expect(activeArtifactId(TAB_ID)).toBe(CHOSEN_ID);
+
+    // B's record is ready, and the nested target keeps it from placing.
+    act(() => {
+      recordsStore.set([
+        record({ id: A_ID, type: "spec", name: "A" }),
+        record({ id: CHOSEN_ID, type: "spec", name: "Chosen" }),
+        record({ id: B_ID, type: "spec", name: "B" }),
+      ]);
+    });
+    expect(activeArtifactId(TAB_ID)).toBe(CHOSEN_ID);
+    expect(openArtifactIds(TAB_ID)).not.toContain(B_ID);
+
+    const entry = (id: string, at: number): string =>
+      `/epics/${EPIC_ID}/${TAB_ID}?focusArtifactId=${id}&focusedAt=${at}`;
+    const history = createMemoryHistory({
+      initialEntries: [
+        entry(A_ID, A_AT),
+        entry(B_ID, B_AT),
+        `${entry(B_ID, B_AT)}&focusPaneId=${focusPaneId}&focusTileInstanceId=${focusTileInstanceId}`,
+      ],
+      initialIndex: 2,
+    });
+    const unsubscribe = observeNestedFocusTraversals(history);
+
+    // Back to A's entry, which the route has not rendered yet.
+    act(() => {
+      history.go(-2);
+    });
+    unsubscribe();
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(activeArtifactId(TAB_ID)).toBe(CHOSEN_ID);
+    expect(openArtifactIds(TAB_ID)).not.toContain(B_ID);
+
+    // A was answered and its key spent before B arrived, and the route does
+    // not honour an answered request's URL again on a Back.
+    hook.rerender(baseIntent({ focusArtifactId: A_ID, focusedAt: A_AT }));
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(activeArtifactId(TAB_ID)).toBe(CHOSEN_ID);
+    expect(openArtifactIds(TAB_ID)).not.toContain(B_ID);
+  });
+
   // Drives the REAL close hook, which serves a close button and a lifecycle
   // effect alike. A shell exiting by itself commits a close through the same
   // boundary a person's click does, and must not read as them turning away.
