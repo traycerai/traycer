@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   DesktopPerWindowSnapshot,
   DesktopPerWindowStatePatch,
+  DesktopPerWindowStateUpdateAcknowledgement,
   DesktopWindowsBridge,
 } from "@/lib/windows/types";
 import {
@@ -527,6 +528,55 @@ describe("desktop tabs persistence", () => {
     hydrateDesktopTabs(mainSnapshot, true, null);
     commitAppliedDesktopTabsSnapshot(mainSnapshot);
 
+    await expect(flushDesktopTabsPersistence()).resolves.toMatchObject({
+      revision: 11,
+    });
+    expect(getTabSplitCompatibility().supported).toBe(true);
+  });
+
+  it("keeps desktop tab persistence enabled when a newer main snapshot is committed while a write is in flight", async () => {
+    const { tabA, tabB } = openTwoEpicTabs();
+    const tabs = useTabsStore.getState();
+    tabs.setStripOrder([
+      { kind: "epic", id: tabA },
+      { kind: "epic", id: tabB },
+    ]);
+    tabs.focusRef({ kind: "epic", id: tabA });
+    const firstAck =
+      Promise.withResolvers<DesktopPerWindowStateUpdateAcknowledgement>();
+    const updateStarted = Promise.withResolvers<void>();
+    let calls = 0;
+    const bridge: DesktopTabsBridge = {
+      perWindowState: {
+        get: () => Promise.resolve(emptySnapshot()),
+        capabilities: () => Promise.resolve(CAPABILITIES),
+        update: () => {
+          calls += 1;
+          if (calls === 1) {
+            updateStarted.resolve();
+            return firstAck.promise;
+          }
+          return Promise.resolve({ capabilities: CAPABILITIES, revision: 11 });
+        },
+        onChange: () => ({ dispose: () => undefined }),
+      },
+    };
+    installDesktopTabsPersistence(bridge, 5);
+    updateDesktopTabsActiveRoute("/epics/epic-a/tab-a");
+    const firstFlush = flushDesktopTabsPersistence();
+
+    await updateStarted.promise;
+    commitAppliedDesktopTabsSnapshot({ ...emptySnapshot(), revision: 10 });
+    firstAck.resolve({ capabilities: CAPABILITIES, revision: 6 });
+
+    await expect(firstFlush).resolves.toMatchObject({ revision: 6 });
+    expect(getTabSplitCompatibility().supported).toBe(true);
+    expect(
+      shouldApplyDesktopTabsSnapshot({ ...emptySnapshot(), revision: 9 }),
+    ).toBe(false);
+
+    tabs.focusRef({ kind: "epic", id: tabB });
+    updateDesktopTabsActiveRoute("/epics/epic-b/tab-b");
     await expect(flushDesktopTabsPersistence()).resolves.toMatchObject({
       revision: 11,
     });
@@ -1378,5 +1428,68 @@ describe("desktop tabs persistence before the landing admission is agreed", () =
     await vi.advanceTimersByTimeAsync(1_000);
     expect(updates).toEqual([]);
     expect(spy).toHaveBeenCalled();
+  });
+
+  it("does not permanently disable desktop tab persistence when main returns landingRejected before the renderer drops the admission", async () => {
+    const runtime = await startAdmissionRuntime();
+    const { getTabSplitCompatibility: readSplitCompatibility } =
+      await import("@/stores/tabs/tab-split-compatibility");
+    const admission = await runtime.bindAdmittedAccount(
+      "tabs-admission-account",
+    );
+    const { tabA, tabB } = runtime.openTwoEpicTabs();
+    runtime.tabsStore.useTabsStore.getState().setStripOrder([
+      { kind: "epic", id: tabA },
+      { kind: "epic", id: tabB },
+    ]);
+    runtime.tabsStore.useTabsStore
+      .getState()
+      .focusRef({ kind: "epic", id: tabA });
+    const updates: DesktopPerWindowStatePatch[] = [];
+    let calls = 0;
+    runtime.tabsPersistence.configureDesktopTabsAuthority(true);
+    runtime.tabsPersistence.installDesktopTabsPersistence(
+      {
+        perWindowState: {
+          get: () => Promise.resolve(emptySnapshot()),
+          capabilities: () => Promise.resolve(CAPABILITIES),
+          update: (patch) => {
+            calls += 1;
+            updates.push(patch);
+            if (calls === 1) {
+              return Promise.resolve({
+                capabilities: CAPABILITIES,
+                revision: 1,
+                landingRejected: true,
+              });
+            }
+            return Promise.resolve({ capabilities: CAPABILITIES, revision: 2 });
+          },
+          onChange: () => ({ dispose: () => undefined }),
+        },
+      },
+      0,
+    );
+    runtime.tabsPersistence.observeDesktopLandingRoute({
+      ...emptySnapshot(),
+      landingAdmissionId: admission,
+    });
+    runtime.tabsPersistence.updateDesktopTabsActiveRoute("/epics/epic-a/tab-a");
+
+    await expect(
+      runtime.tabsPersistence.flushDesktopTabsPersistence(),
+    ).rejects.toThrow("Desktop did not acknowledge a durable tab projection");
+    expect(readSplitCompatibility().supported).toBe(true);
+
+    // A later tab switch still persists instead of being permanently locked out.
+    runtime.tabsStore.useTabsStore
+      .getState()
+      .focusRef({ kind: "epic", id: tabB });
+    runtime.tabsPersistence.updateDesktopTabsActiveRoute("/epics/epic-b/tab-b");
+    await expect(
+      runtime.tabsPersistence.flushDesktopTabsPersistence(),
+    ).resolves.toMatchObject({ revision: 2 });
+    expect(updates).toHaveLength(2);
+    expect(updates[1]).toMatchObject({ activeRoute: "/epics/epic-b/tab-b" });
   });
 });
