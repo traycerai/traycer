@@ -171,6 +171,7 @@ function artifactFrame(options: {
   readonly pageInsetTop?: number;
   readonly pageNavigation?: SandboxFrameProps["pageNavigation"];
   readonly onArtifactLink?: SandboxFrameProps["onArtifactLink"];
+  readonly onStatus?: SandboxFrameProps["onStatus"];
 }) {
   return (
     <SandboxFrame
@@ -185,7 +186,7 @@ function artifactFrame(options: {
       className=""
       height={null}
       onSize={() => undefined}
-      onStatus={() => undefined}
+      onStatus={options.onStatus ?? (() => undefined)}
       onRequestTeardown={() => undefined}
       displayMode="inline"
       pageNavigation={options.pageNavigation ?? null}
@@ -516,6 +517,139 @@ describe("<SandboxFrame /> artifact source, with a runner host that serves artif
         path: "report.html",
       }),
     );
+  });
+});
+
+/** A tree path of `length` characters, as folders of nearly equal names. */
+function treePathOfLength(length: number): string {
+  const folders = 4;
+  const slashes = folders - 1;
+  const width = Math.floor((length - slashes) / folders);
+  const extra = length - slashes - width * folders;
+  return Array.from({ length: folders }, (_, index) =>
+    "a".repeat(index === folders - 1 ? width + extra : width),
+  ).join("/");
+}
+
+const KEPT_PAGE = {
+  path: "appendices.html",
+  visit: 0,
+  onNavigate: () => undefined,
+  onPageMissing: () => undefined,
+  onPageUnreachable: () => undefined,
+};
+
+describe("<SandboxFrame /> artifact source, when a remount cannot keep the reader's page", () => {
+  it("opens the entry page of a remount whose tree path no longer fits the kept page, and leaves no failed mount registered", async () => {
+    const bridge = desktopFakeBridge();
+    const host = hostWith(bridge);
+    const first = artifactSource("myart", "short", "index.html");
+    const longTree = treePathOfLength(1012);
+    const onPageMissing = vi.fn<() => void>();
+    const onNavigate = vi.fn<(path: string) => void>();
+    const kept = { ...KEPT_PAGE, onPageMissing, onNavigate };
+    const { rerender } = render(
+      <RunnerHostContext.Provider value={host}>
+        {artifactFrame({
+          source: first,
+          title: "Artifact page",
+          onBridge: null,
+          pageNavigation: kept,
+        })}
+      </RunnerHostContext.Provider>,
+    );
+    await screen.findByTitle("Artifact page");
+
+    rerender(
+      <RunnerHostContext.Provider value={host}>
+        {artifactFrame({
+          source: { ...first, treePath: longTree },
+          title: "Artifact page",
+          onBridge: null,
+          pageNavigation: kept,
+        })}
+      </RunnerHostContext.Provider>,
+    );
+
+    await vi.waitFor(() => expect(bridge.registered).toHaveLength(2));
+    const [, mountId] = bridge.registered;
+    const iframe = await screen.findByTitle("Artifact page");
+    expect(iframe.getAttribute("src")).toBe(
+      buildArtifactAddress({
+        origin: originFor(DESKTOP_POLICY_SOURCE, {
+          artifactId: "myart",
+          mountId,
+        }),
+        artifactId: "myart",
+        mountId,
+        treePath: longTree,
+        path: "index.html",
+      }),
+    );
+    // The kept page has no address there: the parent is told, once.
+    expect(onPageMissing).toHaveBeenCalledTimes(1);
+    expect(onNavigate).not.toHaveBeenCalled();
+  });
+
+  it("stays on the page it shows when the page asked for has no address where the artifact sits, and opens the next one that has", async () => {
+    const bridge = desktopFakeBridge();
+    const host = hostWith(bridge);
+    const source = artifactSource("myart", "short", "index.html");
+    const onPageMissing = vi.fn<() => void>();
+    const pages = (path: string) => (
+      <RunnerHostContext.Provider value={host}>
+        {artifactFrame({
+          source,
+          title: "Artifact page",
+          onBridge: null,
+          pageNavigation: { ...KEPT_PAGE, path, onPageMissing },
+        })}
+      </RunnerHostContext.Provider>
+    );
+    const view = render(pages("index.html"));
+    const iframe = await screen.findByTitle("Artifact page");
+    const shown = iframe.getAttribute("src");
+
+    view.rerender(pages(`${"a".repeat(1100)}.html`));
+
+    expect(iframe.getAttribute("src")).toBe(shown);
+    expect(onPageMissing).toHaveBeenCalledTimes(1);
+    view.rerender(pages("second.html"));
+    const [mountId] = bridge.registered;
+    expect(iframe.getAttribute("src")).toBe(
+      buildArtifactAddress({
+        origin: originFor(DESKTOP_POLICY_SOURCE, {
+          artifactId: "myart",
+          mountId,
+        }),
+        artifactId: "myart",
+        mountId,
+        treePath: "short",
+        path: "second.html",
+      }),
+    );
+    expect(onPageMissing).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports the frame crashed and registers no mount when not even the entry page fits", () => {
+    const bridge = desktopFakeBridge();
+    const host = hostWith(bridge);
+    const onStatus = vi.fn<SandboxFrameProps["onStatus"]>();
+
+    render(
+      <RunnerHostContext.Provider value={host}>
+        {artifactFrame({
+          source: artifactSource("myart", treePathOfLength(1020), "index.html"),
+          title: "Artifact page",
+          onBridge: null,
+          pageNavigation: KEPT_PAGE,
+          onStatus,
+        })}
+      </RunnerHostContext.Provider>,
+    );
+
+    expect(onStatus).toHaveBeenCalledWith("crashed");
+    expect(bridge.registered).toEqual([]);
   });
 });
 

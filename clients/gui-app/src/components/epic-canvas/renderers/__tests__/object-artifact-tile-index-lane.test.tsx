@@ -1136,6 +1136,53 @@ describe("<ObjectArtifactTile /> on a task read through the index lane", () => {
     expect(rig.questions.requests("resolvePaths")).toEqual([]);
   });
 
+  it("reads a tab's stored capture through the tile's host while the pin waits with that head as its previous answer, and through the session once the answer names it again", async () => {
+    rig.lane.upsert([
+      pageEntry(confirmedHead({ "index.html": PAGE_SHA }, 1), {}),
+    ]);
+    mountTile({
+      ...NODE,
+      htmlVersion: {
+        manifest: {
+          files: {
+            "index.html": {
+              sha256: PAGE_SHA,
+              byteLength: PAGE_BYTES.length,
+              mediaType: "text/html",
+            },
+          },
+          capturedAt: 1,
+        },
+        entryPath: "index.html",
+      },
+    });
+    await screen.findByTestId("sandbox-frame");
+    const answered = latestSource();
+
+    holdPinPending();
+
+    const waiting = latestSource();
+    expect(waiting.readSpan).not.toBe(answered.readSpan);
+    expect(await read(waiting, PAGE_SHA)).toEqual({ unavailable: "missing" });
+    expect(mocks.tabHostReads).toHaveLength(1);
+    expect(sessionReads).toEqual([]);
+    const outside = await serverOf(waiting).serve(
+      requestOf("report/outside.bin"),
+    );
+    expect(outside.kind).toBe("unavailable");
+    expect(rig.questions.requests("resolvePaths")).toEqual([]);
+
+    act(() => {
+      rig.lane.flush();
+    });
+
+    expect(deliveredBytes(await read(latestSource(), PAGE_SHA))).toEqual(
+      FIRST_PAGE_BYTES,
+    );
+    expect(sessionReads.map((r) => r.sha256)).toEqual([PAGE_SHA]);
+    expect(mocks.tabHostReads).toHaveLength(1);
+  });
+
   it("reads a tab's stored file capture through the tile's host once the live object is kept rather than answered", async () => {
     const stored = {
       id: "version-1",

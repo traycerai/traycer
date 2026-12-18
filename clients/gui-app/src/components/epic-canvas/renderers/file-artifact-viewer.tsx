@@ -4,6 +4,7 @@ import { MediaArtifactContent } from "./media-artifact-content";
 import { useEffect, useState, type ReactNode } from "react";
 import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
 import { MAX_ASSET_BYTES } from "@traycer/protocol/host/asset-stream-schemas";
+import type { EpicReadArtifactObjectResponse } from "@traycer/protocol/host/epic/artifact-objects";
 import type { EpicIndexLocalObjectRef } from "@traycer/protocol/host/epic/index-subscribe";
 import type { IFileSaveHost } from "@traycer-clients/shared/platform/runner-host";
 import { Button } from "@/components/ui/button";
@@ -18,7 +19,7 @@ import { useBlobObjectUrl } from "@/hooks/files/use-blob-object-url";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useFileSaveHost } from "@/hooks/files/use-file-save-host";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
-import { useHostQuery } from "@/hooks/host/use-host-query";
+import { useHostQueryWithResponseMap } from "@/hooks/host/use-host-query";
 import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id";
 import {
   canDownloadToDevice,
@@ -38,6 +39,7 @@ import { hostQueryKeys } from "@/lib/query-keys";
 import { stampHostRpcMethod } from "@/lib/host-rpc-policy/host-method-policy-table";
 import {
   guardedObjectQuery,
+  heldObjectResponse,
   type ArtifactObjectGuard,
 } from "@/lib/sandbox/artifact-serving/artifact-object-guard";
 import type { ArtifactReadSpan } from "@/lib/sandbox/artifact-serving/artifact-server";
@@ -209,6 +211,10 @@ export function FileArtifactViewer(props: {
         query.data?.size === object.byteLength
           ? query.data
           : await queryClient.fetchQuery(fullBlobOptions);
+      // Bytes, even ones already read, are not saved once what the press
+      // was for has ended.
+      if (props.guard?.holds(object.sha256) === false)
+        throw new Error("The file's answer has ended");
       await (route === "download" ? downloadBlobToDevice : saveBlobToDisk)(
         blob,
         name,
@@ -345,10 +351,10 @@ function useCloudDownload(input: {
 }): (() => Promise<boolean>) | null {
   const { guard } = input;
   const { sha256 } = input.object;
-  const client = useHostClientForHostId(input.hostId);
+  const hostClient = useHostClientForHostId(input.hostId);
   const localHostId = useReactiveLocalHostId();
-  const url = useHostQuery({
-    client,
+  const url = useHostQueryWithResponseMap({
+    client: guard?.client ?? hostClient,
     method: "epic.readArtifactObject",
     params: {
       epicId: input.epicId,
@@ -357,6 +363,10 @@ function useCloudDownload(input: {
     },
     cacheKeyIdentity: [input.viewerUserId, guard?.scope ?? null],
     ...guardedObjectQuery(guard, sha256),
+    mapResponse: heldObjectResponse<EpicReadArtifactObjectResponse>(
+      guard,
+      sha256,
+    ),
     // Read only when Download is pressed: a signed URL is short-lived.
     options: { enabled: false, staleTime: 0 },
   });

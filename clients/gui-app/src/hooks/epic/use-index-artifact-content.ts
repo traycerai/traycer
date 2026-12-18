@@ -72,9 +72,10 @@ export interface IndexShownContent {
   readonly row: EpicIndexPinnedRow;
   readonly content: IndexPinContentWithRefs;
   /**
-   * Whether `content` is the pin's answer, or the last one while it waits,
-   * rather than content kept through an answer without references: only an
-   * answered one stands for what the artifact serves now.
+   * Whether `content` is the pin's live answer, rather than its last answer
+   * drawn while it waits or content kept through an answer without
+   * references: only an answered one stands for what the artifact serves
+   * now.
    */
   readonly answered: boolean;
   readonly reader: IndexContentReader;
@@ -270,8 +271,10 @@ function createIndexContentReader(input: {
         binding.hostId,
         binding.userId,
         binding.epoch,
+        artifactId,
       ]),
       hostId: binding.hostId,
+      client,
       readSpan: fenceArtifactReadSpan(readSpan, authorityHolds),
       maySend,
       holds: authorityHolds,
@@ -349,7 +352,7 @@ export function useIndexArtifactContent(
         shown: {
           row: pair.row,
           content: pair.content,
-          answered: answer?.content === pair.content,
+          answered: view.state === "live" && view.content === pair.content,
           reader,
         },
       };

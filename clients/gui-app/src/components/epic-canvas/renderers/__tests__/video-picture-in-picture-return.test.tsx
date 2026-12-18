@@ -52,8 +52,8 @@ vi.mock("@/hooks/host/use-reactive-local-host-id", () => ({
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostClientForHostId: (hostId: string) => ({ hostId }),
 }));
-vi.mock("@/hooks/host/use-host-query", () => ({
-  useHostQuery: () => ({
+vi.mock("@/hooks/host/use-host-query", () => {
+  const urlQuery = () => ({
     data: {
       kind: "url",
       url: "https://cdn.example.test/clip.mp4",
@@ -61,8 +61,9 @@ vi.mock("@/hooks/host/use-host-query", () => ({
     },
     isPending: false,
     refetch: vi.fn<() => void>(),
-  }),
-}));
+  });
+  return { useHostQuery: urlQuery, useHostQueryWithResponseMap: urlQuery };
+});
 
 installTabSyncCoordinator({ readyPromise: Promise.resolve() });
 

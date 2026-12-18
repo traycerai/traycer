@@ -13,14 +13,16 @@ import {
   notePictureInPictureEntered,
   PICTURE_IN_PICTURE_SETTLE_MS,
 } from "@/lib/picture-in-picture-return";
+import type { EpicReadArtifactObjectResponse } from "@traycer/protocol/host/epic/artifact-objects";
 import type { EpicIndexLocalObjectRef } from "@traycer/protocol/host/epic/index-subscribe";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import { useRunnerHostOrNull } from "@/providers/use-runner-host";
 import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
-import { useHostQuery } from "@/hooks/host/use-host-query";
+import { useHostQueryWithResponseMap } from "@/hooks/host/use-host-query";
 import {
   guardedObjectQuery,
+  heldObjectResponse,
   type ArtifactObjectGuard,
 } from "@/lib/sandbox/artifact-serving/artifact-object-guard";
 import {
@@ -104,27 +106,39 @@ function useMediaSource(
     if (props.object.status !== "published") return "host";
     return localHostId !== null && !isLocalHost ? "cloud" : null;
   });
-  const client = useHostClientForHostId(props.hostId);
+  const { guard } = props;
+  const { sha256 } = props.object;
+  const hostClient = useHostClientForHostId(props.hostId);
+  // Under a guard, a probe is sent only on an answer naming the object, and
+  // while none does the choice waits rather than falling to the cloud.
+  const mayProbe = guard === null || guard.maySend(sha256);
   // Each viewing asks afresh: an earlier viewing's cached answer, or its probe
   // still in flight, says nothing about whether the file is on disk now.
   const [probeViewing] = useState(() => crypto.randomUUID());
-  const probe = useHostQuery({
-    client,
+  const probe = useHostQueryWithResponseMap({
+    client: guard?.client ?? hostClient,
     method: "epic.readArtifactObject",
     params: {
       epicId: props.epicId,
-      sha256: props.object.sha256,
+      sha256,
       want: { kind: "range", offset: 0, length: 1 },
     },
     cacheKeyIdentity: [probeViewing],
-    ...guardedObjectQuery(props.guard, props.object.sha256),
-    options: { enabled: source === null && isLocalHost, staleTime: 0 },
+    ...guardedObjectQuery(guard, sha256),
+    mapResponse: heldObjectResponse<EpicReadArtifactObjectResponse>(
+      guard,
+      sha256,
+    ),
+    options: {
+      enabled: source === null && isLocalHost && mayProbe,
+      staleTime: 0,
+    },
   });
   useEffect(() => {
-    if (source !== null) return;
+    if (source !== null || !mayProbe) return;
     const timer = setTimeout(() => setSource("cloud"), PROBE_DEADLINE_MS);
     return () => clearTimeout(timer);
-  }, [source]);
+  }, [source, mayProbe]);
   // Latched during render from the first answer: the method's policy keeps
   // polling a `downloading` answer, and a later "bytes" must not move a
   // playing element off the cloud.
@@ -132,7 +146,10 @@ function useMediaSource(
   if (source === null) {
     if (localHostId !== null && !isLocalHost) {
       setSource("cloud");
-    } else if (isLocalHost && (answer !== undefined || probe.isError)) {
+    } else if (
+      isLocalHost &&
+      (answer !== undefined || (probe.isError && mayProbe))
+    ) {
       setSource(answer === "bytes" ? "host" : "cloud");
     }
   }
@@ -219,10 +236,10 @@ function CloudMediaContent(props: {
 }) {
   const { guard } = props;
   const { sha256, status } = props.object;
-  const client = useHostClientForHostId(props.hostId);
+  const hostClient = useHostClientForHostId(props.hostId);
   const viewerUserId = useCloudChatViewerId();
-  const query = useHostQuery({
-    client,
+  const query = useHostQueryWithResponseMap({
+    client: guard?.client ?? hostClient,
     method: "epic.readArtifactObject",
     params: {
       epicId: props.epicId,
@@ -231,6 +248,10 @@ function CloudMediaContent(props: {
     },
     cacheKeyIdentity: [viewerUserId, guard?.scope ?? null],
     ...guardedObjectQuery(guard, sha256),
+    mapResponse: heldObjectResponse<EpicReadArtifactObjectResponse>(
+      guard,
+      sha256,
+    ),
     options: {
       // Under a guard, an address is asked for only on an answer naming the
       // object: while the answer is awaited, this waits too.
@@ -249,10 +270,11 @@ function CloudMediaContent(props: {
     );
     return () => clearTimeout(timer);
   }, [expiresAt, refetch]);
-  return query.data?.kind === "url" ? (
+  const url = heldUrl(query.data, guard, sha256);
+  return url !== null ? (
     <MediaElement
       kind={props.kind}
-      url={query.data.url}
+      url={url}
       onRetry={async () => {
         if (showHostUpdateNeededForGesture(props.hostId)) return;
         await refetch({ throwOnError: true });
@@ -271,6 +293,16 @@ function CloudMediaContent(props: {
       }
     />
   );
+}
+
+/** The stream address to play: only while what it was got for holds. */
+function heldUrl(
+  answer: EpicReadArtifactObjectResponse | undefined,
+  guard: ArtifactObjectGuard | null,
+  sha256: string,
+): string | null {
+  if (answer?.kind !== "url" || guard?.holds(sha256) === false) return null;
+  return answer.url;
 }
 
 function MediaStatus({ loading }: { readonly loading: boolean }) {

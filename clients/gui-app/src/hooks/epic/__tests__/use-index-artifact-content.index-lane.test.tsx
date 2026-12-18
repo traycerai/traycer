@@ -60,9 +60,16 @@ function WhenSessionOpen(props: { readonly children: ReactNode }): ReactNode {
   return useMaybeOpenEpicHandle() === null ? null : props.children;
 }
 
-function headEntry(content: FakeIndexEntry["content"]): FakeIndexEntry {
-  const base = entryOf("page", { kind: "html" });
+function headEntryOf(
+  id: string,
+  content: FakeIndexEntry["content"],
+): FakeIndexEntry {
+  const base = entryOf(id, { kind: "html" });
   return { artifact: { ...base.artifact, layout: "folder" }, content };
+}
+
+function headEntry(content: FakeIndexEntry["content"]): FakeIndexEntry {
+  return headEntryOf("page", content);
 }
 
 const HEAD = {
@@ -179,6 +186,32 @@ describe("useIndexArtifactContent on the index lane", () => {
 
     expect(pinnedCoverage()).toBe("unavailable");
     expect(view.result.current?.state).toBe("unavailable");
+  });
+
+  it("names two artifacts' readers apart even when they hold the same content", async () => {
+    rig.lane.upsert([headEntryOf("x", HEAD), headEntryOf("y", HEAD)]);
+    const view = renderHook(
+      () => [useIndexArtifactContent("x"), useIndexArtifactContent("y")],
+      {
+        wrapper: (props) => (
+          <rig.Wrapper>
+            <WhenSessionOpen>{props.children}</WhenSessionOpen>
+          </rig.Wrapper>
+        ),
+      },
+    );
+    await waitFor(() =>
+      expect(view.result.current.map((held) => held?.state)).toEqual([
+        "shown",
+        "shown",
+      ]),
+    );
+
+    const [x, y] = view.result.current;
+    if (x?.state !== "shown" || y?.state !== "shown")
+      throw new Error("not shown");
+    expect(x.shown.content.refs).toEqual(y.shown.content.refs);
+    expect(x.shown.reader.scope).not.toBe(y.shown.reader.scope);
   });
 
   it("names the content unavailable, under a new reader scope, once the authority changes after an answer without references", async () => {
