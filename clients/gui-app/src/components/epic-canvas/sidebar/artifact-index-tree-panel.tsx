@@ -1,7 +1,5 @@
 import { useEpicStore } from "@/hooks/use-epic-store";
 import {
-  useCallback,
-  useEffect,
   useLayoutEffect,
   useRef,
   useState,
@@ -12,10 +10,11 @@ import type {
   EpicIndexPinnedRow,
   EpicIndexPosition,
 } from "@traycer/protocol/host/epic/index-subscribe";
+import { OverlayAnchorHoldContext } from "@/components/ui/overlay-anchor-hold";
 import {
-  OverlayAnchorHoldContext,
-  registerOverlayAnchor,
-} from "@/components/ui/overlay-anchor-hold";
+  useArtifactIndexViewportRow,
+  useArtifactIndexViewportRows,
+} from "@/components/epic-canvas/use-artifact-index-viewport";
 import { Skeleton } from "@/components/ui/skeleton";
 import { isEditableRole } from "@/lib/epic-permissions";
 import {
@@ -30,15 +29,8 @@ import { epicIndexSelectionPositionKey } from "@traycer/protocol/host/epic/index
 import { isArtifactIndexRowSelected } from "@/stores/epics/artifact-index/artifact-index-selection";
 import { canonicalIndexLevelKey } from "@/stores/epics/artifact-index/artifact-index-store";
 import { pinnedPosition } from "@/stores/epics/artifact-index/index-write-overlay";
-import {
-  artifactIndexTreeIndexOf,
-  type ArtifactIndexTreeRow,
-} from "@/stores/epics/artifact-index/artifact-index-tree";
-import type {
-  ArtifactIndexSession,
-  IndexLevelHold,
-  IndexLevelWindow,
-} from "@/stores/epics/artifact-index/artifact-index-session";
+import type { ArtifactIndexTreeRow } from "@/stores/epics/artifact-index/artifact-index-tree";
+import type { IndexLevelWindow } from "@/stores/epics/artifact-index/artifact-index-session";
 import {
   usePanelHeaderSearchOpen,
   usePanelHeaderSearchStore,
@@ -131,12 +123,6 @@ export function ArtifactIndexTreePanelBody(props: {
   );
 }
 
-interface RowAnchor {
-  readonly session: ArtifactIndexSession;
-  readonly hold: IndexLevelHold;
-  readonly offset: number;
-}
-
 function IndexViewportRow(props: {
   readonly index: SidebarIndexTree;
   readonly tabId: string;
@@ -145,75 +131,17 @@ function IndexViewportRow(props: {
   readonly pinMount: (rowKey: string) => () => void;
 }) {
   const { index, row, offset, pinMount } = props;
-  const { tree, session } = index;
-  const ref = useRef<HTMLDivElement>(null);
-  const leases = useRef(0);
-  const anchor = useRef<RowAnchor | null>(null);
-  const focusHold = useRef<(() => void) | null>(null);
-  const placement = useRef(tree.layout);
-  const key = row.key;
-  const syncAnchor = useCallback(() => {
-    const previous = anchor.current;
-    const picked =
-      leases.current > 0 ? placement.current.loadedByKey.get(key) : undefined;
-    const level =
-      picked === undefined
-        ? undefined
-        : placement.current.levels.get(picked.level)?.level.key;
-    if (level === undefined || picked === undefined) {
-      previous?.hold.release();
-      anchor.current = null;
-      return;
-    }
-    if (
-      previous?.session === session &&
-      previous.hold.canonicalKey === picked.level
-    ) {
-      if (previous.offset === picked.offset) return;
-      previous.hold.setAnchors([picked.offset]);
-      anchor.current = { ...previous, offset: picked.offset };
-      return;
-    }
-    const hold = session.holdLevel(level);
-    hold.setAnchors([picked.offset]);
-    previous?.hold.release();
-    anchor.current = { session, hold, offset: picked.offset };
-  }, [key, session]);
-  useLayoutEffect(() => {
-    placement.current = tree.layout;
-    syncAnchor();
-  }, [syncAnchor, tree.layout]);
-  const hold = useCallback(() => {
-    leases.current += 1;
-    syncAnchor();
-    const releaseMount = pinMount(key);
-    return () => {
-      leases.current -= 1;
-      syncAnchor();
-      releaseMount();
-    };
-  }, [key, pinMount, syncAnchor]);
-  useLayoutEffect(() => {
-    const element = ref.current;
-    if (element === null) return;
-    return registerOverlayAnchor(element, hold);
-  }, [hold]);
-  useEffect(() => () => focusHold.current?.(), []);
+  const { ref, hold, onFocus, onBlur } = useArtifactIndexViewportRow({
+    session: index.session,
+    layout: index.tree.layout,
+    rowKey: row.key,
+    pinMount,
+  });
   return (
     <div
       ref={ref}
-      onFocus={() => {
-        focusHold.current ??= hold();
-      }}
-      onBlur={(event) => {
-        if (
-          event.relatedTarget instanceof Node &&
-          event.currentTarget.contains(event.relatedTarget)
-        )
-          return;
-        focusHold.current?.();
-        focusHold.current = null;
-      }}
+      onFocus={onFocus}
+      onBlur={onBlur}
       className="absolute inset-x-0 h-7"
       data-row-key={row.key}
       style={{ top: `${offset * ROW_REM}rem` }}
@@ -233,32 +161,13 @@ function IndexTreeViewport(props: {
   const { session, sort, tree, expand } = index;
   const list = useRef<HTMLDivElement>(null);
   const window = useTreeWindow(list, tree.count);
-  const [heldRows, setHeldRows] = useState<ReadonlyMap<symbol, string>>(
-    () => new Map(),
-  );
-  const pinMount = useCallback((row: string) => {
-    const id = Symbol();
-    setHeldRows((previous) => new Map(previous).set(id, row));
-    return () =>
-      setHeldRows((previous) => {
-        const next = new Map(previous);
-        next.delete(id);
-        return next;
-      });
-  }, []);
-  const { setWindow } = tree;
+  const { offsets, pinMount } = useArtifactIndexViewportRows(tree, window);
   const { reveal, restart } = useArtifactIndexReveal(
     session,
     sort,
     tabId,
     expand,
   );
-
-  useEffect(() => {
-    const end = Math.min(tree.count, window.end);
-    setWindow(end <= window.start ? null : { start: window.start, end });
-  }, [setWindow, tree.count, window]);
-  useEffect(() => () => setWindow(null), [setWindow]);
 
   const searchOpen = usePanelHeaderSearchOpen(tabId, "artifacts");
   const revealIndex =
@@ -292,35 +201,19 @@ function IndexTreeViewport(props: {
   if (tree.rootTotal === null && tree.count === 0) {
     return <Skeleton aria-busy="true" className="mx-2 my-1 h-7" />;
   }
-  const visibleOffsets = new Set<number>();
-  for (let at = window.start; at < Math.min(window.end, tree.count); at += 1) {
-    visibleOffsets.add(at);
-  }
-  for (const key of heldRows.values()) {
-    const held = tree.layout.loadedByKey.get(key);
-    if (held === undefined) continue;
-    const offset = artifactIndexTreeIndexOf(
-      tree.layout,
-      held.level,
-      held.offset,
+  const rows = offsets.map((offset) => {
+    const row = tree.rowAt(offset);
+    return row === null ? null : (
+      <IndexViewportRow
+        key={row.key}
+        index={index}
+        tabId={tabId}
+        row={row}
+        offset={offset}
+        pinMount={pinMount}
+      />
     );
-    if (offset !== null) visibleOffsets.add(offset);
-  }
-  const rows = [...visibleOffsets]
-    .sort((left, right) => left - right)
-    .map((offset) => {
-      const row = tree.rowAt(offset);
-      return row === null ? null : (
-        <IndexViewportRow
-          key={row.key}
-          index={index}
-          tabId={tabId}
-          row={row}
-          offset={offset}
-          pinMount={pinMount}
-        />
-      );
-    });
+  });
   return (
     <div role="tree" aria-label="Task artifacts tree">
       <div
