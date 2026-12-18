@@ -198,8 +198,8 @@ function InboxNavRow(props: {
     contentHandlers,
     popoverProps,
   } = useNotificationCenter();
-  // Tasks, as the Needs you header counts them. Skill decisions are among
-  // Needs attention's rows, so they count in `bellState`'s red count.
+  // Tasks, as the Needs you header counts them. The skill news reaches the row
+  // through `bellState` (`useBellState`).
   const needsYouCount = useNotificationsNeedsYouCount();
   const attentionCount = bellState.kind === "attention" ? bellState.count : 0;
   const pill = inboxPillOf({
@@ -334,8 +334,7 @@ interface InboxPill {
 
 /**
  * The Notifications row's one count, as the header's bell picks its mark:
- * tasks and changed-without-approval lines, else what needs attention, skill
- * decisions and failures among it. `null` with nothing to count.
+ * tasks, else what needs attention. `null` with nothing to count.
  */
 function inboxPillOf(input: {
   readonly needsYou: number;

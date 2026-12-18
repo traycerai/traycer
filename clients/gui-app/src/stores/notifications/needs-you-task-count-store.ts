@@ -31,16 +31,15 @@ export function useNotificationsNeedsYouCount(): number {
 }
 
 /**
- * The bell's state with the skill news in it. An unread waiting row is one
- * of Needs attention's rows, an environment's several skills or one skill's
- * change, so it adds one to the red count, as a notification there does,
- * while Needs action is switched on on this device. The changed-without-
- * approval lines, and the unread waiting rows when they arrive in Recent
- * activity (`WAITING_ROWS_IN_RECENT`), are unread activity like any other
- * Recent row: the quiet dot, in no number. Waiting rows stay decisions, so
- * switching Needs action off silences them either way. While the feed's own
- * state is unknown the bell stays unknown: a mark from the skills alone would
- * read as exact.
+ * The bell's state with the skill news in it. The changed-without-approval
+ * lines and the unread waiting rows are unread activity like any other Recent
+ * row: the quiet dot, in no number. Waiting rows stay decisions, so they light
+ * it only while Needs action is switched on on this device. With
+ * `WAITING_ROWS_IN_RECENT` off, an unread waiting row is one of Needs
+ * attention's rows instead, an environment's several skills or one skill's
+ * change, and adds one to the red count, as a notification there does. While
+ * the feed's own state is unknown the bell stays unknown: a mark from the
+ * skills alone would read as exact.
  */
 export function useBellState(): NotificationBellState {
   const state = useNotificationBellState();

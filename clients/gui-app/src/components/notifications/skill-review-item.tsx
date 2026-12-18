@@ -78,11 +78,11 @@ export function SkillReviewEnvironmentItem(props: {
  * Enter there opens it; inside it the body is the button that opens it, named
  * by its title and described by its detail, and beside it the age and the
  * tick, which reads it. Read, by its tick, by opening it, by Mark all read or
- * by Clear, it moves from Needs attention to Recent activity with the read
- * look and no tick, until a newer request in its environment makes it unread
- * again; it goes only when nothing waits, for every reviewer once one decides.
+ * by Clear, it is listed in Recent activity with the read look and no tick,
+ * until a newer request in its environment makes it unread again; it goes
+ * only when nothing waits, for every reviewer once one decides.
  *
- * Needs attention's section still draws its rows while it fades out. A row
+ * A section still draws its rows while it fades out. A row
  * leaving with it keeps any focus it holds but is marked departing, as a
  * notification row is, so Up and Down step on from it to a live row, and a
  * press no longer opens a change that is already decided. Removed while it

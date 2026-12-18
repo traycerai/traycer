@@ -12,12 +12,11 @@ import { signedInUserId, useAuthStore } from "@/stores/auth/auth-store";
 
 /**
  * One change waiting for this person's decision, drawn among the bell's
- * Needs attention rows. It is read from the store's lists and never kept as
- * a notification, so it goes for every reviewer the moment one of them
- * decides.
+ * rows. It is read from the store's lists and never kept as a notification,
+ * so it goes for every reviewer the moment one of them decides.
  */
 export interface SkillReviewRequest {
-  /** Where Review opens: Personal, or the team's configuration. */
+  /** Where pressing its row opens: Personal, or the team's configuration. */
   readonly configurationId: ConfigurationId;
   /** The environment whose list holds it, as the Skills page reads it there. */
   readonly environmentId: string;
@@ -65,7 +64,7 @@ export function skillReviewFeedId(request: SkillReviewRequest): string {
   return `skill-review:${request.skill.skillId}:${request.change.version}`;
 }
 
-/** An environment where more than one skill waits, drawn as one of Needs attention's rows. */
+/** An environment where more than one skill waits, drawn as one of the bell's rows. */
 export interface SkillReviewEnvironmentRow {
   readonly kind: "environment";
   /** How many skills wait there. */
@@ -74,7 +73,7 @@ export interface SkillReviewEnvironmentRow {
   readonly latest: SkillReviewRequest;
 }
 
-/** A skill row among Needs attention's: one request, or an environment's several. */
+/** A waiting row in the bell: one request, or an environment's several. */
 export type SkillReviewRow =
   | { readonly kind: "request"; readonly request: SkillReviewRequest }
   | SkillReviewEnvironmentRow;
@@ -82,7 +81,7 @@ export type SkillReviewRow =
 /**
  * The bell's skill rows for `requests`, newest first as they are. An
  * environment where more than one skill waits is one row, where its newest
- * request would be, and its Review opens that environment's Needs approval
+ * request would be, and pressing it opens that environment's Needs approval
  * list. A skill waiting alone keeps its own row, one for each change of it,
  * and so does a request that list would not show.
  */
@@ -128,7 +127,7 @@ export function skillReviewRowAt(row: SkillReviewRow): number {
   return row.kind === "request" ? row.request.change.at : row.latest.change.at;
 }
 
-/** The environment whose seen moment a row is read against: where its Review opens. */
+/** The environment whose seen moment a row is read against: where pressing it opens. */
 export function skillReviewRowEnvironmentId(row: SkillReviewRow): string {
   return row.kind === "request"
     ? row.request.environmentId
@@ -140,11 +139,11 @@ export function skillReviewRowEnvironmentId(row: SkillReviewRow): string {
  * counts in the bell's red number. On: it arrives in Recent activity, unread,
  * with the bell's quiet dot and in no number. Either way it is read the same.
  */
-export const WAITING_ROWS_IN_RECENT: boolean = false;
+export const WAITING_ROWS_IN_RECENT: boolean = true;
 
 /** The bell's skill rows, by whether the person has read them. */
 export interface BellSkillReviewRows {
-  /** Asked for after the person's seen moment in their environment: Needs attention's, counted in the bell's number. */
+  /** Asked for after the person's seen moment in their environment: listed and marked where `WAITING_ROWS_IN_RECENT` puts them. */
   readonly unread: readonly SkillReviewRow[];
   /** Read: listed in Recent activity, as a read prompt is, until nothing waits there. */
   readonly read: readonly SkillReviewRow[];

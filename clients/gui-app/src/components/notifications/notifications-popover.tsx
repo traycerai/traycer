@@ -414,10 +414,10 @@ export function NotificationsPopover(
   const allNeedsYouItems = useNeedsYouItems("all");
   const needsYouItems = inbox ? allNeedsYouItems : NO_NEEDS_YOU_ITEMS;
   // No notification row stands for a skill request: its rows are placed by
-  // time among Attention's, as one of them would be.
+  // time among a section's notifications, as one of them would be.
   const skillRows = useBellSkillReviewRows();
-  // Unread waiting rows wait among Needs attention's rows, unless they arrive
-  // in Recent activity (`WAITING_ROWS_IN_RECENT`).
+  // Unread waiting rows arrive in Recent activity, unless the switch keeps
+  // them among Needs attention's rows (`WAITING_ROWS_IN_RECENT`).
   const skillRowTimes = useMemo(
     () =>
       WAITING_ROWS_IN_RECENT ? [] : skillRows.unread.map(skillReviewRowTime),
@@ -858,8 +858,8 @@ export function NotificationsPopover(
     [skillNews, handleOpenSkillChanges],
   );
 
-  // Recent activity's rows that are not notifications: the lines, and the
-  // waiting rows the person has read.
+  // Recent activity's rows that are not notifications: the lines and the
+  // waiting rows it lists.
   const drawRecentOther = useCallback(
     (feedId: string): ReactNode =>
       drawChangeLine(feedId) ?? drawSkillRow(feedId),
@@ -1045,7 +1045,7 @@ interface NotificationsFeedSectionsProps {
   /** The Needs you group, above everything else. */
   readonly needsYou: ReactNode;
   readonly attentionLabel: string;
-  /** Attention's rows as drawn: its notifications, and the skill rows placed among them. */
+  /** Attention's rows as drawn: its notifications, and any skill rows placed among them. */
   readonly attentionItems: readonly NotificationFeedItem[];
   readonly drawSkillRow: (feedId: string) => ReactNode;
   /** Recent's rows as drawn: its notifications, and the changed-without-approval lines placed among them. */
@@ -1539,7 +1539,7 @@ interface SkillNewsInFeed {
   readonly isMarkingAllRead: boolean;
   readonly isClearing: boolean;
   readonly markLineRead: (line: SkillChangeLine) => void;
-  /** A waiting row's tick and its Review read it. */
+  /** A waiting row's tick, and pressing it, read it. */
   readonly markRowRead: (row: SkillReviewRow) => void;
   /**
    * Mark all read and Clear read every line and unread waiting row, as they

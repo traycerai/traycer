@@ -9,7 +9,7 @@ export type BellMark = "needsYou" | "attention" | "unknown" | "quietDot" | null;
 
 /**
  * The amber count of tasks needing the person; else the red count of what
- * needs attention, skill decisions and failures among it; else the hollow
+ * needs attention, failures among it; else the hollow
  * `unknown` dot; else the quiet dot for anything unread.
  */
 export function bellMarkOf(
