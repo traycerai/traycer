@@ -671,9 +671,7 @@ function SkillDialogMenu(props: SkillDialogMenuProps): ReactNode {
  * would reopen the menu with a tooltip nothing pointed at.
  */
 function SkillDialogMenuItems(props: SkillDialogMenuProps): ReactNode {
-  const [openTooltip, setOpenTooltip] = useState<SkillMenuItemId | null>(
-    null,
-  );
+  const [openTooltip, setOpenTooltip] = useState<SkillMenuItemId | null>(null);
   // A tooltip that went with the wait is not left open for the next one.
   if (!props.waiting && openTooltip !== null) setOpenTooltip(null);
   const tooltipOf = (id: SkillMenuItemId): SkillMenuItemTooltip => ({
