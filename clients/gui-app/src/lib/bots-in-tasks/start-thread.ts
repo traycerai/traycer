@@ -26,11 +26,13 @@ import {
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { ChatDraftTileRef } from "@/stores/epics/canvas/types";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import {
   NEW_THREAD_TITLE,
   openCreatedThread,
   openInBotsPaneOnLeft,
   openInSidePane,
+  openThread,
   taskChatTileRef,
 } from "./open-task-pane";
 import { olderComputerCreateRefusal } from "./older-computer";
@@ -169,6 +171,50 @@ export function createBotThread(
   createBotThreadWithDraft(taskId, botChatId, anchor, { draft: null, fork });
 }
 
+/**
+ * Whether `chat` is the person's own live thread of `bot` from the message
+ * `anchorMessageId`, on the bot's computer.
+ */
+export function isViewersThreadAt(
+  chat: ChatProjection,
+  bot: { readonly id: string; readonly hostId: string | null },
+  anchorMessageId: string,
+): boolean {
+  return (
+    chat.threadOf === bot.id &&
+    chat.anchorMessageId === anchorMessageId &&
+    chat.ownedByViewer &&
+    chat.archivedAt === null &&
+    chat.hostId === bot.hostId
+  );
+}
+
+/**
+ * The person's thread of `botChatId` from the message `anchorMessageId`: the
+ * earliest created, which is the one the host adds a first Send from that
+ * message to. `null` when the app knows of none.
+ */
+export function viewersThreadAt(
+  chats: Readonly<Record<string, ChatProjection>>,
+  botChatId: string,
+  anchorMessageId: string,
+): ChatProjection | null {
+  if (!Object.hasOwn(chats, botChatId)) return null;
+  const bot = chats[botChatId];
+  let earliest: ChatProjection | null = null;
+  for (const chat of Object.values(chats)) {
+    if (!isViewersThreadAt(chat, bot, anchorMessageId)) continue;
+    if (earliest === null || chat.createdAt < earliest.createdAt)
+      earliest = chat;
+  }
+  return earliest;
+}
+
+/**
+ * Open the person's thread from `anchor` when the app knows of one, with its
+ * box as it is; otherwise open a draft of a new one, created at its first
+ * Send. `null` makes a fresh thread.
+ */
 export function createBotThreadWithDraft(
   taskId: string,
   botChatId: string,
@@ -178,6 +224,18 @@ export function createBotThreadWithDraft(
     readonly fork: ThreadFork | null;
   },
 ): void {
+  if (anchor !== null) {
+    const chats = getOpenEpicRegistry().peek(taskId)?.store.getState()
+      .chats.byId;
+    const existing =
+      chats === undefined
+        ? null
+        : viewersThreadAt(chats, botChatId, anchor.messageId);
+    if (existing !== null) {
+      openThread(taskId, existing.id);
+      return;
+    }
+  }
   openDraft(
     taskId,
     {

@@ -42,9 +42,12 @@ import {
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import {
   createBotThread,
+  viewersThreadAt,
   type BotThreadAnchor,
 } from "@/lib/bots-in-tasks/start-thread";
 import { cn } from "@/lib/utils";
+import { ThreadGlyph } from "@/components/task-bots/thread-glyph";
+import { useEpicStore } from "@/hooks/use-epic-store";
 import { focusIntroComposer } from "@/components/task-bots/intro-choices";
 import {
   setCourierReply,
@@ -658,6 +661,10 @@ export function CourierBubbleActions(props: {
   const { scope, anchor } = props;
   // A touch screen's dock keeps Edit last, after Copy text.
   const touch = useCourierActionLine().size === "icon-sm-touch";
+  const hasThread = useEpicStore(
+    (s) =>
+      viewersThreadAt(s.chats.byId, scope.botChatId, anchor.messageId) !== null,
+  );
   return (
     <>
       <CourierReplyActionButton
@@ -670,12 +677,18 @@ export function CourierBubbleActions(props: {
       {touch ? null : props.edit}
       {scope.canCreateThread ? (
         <BubbleActionButton
-          label="Create thread"
+          label={hasThread ? "Open thread" : "Create thread"}
           onClick={() => {
             createBotThread(scope.taskId, scope.botChatId, anchor, null);
           }}
         >
-          <MessageSquarePlus className="size-3.5" aria-hidden />
+          {/* Touch shows no tooltip, so the icon alone tells opening the
+              thread (its own mark) from starting one. */}
+          {hasThread ? (
+            <ThreadGlyph className="size-3.5" aria-hidden />
+          ) : (
+            <MessageSquarePlus className="size-3.5" aria-hidden />
+          )}
         </BubbleActionButton>
       ) : null}
       <CourierActionDivider />

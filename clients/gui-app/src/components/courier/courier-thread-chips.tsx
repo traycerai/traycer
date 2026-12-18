@@ -13,6 +13,7 @@ import { useEpicStore } from "@/hooks/use-epic-store";
 import { useAuthStore, type AuthProfile } from "@/stores/auth/auth-store";
 import { openThread } from "@/lib/bots-in-tasks/open-task-pane";
 import {
+  isViewersThreadAt,
   threadPreviewLine,
   threadPreviewTitle,
 } from "@/lib/bots-in-tasks/start-thread";
@@ -57,11 +58,11 @@ export function CourierThreadChip(props: {
     useShallow((s) =>
       Object.values(s.chats.byId).filter(
         (chat) =>
-          chat.threadOf === scope.botChatId &&
-          chat.anchorMessageId === anchorId &&
-          chat.ownedByViewer &&
-          chat.archivedAt === null &&
-          chat.hostId === scope.hostId,
+          isViewersThreadAt(
+            chat,
+            { id: scope.botChatId, hostId: scope.hostId },
+            anchorId,
+          ),
       ),
     ),
   );
