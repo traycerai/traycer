@@ -37,6 +37,10 @@ import {
   useNamedHostScope,
   type HostScope,
 } from "@/components/settings/host-scope/use-host-scope";
+import {
+  useSettingsEnvironmentPickStore,
+  type PendingMove,
+} from "@/stores/settings/settings-environment-pick-store";
 import { followMovedComputer } from "@/components/settings/move/one-plan/follow-moved-computer";
 import { MoveDestinationPicker } from "@/components/settings/move/one-plan/move-destination-picker";
 import {
@@ -397,6 +401,7 @@ function usePersonalLeaveForOnePlan(
 }
 
 function finishCompletedMove(input: {
+  readonly act: number;
   readonly hostId: string;
   readonly hostName: string;
   readonly destination: MoveDestination;
@@ -412,32 +417,27 @@ function finishCompletedMove(input: {
   followMovedComputer(input);
 }
 
-/**
- * What a lost move's progress dialog takes back should the move never have
- * committed: where the computer started, and the Keep local this move to
- * Local records (none when the person had already answered it). Nothing,
- * whatever the computer reads, once the host answered that the cloud
- * committed it (`commitKnown`).
- */
-function lostMoveUndo(
-  input: {
-    readonly hostId: string;
-    readonly destination: MoveDestination;
-    readonly reading: OnePlanMoveReading;
-  },
-  commitKnown: boolean,
-): {
-  readonly commitKnown: boolean;
-  readonly sourceEnvironmentId: string | null;
-  readonly keptLocal: boolean;
-} {
-  return {
-    commitKnown,
-    sourceEnvironmentId:
-      input.reading.target.sourceSnapshot?.environmentId ?? null,
-    keptLocal:
-      input.destination.kind === "local" &&
-      !useOnePlanMoveStore.getState().keptLocalHostIds.has(input.hostId),
+/** Keep display data only. Claims belong to the host even when its reply is lost. */
+function stopNoteAfterMove(
+  act: number,
+  hostId: string,
+  userId: string,
+  rows: readonly EnvironmentMovePersonalProfile[],
+  states: PersonalLeaveAccountStates,
+): () => void {
+  const signedInRows = rows.filter(
+    (row) => states.get(personalLeaveAddress(row))?.kind === "signed-in",
+  );
+  const current = () =>
+    signedInUserId(useAuthStore.getState()) === userId &&
+    useSettingsEnvironmentPickStore.getState().moveActs.get(hostId) === act;
+  return () => {
+    if (!current()) return;
+    useStopNotesStore.getState().add({
+      hostId,
+      lines: (results) =>
+        current() ? unkeptSignInLines(results, signedInRows) : [],
+    });
   };
 }
 
@@ -466,8 +466,10 @@ function settlePersonalLeaveCompletion(input: {
   input.settle(input.profileResults);
   for (const line of unkeptSignInLines(
     input.profileResults,
-    input.rows,
-    input.states,
+    input.rows.filter(
+      (row) =>
+        input.states.get(personalLeaveAddress(row))?.kind === "signed-in",
+    ),
   ))
     toast(line);
 }
@@ -486,10 +488,10 @@ interface PersonalLeaveAccountsHandle {
     }[],
   ) => void;
   readonly settle: (results: readonly EnvironmentMoveProfileResult[]) => void;
-  readonly committed: () => void;
 }
 
 function handleConfirmOutcome(input: {
+  readonly act: number;
   readonly outcome: OnePlanMoveOutcome;
   readonly reading: OnePlanMoveReading;
   readonly hostId: string;
@@ -497,6 +499,7 @@ function handleConfirmOutcome(input: {
   readonly destination: MoveDestination;
   readonly destinationName: string;
   readonly targetTeamEnvId: string | null;
+  readonly dispatched: PendingMove | null;
   readonly isPersonalToLocal: boolean;
   readonly rows: readonly EnvironmentMovePersonalProfile[];
   readonly states: PersonalLeaveAccountStates;
@@ -519,8 +522,22 @@ function handleConfirmOutcome(input: {
    */
   readonly accountCurrent: boolean;
 }): void {
+  const { outcome, dispatched } = input;
+  // A temporary verification pause is not retirement. Keep the press's
+  // account and let the watcher resume when that account is verified.
+  // waitForMove rejects a replaced press, including across A → B → A.
+  if (
+    dispatched !== null &&
+    ((outcome.kind === "lost" && !outcome.commitKnown) ||
+      (!input.accountCurrent &&
+        (outcome.kind === "lost" || outcome.kind === "completed")))
+  ) {
+    const picks = useSettingsEnvironmentPickStore.getState();
+    picks.waitForMove({ ...dispatched, executing: false });
+    if (input.openingCurrent && picks.moveActs.get(input.hostId) === input.act)
+      input.onClose();
+  }
   if (!input.accountCurrent) return;
-  const { outcome } = input;
   switch (outcome.kind) {
     case "stale":
       if (!input.openingCurrent) return;
@@ -541,39 +558,30 @@ function handleConfirmOutcome(input: {
       input.setConfirmError(SETTINGS_REFUSED_MESSAGE);
       return;
     case "lost": {
-      if (input.isPersonalToLocal) {
-        input.leaveAccounts.committed();
-        useStopNotesStore.getState().add({
-          hostId: input.hostId,
-          lines: (results) =>
-            unkeptSignInLines(results, input.rows, input.states),
-        });
-      }
-      // A move that restarts its host loses execute's answer, and is
-      // committed all the same: the review closes and Settings follows the
-      // computer, as for a completed move. Should the progress dialog find it
-      // never committed, it undoes both.
-      const undo = lostMoveUndo(input, outcome.commitKnown);
-      finishCompletedMove({
+      const targetEnvironmentId =
+        input.reading.plan.targetEnvironmentId ?? input.targetTeamEnvId;
+      const move = {
         hostId: input.hostId,
         hostName: input.hostName,
-        destination: input.destination,
-        targetEnvironmentId:
-          input.reading.plan.targetEnvironmentId ?? input.targetTeamEnvId,
-        keepLocal: input.keepLocal,
-        onClose: input.onClose,
-        openingCurrent: input.openingCurrent,
-      });
-      useMoveProgressDialogStore.getState().openDialog({
-        hostId: input.hostId,
-        hostName: input.hostName,
-        planId: input.reading.plan.planId,
-        movedCount: plannedMoveCount(input.reading.plan),
+        acceptanceId: outcome.acceptanceId,
         commitGeneration: outcome.commitGeneration,
-        ...undo,
-        destinationLabel: input.destinationName,
         destinationKind: input.destination.kind,
-      });
+      };
+      const current =
+        input.openingCurrent &&
+        useSettingsEnvironmentPickStore.getState().acts === input.act;
+      if (outcome.commitKnown) {
+        dispatched?.onLocal?.();
+        finishCompletedMove({ ...input, targetEnvironmentId });
+      }
+      if (current)
+        useMoveProgressDialogStore.getState().openDialog({
+          ...move,
+          planId: input.reading.plan.planId,
+          movedCount: plannedMoveCount(input.reading.plan),
+          commitKnown: outcome.commitKnown,
+          destinationLabel: input.destinationName,
+        });
       return;
     }
     case "completed":
@@ -588,6 +596,7 @@ function handleConfirmOutcome(input: {
         });
       }
       finishCompletedMove({
+        act: input.act,
         hostId: input.hostId,
         hostName: input.hostName,
         destination: input.destination,
@@ -606,7 +615,8 @@ function personalSourceEnvironmentId(
   direction: MoveDirection,
   environments: readonly EnvironmentDescriptorV11[],
 ): string | null {
-  if (direction !== "personal_to_team") return null;
+  if (direction !== "personal_to_team" && direction !== "personal_to_local")
+    return null;
   return (
     environments.find((env) => env.kind === "personal")?.environmentId ?? null
   );
@@ -857,6 +867,9 @@ function PlannedRouteSession(props: {
     if (release === null) return;
     const life = openingLife.current;
     const pressedBy = signedInUserId(useAuthStore.getState());
+    const act = useSettingsEnvironmentPickStore
+      .getState()
+      .startMove(request.hostId);
     setConfirmError(null);
     const rows = leave.personalProfiles ?? [];
     const states = leave.leaveAccounts.states;
@@ -865,10 +878,54 @@ function PlannedRouteSession(props: {
     const profileSignIns = isPersonalToLocal
       ? personalLeaveSignIns(rows, states)
       : [];
+    const returnClaims = leave.leaveAccounts.takeSubmitted(profileSignIns);
+    const ownsPress = () =>
+      useSettingsEnvironmentPickStore
+        .getState()
+        .moveActs.get(request.hostId) === act;
+    const pressCurrent = () =>
+      ownsPress() && signedInUserId(useAuthStore.getState()) === pressedBy;
+    const sourceEnvironmentId =
+      request.from === "local"
+        ? null
+        : (reading.target.sourceSnapshot?.environmentId ??
+          currentEnvironmentId);
+    let dispatched: PendingMove | null = null;
+    const onDispatch = (acceptanceId: string) => {
+      if (pressedBy === null || !ownsPress()) return;
+      dispatched = {
+        userId: pressedBy,
+        act,
+        executing: true,
+        onLocal: isPersonalToLocal
+          ? stopNoteAfterMove(act, request.hostId, pressedBy, rows, states)
+          : undefined,
+        move: {
+          acceptanceId,
+          direction,
+          sourceEnvironmentId,
+          hostId: request.hostId,
+          hostName,
+          commitGeneration: reading.plan.sharingGeneration + 1,
+          destinationKind: destination.kind,
+          targetEnvironmentId:
+            reading.plan.targetEnvironmentId ?? targetTeamEnvId,
+        },
+      };
+      useSettingsEnvironmentPickStore.getState().waitForMove(dispatched);
+    };
     void confirm
-      .mutateAsync({ reading, profileMode, profileSignIns })
+      .mutateAsync({ reading, profileMode, profileSignIns, onDispatch })
       .then((outcome) => {
+        const current = pressCurrent();
+        const open = current && openingLife.current === life;
+        if (outcome.kind === "completed") {
+          // The host's results, never dismissal, decide which it used.
+          returnClaims(true);
+          if (!current) leave.leaveAccounts.settle(outcome.profileResults);
+        } else if (outcome.kind !== "lost") returnClaims(open);
         handleConfirmOutcome({
+          act,
           outcome,
           reading,
           hostId: request.hostId,
@@ -876,6 +933,7 @@ function PlannedRouteSession(props: {
           destination,
           destinationName: dn,
           targetTeamEnvId,
+          dispatched,
           isPersonalToLocal,
           rows,
           states,
@@ -890,14 +948,19 @@ function PlannedRouteSession(props: {
           onClose,
           onPending,
           openingCurrent: openingLife.current === life,
-          accountCurrent: signedInUserId(useAuthStore.getState()) === pressedBy,
+          accountCurrent: current,
         });
       })
       .catch((error: unknown) => {
-        if (openingLife.current !== life) return;
-        if (error instanceof Error) setConfirmError(error.message);
+        const open = pressCurrent() && openingLife.current === life;
+        returnClaims(open);
+        if (open && error instanceof Error) setConfirmError(error.message);
       })
-      .finally(release);
+      .finally(() => {
+        if (dispatched !== null)
+          useSettingsEnvironmentPickStore.getState().forgetMove(dispatched);
+        release();
+      });
   };
 
   return (
@@ -1338,7 +1401,6 @@ function PendingOnePlanLeaveSignIn(props: {
 function unkeptSignInLines(
   results: readonly EnvironmentMoveProfileResult[],
   rows: readonly EnvironmentMovePersonalProfile[],
-  states: PersonalLeaveAccountStates,
 ): readonly string[] {
   const byAddress = new Map(
     rows.map((row) => [personalLeaveAddress(row), row]),
@@ -1353,7 +1415,7 @@ function unkeptSignInLines(
       continue;
     const address = personalLeaveAddress(result);
     const row = byAddress.get(address);
-    if (row !== undefined && states.get(address)?.kind === "signed-in")
+    if (row !== undefined)
       lines.push(
         personalLeaveSignInNotKept(
           row.label,

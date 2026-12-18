@@ -1,3 +1,4 @@
+import type { OnePlanMoveIntent } from "@traycer-clients/shared/environment/one-plan-move";
 import { useSettingsDefaultHostId } from "@/components/settings/settings-default-host";
 import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
 import { create } from "zustand";
@@ -8,6 +9,23 @@ import {
   UNRESOLVED_PICK,
   type EnvironmentPick,
 } from "@/lib/settings-environment-pages";
+
+/** Only these facts about an unanswered move travel with the window's pick. */
+export interface SavedMove extends OnePlanMoveIntent {
+  readonly hostName: string;
+  readonly destinationKind: "local" | "personal" | "team";
+}
+
+/** The press owns navigation. A later pick can supersede it without cancelling the move. */
+export interface PendingMove {
+  readonly move: SavedMove;
+  /** While execute is live only a reload should start a status watch. */
+  readonly executing?: boolean;
+  readonly userId: string;
+  readonly act: number;
+  /** Only in the pressing window, never persisted. */
+  readonly onLocal?: () => void;
+}
 
 /**
  * WHICH CONFIGURATION Settings ▸ Environment is showing: Personal, a team, or
@@ -43,6 +61,12 @@ interface SettingsEnvironmentPickState {
   readonly defaultPick: EnvironmentPick;
   readonly defaultHostId: string | null;
   readonly acts: number;
+  readonly pendingMoves: readonly PendingMove[];
+  /** The last Confirm on each computer, independent of later navigation. */
+  readonly moveActs: ReadonlyMap<string, number>;
+  readonly startMove: (hostId: string) => number;
+  readonly waitForMove: (pending: PendingMove) => void;
+  readonly forgetMove: (pending: PendingMove) => void;
   /** The person's act: a row, an Accept, a link or a card they pressed. */
   readonly setPick: (pick: EnvironmentPick | null) => void;
   readonly setPickUnprompted: (pick: EnvironmentPick | null) => void;
@@ -70,13 +94,23 @@ let endsFollowsOnAccountChange = false;
 function endFollowsOnAccountChange(): void {
   if (endsFollowsOnAccountChange) return;
   endsFollowsOnAccountChange = true;
+  let owner = useAuthStore.getState().contextMetadata?.userId ?? null;
   useAuthStore.subscribe((next, previous) => {
+    const nextOwner = next.contextMetadata?.userId ?? null;
     const switched =
-      next.contextMetadata?.userId !== previous.contextMetadata?.userId;
-    const signedOut =
-      next.status === "signed-out" && previous.status !== "signed-out";
-    if (switched || signedOut) {
-      useSettingsEnvironmentPickStore.getState().endFollows();
+      owner !== null && nextOwner !== null && owner !== nextOwner;
+    const retired =
+      next.status === "signed-out" &&
+      next.namedRetirementAccountId !== null &&
+      next.namedRetirementAccountId !== previous.namedRetirementAccountId;
+    if (retired) owner = null;
+    else if (nextOwner !== null) owner = nextOwner;
+    if (switched || retired) {
+      useSettingsEnvironmentPickStore.setState((state) => ({
+        acts: state.acts + 1,
+        moveActs: new Map(),
+        pendingMoves: [],
+      }));
     }
   });
 }
@@ -98,6 +132,35 @@ export const useSettingsEnvironmentPickStore =
     defaultPick: UNRESOLVED_PICK,
     defaultHostId: null,
     acts: 0,
+    pendingMoves: [],
+    moveActs: new Map(),
+    startMove: (hostId) => {
+      const act = get().startFollow();
+      set((state) => ({
+        moveActs: new Map(state.moveActs).set(hostId, act),
+        pendingMoves: state.pendingMoves.filter(
+          ({ move }) => move.hostId !== hostId,
+        ),
+      }));
+      return act;
+    },
+    waitForMove: (pending) =>
+      set((state) =>
+        state.moveActs.get(pending.move.hostId) !== pending.act
+          ? state
+          : {
+              pendingMoves: [
+                ...state.pendingMoves.filter(
+                  ({ move }) => move.hostId !== pending.move.hostId,
+                ),
+                pending,
+              ],
+            },
+      ),
+    forgetMove: (pending) =>
+      set((state) => ({
+        pendingMoves: state.pendingMoves.filter((entry) => entry !== pending),
+      })),
     setPick: (pick) =>
       set((state) => ({ pick: computerPick(pick), acts: state.acts + 1 })),
     setPickUnprompted: (pick) => set({ pick: computerPick(pick) }),

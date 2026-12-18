@@ -58,11 +58,6 @@ interface OnePlanMoveState {
   readonly close: () => void;
   readonly keepLocal: (hostId: string) => void;
   /**
-   * Takes back the signed-in account's Keep-local answer for `hostId`: a move
-   * to Local recorded it, and the move turned out never to have committed.
-   */
-  readonly undoKeepLocal: (hostId: string) => void;
-  /**
    * The computer is not where this review started. One reread per opening.
    * `clearFixedDestination` drops a destination the computer is already at,
    * so the picker shows. `environmentChanged` is a different environment on
@@ -183,32 +178,6 @@ export const useOnePlanMoveStore = create<OnePlanMoveState>()(
               [userId]: [...saved, hostId],
             },
           };
-        }),
-      undoKeepLocal: (hostId) =>
-        set((state) => {
-          if (!state.keptLocalHostIds.has(hostId)) return {};
-          const keptLocalHostIds = new Set(
-            [...state.keptLocalHostIds].filter((id) => id !== hostId),
-          );
-          const userId = signedInUserId(useAuthStore.getState());
-          if (
-            userId === null ||
-            userId.length === 0 ||
-            !Object.hasOwn(state.keptLocalByAccount, userId)
-          )
-            return { keptLocalHostIds };
-          const saved = hostIdsFrom(
-            readUnknown(state.keptLocalByAccount, userId),
-          ).filter((id) => id !== hostId);
-          const keptLocalByAccount: KeptLocalByAccount =
-            saved.length === 0
-              ? Object.fromEntries(
-                  Object.entries(state.keptLocalByAccount).filter(
-                    ([id]) => id !== userId,
-                  ),
-                )
-              : { ...state.keptLocalByAccount, [userId]: saved };
-          return { keptLocalHostIds, keptLocalByAccount };
         }),
       noteComputerPlacement: (update) =>
         set((state) => {

@@ -12,6 +12,9 @@ import {
   OnePlanMovePlacedElsewhereError,
   OnePlanMovePlanStaleError,
   readOnePlanMovePlan,
+  readOnePlanMoveVerdict,
+  type OnePlanMoveIntent,
+  type OnePlanMoveVerdict,
   recordOnePlanMoveAcceptance,
   type OnePlanMovePlan,
   type OnePlanMoveTarget,
@@ -233,7 +236,36 @@ export function useOnePlanMovePlanQuery(args: {
   );
 }
 
+/** Read only while the computer has a fresh, settled answer. */
+export function useMoveVerdict(
+  move: OnePlanMoveIntent,
+  userId: string,
+  enabled: boolean,
+) {
+  const cloud = useEnvironmentCloud();
+  return useQuery(
+    // The key names the actor, computer and immutable acceptance.
+    // eslint-disable-next-line @tanstack/query/exhaustive-deps
+    queryOptions<OnePlanMoveVerdict>({
+      queryKey: onePlanMoveKeys.verdict(userId, move.hostId, move.acceptanceId),
+      meta: signInReadMeta(userId, null),
+      enabled: enabled && cloud !== null,
+      queryFn: async () =>
+        cloud === null
+          ? { kind: "waiting" }
+          : readOnePlanMoveVerdict(cloud(), move),
+      gcTime: 0,
+      retry: false,
+      refetchInterval: (query) =>
+        query.state.data === undefined || query.state.data.kind === "waiting"
+          ? 5000
+          : false,
+    }),
+  );
+}
+
 export interface OnePlanMoveConfirm {
+  readonly onDispatch: (acceptanceId: string) => void;
   readonly reading: OnePlanMoveReading;
   readonly profileMode: EnvironmentMoveExecuteProfileMode | null;
   readonly profileSignIns: readonly EnvironmentMoveProfileSignInChoice[];
@@ -260,6 +292,7 @@ export type OnePlanMoveOutcome =
     }
   | {
       readonly kind: "lost";
+      readonly acceptanceId: string;
       readonly commitGeneration: number;
       /**
        * The host answered that the cloud committed the move (a committed
@@ -370,6 +403,7 @@ async function executeOnHost(
   const { plan, target } = confirm.reading;
   // Nothing was sent: no computer took a move, so none was committed.
   if (client === null) return { kind: "conflict" };
+  confirm.onDispatch(acceptanceId);
   try {
     const answer = await client.request("environment.move.execute", {
       planId: plan.planId,
@@ -401,6 +435,7 @@ async function executeOnHost(
           COMMITTED_CONFLICT_REASONS.has(answer.reason)
           ? {
               kind: "lost",
+              acceptanceId,
               commitGeneration:
                 answer.newSharingGeneration ?? plan.sharingGeneration + 1,
               commitKnown: true,
@@ -414,6 +449,7 @@ async function executeOnHost(
     )
       return {
         kind: "lost",
+        acceptanceId,
         commitGeneration: plan.sharingGeneration + 1,
         commitKnown: false,
       };

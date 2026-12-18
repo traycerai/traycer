@@ -228,3 +228,78 @@ export async function recordOnePlanMoveAcceptance(
     request.target.sourceSnapshot?.environmentId ?? null,
   );
 }
+
+/** The identity of a submitted execute, never its operations or sign-ins. */
+export interface OnePlanMoveIntent {
+  readonly hostId: string;
+  readonly acceptanceId: string;
+  readonly direction: MoveDirection;
+  readonly sourceEnvironmentId: string | null;
+  readonly targetEnvironmentId: string | null;
+  readonly commitGeneration: number;
+}
+
+export type OnePlanMoveVerdict =
+  | { readonly kind: "waiting" }
+  | { readonly kind: "closed" }
+  | { readonly kind: "committed"; readonly environmentId: string | null };
+
+const moveVerdictSchema = lazySchema(() =>
+  z.discriminatedUnion("state", [
+    z.strictObject({ state: z.literal("closed"), acceptanceId: z.uuid() }),
+    z.object({
+      state: z.literal("consumed"),
+      acceptanceId: z.uuid(),
+      result: z.object({
+        targetKind: z.literal("one_plan"),
+        commit: z.object({
+          acceptanceId: z.uuid(),
+          direction: moveDirectionSchema,
+          sharingGeneration: z.number().int().nonnegative(),
+          environmentId: z.string().min(1).nullable(),
+          targetEnvironmentId: z.string().min(1).nullable(),
+        }),
+      }),
+    }),
+  ]),
+);
+
+/**
+ * Actor-scoped read only. Legacy ended, a missing row and an unreadable
+ * answer cannot close a move. Project a matching receipt to its verdict
+ * before it can enter a renderer cache.
+ */
+export async function readOnePlanMoveVerdict(
+  cloud: EnvironmentCloud,
+  move: OnePlanMoveIntent,
+): Promise<OnePlanMoveVerdict> {
+  const waiting = { kind: "waiting" } as const;
+  const params = new URLSearchParams({
+    expectedSharingGeneration: String(move.commitGeneration - 1),
+    sourceEnvironmentId: move.sourceEnvironmentId ?? "",
+    direction: move.direction,
+  });
+  const path = hostMovePath(
+    move.hostId,
+    `move-acceptances/${encodeURIComponent(move.acceptanceId)}?${params.toString()}`,
+  );
+  const answer = await sendSettings(cloud, "GET", path, null);
+  if (answer.status !== 200) return waiting;
+  const parsed = moveVerdictSchema.safeParse(answer.body);
+  if (!parsed.success || parsed.data.acceptanceId !== move.acceptanceId)
+    return waiting;
+  if (parsed.data.state === "closed") return { kind: "closed" };
+  const { commit } = parsed.data.result;
+  if (
+    commit.acceptanceId !== move.acceptanceId ||
+    commit.direction !== move.direction ||
+    commit.sharingGeneration !== move.commitGeneration ||
+    commit.targetEnvironmentId !== move.targetEnvironmentId ||
+    (move.direction.endsWith("_to_local")
+      ? commit.environmentId !== null
+      : commit.environmentId === null ||
+        commit.environmentId !== move.targetEnvironmentId)
+  )
+    return waiting;
+  return { kind: "committed", environmentId: commit.environmentId };
+}

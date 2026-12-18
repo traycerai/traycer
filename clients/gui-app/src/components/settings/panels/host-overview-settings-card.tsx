@@ -582,10 +582,16 @@ function railFollowOwner(
     railFollowRef.current = replaced;
     return replaced;
   }
+  // Restoring the Overview after reload is not a new choice over a
+  // pending move. Let the move's own status reader decide its destination.
+  const picks = useSettingsEnvironmentPickStore.getState();
+  const waiting = picks.pendingMoves.some(
+    ({ move, act }) => move.hostId === hostId && act === picks.acts,
+  );
   const opened = {
     hostId,
     isLocalMachine,
-    act: useSettingsEnvironmentPickStore.getState().startFollow(),
+    act: waiting ? picks.acts : picks.startFollow(),
   };
   railFollowRef.current = opened;
   return opened;
@@ -610,6 +616,14 @@ function useMatchEnvironmentRail(
   useEffect(() => {
     const owner = railFollowOwner(railFollowRef, hostId, isLocalMachine);
     if (pick === null || nextKey === null) return;
+    if (
+      useSettingsEnvironmentPickStore
+        .getState()
+        .pendingMoves.some(
+          ({ move, act }) => move.hostId === hostId && act === owner.act,
+        )
+    )
+      return;
     if (pick.kind === "personal" && onOwnLocalPick) return;
     if (held.current === nextKey) return;
     held.current = nextKey;

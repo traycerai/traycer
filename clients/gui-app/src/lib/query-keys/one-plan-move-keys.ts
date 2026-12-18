@@ -24,5 +24,7 @@ export const onePlanMoveKeys = {
       input.isThisHost,
       input.opening,
     ] as const,
+  verdict: (viewerId: string, hostId: string, acceptanceId: string) =>
+    ["environment", "move", "verdict", viewerId, hostId, acceptanceId] as const,
   confirm: () => ["environment.move.onePlan.confirm"] as const,
 };

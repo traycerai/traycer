@@ -171,6 +171,31 @@ export function usePersonalLeaveAccounts(
     states,
     change,
     /**
+     * Once Confirm is pressed the request owns the submitted claims.
+     * Dismissing the review can release only its remaining claims. A
+     * refusal returns the submitted ones to a live review, or releases
+     * them if the review has gone. A lost reply leaves them with the host.
+     */
+    takeSubmitted: (choices: readonly EnvironmentMoveProfileSignInChoice[]) => {
+      const submitted = new Map<string, HeldSignIn>();
+      for (const choice of choices) {
+        if (choice.signIn.kind !== "signed-in") continue;
+        const address = personalLeaveAddress(choice);
+        const claim = held.current.get(address);
+        if (claim === undefined) continue;
+        held.current.delete(address);
+        submitted.set(address, claim);
+      }
+      return (restore: boolean): void => {
+        for (const [address, claim] of submitted) {
+          if (restore && !held.current.has(address))
+            held.current.set(address, claim);
+          else release(claim);
+        }
+        submitted.clear();
+      };
+    },
+    /**
      * Puts each row whose staged sign-in the host reported stale back on Sign
      * in / Skip and releases this sheet's claim on it. A stale handle can
      * still be a live admission holding staged credentials, which a later

@@ -43,6 +43,13 @@ import {
   useNamedHostScope,
   type HostScope,
 } from "@/components/settings/host-scope/use-host-scope";
+import { useInventoryAnswer } from "@/components/settings/panels/use-overview-inventory";
+import { hostEnvironmentBindingQueryKey } from "@/hooks/environment/use-host-environment-bindings-query";
+import { useMoveVerdict } from "@/hooks/environment/use-one-plan-move";
+import { useEnvironmentStatusQuery } from "@/hooks/environment/use-environment-status-lifecycle";
+import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
+import { hostQueryKeys } from "@/lib/query-keys";
+import { useEnvironmentHostReadQuery } from "@/hooks/environment/use-environment-host-read-query";
 import { useEnvironmentStatusRead } from "@/hooks/environment/use-environment-reads";
 import { isHostTransportFailure } from "@/lib/host-error-toast";
 import { doorStateRefusesForGood } from "@traycer-clients/shared/host-transport/host-door-state";
@@ -50,7 +57,12 @@ import { useHostDoorState } from "@/stores/host/host-door-state-store";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useAnsweredSinceMount } from "@/components/settings/move/answered-this-opening";
-import { followUnmovedComputer } from "@/components/settings/move/one-plan/follow-moved-computer";
+import { signedInUserId, useAuthStore } from "@/stores/auth/auth-store";
+import {
+  useSettingsEnvironmentPickStore,
+  type PendingMove,
+} from "@/stores/settings/settings-environment-pick-store";
+import { followMovedComputer } from "@/components/settings/move/one-plan/follow-moved-computer";
 import { DONE_CLOSE_DELAY_MS } from "@/components/settings/move/done-close-delay";
 import { useHostQueryEntryHash } from "@/hooks/host/use-host-query";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -76,21 +88,40 @@ const MOVE_DONE_LAST_REREAD_MS = DONE_CLOSE_DELAY_MS - MOVE_DONE_REREAD_MS;
 export function MoveProgressDialog(): ReactNode {
   const target = useMoveProgressDialogStore((state) => state.target);
   const closeDialog = useMoveProgressDialogStore((state) => state.closeDialog);
+  const pending = useSettingsEnvironmentPickStore(
+    (state) => state.pendingMoves,
+  );
+  const userId = useAuthStore(signedInUserId);
   return (
-    <Dialog
-      open={target !== null}
-      onOpenChange={(open) => {
-        if (!open) closeDialog();
-      }}
-    >
-      {target === null ? null : (
-        <MoveProgressDialogBody
-          key={target.planId ?? target.hostId}
-          target={target}
-          onClose={closeDialog}
-        />
+    <>
+      {pending.map((entry) =>
+        entry.userId === userId && entry.executing !== true ? (
+          <PendingMoveWatch
+            key={JSON.stringify([
+              entry.userId,
+              entry.move.hostId,
+              entry.move.acceptanceId,
+              entry.act,
+            ])}
+            pending={entry}
+          />
+        ) : null,
       )}
-    </Dialog>
+      <Dialog
+        open={target !== null}
+        onOpenChange={(open) => {
+          if (!open) closeDialog();
+        }}
+      >
+        {target === null ? null : (
+          <MoveProgressDialogBody
+            key={target.acceptanceId ?? target.planId ?? target.hostId}
+            target={target}
+            onClose={closeDialog}
+          />
+        )}
+      </Dialog>
+    </>
   );
 }
 
@@ -126,8 +157,14 @@ function MoveProgressDialogBody(props: {
       destinationLabel,
       target.commitGeneration ?? null,
     );
-  const moved = useFinishSeen(onDestination && moveSettled(state, data));
-  useFollowUnmovedComputer({ target, data, moved, onDestination, onClose });
+  // An unknown execute is settled by PendingMoveWatch alone. A different
+  // acceptance can move the computer to another team at the same generation.
+  const moved = useFinishSeen(
+    target.verified === true ||
+      (target.commitKnown !== false &&
+        onDestination &&
+        moveSettled(state, data)),
+  );
   const finishedAt = useRef<number | null>(null);
   // Opened only after the accept, on a computer that had not moved: `moved`
   // turning true is this move finishing. A close before the timer fires
@@ -186,7 +223,7 @@ function MoveProgressDialogBody(props: {
   const pastAccept = useRef(false);
   const kind = state?.kind ?? null;
   useEffect(() => {
-    if (destinationKind !== "personal") return;
+    if (target.commitKnown === false || destinationKind !== "personal") return;
     if (kind === "moving" || kind === "move_stopped") {
       pastAccept.current = true;
       return;
@@ -198,7 +235,14 @@ function MoveProgressDialogBody(props: {
       !onDestination
     )
       onClose();
-  }, [destinationKind, kind, moved, onDestination, onClose]);
+  }, [
+    target.commitKnown,
+    destinationKind,
+    kind,
+    moved,
+    onDestination,
+    onClose,
+  ]);
   const lineProps: OverviewCardLineProps | null =
     client === null || data === null
       ? null
@@ -285,60 +329,159 @@ function computerOnDestination(
   return reached && data.principal?.kind === destinationKind;
 }
 
-/**
- * Whether a lost move's status, answered since its answer was lost, says the
- * move never committed: the computer reads a generation below the one the
- * commit produces, and its host runs no move and waits on no verdict (a move
- * asked whose commit has no verdict reads `moving_settings`, as one that
- * still owes steps does). A null generation says nothing. Never for a move
- * opened without its commit.
- */
-function neverCommitted(
-  data: EnvironmentStatusResponseV14,
-  commitGeneration: number | null,
-): boolean {
-  if (commitGeneration === null) return false;
-  if (data.moveDestination !== null || data.setup?.stage === "moving_settings")
-    return false;
-  return (
-    data.sharingGeneration !== null && data.sharingGeneration < commitGeneration
-  );
+/** A single decision controls both the Done view and any delayed navigation. */
+function resolvePendingMove(pending: PendingMove, landed: boolean): void {
+  const { move, userId, act } = pending;
+  const picks = useSettingsEnvironmentPickStore.getState();
+  if (
+    !picks.pendingMoves.includes(pending) ||
+    picks.moveActs.get(move.hostId) !== act ||
+    signedInUserId(useAuthStore.getState()) !== userId
+  )
+    return;
+  picks.forgetMove(pending);
+  const progress = useMoveProgressDialogStore.getState();
+  const { target } = progress;
+  if (
+    target?.hostId === move.hostId &&
+    target.acceptanceId === move.acceptanceId &&
+    target.commitKnown === false
+  ) {
+    if (landed)
+      useMoveProgressDialogStore.setState({
+        target: { ...target, verified: true },
+      });
+    else progress.closeDialog();
+  }
+  if (!landed) return;
+  if (move.destinationKind === "local") {
+    useOnePlanMoveStore.getState().keepLocal(move.hostId);
+    pending.onLocal?.();
+  }
+  followMovedComputer({
+    hostId: move.hostId,
+    hostName: move.hostName,
+    destination: { kind: move.destinationKind },
+    targetEnvironmentId: move.targetEnvironmentId,
+    act,
+  });
 }
 
 /**
- * A lost move that never committed has nothing to show: the dialog closes,
- * the Keep local the move recorded is taken back, and Settings follows the
- * computer back to where that status puts it. Once per opening, and never for
- * a move the host answered the cloud committed.
+ * Mounted independently of the dialog. Retire pre-execute reads, including
+ * a first request with no data, and require a live answer for this press.
  */
-function useFollowUnmovedComputer(input: {
-  readonly target: MoveProgressDialogTarget;
-  readonly data: EnvironmentStatusResponseV14 | null;
-  readonly moved: boolean;
-  readonly onDestination: boolean;
-  readonly onClose: () => void;
-}): void {
-  const { target, data, onClose } = input;
-  const unmoved =
-    data !== null &&
-    target.commitKnown !== true &&
-    !input.moved &&
-    !input.onDestination &&
-    neverCommitted(data, target.commitGeneration ?? null);
-  const followed = useRef(false);
+function PendingMoveWatch({
+  pending,
+}: {
+  readonly pending: PendingMove;
+}): ReactNode {
+  const { move, userId } = pending;
+  const client = useHostClientForHostId(move.hostId);
+  const supported = useHostMethodSupport(move.hostId, "environment.status");
+  const query = useEnvironmentStatusQuery(move.hostId, {
+    client,
+    options: { enabled: supported === true, poll: true },
+  });
+  const status = useInventoryAnswer(
+    hostQueryKeys.method<HostRpcRegistry, "environment.status">(
+      move.hostId,
+      "environment.status",
+      {},
+    ),
+    query,
+    move.acceptanceId,
+  );
+  const data = status?.data;
+  const settled =
+    data !== undefined &&
+    data.moveDestination === null &&
+    moveSettled(hostSettingsCardState(data), data);
+  const actual = !settled
+    ? null
+    : localRowCohort(data).kind === "local"
+      ? "local"
+      : (data.principal?.kind ?? null);
+  const generation = data?.sharingGeneration ?? null;
+  const advanced = generation !== null && generation >= move.commitGeneration;
+  const source =
+    generation === move.commitGeneration - 1 &&
+    actual !== null &&
+    move.direction.startsWith(actual + "_to_");
+  const candidate =
+    actual === move.destinationKind &&
+    (advanced || (actual === "local" && generation === null));
+  const receipt = useMoveVerdict(move, userId, source || candidate);
   useEffect(() => {
-    if (!unmoved || followed.current) return;
-    followed.current = true;
-    if (target.keptLocal === true)
-      useOnePlanMoveStore.getState().undoKeepLocal(target.hostId);
-    onClose();
-    followUnmovedComputer({
-      hostId: target.hostId,
-      hostName: target.hostName,
-      status: data,
-      sourceEnvironmentId: target.sourceEnvironmentId ?? null,
-    });
-  }, [unmoved, data, target, onClose]);
+    if (status === null || !status.isCurrent() || actual === null) return;
+    if (advanced && actual !== move.destinationKind) {
+      resolvePendingMove(pending, false);
+      return;
+    }
+    if (!receipt.isSuccess || !receipt.isFetchedAfterMount) return;
+    if (receipt.data.kind === "closed" && (source || advanced))
+      resolvePendingMove(pending, false);
+    if (candidate && actual === "local" && receipt.data.kind === "committed")
+      resolvePendingMove(pending, true);
+  }, [pending, status, actual, advanced, source, candidate, move, receipt]);
+  if (!candidate || actual === "local" || status === null) return null;
+  return (
+    <ConfirmPlacement
+      pending={pending}
+      statusCurrent={status.isCurrent}
+      generation={generation}
+      committed={
+        receipt.isSuccess &&
+        receipt.isFetchedAfterMount &&
+        receipt.data.kind === "committed"
+      }
+    />
+  );
+}
+
+/** The generation alone cannot distinguish two moves to different teams.
+ * Read the exact host or pool binding afresh after the qualifying status.
+ */
+function ConfirmPlacement({
+  pending,
+  statusCurrent,
+  generation,
+  committed,
+}: {
+  readonly pending: PendingMove;
+  readonly statusCurrent: () => boolean;
+  readonly generation: number | null;
+  readonly committed: boolean;
+}): ReactNode {
+  const { move, userId } = pending;
+  const client = useHostClientForHostId(move.hostId);
+  const placement = useEnvironmentHostReadQuery(client, move.hostId, true);
+  const query = placement.kind === "binding" ? placement.query : null;
+  const answer = useInventoryAnswer(
+    hostEnvironmentBindingQueryKey(move.hostId, userId),
+    query,
+    JSON.stringify([move.acceptanceId, generation]),
+  );
+  const refetch = query?.refetch;
+  const failed = query?.isError === true && !query.isFetching;
+  useEffect(() => {
+    if (!failed || refetch === undefined) return;
+    const timer = setTimeout(
+      () => void refetch({ cancelRefetch: false }),
+      5000,
+    );
+    return () => clearTimeout(timer);
+  }, [failed, refetch]);
+  useEffect(() => {
+    if (answer === null || !answer.isCurrent() || !statusCurrent()) return;
+    const binding = answer.data;
+    if (binding.hostId !== move.hostId) return;
+    const matches =
+      binding.explicit === (move.destinationKind === "team") &&
+      binding.environment.environmentId === move.targetEnvironmentId;
+    if (!matches || committed) resolvePendingMove(pending, matches);
+  }, [pending, move, answer, statusCurrent, committed]);
+  return null;
 }
 
 /** Where the status says the computer runs, for a move opened without its commit. */

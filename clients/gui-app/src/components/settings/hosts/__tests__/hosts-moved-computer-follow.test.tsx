@@ -3,9 +3,9 @@
 // Personal and team → Local move, at the move and on a fresh load. A window
 // still on the team the computer left (a pick saved before the follow) shows
 // that team's own page: nothing on it reads the computer as removed from the
-// account or leads back to it. A lost move that never committed sends Settings
-// back: the progress dialog reads the computer still where it was, closes, and
-// the pick and Hosts page follow it there. Through the real Settings shell
+// account or leads back to it. A lost reply keeps the source pick until
+// the host confirms the destination, including across close and reload.
+// Through the real Settings shell
 // (`SettingsModalContent`, which holds the computer that serves the app as
 // the page's host), with the REAL scope hooks, pick store, open intent and
 // the window's saved record. The host lists' inputs and host clients are
@@ -124,10 +124,12 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { browserTabId } from "@/lib/browser-tab-identity";
 import { environmentStatusFixture } from "@/lib/environment/__tests__/environment-test-support";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
+import type { HostRpcRegistry } from "@/lib/host";
 import { hostQueryKeys } from "@/lib/query-keys";
 import type { EnvironmentPick } from "@/lib/settings-environment-pages";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { SettingsEnvironmentPickPersistLifecycleBridge } from "@/providers/settings-environment-pick-persist-lifecycle-bridge";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { useHostsPageStore } from "@/stores/settings/hosts-page-store";
 import { useMoveProgressDialogStore } from "@/stores/settings/move-progress-dialog-store";
 import {
@@ -145,6 +147,7 @@ import { installListLayout } from "./hosts-list-layout";
 
 /** The window's own computer, the one that moves. */
 const MAC_NAME = mockLocalHostEntry.label;
+const ACCEPTANCE = "11111111-1111-4111-8111-111111111111";
 
 /** What each configuration's `environment.host.list` names. */
 const members = new Map<string, readonly string[]>();
@@ -196,6 +199,11 @@ afterEach(() => {
   restoreListLayout?.();
   restoreListLayout = null;
   resetAwayFixture();
+  useOnePlanMoveStore.setState({
+    keptLocalByAccount: {},
+    keptLocalHostIds: new Set(),
+  });
+  useSettingsEnvironmentPickStore.setState({ pendingMoves: [] });
   members.clear();
   macPlace = ON_TEAM_T;
   macRestart?.resolve();
@@ -257,8 +265,11 @@ const MAC_PLACE_READS = [
  * The account's computers (the Mac, which serves the app, and D) and its
  * configurations: Team T runs the Mac, Team U and Personal run D.
  */
-function mountShell(sharingGeneration?: number): {
+function mountShell(generation: (() => number) | undefined): {
   readonly refresh: () => Promise<void>;
+  readonly installVerdict: (read: (url: URL) => unknown) => void;
+  readonly retryVerdict: () => Promise<void>;
+  readonly holdBinding: () => Deferred;
   readonly freshCache: () => void;
   readonly tree: () => ReactNode;
 } {
@@ -305,7 +316,7 @@ function mountShell(sharingGeneration?: number): {
     ...personalStatusHandler("moved"),
     "environment.status": async () => {
       await macRestart?.promise;
-      return macStatus(sharingGeneration ?? null);
+      return macStatus(generation?.() ?? null);
     },
     "environment.host.read": async () => {
       await macRestart?.promise;
@@ -327,6 +338,48 @@ function mountShell(sharingGeneration?: number): {
     }),
   });
   return {
+    retryVerdict: () =>
+      harness.queryClient.refetchQueries({
+        predicate: (query) => query.queryKey.includes(ACCEPTANCE),
+      }),
+    installVerdict: (read) => {
+      const cloud = harness.auth.environmentCloud();
+      harness.auth.environmentCloud = () => ({
+        ...cloud,
+        transport: async (request) => {
+          if (
+            new URL(request.url).pathname.endsWith(
+              "/move-acceptances/" + ACCEPTANCE,
+            )
+          ) {
+            const body = read(new URL(request.url));
+            return {
+              status: body === null ? 404 : 200,
+              text: JSON.stringify(body),
+            };
+          }
+          return cloud.transport(request);
+        },
+      });
+    },
+    holdBinding: () => {
+      const old = deferred();
+      const oldBinding = macBinding();
+      const key = hostQueryKeys.method<
+        HostRpcRegistry,
+        "environment.host.read"
+      >(WINDOW_HOST_ID, "environment.host.read", {});
+      void harness.queryClient.cancelQueries({ queryKey: key, exact: true });
+      void harness.queryClient.prefetchQuery({
+        queryKey: key,
+        staleTime: 0,
+        queryFn: async () => {
+          await old.promise;
+          return oldBinding;
+        },
+      });
+      return old;
+    },
     // The confirm's refresh, which runs before the follow, as
     // `useRefreshAfterMove` asks it: the Mac's status and binding (which
     // answer only once the Mac is back), and the host lists, which answer now.
@@ -403,11 +456,32 @@ function saveTeamPick(): void {
 function reload(tree: () => ReactNode, freshCache: () => void): void {
   cleanup();
   freshCache();
-  useSettingsEnvironmentPickStore.setState({ pick: null });
+  useSettingsEnvironmentPickStore.setState({
+    pick: null,
+    pendingMoves: [],
+    moveActs: new Map(),
+  });
   useSettingsHostScopeStore.getState().reset();
   resetSettingsOpenIntentForTests();
   useHostsPageStore.getState().reset();
   render(tree());
+}
+
+function teamReceipt() {
+  return {
+    state: "consumed",
+    acceptanceId: ACCEPTANCE,
+    result: {
+      targetKind: "one_plan",
+      commit: {
+        acceptanceId: ACCEPTANCE,
+        direction: "team_to_team",
+        sharingGeneration: 6,
+        targetEnvironmentId: OTHER_TEAM_ID,
+        environmentId: OTHER_TEAM_ID,
+      },
+    },
+  };
 }
 
 describe("Settings after the window's computer moved out of a team", () => {
@@ -447,7 +521,7 @@ describe("Settings after the window's computer moved out of a team", () => {
   ])(
     "$name: the pick and the Hosts page follow the computer, at the move and on a fresh load",
     async (spec) => {
-      const { refresh, freshCache, tree } = mountShell();
+      const { refresh, freshCache, tree } = mountShell(undefined);
       // The window's stored pick is Team T, which runs the Mac.
       saveTeamPick();
       render(tree());
@@ -456,7 +530,7 @@ describe("Settings after the window's computer moved out of a team", () => {
         TEAM_PICK,
       );
 
-      // The move commits and restarts the Mac, so execute's answer is lost.
+      // The move has a known commit, and the Mac restarts.
       // Team T no longer runs it, the destination does, and the confirm's
       // refresh reads the lists before the Mac's own reads can answer: Team
       // T's page drops the Mac's Overview, whose rail would have followed it.
@@ -479,9 +553,10 @@ describe("Settings after the window's computer moved out of a team", () => {
           if (next.pick !== previous.pick) picks.push(next.pick);
         }),
       );
-      // See “$name with execute's answer lost” in one-plan-move-dialog-e2e-and-errors.test.tsx for the dialog calling this helper.
+      // See “%s follows a commit the cloud made” in one-plan-move-dialog-e2e-and-errors.test.tsx for the review calling this helper.
       act(() => {
         followMovedComputer({
+          act: useSettingsEnvironmentPickStore.getState().startFollow(),
           hostId: WINDOW_HOST_ID,
           hostName: MAC_NAME,
           destination: spec.destination,
@@ -517,7 +592,7 @@ describe("Settings after the window's computer moved out of a team", () => {
   );
 
   it("holds Local until a fresh answer even if the computer still reports the same team", async () => {
-    const { tree, refresh } = mountShell();
+    const { tree, refresh } = mountShell(undefined);
     saveTeamPick();
     render(tree());
     await showsMac("on Team T");
@@ -528,6 +603,7 @@ describe("Settings after the window's computer moved out of a team", () => {
 
     act(() => {
       followMovedComputer({
+        act: useSettingsEnvironmentPickStore.getState().startFollow(),
         hostId: WINDOW_HOST_ID,
         hostName: MAC_NAME,
         destination: { kind: "local" },
@@ -553,74 +629,391 @@ describe("Settings after the window's computer moved out of a team", () => {
     });
   });
 
-  it("team → team with execute's answer lost, never committed: the progress dialog closes and Settings follows the computer back to its team", async () => {
-    const generation = 5;
-    const { tree } = mountShell(generation);
-    // Team U, where the move was going, runs no computer yet.
+  it.each([
+    {
+      name: "an open dialog, refused",
+      close: false,
+      reloadWindow: false,
+      committed: false,
+    },
+    {
+      name: "a closed dialog, refused",
+      close: true,
+      reloadWindow: false,
+      committed: false,
+    },
+    {
+      name: "a reload, refused",
+      close: true,
+      reloadWindow: true,
+      committed: false,
+    },
+    {
+      name: "a closed dialog, committed",
+      close: true,
+      reloadWindow: false,
+      committed: true,
+    },
+    {
+      name: "a reload, committed",
+      close: true,
+      reloadWindow: true,
+      committed: true,
+    },
+  ])("an unanswered move from Team T to Team U with $name", async (spec) => {
+    let generation = 5;
+    const { tree, freshCache, refresh, installVerdict } = mountShell(
+      () => generation,
+    );
+    installVerdict(() =>
+      spec.committed
+        ? teamReceipt()
+        : { state: "closed", acceptanceId: ACCEPTANCE },
+    );
+    const userId = "user-me";
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId, username: userId },
+    });
     members.set(OTHER_TEAM_ID, []);
     saveTeamPick();
-    // The relay drops the move's request, so the Mac's own reads wait until
-    // it answers again: its Overview cannot follow it anywhere meanwhile.
-    macRestart = deferred();
     render(tree());
     await showsMac("on Team T");
+    macRestart = deferred();
+    await refresh();
 
-    // The lost answer's half (the e2e case above names it): Settings follows
-    // to the destination and the progress dialog opens on the commit's
-    // generation. The move never reached the Mac, which stays on Team T.
+    const move = {
+      hostId: WINDOW_HOST_ID,
+      hostName: MAC_NAME,
+      acceptanceId: ACCEPTANCE,
+      direction: "team_to_team" as const,
+      sourceEnvironmentId: TEAM_ID,
+      commitGeneration: 6,
+      destinationKind: "team" as const,
+    };
+    // Same handoff as the review in one-plan-move-dialog-e2e-and-errors.
     act(() => {
-      followMovedComputer({
-        hostId: WINDOW_HOST_ID,
-        hostName: MAC_NAME,
-        destination: { kind: "team", teamId: `owner-${OTHER_TEAM_ID}` },
-        targetEnvironmentId: OTHER_TEAM_ID,
+      const picks = useSettingsEnvironmentPickStore.getState();
+      picks.waitForMove({
+        userId,
+        act: picks.startMove(WINDOW_HOST_ID),
+        move: { ...move, targetEnvironmentId: OTHER_TEAM_ID },
       });
       useMoveProgressDialogStore.getState().openDialog({
-        hostId: WINDOW_HOST_ID,
-        hostName: MAC_NAME,
+        ...move,
         planId: "plan-lost",
-        movedCount: 1,
-        commitGeneration: generation + 1,
         commitKnown: false,
-        sourceEnvironmentId: TEAM_ID,
-        keptLocal: false,
         destinationLabel: "Team U",
-        destinationKind: "team",
+        movedCount: 1,
       });
     });
-    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
-      kind: "team",
-      environmentId: OTHER_TEAM_ID,
-    });
-
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(TEAM_PICK);
     expect(useMoveProgressDialogStore.getState().target).not.toBeNull();
-    // Left here, the person would stay on Team U's page, which does not list
-    // the Mac, for a move that did not happen.
-    await screen.findByText(/in Team U · no hosts yet/);
-    expectNoDeadEnd();
-
-    // The Mac answers: at rest on Team T, below the commit's generation, with
-    // no move under way or awaiting its verdict.
+    if (spec.close)
+      act(() => useMoveProgressDialogStore.getState().closeDialog());
+    if (spec.reloadWindow) reload(tree, freshCache);
+    await waitFor(() => {
+      const state = useSettingsEnvironmentPickStore.getState();
+      expect(state.pick).toEqual(TEAM_PICK);
+      expect(state.pendingMoves[0]?.move.targetEnvironmentId).toBe(
+        OTHER_TEAM_ID,
+      );
+    });
+    if (spec.committed) {
+      generation = 6;
+      macPlace = {
+        kind: "team",
+        environmentId: OTHER_TEAM_ID,
+        label: "Team U",
+      };
+      members.set(TEAM_ID, []);
+      members.set(OTHER_TEAM_ID, [WINDOW_HOST_ID]);
+      await refresh();
+      await showsTeamEmpty("the old team has answered without the Mac");
+    }
     await act(async () => {
       macRestart?.resolve();
       await macRestart?.promise;
     });
-    await waitFor(() => {
+    await waitFor(() =>
       expect(
-        useMoveProgressDialogStore.getState().target,
-        "the dialog closes",
-      ).toBeNull();
-    });
-    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(TEAM_PICK);
-    await showsMac("back on Team T");
-    // Another attempt starts with the person's next review, never this plan.
+        useSettingsEnvironmentPickStore.getState().pendingMoves,
+      ).toHaveLength(0),
+    );
+    const expected = spec.committed
+      ? { kind: "team", environmentId: OTHER_TEAM_ID }
+      : TEAM_PICK;
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(expected);
+    expect(useMoveProgressDialogStore.getState().target).toBeNull();
     expect(useOnePlanMoveStore.getState().request).toBeNull();
+    await showsMac("after the verdict");
     expectNoDeadEnd();
-    expect(screen.queryByTestId("host-scope-empty")).toBeNull();
+    reload(tree, freshCache);
+    await showsMac("after another reload");
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(expected);
+    expect(
+      useSettingsEnvironmentPickStore.getState().pendingMoves,
+    ).toHaveLength(0);
   });
 
+  it.each([
+    { name: "the accepted destination", displaced: false, reloadWindow: false },
+    {
+      name: "another team at the same generation",
+      displaced: true,
+      reloadWindow: false,
+    },
+    { name: "another team after reload", displaced: true, reloadWindow: true },
+  ])(
+    "resolves the exact press against a fresh binding for $name",
+    async ({ displaced, reloadWindow }) => {
+      let generation = 5;
+      const { tree, freshCache, refresh, installVerdict, holdBinding } =
+        mountShell(() => generation);
+      const userId = "user-me";
+      useAuthStore.setState({
+        status: "signed-in",
+        contextMetadata: { userId, username: userId },
+      });
+      installVerdict(() =>
+        displaced
+          ? { state: "pending", acceptanceId: ACCEPTANCE }
+          : teamReceipt(),
+      );
+      members.set(OTHER_TEAM_ID, []);
+      saveTeamPick();
+      render(tree());
+      await showsMac("source");
+      macRestart = deferred();
+      members.set(TEAM_ID, []);
+      await refresh();
+      await showsTeamEmpty("left the source");
+      const move = {
+        hostId: WINDOW_HOST_ID,
+        hostName: MAC_NAME,
+        acceptanceId: ACCEPTANCE,
+        commitGeneration: 6,
+        direction: "team_to_team" as const,
+        sourceEnvironmentId: TEAM_ID,
+        targetEnvironmentId: OTHER_TEAM_ID,
+        destinationKind: "team" as const,
+      };
+      const verified = vi.fn();
+      onTestFinished(
+        useMoveProgressDialogStore.subscribe(({ target }) => {
+          if (target?.verified === true) verified();
+        }),
+      );
+      act(() => {
+        const picks = useSettingsEnvironmentPickStore.getState();
+        picks.waitForMove({
+          userId,
+          act: picks.startMove(WINDOW_HOST_ID),
+          move,
+        });
+        useMoveProgressDialogStore.getState().openDialog({
+          ...move,
+          planId: "same-plan",
+          commitKnown: false,
+          destinationLabel: "Team U",
+        });
+      });
+      if (reloadWindow) {
+        act(() => useMoveProgressDialogStore.getState().closeDialog());
+        reload(tree, freshCache);
+        await showsTeamEmpty("reloaded on the source");
+      }
+      if (displaced)
+        macPlace = {
+          kind: "team",
+          environmentId: OTHER_TEAM_ID,
+          label: "Team U",
+        };
+      const old = holdBinding();
+      generation = 6;
+      macPlace = {
+        kind: "team",
+        environmentId: displaced ? "env-team-c" : OTHER_TEAM_ID,
+        label: "Team U",
+      };
+      if (!displaced) members.set(OTHER_TEAM_ID, [WINDOW_HOST_ID]);
+      await act(async () => {
+        macRestart?.resolve();
+        await macRestart?.promise;
+      });
+      try {
+        await waitFor(() =>
+          expect(
+            useSettingsEnvironmentPickStore.getState().pendingMoves,
+          ).toHaveLength(0),
+        );
+      } finally {
+        old.resolve();
+      }
+      if (displaced) {
+        expect(verified).not.toHaveBeenCalled();
+        expect(screen.queryByTestId("move-progress-dialog-done")).toBeNull();
+        expect(useMoveProgressDialogStore.getState().target).toBeNull();
+        expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
+          TEAM_PICK,
+        );
+      } else {
+        expect(
+          await screen.findByTestId("move-progress-dialog-done"),
+        ).toBeTruthy();
+        expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
+          kind: "team",
+          environmentId: OTHER_TEAM_ID,
+        });
+      }
+    },
+  );
+
+  it("holds at the source through pending, missing and legacy answers until an explicit closure", async () => {
+    const { tree, installVerdict, retryVerdict } = mountShell(() => 5);
+    const userId = "user-me";
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId, username: userId },
+    });
+    let reply: string | null = "pending";
+    const reads: URL[] = [];
+    installVerdict((url) => {
+      reads.push(url);
+      return reply === null ? null : { state: reply, acceptanceId: ACCEPTANCE };
+    });
+    saveTeamPick();
+    render(tree());
+    await showsMac("source");
+    const move = {
+      hostId: WINDOW_HOST_ID,
+      hostName: MAC_NAME,
+      acceptanceId: ACCEPTANCE,
+      commitGeneration: 6,
+      direction: "team_to_team" as const,
+      sourceEnvironmentId: TEAM_ID,
+      targetEnvironmentId: OTHER_TEAM_ID,
+      destinationKind: "team" as const,
+    };
+    act(() => {
+      const picks = useSettingsEnvironmentPickStore.getState();
+      picks.waitForMove({ move, act: picks.startMove(WINDOW_HOST_ID), userId });
+      useMoveProgressDialogStore.getState().openDialog({
+        ...move,
+        planId: "reuse",
+        commitKnown: false,
+        destinationLabel: "Team U",
+      });
+    });
+    await waitFor(() => expect(reads.length).toBeGreaterThan(0));
+    expect(Object.fromEntries(reads[0]?.searchParams ?? [])).toEqual({
+      expectedSharingGeneration: "5",
+      sourceEnvironmentId: TEAM_ID,
+      direction: "team_to_team",
+    });
+    for (const state of [null, "ended", "pending"]) {
+      reply = state;
+      await act(retryVerdict);
+      expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
+        TEAM_PICK,
+      );
+      expect(useMoveProgressDialogStore.getState().target).not.toBeNull();
+      expect(screen.queryByTestId("move-progress-dialog-done")).toBeNull();
+    }
+    reply = "closed";
+    await act(retryVerdict);
+    await waitFor(() =>
+      expect(useMoveProgressDialogStore.getState().target).toBeNull(),
+    );
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(TEAM_PICK);
+    expect(
+      useSettingsEnvironmentPickStore.getState().pendingMoves,
+    ).toHaveLength(0);
+  });
+
+  it.each([true, false])(
+    "a newer choice survives reload and Personal to Local reconciliation (committed %s)",
+    async (committed) => {
+      const { tree, freshCache, installVerdict } = mountShell(() => 6);
+      const userId = "user-me";
+      useAuthStore.setState({
+        status: "signed-in",
+        contextMetadata: { userId, username: userId },
+      });
+      installVerdict(() => ({
+        state: "consumed",
+        acceptanceId: ACCEPTANCE,
+        result: {
+          targetKind: "one_plan",
+          commit: {
+            acceptanceId: ACCEPTANCE,
+            direction: "personal_to_local",
+            targetEnvironmentId: null,
+            environmentId: null,
+            sharingGeneration: 6,
+          },
+        },
+      }));
+      macRestart = deferred();
+      members.set(TEAM_ID, []);
+      render(tree());
+      const move = {
+        hostId: WINDOW_HOST_ID,
+        hostName: MAC_NAME,
+        acceptanceId: ACCEPTANCE,
+        commitGeneration: 6,
+        direction: "personal_to_local" as const,
+        sourceEnvironmentId: PERSONAL_ENV,
+        targetEnvironmentId: null,
+        destinationKind: "local" as const,
+      };
+      act(() => {
+        const picks = useSettingsEnvironmentPickStore.getState();
+        picks.setPick({ kind: "personal" });
+        picks.waitForMove({
+          move,
+          act: picks.startMove(WINDOW_HOST_ID),
+          userId,
+          executing: true,
+        });
+        picks.setPick(TEAM_PICK);
+      });
+      reload(tree, freshCache);
+      await waitFor(() =>
+        expect(
+          useSettingsEnvironmentPickStore.getState().pendingMoves,
+        ).toHaveLength(1),
+      );
+      expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
+        TEAM_PICK,
+      );
+      expect(
+        useOnePlanMoveStore.getState().keptLocalHostIds.has(WINDOW_HOST_ID),
+      ).toBe(false);
+      macPlace = committed
+        ? { kind: "local" }
+        : { kind: "team", environmentId: OTHER_TEAM_ID, label: "Team U" };
+      await act(async () => {
+        macRestart?.resolve();
+        await macRestart?.promise;
+      });
+      await waitFor(() =>
+        expect(
+          useSettingsEnvironmentPickStore.getState().pendingMoves,
+        ).toHaveLength(0),
+      );
+      expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
+        TEAM_PICK,
+      );
+      expect(
+        useOnePlanMoveStore.getState().keptLocalHostIds.has(WINDOW_HOST_ID),
+      ).toBe(committed);
+      expect(useMoveProgressDialogStore.getState().target).toBeNull();
+    },
+  );
+
   it("a window still on the team the computer left shows that team's empty page, with nothing leading back to it", async () => {
-    const { tree } = mountShell();
+    const { tree } = mountShell(undefined);
     members.set(TEAM_ID, []);
     members.set(OTHER_TEAM_ID, [OTHER_HOST_ID, WINDOW_HOST_ID]);
     macPlace = { kind: "team", environmentId: OTHER_TEAM_ID, label: "Team U" };
