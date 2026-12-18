@@ -532,6 +532,40 @@ describe("retiring a chat instance that shares its id with an open tile", () => 
   });
 });
 
+describe("a refused chat tile retired next to another tile of its id", () => {
+  it("stays out of a newer desktop snapshot, and the pending-create mark of that id is lifted", () => {
+    useBridge();
+    openB();
+    const token = fileB(false);
+    const staleCanvas = echoSnapshot().canvasByTabId[TAB];
+    applyEpicCanvasDesktopProjection({ ...echoSnapshot(), revision: 15 });
+    const sealed = sealRefusedChatOpenExpectation(ADDRESS, token, B);
+    if (sealed === null) throw new Error("the refusal was not sealed");
+    useEpicCanvasStore
+      .getState()
+      .retireRefusedChatTiles(ADDRESS.epicId, sealed.members, TAB);
+    sealed.announce();
+    useEpicCanvasStore
+      .getState()
+      .openTileInTab(OTHER_TAB, chatTile("inst-local", OWNER_A));
+    useEpicCanvasStore.getState().markArtifactPendingCreate(ADDRESS.chatId);
+    const withA = echoSnapshot();
+
+    applyEpicCanvasDesktopProjection({
+      ...withA,
+      revision: 16,
+      canvasByTabId: { ...withA.canvasByTabId, [TAB]: staleCanvas },
+    });
+
+    expect(openChatInstances()).toEqual(["inst-local"]);
+    expect(
+      useEpicCanvasStore
+        .getState()
+        .pendingCreateArtifactIds.has(ADDRESS.chatId),
+    ).toBe(false);
+  });
+});
+
 describe("an incoming layout that still holds a retired tile", () => {
   it.each(["forfeit", "refusal", "unchecked close", "exact own delete"])(
     "does not publish B from a newer desktop snapshot after %s",
