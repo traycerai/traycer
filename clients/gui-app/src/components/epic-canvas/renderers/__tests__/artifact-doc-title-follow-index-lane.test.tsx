@@ -48,13 +48,14 @@ function specEntry(
   return { ...entry, artifact: { ...entry.artifact, createdManually } };
 }
 
-/** The tile of artifact `t` with its row pin held, as the open tile does. */
-async function openFollow(
-  entry: FakeIndexEntry,
-): Promise<{ readonly seam: LaneSeam; readonly editor: Editor }> {
-  const seam = await openLaneSeam([entry]);
-  seams.push(seam);
-  seam.records.pin("t");
+/** What the follow asks of the host's readiness, which a case may hold back. */
+interface Readiness {
+  ready: boolean;
+  readonly listeners: (() => void)[];
+}
+
+/** The follow hook over `seam`, with the row pin of `t` not yet held. */
+function mountFollow(seam: LaneSeam, readiness: Readiness): Editor {
   const editor = new Editor({ extensions: [StarterKit], content: "" });
   editors.push(editor);
   renderHook(
@@ -72,8 +73,11 @@ async function openFollow(
         viewTabId: "tab-1",
         editable: true,
         serverReady: true,
-        isServerReady: () => true,
-        subscribeReadiness: () => () => undefined,
+        isServerReady: () => readiness.ready,
+        subscribeReadiness: (listener) => {
+          readiness.listeners.push(listener);
+          return () => undefined;
+        },
       }),
     {
       wrapper: ({ children }: { readonly children: ReactNode }) =>
@@ -88,6 +92,17 @@ async function openFollow(
         ),
     },
   );
+  return editor;
+}
+
+/** The tile of artifact `t` with its row pin held, as the open tile does. */
+async function openFollow(
+  entry: FakeIndexEntry,
+): Promise<{ readonly seam: LaneSeam; readonly editor: Editor }> {
+  const seam = await openLaneSeam([entry]);
+  seams.push(seam);
+  seam.records.pin("t");
+  const editor = mountFollow(seam, { ready: true, listeners: [] });
   return { seam, editor };
 }
 
@@ -232,6 +247,85 @@ describe("the title follow of a hand-created artifact read through the index lan
 
     await sentCount(seam, 4);
     expect(seam.requests[3].intent).toMatchObject(renameOf("ABCD"));
+  });
+
+  describe("a heading typed on one artifact, and a replacement under the same id and kind", () => {
+    /** The same id and kind as `specEntry`, made later: another incarnation. */
+    function replacement(): FakeIndexEntry {
+      const entry = entryOf("t", {
+        kind: "spec",
+        title: DEFAULT_TITLE,
+        createdAt: 2,
+      });
+      return {
+        ...entry,
+        artifact: { ...entry.artifact, createdManually: true },
+      };
+    }
+
+    function deliver(seam: LaneSeam, entry: FakeIndexEntry): void {
+      act(() => {
+        seam.records.lane.upsert([entry]);
+        seam.records.settle();
+      });
+    }
+
+    it.each([[true], [false]])(
+      "renames it from the heading typed before the debounce, when it was replaced meanwhile: %j",
+      async (replaced) => {
+        const { seam, editor } = await openFollow(
+          specEntry(DEFAULT_TITLE, true, "spec"),
+        );
+        vi.useFakeTimers();
+        act(() => {
+          editor.commands.setContent("<h1>Hello</h1>", { emitUpdate: true });
+        });
+        if (replaced) deliver(seam, replacement());
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(801);
+        });
+        vi.useRealTimers();
+
+        if (replaced) {
+          await nothingSent(seam);
+        } else {
+          await sentCount(seam, 1);
+          expect(seam.requests[0].intent).toMatchObject(renameOf("Hello"));
+        }
+      },
+    );
+
+    it.each([[true], [false]])(
+      "renames it from a heading typed before its first live answer and deferred until the host is ready, when it was replaced meanwhile: %j",
+      async (replaced) => {
+        const seam = await openLaneSeam([
+          specEntry(DEFAULT_TITLE, true, "spec"),
+        ]);
+        seams.push(seam);
+        const readiness: Readiness = { ready: false, listeners: [] };
+        // The pin has no answer when the follow starts, and the host is not ready.
+        const editor = mountFollow(seam, readiness);
+        act(() => {
+          seam.records.pin("t");
+        });
+        const pin = readArtifactPin(seam.records.session, "t", "row");
+        expect(pin.state).toBe("live");
+
+        await typeHeading(editor, "Hello");
+        if (replaced) deliver(seam, replacement());
+        act(() => {
+          readiness.ready = true;
+          for (const listener of readiness.listeners) listener();
+        });
+
+        if (replaced) {
+          await nothingSent(seam);
+        } else {
+          await sentCount(seam, 1);
+          expect(seam.requests[0].intent).toMatchObject(renameOf("Hello"));
+        }
+      },
+    );
   });
 
   it("sends nothing when a peer renames it inside the debounce window", async () => {

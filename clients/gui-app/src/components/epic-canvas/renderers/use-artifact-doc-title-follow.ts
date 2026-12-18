@@ -17,12 +17,17 @@ import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifac
 import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
 import { drawnIndexArtifact } from "@/stores/epics/artifact-index/index-write-overlay";
 import { readArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
+import type { LaneArtifactIdentity } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
+import { identityOf } from "@/stores/epics/open-epic/lane-write-evidence";
+import { sameLaneIdentity } from "@/stores/epics/open-epic/runtime/epic-write-command";
 
 /** What the follow reads of the artifact. */
 interface FollowedArtifact {
   readonly title: string;
   readonly kind: string;
   readonly createdManually: boolean;
+  /** The artifact its pin answers on the index lane; `null` off it. */
+  readonly identity: LaneArtifactIdentity | null;
 }
 
 /**
@@ -40,14 +45,22 @@ function readArtifact(
   artifactId: string,
 ): FollowedArtifact | null {
   if (indexSession === null) {
-    return Object.hasOwn(state.artifacts.byId, artifactId)
-      ? state.artifacts.byId[artifactId]
-      : null;
+    if (!Object.hasOwn(state.artifacts.byId, artifactId)) return null;
+    const { title, kind, createdManually } = state.artifacts.byId[artifactId];
+    return { title, kind, createdManually, identity: null };
   }
   const view = readArtifactPin(indexSession, artifactId, "row");
-  return view.state === "live"
-    ? drawnIndexArtifact(view.row.artifact, state.indexWrites)
-    : null;
+  if (view.state !== "live") return null;
+  const { title, kind, createdManually } = drawnIndexArtifact(
+    view.row.artifact,
+    state.indexWrites,
+  );
+  return {
+    title,
+    kind,
+    createdManually,
+    identity: identityOf(view.row.artifact),
+  };
 }
 
 /**
@@ -135,6 +148,19 @@ interface CarriedTitleFollow {
   readonly deferredHeading: boolean;
   readonly lastRequestedTitle: string | null;
   readonly lastFollowBasis: string | null;
+  /** See `boundIdentity`. */
+  readonly identity: LaneArtifactIdentity | null;
+}
+
+/**
+ * The artifact a run of the follow binds to as it starts: the one a carried
+ * rename was made for, else the one the pin answers live now, if any.
+ */
+function initialIdentity(
+  carried: CarriedTitleFollow | null,
+  artifact: FollowedArtifact | null,
+): LaneArtifactIdentity | null {
+  return carried?.identity ?? artifact?.identity ?? null;
 }
 
 function initialFollowBasis(
@@ -245,6 +271,29 @@ export function useArtifactDocTitleFollow(params: {
      */
     let lastRequestedTitle: string | null = carried?.lastRequestedTitle ?? null;
 
+    /**
+     * On the index lane, the artifact this run follows: the one a carried
+     * rename was made for, else the first its pin answers live. An answer
+     * naming another artifact under the same id reads as no artifact, so a
+     * heading typed on one never renames its replacement.
+     */
+    let boundIdentity = initialIdentity(
+      carried,
+      readArtifact(
+        handle.store.getState(),
+        indexSessionRef.current,
+        artifactId,
+      ),
+    );
+    const followed = (state: OpenEpicState): FollowedArtifact | null => {
+      const artifact = readArtifact(state, indexSessionRef.current, artifactId);
+      if (artifact === null || artifact.identity === null) return artifact;
+      boundIdentity ??= artifact.identity;
+      return sameLaneIdentity(boundIdentity, artifact.identity)
+        ? artifact
+        : null;
+    };
+
     // A rename already admitted settles on its original session. New heading
     // changes stay deferred until the current session can accept them.
     function persist(title: string): void {
@@ -274,7 +323,7 @@ export function useArtifactDocTitleFollow(params: {
       const state = handle.store.getState();
       if (state.writeSessionEnded) return;
       deferredHeading = false;
-      const artifact = readArtifact(state, indexSessionRef.current, artifactId);
+      const artifact = followed(state);
       if (artifact === null || artifact.kind !== nodeType) return;
       const result = nextTitleFollow({
         nextDocTitle: leadingDocTitle(activeEditor),
@@ -311,11 +360,7 @@ export function useArtifactDocTitleFollow(params: {
       // removal took with it: the old `artifact.title !== title` test relied on
       // this hook having already written the title locally, so keeping it as-is
       // would now discard EVERY rename rather than only superseded ones.
-      const artifact = readArtifact(
-        handle.store.getState(),
-        indexSessionRef.current,
-        artifactId,
-      );
+      const artifact = followed(handle.store.getState());
       if (
         artifact === null ||
         artifact.kind !== nodeType ||
@@ -339,15 +384,12 @@ export function useArtifactDocTitleFollow(params: {
     const onUpdate = ({ transaction }: EditorEvents["update"]): void => {
       if (!transaction.docChanged) return;
       const nextDocTitle = leadingDocTitle(editor);
+      // Read first: a deferred heading binds the run as a followed one does.
+      const artifact = followed(handle.store.getState());
       if (!canFollow() || busy()) {
         if (nextDocTitle !== lastDocTitle) deferredHeading = true;
         return;
       }
-      const artifact = readArtifact(
-        handle.store.getState(),
-        indexSessionRef.current,
-        artifactId,
-      );
       const result = nextTitleFollow({
         nextDocTitle,
         lastDocTitle,
@@ -425,6 +467,7 @@ export function useArtifactDocTitleFollow(params: {
             deferredHeading,
             lastRequestedTitle,
             lastFollowBasis,
+            identity: boundIdentity,
           };
         }
         return;
