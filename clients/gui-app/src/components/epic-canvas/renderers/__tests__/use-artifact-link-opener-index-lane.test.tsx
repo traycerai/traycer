@@ -1372,4 +1372,98 @@ describe("a relative link, on the lane, read from the source's own pin", () => {
     expect(rig.questions.allRequests()).toEqual([askOf("sibling")]);
     expect(openedNode()).toMatchObject({ id: "sibling-spec" });
   });
+
+  describe("an ancestor whose folder name is not the leaf of its relative path", () => {
+    /** An artifact the index spells as `relativePath`, whose `folderName` is disambiguated away from it. */
+    function namedParent(relativePath: string | null): FakeIndexEntry {
+      const base = folderEntry("plan");
+      return {
+        ...base,
+        artifact: { ...base.artifact, folderName: "plan-2", relativePath },
+      };
+    }
+
+    const underPlan = sourceEntry({
+      parentId: "plan",
+      folderName: "source",
+    });
+
+    it("asks the path the ancestor's relative path spells, with its plain folder once, and opens the artifact there, not the decoy at its folder name", async () => {
+      rig.lane.upsert([namedParent("docs/plan"), underPlan]);
+      answerPaths({
+        "docs/plan/source/child": artifactAt("intended-spec"),
+        "docs/plan-2/source/child": artifactAt("decoy-spec"),
+      });
+      await mountView(FIRST_VIEW);
+
+      clickPath("./child/");
+
+      await waitFor(() => {
+        expect(spies.openTile).toHaveBeenCalledTimes(1);
+      });
+      expect(openedNode()).toMatchObject({ id: "intended-spec" });
+      expect(rig.questions.allRequests()).toEqual([
+        askOf("docs/plan/source/child"),
+      ]);
+    });
+
+    it("spells the ancestor by its folder name when it has no relative path", async () => {
+      rig.lane.upsert([namedParent(null), underPlan]);
+      answerPaths({ "plan-2/source/child": artifactAt("intended-spec") });
+      await mountView(FIRST_VIEW);
+
+      clickPath("./child/");
+
+      await waitFor(() => {
+        expect(spies.openTile).toHaveBeenCalledTimes(1);
+      });
+      expect(rig.questions.allRequests()).toEqual([
+        askOf("plan-2/source/child"),
+      ]);
+    });
+
+    it("opens nothing from a held answer once only the ancestor's leaf changes, and asks from the new leaf on a new click", async () => {
+      rig.lane.upsert([namedParent("docs/plan"), underPlan]);
+      answerPaths({
+        "docs/plan-renamed/source/child": artifactAt("renamed-spec"),
+      });
+      const held = rig.questions.holdNext("resolvePaths");
+      await mountView(FIRST_VIEW);
+      clickPath("./child/");
+      await requestsSeen(1);
+
+      act(() => rig.lane.upsert([namedParent("docs/plan-renamed")]));
+      await waitFor(() => {
+        const pin = readArtifactPin(taskSession(), SOURCE_ID, "row");
+        if (pin.state !== "live") throw new Error("the source is not answered");
+        const step = pin.row.ancestors.find((each) => each.step === "artifact");
+        expect(step?.step === "artifact" ? step.relativePath : null).toBe(
+          "docs/plan-renamed",
+        );
+      });
+      held.release({
+        kind: "answer",
+        paths: [
+          {
+            path: "docs/plan/source/child",
+            resolved: artifactAt("stale-spec"),
+          },
+        ],
+      });
+      await settled();
+
+      expect(spies.openTile).not.toHaveBeenCalled();
+      expect(spies.toast).not.toHaveBeenCalled();
+
+      clickPath("./child/");
+      await waitFor(() => {
+        expect(spies.openTile).toHaveBeenCalledTimes(1);
+      });
+      expect(openedNode()).toMatchObject({ id: "renamed-spec" });
+      expect(rig.questions.allRequests()).toEqual([
+        askOf("docs/plan/source/child"),
+        askOf("docs/plan-renamed/source/child"),
+      ]);
+    });
+  });
 });
