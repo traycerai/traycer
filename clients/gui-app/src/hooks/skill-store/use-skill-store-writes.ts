@@ -467,6 +467,15 @@ export function useSkillSettle(
       prepare: (_caller, settlement: SkillSettlement) => {
         const accept = settlement.choice === "accept";
         const replaced = skill.waiting.map((waiting) => waiting.version);
+        const settledMode =
+          accept && settlement.mode !== undefined ? settlement.mode : null;
+        let settledFrozen: boolean | null = null;
+        if (accept) {
+          settledFrozen =
+            settledMode !== null
+              ? settledMode !== "self_evolving"
+              : settlement.frozen;
+        }
         return {
           settles: replaced,
           operation: {
@@ -476,16 +485,8 @@ export function useSkillSettle(
             replaced,
             result: settledResult(skill, settlement),
             reason: accept ? "Accepted" : "Declined",
-            frozen: accept
-              ? settlement.mode !== undefined && settlement.mode !== null
-                ? settlement.mode !== "self_evolving"
-                : settlement.frozen
-              : null,
-            ...(accept &&
-            settlement.mode !== undefined &&
-            settlement.mode !== null
-              ? { mode: settlement.mode }
-              : {}),
+            frozen: settledFrozen,
+            ...(settledMode !== null ? { mode: settledMode } : {}),
           },
           notice: (answer: SkillWritten) => {
             if (answer.outcome !== "live") return null;

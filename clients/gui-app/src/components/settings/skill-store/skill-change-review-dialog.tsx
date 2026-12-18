@@ -68,6 +68,7 @@ import {
   alreadyInUseLine,
   alreadyRemovedLine,
   changeFrom,
+  customizedTooltipFor,
   otherChangesLine,
   sourceMark,
   whyLine,
@@ -100,12 +101,7 @@ function reviewHeaderChips(skill: ListedSkill): {
     (skill.source !== null || skill.builtIn !== null)
       ? {
           label: CUSTOMIZED_MARK.label,
-          tooltip:
-            skill.source === null
-              ? CUSTOMIZED_MARK.tooltip
-              : skill.source.refKind === "pinned"
-                ? "Edited here."
-                : `Updates from ${skill.source.label} wait for approval.`,
+          tooltip: customizedTooltipFor(skill.source),
         }
       : null;
   return { sourceChip, customizedChip };
@@ -340,6 +336,41 @@ function StepButton(props: {
   );
 }
 
+function compareContextFor(
+  skill: ListedSkill,
+  change: WaitingChange,
+  sourceChanges: boolean,
+): {
+  readonly publisher: string | null;
+  readonly isSource: boolean;
+  readonly showCompareToggle: boolean;
+  readonly beforeVersion: string | null;
+  readonly headings: { readonly before: string; readonly after: string };
+} {
+  const publisher = sourceUpdatePublisher(change);
+  const isSource = publisher !== null;
+  const customized = skillIsCustomized(skill);
+  const settledMarker = skill.builtIn?.settled ?? skill.source?.settled ?? null;
+  const showCompareToggle = isSource && customized && settledMarker !== null;
+  const beforeVersion =
+    showCompareToggle && sourceChanges ? settledMarker : skill.shared;
+  const headings = reviewDiffHeadings({
+    publisher,
+    showCompareToggle,
+    sourceChanges,
+    customized,
+    competing: skill.waiting.length > 1,
+    change,
+  });
+  return {
+    publisher,
+    isSource,
+    showCompareToggle,
+    beforeVersion,
+    headings,
+  };
+}
+
 /** A change against the skill's shared copy: Now on the left, Proposed on the right. */
 function ChangeReview(props: {
   readonly environmentId: string;
@@ -349,14 +380,8 @@ function ChangeReview(props: {
   readonly onClose: () => void;
 }): ReactNode {
   const [sourceChanges, setSourceChanges] = useState(false);
-  const publisher = sourceUpdatePublisher(props.change);
-  const isSource = publisher !== null;
-  const customized = skillIsCustomized(props.skill);
-  const settledMarker =
-    props.skill.builtIn?.settled ?? props.skill.source?.settled ?? null;
-  const showCompareToggle = isSource && customized && settledMarker !== null;
-  const beforeVersion =
-    showCompareToggle && sourceChanges ? settledMarker : props.skill.shared;
+  const { publisher, isSource, showCompareToggle, beforeVersion, headings } =
+    compareContextFor(props.skill, props.change, sourceChanges);
   const versions = useComparedChange({
     environmentId: props.environmentId,
     skillId: props.skill.skillId,
@@ -392,14 +417,6 @@ function ChangeReview(props: {
   const classificationFailed =
     needsBuiltInClassification(props.skill, props.change) &&
     classification.failed;
-  const headings = reviewDiffHeadings({
-    publisher,
-    showCompareToggle,
-    sourceChanges,
-    customized,
-    competing: props.skill.waiting.length > 1,
-    change: props.change,
-  });
   return (
     <>
       <div className="flex shrink-0 flex-col gap-1 px-4 pb-3">

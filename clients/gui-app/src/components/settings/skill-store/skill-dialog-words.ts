@@ -193,6 +193,19 @@ export const CUSTOMIZED_MARK = {
   tooltip:
     "This environment has its own version. Traycer's updates wait for approval.",
 } as const;
+
+/** Tooltip for the `Customized` chip on a built-in or repository-imported skill. */
+export function customizedTooltipFor(
+  source: SkillSource | ListedSkillSource | null,
+): string {
+  if (source === null || source.kind === "built_in") {
+    return CUSTOMIZED_MARK.tooltip;
+  }
+  if ("refKind" in source && source.refKind === "pinned") {
+    return "Edited here.";
+  }
+  return `Updates from ${source.label} wait for approval.`;
+}
 export const DERIVED_FROM_TOOLTIP = "Started as a copy of this skill.";
 
 export const READ_SKILL_FAILED = "Couldn't read this skill.";

@@ -47,6 +47,7 @@ import {
 import {
   authorName,
   ownerEnvironmentName,
+  sourceUpdatePublisher,
 } from "@/lib/skill-store/skill-store-words";
 import { useCompactRelativeTime } from "@/lib/relative-time";
 import { RestoreButton } from "./deleted-skills-tab";
@@ -54,6 +55,7 @@ import {
   CUSTOMIZED_MARK,
   DERIVED_FROM_TOOLTIP,
   UNAVAILABLE_WHILE_WAITING,
+  customizedTooltipFor,
   derivedFromLine,
   followAgainAction,
   followAgainDescription,
@@ -614,13 +616,7 @@ function SkillMarksView(props: { readonly marks: SkillMarks }): ReactNode {
       {customized ? (
         <SkillMark
           label={CUSTOMIZED_MARK.label}
-          tooltip={
-            source?.kind === "repo"
-              ? "refKind" in source && source.refKind === "pinned"
-                ? "Edited here."
-                : `Updates from ${source.label} wait for approval.`
-              : CUSTOMIZED_MARK.tooltip
-          }
+          tooltip={customizedTooltipFor(source)}
         />
       ) : null}
       {derivedFrom === null ? null : (
@@ -854,7 +850,9 @@ function SkillWaitingLine(props: {
   readonly onReview: (change: WaitingChange) => void;
 }): ReactNode {
   const { waiting } = props;
-  return waiting === undefined ? null : (
+  if (waiting === undefined) return null;
+  const publisher = sourceUpdatePublisher(waiting);
+  return (
     <SkillDialogStrip
       action={
         <Button type="button" size="sm" onClick={() => props.onReview(waiting)}>
@@ -862,11 +860,9 @@ function SkillWaitingLine(props: {
         </Button>
       }
     >
-      {waiting.by.traycer
-        ? "Traycer has an update."
-        : waiting.by.source !== null
-          ? `${waiting.by.source} has an update.`
-          : waitingLine(authorName(waiting.by), waiting.gone)}
+      {publisher !== null
+        ? `${publisher} has an update.`
+        : waitingLine(authorName(waiting.by), waiting.gone)}
     </SkillDialogStrip>
   );
 }

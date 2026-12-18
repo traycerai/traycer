@@ -43,7 +43,7 @@ import { cn } from "@/lib/utils";
 import { useJustAddedSkillStore } from "@/stores/settings/just-added-skill-store";
 import type { OpenOverList } from "./skill-open-selection";
 import { InfoTip } from "./info-tip";
-import { sourceMark } from "./skill-dialog-words";
+import { customizedTooltipFor, sourceMark } from "./skill-dialog-words";
 import {
   FROM_TRAYCER,
   listedRows,
@@ -386,14 +386,6 @@ function SkillListEntry(props: {
     .map(sourceUpdatePublisher)
     .find((publisher): publisher is string => publisher !== null);
   const mark = row.source === null ? null : sourceMark(row.source);
-  const customizedTooltip =
-    row.source === null
-      ? null
-      : row.source.kind === "built_in"
-        ? "This environment has its own version. Traycer's updates wait for approval."
-        : "refKind" in row.source && row.source.refKind === "pinned"
-          ? "Edited here."
-          : `Updates from ${row.source.label} wait for approval.`;
   return (
     <button
       type="button"
@@ -444,10 +436,10 @@ function SkillListEntry(props: {
               tooltip={mark.tooltip}
               truncate={row.source?.kind !== "built_in"}
             />
-            {row.customized && customizedTooltip !== null ? (
+            {row.customized ? (
               <TextChip
                 text="Customized"
-                tooltip={customizedTooltip}
+                tooltip={customizedTooltipFor(row.source)}
                 truncate={false}
               />
             ) : null}
