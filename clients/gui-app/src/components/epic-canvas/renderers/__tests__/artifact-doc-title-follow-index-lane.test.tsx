@@ -19,6 +19,8 @@ import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
 import { ArtifactIndexSessionContext } from "@/stores/epics/artifact-index/artifact-index-session-context";
 import { readArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
+import { drawnIndexArtifact } from "@/stores/epics/artifact-index/index-write-overlay";
+import { writeFieldKey } from "@/stores/epics/open-epic/write-field-key";
 import {
   COMMITTED_AT_SEAM,
   SEAM_HOST,
@@ -1539,4 +1541,108 @@ describe("a reopened tile whose title already matches its heading", () => {
     await sentCount(seam, 1);
     expect(seam.requests[0].intent).toMatchObject(renameOf("Hello world"));
   });
+
+  it("keeps following after an accepted deferral is sent once the pin returns from a gap: the heading typed in the gap counts as seen", async () => {
+    const { seam, editor, readiness } = await openAlpha(true, true);
+
+    await typing(editor, async (clock) => {
+      clock.type("<h1>Alpha t</h1>");
+      await clock.wait(100);
+      setReady(readiness, false);
+      act(() => {
+        seam.records.lane.remove([markerOf("t")]);
+        seam.records.settle();
+      });
+      clock.type("<h1>Alpha two</h1>");
+      await clock.wait(100);
+      act(() => {
+        seam.records.lane.upsert([specEntry("Alpha", true, "spec")]);
+        seam.records.settle();
+      });
+    });
+    setReady(readiness, true);
+    await sentCount(seam, 1);
+    expect(seam.requests[0].intent).toMatchObject(renameOf("Alpha two"));
+    await committed(seam, 0);
+    act(() => {
+      seam.records.lane.upsert([specEntry("Alpha two", true, "spec")]);
+      seam.records.settle();
+    });
+
+    await typeHeading(editor, "Alpha three");
+
+    await sentCount(seam, 2);
+    expect(seam.requests[1].intent).toMatchObject(renameOf("Alpha three"));
+  });
+
+  it.each([[true], [false]])(
+    "sends a heading deferred unjudged across a same-mode carry, whether or not a paragraph is edited while the host is still not ready: %j",
+    async (editsParagraph) => {
+      const { seam, editor, mount, readiness } = await openAlpha(true, false);
+      act(() => {
+        seam.records.lane.remove([markerOf("t")]);
+        seam.records.settle();
+      });
+      await typeHeading(editor, "Alpha two");
+
+      handOff(seam, mount, seam.records.session);
+      act(() => {
+        seam.records.lane.upsert([specEntry("Alpha", true, "spec")]);
+        seam.records.settle();
+      });
+      if (editsParagraph) {
+        await typeContent(editor, "<h1>Alpha two</h1><p>below</p>");
+      }
+      setReady(readiness, true);
+
+      await sentCount(seam, 1);
+      expect(seam.requests[0].intent).toMatchObject(renameOf("Alpha two"));
+    },
+  );
+
+  it.each([["the default title"], ["a title matching the heading"]])(
+    "judges a heading typed while the run's own rename settles when it resumes, though the row has not caught up with the write: %s",
+    async (label) => {
+      const matching = label === "a title matching the heading";
+      const { seam, editor } = matching
+        ? await openAlpha(true, true)
+        : await openFollow(specEntry(DEFAULT_TITLE, true, "spec"));
+      const preWrite = matching ? "Alpha" : DEFAULT_TITLE;
+      try {
+        seam.holdEnqueue();
+        await typeHeading(editor, "Bravo");
+        // The window: the field is reserved and nothing is drawn over the row yet.
+        await vi.waitFor(() =>
+          expect(
+            seam.handle.store.getState().occupiedWriteFields[
+              writeFieldKey("rename", "t")
+            ],
+          ).toBe(true),
+        );
+        const pin = readArtifactPin(seam.records.session, "t", "row");
+        if (pin.state !== "live") throw new Error("the pin is not live");
+        expect(
+          drawnIndexArtifact(
+            pin.row.artifact,
+            seam.handle.store.getState().indexWrites,
+          ).title,
+        ).toBe(preWrite);
+
+        await typeHeading(editor, "Bravo two");
+        seam.releaseEnqueue();
+        await sentCount(seam, 1);
+        expect(seam.requests[0].intent).toMatchObject(renameOf("Bravo"));
+        await committed(seam, 0);
+        act(() => {
+          seam.records.lane.upsert([specEntry("Bravo", true, "spec")]);
+          seam.records.settle();
+        });
+
+        await sentCount(seam, 2);
+        expect(seam.requests[1].intent).toMatchObject(renameOf("Bravo two"));
+      } finally {
+        seam.releaseEnqueue();
+      }
+    },
+  );
 });

@@ -400,13 +400,15 @@ export function useArtifactDocTitleFollow(params: {
 
     /**
      * The heading a deferred rename the rule took sends, where `artifact`
-     * still reads `accepted`, the title it was taken on.
+     * still reads `accepted`, the title it was taken on. The heading counts as
+     * seen either way.
      */
     function acceptedRename(
       artifact: FollowedArtifact,
       accepted: string,
     ): string | null {
       const heading = leadingDocTitle(activeEditor);
+      lastDocTitle = heading ?? lastDocTitle;
       if (
         heading === null ||
         !artifact.createdManually ||
@@ -417,8 +419,9 @@ export function useArtifactDocTitleFollow(params: {
     }
 
     /**
-     * The rename a heading typed while the artifact could not be read asks
-     * for, judged by the rule now that it can.
+     * The rename a heading deferred unjudged asks for, judged by the rule now
+     * on `artifact`, from the title this run last asked for or the heading
+     * it last followed from.
      */
     function judgedRename(artifact: FollowedArtifact): string | null {
       const result = nextTitleFollow({
@@ -545,19 +548,49 @@ export function useArtifactDocTitleFollow(params: {
       return null;
     }
 
+    /**
+     * Whether the edit is left to be judged later: while the artifact can't
+     * be read and nothing can be sent, or while this run's own rename is
+     * settling, since the title shown may not have caught up with it yet.
+     * Such a heading is deferred unjudged. With the artifact unread and a
+     * send possible, there is nothing to judge, and the heading counts as
+     * seen.
+     */
+    function judgedLater(
+      nextDocTitle: string | null,
+      artifact: FollowedArtifact | null,
+      sendable: boolean,
+    ): boolean {
+      if (artifact !== null && !settling) return false;
+      if (!settling && sendable) {
+        lastDocTitle = nextDocTitle ?? lastDocTitle;
+        return true;
+      }
+      if (nextDocTitle !== lastDocTitle) deferredHeading = true;
+      return true;
+    }
+
+    /**
+     * Judges a heading deferred unjudged now that `artifact` can be read:
+     * kept, on the title it is accepted on, or dropped.
+     */
+    function judgeDeferred(artifact: FollowedArtifact): void {
+      if (judgedRename(artifact) === null) deferredHeading = false;
+      else acceptedTitle = artifact.title;
+    }
+
     const onUpdate = ({ transaction }: EditorEvents["update"]): void => {
       if (!transaction.docChanged) return;
       const nextDocTitle = leadingDocTitle(editor);
       const artifact = followed(handle.store.getState());
       if (unfollowedEdit(nextDocTitle)) return;
       const sendable = canFollow() && !busy();
-      if (artifact === null) {
-        // Nothing to judge the heading on: while nothing can be sent, it is
-        // judged once the artifact can be read again.
-        if (!sendable && nextDocTitle !== lastDocTitle) deferredHeading = true;
-        else lastDocTitle = nextDocTitle ?? lastDocTitle;
+      if (judgedLater(nextDocTitle, artifact, sendable) || artifact === null)
         return;
-      }
+      // A heading deferred unjudged, carried or typed while nothing could be
+      // read, is judged first, so this edit doesn't take it for seen.
+      if (!sendable && deferredHeading && acceptedTitle === null)
+        judgeDeferred(artifact);
       const renameTo = headingRename(nextDocTitle, artifact);
       if (renameTo === null) return;
       if (persistTimer !== null) window.clearTimeout(persistTimer);
