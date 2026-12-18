@@ -41,12 +41,6 @@ const drag = {
   y: 220,
 } as const;
 
-const clipboardText = {
-  kind: "clipboardText",
-  hasBinaryPayload: false,
-  text: "copied words",
-} as const;
-
 const handle = {
   kind: "touchSelectionHandle",
   hasBinaryPayload: false,
@@ -69,6 +63,15 @@ const copy = {
 } as const;
 
 const paste = { ...copy, action: "paste", text: "pasted" } as const;
+
+/** The answer to `copy`, naming it by its arm epoch and `seq`. */
+const clipboardText = {
+  kind: "clipboardText",
+  hasBinaryPayload: false,
+  armEpoch: copy.armEpoch,
+  seq: copy.seq,
+  text: "copied words",
+} as const;
 
 const clearSelection = { ...copy, action: "clearSelection" } as const;
 
@@ -100,7 +103,11 @@ describe("browser.screencast@2.8 touch gesture contract", () => {
       frame: { ...selection, selection: null },
     },
     { name: "a drag's move", frame: drag },
-    { name: "a copy's text", frame: clipboardText },
+    { name: "a copy's text, answering its action", frame: clipboardText },
+    {
+      name: "a copy's answer when nothing was copied",
+      frame: { ...clipboardText, text: null },
+    },
   ])("sends $name to a 2.8 viewer and never to a 2.7 one", ({ frame }) => {
     expect(browserScreencastV28.serverFrameSchema.parse(frame)).toEqual(frame);
     expect(
@@ -132,6 +139,14 @@ describe("browser.screencast@2.8 touch gesture contract", () => {
       },
     },
     { name: "a drag of text", frame: { ...drag, target: "text" } },
+    {
+      name: "a copy's answer naming no action",
+      frame: {
+        kind: clipboardText.kind,
+        hasBinaryPayload: false,
+        text: clipboardText.text,
+      },
+    },
     ...[contextMenu, selection, drag].map((frame) => {
       const {
         viewportEpoch: _epoch,
