@@ -269,6 +269,7 @@ function TaskListTabItemRow(
             title={rowTitleOf(item, tab, title)}
             selected={props.isActive}
             draft={row.draft}
+            unread={item.indicatorState.unreadDone}
             peopleMark={props.peopleMark}
             needsYouCount={props.needsYouCount}
             agents={agents}

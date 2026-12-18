@@ -265,15 +265,36 @@ test.describe("the phone strip's open tabs", () => {
       .getByTestId("side-tab-title")
       .locator(".header-tab-title-text");
 
-  test("draws Needs you and To review rows 52px tall and Working and Idle rows 32px tall", async ({
+  test("gives bold weight only to tasks with unread replies, not to approval, question, or failure alone", async ({
+    page,
+  }) => {
+    await openPhoneStrip(page, "&replies=1");
+
+    for (const id of ["staging", "onboarding", "migration"]) {
+      await expect(titleText(page, id)).toHaveCSS("font-weight", "400");
+    }
+    for (const id of ["react", "launch", "release"]) {
+      await expect(titleText(page, id)).toHaveCSS("font-weight", "600");
+    }
+  });
+
+  test("draws Needs you and failed To review rows 52px tall, and an unread reply's To review row and Working and Idle rows 32px tall", async ({
     page,
   }) => {
     await openPhoneStrip(page, "");
 
-    for (const id of ["staging", "onboarding", "release", "migration"]) {
+    for (const id of ["staging", "onboarding", "migration"]) {
       expect((await boxOf(row(page, id))).height, id).toBe(52);
     }
-    for (const id of ["gui", "cookie", "host", "layout", "launch", "react"]) {
+    for (const id of [
+      "release",
+      "gui",
+      "cookie",
+      "host",
+      "layout",
+      "launch",
+      "react",
+    ]) {
       expect((await boxOf(row(page, id))).height, id).toBe(32);
     }
   });
@@ -471,4 +492,19 @@ test("the desktop list draws a Tasks line with a + that starts a task, and no em
   ).toHaveCount(0);
   await expect(page.getByTestId("task-list-header")).toContainText("Tasks");
   await expect(page.getByRole("button", { name: "New task" })).toBeVisible();
+});
+
+test("bolds task names with unread replies in the desktop list", async ({
+  page,
+}) => {
+  await openStrip(page);
+  const title = (name: string) => page.getByText(name, { exact: true });
+  await expect(title("Release checklist")).toHaveCSS("font-weight", "600");
+  for (const name of [
+    "Migration dry run",
+    "Onboarding copy",
+    "Host watcher fix",
+  ]) {
+    await expect(title(name)).toHaveCSS("font-weight", "400");
+  }
 });

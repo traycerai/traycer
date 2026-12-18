@@ -15,6 +15,8 @@ import { sideTabAgentsAreFloor } from "./side-tab-live-agents";
  * a pending fork (its glyph), several live agents or a floor (the meter), and
  * then the shared glyph for everything below (running, background, done,
  * terminal failure, generating), which draws nothing for an idle task. The
+ * caller leaves an unread reply out of the glyph's indicator: the row's bold
+ * title says it. The
  * glyph is the one that yields its place to the close; a chip and the meter
  * stay, except on the Activity view's one-line rows (`meterYields`), where the
  * meter yields too.
@@ -44,12 +46,14 @@ export function sideTabStatusOf(input: {
   const several =
     agents.turn + agents.background > 1 || sideTabAgentsAreFloor(agents);
   if (several && !indicator.pendingFork) {
+    const badge = railBadgeOf(indicator);
     return {
       yieldsToClose: input.meterYields,
       node: (
         <SideTabMeter
           agents={agents}
-          attention={railBadgeOf(indicator)}
+          // An unread reply is the row's bold title, not a pip.
+          attention={badge === "unread" ? null : badge}
           size="row"
         />
       ),

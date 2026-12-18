@@ -29,19 +29,31 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 const TASK = "exchange-line-component-task";
+interface ExchangeLineFixture {
+  readonly messages: number;
+  readonly failed: number;
+  readonly failedPeers: string[];
+  readonly scope: "present" | "absent";
+}
+
 function mount(
   peers: string[],
   direction: "sent" | "received" | "both",
   messages: number,
 ) {
-  return mountWithTitles(peers, direction, new Map(), messages);
+  return mountWithTitles(peers, direction, new Map(), {
+    messages,
+    failed: 0,
+    failedPeers: [],
+    scope: "present",
+  });
 }
 
 function mountWithTitles(
   peers: string[],
   direction: "sent" | "received" | "both",
   titles: ReadonlyMap<string, string>,
-  messages: number,
+  fixture: ExchangeLineFixture,
 ) {
   const chats = peers.map((id, index) =>
     chatProjection(id, {
@@ -67,13 +79,19 @@ function mountWithTitles(
     botTitle: "Bot",
     canCreateThread: true,
   };
+  const { scope: scopePresence, ...counts } = fixture;
+  const line = (
+    <CourierBotExchangeLine
+      exchange={{ direction, peers, ...counts, messageId: "message-1" }}
+    />
+  );
   return render(
     <EpicSessionContext value={handle}>
-      <CourierChatScopeContext value={scope}>
-        <CourierBotExchangeLine
-          exchange={{ direction, peers, messages, messageId: "message-1" }}
-        />
-      </CourierChatScopeContext>
+      {scopePresence === "present" ? (
+        <CourierChatScopeContext value={scope}>{line}</CourierChatScopeContext>
+      ) : (
+        line
+      )}
     </EpicSessionContext>,
   );
 }
@@ -213,7 +231,7 @@ describe("CourierBotExchangeLine", () => {
         ["reserved-chat-123"],
         direction,
         new Map([["reserved-chat-123", "Traycer"]]),
-        1,
+        { messages: 1, failed: 0, failedPeers: [], scope: "present" },
       );
       const line = screen.getByText(
         direction === "sent" ? "Messaged" : "Heard from",
@@ -224,12 +242,12 @@ describe("CourierBotExchangeLine", () => {
   );
 
   it("uses New bot for a peer with an empty title", () => {
-    mountWithTitles(
-      ["peer-empty"],
-      "received",
-      new Map([["peer-empty", ""]]),
-      1,
-    );
+    mountWithTitles(["peer-empty"], "received", new Map([["peer-empty", ""]]), {
+      messages: 1,
+      failed: 0,
+      failedPeers: [],
+      scope: "present",
+    });
     expect(screen.getByText("Heard from").parentElement?.textContent).toContain(
       "New bot",
     );
@@ -254,5 +272,52 @@ describe("CourierBotExchangeLine", () => {
     expect(screen.getByText("Heard from").parentElement?.textContent).toContain(
       "Peer 1",
     );
+  });
+
+  it("says a scoped failure once in the button name and hides the drawn words", () => {
+    mountWithTitles(["peer-1"], "sent", new Map(), {
+      messages: 1,
+      failed: 1,
+      failedPeers: ["peer-1"],
+      scope: "present",
+    });
+    const opener = screen.getByRole("button", {
+      name: "Read these messages, not delivered",
+    });
+    expect(opener.getAttribute("aria-label")).toBe(
+      "Read these messages, not delivered",
+    );
+    expect(
+      screen
+        .getByText("not delivered", { exact: true })
+        .closest('[aria-hidden="true"]'),
+    ).not.toBeNull();
+  });
+
+  it("exposes an unscoped failure through its drawn words exactly once", () => {
+    mountWithTitles(["peer-1"], "sent", new Map(), {
+      messages: 1,
+      failed: 1,
+      failedPeers: ["peer-1"],
+      scope: "absent",
+    });
+    const words = screen.getAllByText("not delivered", { exact: true });
+    expect(words).toHaveLength(1);
+    expect(words[0]?.getAttribute("aria-hidden")).toBeNull();
+    expect(words[0]?.closest('[aria-hidden="true"]')).toBeNull();
+  });
+
+  it("names the failed chats in a several-peer button name", () => {
+    mountWithTitles(["peer-1", "peer-2"], "sent", new Map(), {
+      messages: 3,
+      failed: 2,
+      failedPeers: ["peer-1", "peer-2"],
+      scope: "present",
+    });
+    expect(
+      screen.getByRole("button", {
+        name: "Read these messages, 2 not delivered to Peer 1 and Peer 2",
+      }),
+    ).toBeTruthy();
   });
 });

@@ -25,6 +25,7 @@ function runningAgent(since: number): StripAgent {
     status: "turn",
     kind: "running",
     since,
+    unread: false,
   };
 }
 
@@ -84,5 +85,36 @@ describe("StripAgentRow's status glyph", () => {
         .querySelector("[data-status-glyph]")
         ?.getAttribute("data-status-glyph"),
     ).toBe(glyph);
+  });
+
+  it("bolds and names an unread agent, then clears only those cues when read", () => {
+    const agent = { ...runningAgent(0), unread: true };
+    const { rerender } = render(
+      <StripAgentRow
+        agent={agent}
+        onScreen={false}
+        onClick={undefined}
+        onHoverChange={undefined}
+      />,
+    );
+
+    const row = screen.getByTestId("strip-agent-a1");
+    const name = row.querySelector(".header-tab-title-text");
+    expect(row.getAttribute("aria-label")).toBe("Runs, unread, running");
+    expect(name?.className).toContain("font-semibold");
+    expect(row.dataset.status).toBe("turn");
+
+    rerender(
+      <StripAgentRow
+        agent={runningAgent(0)}
+        onScreen={false}
+        onClick={undefined}
+        onHoverChange={undefined}
+      />,
+    );
+
+    expect(row.getAttribute("aria-label")).toBe("Runs, running");
+    expect(name?.className).not.toContain("font-semibold");
+    expect(row.dataset.status).toBe("turn");
   });
 });

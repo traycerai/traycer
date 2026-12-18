@@ -204,6 +204,11 @@ export function useHostOverviewUpdates(input: {
   readonly installDegrade: OverviewDegradeReason | null;
   readonly busy: boolean;
   /**
+   * An update is running, waiting or restarting on this host
+   * (`inFlightUpdateKind`), the same reading the answer card takes.
+   */
+  readonly inFlight: boolean;
+  /**
    * Whether this person may change this host's version at all: for a team's
    * sandbox the server's verdict, the one the Auto-update switch takes
    * (`hostPolicyWritable`). `false` disables Update now and every Install,
@@ -334,7 +339,6 @@ export function useHostOverviewUpdates(input: {
     checkDegrade: input.checkDegrade,
     installDegrade: input.installDegrade,
   });
-  const transientFailure = installFailure ?? check.transient;
   // `isFetching`, not `isPending`: a forced Check now over an answer already in
   // hand leaves `isPending` false, and the button would never show it was busy.
   const checking = checkQuery.isFetching;
@@ -444,6 +448,13 @@ export function useHostOverviewUpdates(input: {
     hostName,
     retire: () => setForceRefusal(null),
   });
+  const attemptFallbackFailure = describeUpdateFailure({
+    refusal: forceRefusal,
+    manifest: actionableManifest,
+    platformKey: input.platformKey,
+    failure: installFailure,
+    hostName,
+  });
   const storeFloor = useHostInstallStoreFloor({
     hostId: input.hostId,
     installSupportsStoreFloor: versionSupportsStoreFloor(installVersion),
@@ -452,15 +463,19 @@ export function useHostOverviewUpdates(input: {
     storeFormats: input.storeFormats,
     install: input.install,
     manifest: actionableManifest,
-    fallbackFailure: describeUpdateFailure({
-      refusal: forceRefusal,
-      manifest: actionableManifest,
-      platformKey: input.platformKey,
-      failure: transientFailure,
-      hostName,
-    }),
+    fallbackFailure: attemptFallbackFailure,
+    inFlight: input.inFlight,
   });
-  const { failureDescription } = storeFloor;
+  const attemptFailureDescription = storeFloor.failureDescription;
+  const checkFailureDescription = describeUpdateFailure({
+    refusal: null,
+    manifest: actionableManifest,
+    platformKey: input.platformKey,
+    failure: check.transient,
+    hostName,
+  });
+  const failureDescription =
+    attemptFailureDescription ?? checkFailureDescription;
   // The best STRICTLY NEWER version this catalog offers, before the yanked and
   // platform-asset gates - what the sentence is about, where
   // `updatableVersion` below is what the button can act on.
@@ -658,6 +673,7 @@ export function useHostOverviewUpdates(input: {
       description: answer.text,
       answerKind: answer.kind,
       failureDescription,
+      attemptFailureDescription,
       remedy,
       checking,
       // Offered only for a latest that is BOTH known and not already installed,
@@ -740,6 +756,8 @@ interface RetainedHostInstallRefusal {
    * recorded here and is the only thing that says which row it belongs to.
    */
   readonly taskStoreFloorVersion: string | null;
+  /** The host refused with `setup-not-finished`. */
+  readonly setupNotFinished: boolean;
 }
 
 interface HostInstallStoreFloor {
@@ -785,10 +803,25 @@ function useHostInstallStoreFloor(input: {
   readonly fallbackFailure: string | null;
   /** Whether the negotiated install method carries the store-format floor. */
   readonly installSupportsStoreFloor: boolean;
+  readonly inFlight: boolean;
 }): HostInstallStoreFloor {
   const [retained, setRetained] = useState<RetainedHostInstallRefusal | null>(
     null,
   );
+  // An update going in flight refutes a `setup-not-finished` refusal: the
+  // host's own updater waits for setup to settle and then starts, and "can't
+  // start yet" must not stay beside the update it began. Only the rising edge
+  // counts, so a refusal answered during a flight (Force update… over a park)
+  // stays. This page's own install needs no edge: `prepareInstall` clears the
+  // refusal at the press. Adjust-during-render on a changed input, like the
+  // hook's other corrections.
+  const [wasInFlight, setWasInFlight] = useState(input.inFlight);
+  if (wasInFlight !== input.inFlight) {
+    setWasInFlight(input.inFlight);
+    if (input.inFlight && retained !== null && retained.setupNotFinished) {
+      setRetained(null);
+    }
+  }
   const activeRefusal =
     retained !== null &&
     retained.hostId === input.hostId &&
@@ -895,6 +928,7 @@ function useHostInstallStoreFloor(input: {
           // answer so a cached safe catalog cannot erase Install anyway.
           storeFloor: storeFloorForVersion(version),
           taskStoreFloorVersion: taskStoreFloorVersionFor(version),
+          setupNotFinished: false,
         });
         return false;
       }
@@ -922,6 +956,11 @@ function useHostInstallStoreFloor(input: {
         message,
         storeFloor: response.storeFloor,
         taskStoreFloorVersion: taskStoreRefused ? version : null,
+        // Read as `describeInstallRefusal` reads it: a typed store-floor
+        // refusal wins over any reason beside it.
+        setupNotFinished:
+          response.storeFloor === null &&
+          response.reason === "setup-not-finished",
       });
       return true;
     },
@@ -932,7 +971,7 @@ function useHostInstallStoreFloor(input: {
  * What a `cli-failed` install refusal tells the reader, or `null` when the
  * arm said nothing this page can improve on.
  *
- * The two named arms are refusals with their own remedy. The last one is the
+ * The three named arms are refusals with their own remedy. The last one is the
  * open half of the vocabulary, and it is deliberately ADDITIVE rather than a
  * replacement: this page keeps its own sentence and attaches what it was told,
  * the same shape the bound dispatches use for a reason they do not recognise.
@@ -948,6 +987,9 @@ function describeInstallRefusal(
   if (storeFloor !== null) return describeHostStoreFloorRpcRefusal(storeFloor);
   if (reason === "cli-too-old") {
     return "This device's Traycer CLI is too old to start the update. Update the CLI, then try again.";
+  }
+  if (reason === "setup-not-finished") {
+    return describeSetupNotFinished(hostName);
   }
   if (reason === null) return null;
   return `${describeCliShellFailure("cli-failed", hostName)} (${reason})`;
@@ -1079,8 +1121,17 @@ export interface HostOverviewUpdatesSummary {
   readonly description: string;
   /** Which answer `description` gives; the answer card's look reads it. */
   readonly answerKind: HostOverviewAnswerKind;
-  /** A refused or failed attempt, drawn as one line under the answer. */
+  /**
+   * A refused or failed attempt, or a catalog check failure, drawn as one line
+   * under a shown answer (`attemptFailureDescription ?? checkFailureDescription`).
+   */
   readonly failureDescription: string | null;
+  /**
+   * A refused or failed update attempt (a reasoned install refusal,
+   * `forceRefusal`, or `installFailure`), never a catalog check failure.
+   * Survives while an update is in flight or under a quiet answer.
+   */
+  readonly attemptFailureDescription: string | null;
   readonly remedy: CliFloorRemedy | null;
   readonly checking: boolean;
   readonly updatableVersion: string | null;
@@ -2054,6 +2105,16 @@ const CLI_TOO_OLD_MESSAGE =
   "This computer's Traycer CLI is too old to resume the update. Update the CLI, then try again.";
 
 /**
+ * The host's `setup-not-finished` refusal, on an install and on a continue
+ * that needs a fresh download: a sandbox whose setup is still running or has
+ * failed. Either way the host started nothing, so the sentence says only that
+ * and when to retry. The one wording both refusals use.
+ */
+function describeSetupNotFinished(hostName: string): string {
+  return `${hostName} is still being set up, so the update can't start yet. Try again when it's ready.`;
+}
+
+/**
  * What a `dispatch-indeterminate` reason means to a person (D18).
  *
  * The host names a reason from a closed grammar, and three of those reasons are
@@ -2243,6 +2304,10 @@ function handleBoundDispatchOutcome(input: {
   const reason = input.response.reason;
   if (reason === "cli-too-old") {
     toast.error(CLI_TOO_OLD_MESSAGE);
+    return;
+  }
+  if (reason === "setup-not-finished") {
+    toast.error(describeSetupNotFinished(hostName));
     return;
   }
   toast.error(`${describeCliShellFailure("cli-failed", hostName)} (${reason})`);
