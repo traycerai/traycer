@@ -134,7 +134,10 @@ const VARIANT_CHROME: Readonly<
   center: {
     title: "Notifications",
     attentionLabel: "Needs attention",
-    shellClassName: "w-[min(90vw,34rem)]",
+    // The open session's locked px width can outrun the room beside the bell
+    // in a narrow window; the room Radix measures, kept live, caps it.
+    shellClassName:
+      "w-[min(90vw,34rem)] max-w-(--radix-popover-content-available-width)",
   },
   inbox: {
     title: "Notifications",
