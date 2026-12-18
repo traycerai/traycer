@@ -86,7 +86,7 @@ export function AppliesToPopover({
   return (
     <span className="flex max-w-full min-w-0 items-center gap-1.5">
       <Popover
-        open={props.open}
+        open={props.open && props.unavailable === null}
         onOpenChange={(open) => {
           if (!open || props.unavailable === null) props.onOpenChange(open);
         }}
@@ -138,7 +138,7 @@ export function AppliesToPopover({
             start={props.appliesTo}
             appliesNow={props.appliesNow}
             othersKeepTraycers={props.othersKeepTraycers}
-            disabled={props.disabled}
+            disabled={props.disabled || props.unavailable !== null}
             onCancel={() => props.onOpenChange(false)}
             onApply={props.onApply}
           />
