@@ -172,7 +172,9 @@ describe("every word on the page", () => {
     dialog = await screen.findByRole("dialog");
     await within(dialog).findByText("Yours");
     seen.push(wordsOnScreen());
-    await user.click(within(dialog).getByRole("button", { name: "Accept" }));
+    await user.click(
+      within(dialog).getByRole("button", { name: "Accept Scribe's" }),
+    );
     await screen.findByText("Couldn't accept the change.");
     seen.push(wordsOnScreen());
     await user.click(within(dialog).getByRole("button", { name: "Close" }));
