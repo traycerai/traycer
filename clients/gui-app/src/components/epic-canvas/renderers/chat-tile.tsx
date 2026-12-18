@@ -6029,21 +6029,22 @@ function useChatTileSessionViewModel(
           side.kind === "thread"
             ? {
                 botChatId: side.botChatId,
-                open: (chatId) => {
+                open: (chatId, name) => {
                   openAskedThread({
                     taskId: currentEpicId,
                     chatId,
                     hostId: activeHostId,
                     ownerUserId: profile.userId,
+                    name,
                   });
                 },
-                openCreated: (chatId) => {
+                openCreated: (chatId, name) => {
                   openForkedThread({
                     taskId: currentEpicId,
                     chatId,
                     hostId: activeHostId,
                     ownerUserId: profile.userId,
-                    name: "",
+                    name,
                   });
                 },
               }

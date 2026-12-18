@@ -34,6 +34,8 @@ import {
   appendImageAttachmentAtoms,
   stripInlineImageHashes,
 } from "@/lib/composer/image-atoms";
+import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-json-content";
+import { prefixedThreadTitle } from "./thread-title";
 
 export class FirstSendValidationError extends Error {
   constructor(message: string) {
@@ -98,6 +100,15 @@ function openingSettings(
   return Object.keys(picks).length > 0 ? { settings: picks } : {};
 }
 
+function draftTitle(draft: ChatDraft, content: JsonContent): string {
+  const prefix = draft.fork?.titlePrefix ?? null;
+  if (prefix === null) return "";
+  return prefixedThreadTitle(
+    prefix,
+    extractPlainTextFromComposerJSONContent(content),
+  );
+}
+
 function freeze(
   draft: ChatDraft,
   input: FirstSend,
@@ -124,7 +135,7 @@ function freeze(
       epicId,
       hostId,
       chatId,
-      title: "",
+      title: draftTitle(draft, content),
       parentId: thread?.botChatId ?? null,
       ...opening,
       ...(thread === null

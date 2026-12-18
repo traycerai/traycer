@@ -34,3 +34,15 @@ export function chatForkSource(
         sourceOwnerUserId,
       };
 }
+
+/**
+ * The title preamble for each fork mode, shared by `ChatForkDialog` and
+ * direct-to-thread forks (`crossQuestionInThread`).
+ */
+export function forkModeTitlePrefix(
+  mode: "plain" | "cross-question" | "ab-worktree",
+): string {
+  if (mode === "cross-question") return "Cross Question";
+  if (mode === "ab-worktree") return "A/B Fork";
+  return "Fork";
+}
