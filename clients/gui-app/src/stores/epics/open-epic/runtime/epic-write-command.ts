@@ -209,14 +209,19 @@ export function carriedLaneAdmission(
  * Whether `earlier`, a write ahead of a carried lane write in the queue, can
  * change what that write is checked against: the same field of its artifact,
  * or for a move, a move of its own artifact or of a link of its destination
- * path, or a deletion that removes any of them. A deletion removes its
- * confirmed cascade with it. One whose cascade was never confirmed may remove
- * anything, so it touches every lane write.
+ * path, or a deletion that removes any of them.
+ *
+ * A deletion request names only its root, and the host removes whatever lies
+ * under it when the request runs. One that `mayStillRun` therefore touches
+ * every lane write, since nothing shows what will be under it then. One that
+ * has ended touches what its confirmed cascade held, or, never confirmed,
+ * every lane write.
  */
 export function laneWriteTouches(
   earlier: EpicWriteCommandIntent,
   later: LaneWriteIntent,
   lane: LaneWriteAdmission,
+  mayStillRun: boolean,
 ): boolean {
   if (earlier.kind === "update-epic-title") return false;
   if (earlier.kind === later.kind && earlier.artifactId === later.artifactId) {
@@ -228,7 +233,7 @@ export function laneWriteTouches(
   ];
   if (earlier.kind === "delete-artifact") {
     const witness = earlier.confirmedWitness;
-    if (witness === undefined || witness === null) return true;
+    if (mayStillRun || witness === undefined || witness === null) return true;
     const removed = [
       witness.artifact.id,
       ...witness.descendants.map(({ artifact }) => artifact.id),

@@ -302,6 +302,7 @@ describe("a lane write behind a write the replaced session sent, handed to the d
   async function handed(
     sent: EpicWriteCommandIntent,
     later: EpicWriteCommandIntent,
+    sentEnded: "rejected" | null,
   ) {
     const source = await openOn(FIRST_EPOCH);
     const successor = await openOn(SECOND_EPOCH);
@@ -321,11 +322,13 @@ describe("a lane write behind a write the replaced session sent, handed to the d
           command: command("sent-write", sent),
           dispatch: "sent-or-possibly-sent",
           baseline: null,
+          ended: sentEnded,
         },
         {
           command: command("later-write", later),
           dispatch: "not-sent",
           baseline: { kind: "lane", confirmedTargets: [] },
+          ended: null,
         },
       ],
     });
@@ -364,6 +367,21 @@ describe("a lane write behind a write the replaced session sent, handed to the d
       moveAUnderP,
     ],
     [
+      "a sent confirmed deletion whose cascade holds nothing it names",
+      deleteOf("q", ["b"]),
+      moveAUnderP,
+    ],
+    [
+      "a sent confirmed deletion whose cascade holds nothing it names, for a rename",
+      deleteOf("q", ["b"]),
+      renameA,
+    ],
+    [
+      "a sent deletion confirmed before the artifact moved under its root",
+      deleteOf("p", []),
+      renameA,
+    ],
+    [
       "a move of a link of its path",
       { kind: "reparent-artifact", artifactId: "p", parentId: "q" },
       moveAUnderP,
@@ -371,7 +389,7 @@ describe("a lane write behind a write the replaced session sent, handed to the d
   ] satisfies [string, EpicWriteCommandIntent, EpicWriteCommandIntent][])(
     "does not carry it behind %s",
     async (_label, sent, later) => {
-      const { successor, settlements } = await handed(sent, later);
+      const { successor, settlements } = await handed(sent, later, null);
 
       await expect(settlements.get("later-write")).rejects.toBeInstanceOf(
         PoolReplacementAbandonedWriteError,
@@ -386,25 +404,45 @@ describe("a lane write behind a write the replaced session sent, handed to the d
       { kind: "rename-artifact", artifactId: "q", title: "Elsewhere" },
       moveAUnderP,
     ],
-    [
-      "a confirmed deletion whose cascade holds nothing it names",
-      deleteOf("q", ["b"]),
-      moveAUnderP,
-    ],
-    [
-      "a confirmed deletion whose cascade holds nothing it names, for a rename",
-      deleteOf("q", ["b"]),
-      renameA,
-    ],
   ] satisfies [string, EpicWriteCommandIntent, EpicWriteCommandIntent][])(
     "carries it, and the successor sends it once, behind %s",
     async (_label, sent, later) => {
-      const { successor } = await handed(sent, later);
+      const { successor } = await handed(sent, later, null);
 
       await sentCount(successor, 1);
       expect(successor.requests.at(0)?.commandId).toBe("later-write");
     },
   );
+
+  it.each([
+    ["a move", moveAUnderP],
+    ["a rename", renameA],
+  ] satisfies [string, EpicWriteCommandIntent][])(
+    "carries %s, and the successor sends it once, behind a confirmed deletion that ended rejected after the fence and whose cascade names nothing of it",
+    async (_label, later) => {
+      const { successor } = await handed(
+        deleteOf("q", ["b"]),
+        later,
+        "rejected",
+      );
+
+      await sentCount(successor, 1);
+      expect(successor.requests.at(0)?.commandId).toBe("later-write");
+    },
+  );
+
+  it("does not carry it behind a deletion that ended rejected after the fence and whose cascade was never confirmed", async () => {
+    const { successor, settlements } = await handed(
+      { kind: "delete-artifact", artifactId: "q" },
+      renameA,
+      "rejected",
+    );
+
+    await expect(settlements.get("later-write")).rejects.toBeInstanceOf(
+      PoolReplacementAbandonedWriteError,
+    );
+    expect(successor.requests).toEqual([]);
+  });
 });
 
 describe("a carried move whose artifact is replaced under its id after the host answered", () => {
@@ -1401,6 +1439,93 @@ describe("a lane write behind an earlier write of its field that ended on the re
   });
 });
 
+describe("a reply to a write the fence listed, between the fence and the swap", () => {
+  /** `first` of `a` is on the wire and `second` of `a` is queued behind it; the session is then fenced. */
+  async function fencedBehindOne() {
+    const source = await openOn(FIRST_EPOCH);
+    const successor = await openOn(SECOND_EPOCH);
+    const first = await enqueue(source, renameOf("a", "One"));
+    await sentCount(source, 1);
+    const second = await enqueue(source, renameOf("a", "Two"));
+    const firstOutcome = source.handle.store
+      .getState()
+      .waitForWriteCommand(first);
+    const secondOutcome = source.handle.store
+      .getState()
+      .waitForWriteCommand(second);
+    void firstOutcome.catch(() => undefined);
+    void secondOutcome.catch(() => undefined);
+    await fence(source, FIRST_EPOCH);
+    return { source, successor, second, firstOutcome, secondOutcome };
+  }
+
+  async function listedAs(source: LaneSeam, state: string, commandId: string) {
+    await vi.waitFor(() => {
+      expect(
+        source.handle.store
+          .getState()
+          .writeCommands.find((command) => command.commandId === commandId)
+          ?.state,
+      ).toBe(state);
+    });
+  }
+
+  it("does not carry the write behind one the host refused in between, and leaves the refused write's waiter with the replaced session", async () => {
+    const { source, successor, firstOutcome, secondOutcome } =
+      await fencedBehindOne();
+    const first = source.requests.at(0)?.commandId ?? "";
+    source.requests.at(0)?.answer(HOST_REFUSED);
+    await listedAs(source, "rejected", first);
+
+    swap(source, successor, "not mounted yet");
+
+    await expect(secondOutcome).rejects.toBeInstanceOf(
+      PoolReplacementAbandonedWriteError,
+    );
+    await expect(firstOutcome).resolves.toMatchObject({ state: "rejected" });
+    expect(successor.requests).toEqual([]);
+  });
+
+  it("carries the write behind one that committed in between, with its target, and the successor proves it at that target and sends it once", async () => {
+    const { source, successor, second, firstOutcome } = await fencedBehindOne();
+    const first = source.requests.at(0)?.commandId ?? "";
+    source.records.lane.upsert([entryOf("a", { title: "One" })]);
+    source.records.settle();
+    source.requests.at(0)?.answer(COMMITTED_AT_SEAM);
+    await listedAs(source, "committed", first);
+    successor.records.lane.upsert([entryOf("a", { title: "One" })]);
+    successor.records.settle();
+
+    swap(source, successor, "not mounted yet");
+
+    await sentCount(successor, 1);
+    expect(successor.requests.at(0)?.commandId).toBe(second);
+    await expect(firstOutcome).resolves.toMatchObject({ state: "committed" });
+    expect(successor.refused).toEqual([]);
+    expect(successor.adoptions[0]).toMatchObject({
+      phase: "prepare",
+      commands: [
+        {
+          command: { commandId: second },
+          baseline: { kind: "lane", confirmedTargets: ["One"] },
+        },
+      ],
+    });
+  });
+
+  it("does not carry the write when the reply only arrives after the swap, the first write still being listed sent", async () => {
+    const { source, successor, secondOutcome } = await fencedBehindOne();
+
+    swap(source, successor, "not mounted yet");
+    source.requests.at(0)?.answer(HOST_REFUSED);
+
+    await expect(secondOutcome).rejects.toBeInstanceOf(
+      PoolReplacementAbandonedWriteError,
+    );
+    expect(successor.requests).toEqual([]);
+  });
+});
+
 describe("a lane write carried on to a third session behind one that committed on the second", () => {
   it("carries the first write's target with it, and the third proves the write there and sends it once", async () => {
     const source = await openOn(FIRST_EPOCH);
@@ -1479,6 +1604,46 @@ describe("a carried lane write the worker abandons while it prepares", () => {
     });
     expect(settlements[0]).toBeInstanceOf(PoolReplacementAbandonedWriteError);
     holds.mockRestore();
+  });
+});
+
+describe("a carried move that depends on a refuted one while the successor's pin of its artifact is unanswered", () => {
+  it("ends the wait at once with nothing proven, sends the state-1 write behind them, and abandons both moves", async () => {
+    const source = await openOn(FIRST_EPOCH);
+    const successor = await openPoolSeam(ROWS, SECOND_EPOCH, VIEWER);
+    opened.push(successor);
+    for (const id of ["b", "p", "q", "t"]) successor.records.pin(id);
+    const [underP, underQ, title] = await queuedBehindOneInFlight(source, [
+      MOVE_A_UNDER_P,
+      { kind: "reparent-artifact", artifactId: "a", parentId: "q" },
+      { kind: "update-epic-title", title: "Retitled", updatedAt: 5 },
+    ]);
+    const outcomes = [underP, underQ].map((commandId) => {
+      const outcome = source.handle.store
+        .getState()
+        .waitForWriteCommand(commandId);
+      void outcome.catch(() => undefined);
+      return outcome;
+    });
+    await fence(source, FIRST_EPOCH);
+    successor.records.lane.remove([markerOf("p")]);
+    successor.records.settle();
+    successor.records.lane.mode = "queued";
+    swap(source, successor, "not mounted yet");
+
+    await vi.waitFor(() => {
+      expect(phasesPosted(successor)).toEqual(["prepare", "activate"]);
+    });
+    expect(successor.adoptions.at(1)).toMatchObject({ proven: [] });
+    await sentCount(successor, 1);
+    expect(successor.requests.at(0)?.commandId).toBe(title);
+    expect(successor.commandOf(underP).state).toBe("abandoned");
+    expect(successor.commandOf(underQ).state).toBe("abandoned");
+    for (const outcome of outcomes) {
+      await expect(outcome).rejects.toBeInstanceOf(
+        PoolReplacementAbandonedWriteError,
+      );
+    }
   });
 });
 

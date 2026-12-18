@@ -534,26 +534,21 @@ export function createLaneWriteEvidence(
    * live pins now, under the authority it was bound to: its artifact's pin
    * live, of the identity it was made on, with the field at a value its chain
    * anchors; for a move, each link of its destination path live as it was;
-   * and no earlier carried write it depends on ended uncommitted. A listed
+   * and no earlier carried write it depends on ended uncommitted, or is
+   * refuted before it went out, which the worker abandons it with. A listed
    * row proves nothing here, and a pin with no answer yet leaves it pending.
    */
   function carriedProof(commandId: string): CarriedProof {
     const hold = holds.get(commandId);
     const index = carried.findIndex((write) => write.commandId === commandId);
     if (hold?.carried !== true || index < 0) return "refuted";
-    const write = carried[index];
     if (
       records.authorityEpoch() !== hold.authorityEpoch ||
-      carried
-        .slice(0, index)
-        .some(
-          (earlier) =>
-            carriedEnds.get(earlier.commandId) === "failed" &&
-            laneWriteTouches(earlier.intent, write.intent, write.lane),
-        )
+      dependsOnFailure(index)
     ) {
       return "refuted";
     }
+    const write = carried[index];
     // Every known refutation counts before a missing answer can keep it
     // pending.
     const own = liveAnswerOf(write.intent.artifactId, write.lane.identity);
@@ -572,6 +567,32 @@ export function createLaneWriteEvidence(
       else if (answer.parentId !== link.parentId) return "refuted";
     }
     return pending ? "pending" : "proven";
+  }
+
+  /**
+   * Whether a carried write before the one at `index` that it depends on
+   * ended uncommitted, or is refuted while it has not gone out.
+   */
+  function dependsOnFailure(index: number): boolean {
+    const write = carried[index];
+    return carried
+      .slice(0, index)
+      .some(
+        (earlier) =>
+          laneWriteTouches(earlier.intent, write.intent, write.lane, false) &&
+          (carriedEnds.get(earlier.commandId) === "failed" ||
+            (awaitsSend(earlier.commandId) &&
+              carriedProof(earlier.commandId) === "refuted")),
+      );
+  }
+
+  /** Whether the queue lists the command pending and not yet out, or not yet. */
+  function awaitsSend(commandId: string): boolean {
+    const listed = commandsById.get(commandId);
+    return (
+      listed === undefined ||
+      (listed.state === "pending" && listed.delivery === "queued")
+    );
   }
 
   /**

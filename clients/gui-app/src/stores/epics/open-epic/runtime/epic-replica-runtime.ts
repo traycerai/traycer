@@ -1398,7 +1398,9 @@ export function createEpicReplicaRuntime(
     for (const { commandId, intent } of later) {
       const lane = laneAdmissionOf(intent);
       if (lane === null || !isLaneWriteIntent(intent)) continue;
-      if (failed.some((earlier) => laneWriteTouches(earlier, intent, lane))) {
+      if (
+        failed.some((earlier) => laneWriteTouches(earlier, intent, lane, false))
+      ) {
         dependencyFailed.add(commandId);
       }
       if (
@@ -1540,7 +1542,9 @@ export function createEpicReplicaRuntime(
   ): boolean {
     if (!onPool || disposed || transportDetached || taskFenced) return false;
     const received = readAdoptionRequest(request);
-    if (received.phase === "prepare") {
+    // A prepared prefix takes only its activation or its cancellation, as
+    // whatever arrives.
+    if (received.phase === "prepare" && !adoptionPrepared) {
       const viewerId = getCurrentUserId();
       if (!taskReady || viewerId === null) return false;
       const prefix = readEpicWriteAdoptionPrefix(received.commands);

@@ -91,6 +91,8 @@ type LaneMutation = PendingRename | PendingArtifactStatus | PendingReparent;
 interface ArtifactMoves {
   readonly identity: LaneArtifactIdentity;
   readonly mutations: PendingReparent[];
+  /** See `LaneWrite.confirmed`. */
+  readonly confirmed: PendingMetadataValue[];
 }
 
 interface LaneWrite {
@@ -111,6 +113,11 @@ interface LaneWrite {
   unknownOutcome: boolean;
   timer: RuntimeTimer | null;
   readonly release: () => void;
+  /**
+   * For a write carried here, its proof's `confirmedTargets`: values its
+   * field may show from writes committed before it, never a peer's.
+   */
+  readonly confirmed: readonly PendingMetadataValue[];
 }
 
 /** A write on its way to the queue, before the queue names it. */
@@ -256,15 +263,20 @@ function laneMutation(
 
 /**
  * What `value`, as a row shows it, is to the writes of one chain: a peer's
- * (off every anchor, and no unanswered write's own target, since the host can
- * apply a write before its answer arrives), their echo, or neither.
+ * (off every anchor, no unanswered write's own target, since the host can
+ * apply a write before its answer arrives, and none of the chain's
+ * `confirmed` values), their echo, or neither.
  */
 function judgeValue(
-  mutations: readonly LaneMutation[],
+  chain: {
+    readonly mutations: readonly LaneMutation[];
+    readonly confirmed: readonly PendingMetadataValue[];
+  },
   kind: LaneMutation["kind"],
   nodeId: string,
   value: PendingMetadataValue,
 ): "peer" | "echo" | null {
+  const { mutations, confirmed } = chain;
   const resolved = resolvePendingField(
     new Map(mutations.map((mutation) => [mutation.requestId, mutation])),
     kind,
@@ -275,7 +287,11 @@ function judgeValue(
   const ownUnanswered = mutations.some(
     (mutation) => !mutation.landed && mutationTarget(mutation) === value,
   );
-  return resolved.deadReason === "superseded" && !ownUnanswered ? "peer" : null;
+  return resolved.deadReason === "superseded" &&
+    !ownUnanswered &&
+    !confirmed.includes(value)
+    ? "peer"
+    : null;
 }
 
 function chainKeyOf(
@@ -456,11 +472,14 @@ export function createLaneWriteOverlay(
       write.mutation !== null &&
       write.identity !== null &&
       sameLaneIdentity(write.identity, baseline.identity)
-        ? [{ commandId, mutation: write.mutation }]
+        ? [{ commandId, mutation: write.mutation, confirmed: write.confirmed }]
         : [],
     );
     const verdict = judgeValue(
-      drawn.map(({ mutation }) => mutation),
+      {
+        mutations: drawn.map(({ mutation }) => mutation),
+        confirmed: drawn.flatMap(({ confirmed }) => confirmed),
+      },
       mutationKindOf(intent),
       intent.artifactId,
       baseline.value,
@@ -496,7 +515,13 @@ export function createLaneWriteOverlay(
       write.mutation === null ? [] : [write.mutation],
     );
     if (mutations.length === 0) return replaced;
-    const verdict = judgeValue(mutations, kind, artifactId, value);
+    const confirmed = chain.flatMap(([, write]) => write.confirmed);
+    const verdict = judgeValue(
+      { mutations, confirmed },
+      kind,
+      artifactId,
+      value,
+    );
     const settledEcho = echoed.get(key);
     const answered = mutations.every((mutation) => mutation.landed);
     if (
@@ -535,6 +560,7 @@ export function createLaneWriteOverlay(
       authorityEpoch,
       identity,
       mutation,
+      confirmed,
     } of held.values()) {
       if (
         mutation?.kind !== "reparent" ||
@@ -548,8 +574,13 @@ export function createLaneWriteOverlay(
         identity.kind,
         identity.createdAt,
       ]);
-      const group = moves.get(key) ?? { identity, mutations: [] };
+      const group = moves.get(key) ?? {
+        identity,
+        mutations: [],
+        confirmed: [],
+      };
       group.mutations.push(mutation);
+      group.confirmed.push(...confirmed);
       moves.set(key, group);
     }
     return [...moves.values()];
@@ -570,7 +601,7 @@ export function createLaneWriteOverlay(
     const add = (id: string | null, by: number): void => {
       if (id !== null) deltas.set(id, (deltas.get(id) ?? 0) + by);
     };
-    for (const { identity, mutations } of drawnMoves()) {
+    for (const { identity, mutations, confirmed } of drawnMoves()) {
       const first = mutations.at(0);
       const last = mutations.at(-1);
       if (first === undefined || last === undefined) continue;
@@ -582,7 +613,12 @@ export function createLaneWriteOverlay(
       }
       const shown = holder === null ? first.baseline : holder.parentId;
       if (
-        judgeValue(mutations, "reparent", first.nodeId, shown) === "peer" ||
+        judgeValue(
+          { mutations, confirmed },
+          "reparent",
+          first.nodeId,
+          shown,
+        ) === "peer" ||
         shown === last.parentId ||
         records.listedUnder(first.nodeId, last.parentId, identity)
       ) {
@@ -687,6 +723,7 @@ export function createLaneWriteOverlay(
             unknownOutcome: false,
             timer: null,
             release,
+            confirmed: [],
           });
           sweep();
           republish();
@@ -719,6 +756,7 @@ export function createLaneWriteOverlay(
         unknownOutcome: false,
         timer: null,
         release,
+        confirmed,
       });
       sweep();
       republish();

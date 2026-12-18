@@ -92,6 +92,7 @@ async function replace(laneIntent: EpicWriteCommandIntent) {
         command: found,
         dispatch: proof.dispatch,
         baseline: proof.baseline,
+        ended: null,
       };
     };
     const lane = {
@@ -104,6 +105,7 @@ async function replace(laneIntent: EpicWriteCommandIntent) {
       },
       dispatch: "not-sent" as const,
       baseline: null,
+      ended: null,
     };
     const settlements = adoptPoolReplacementWrites({
       outgoing: source.handle,

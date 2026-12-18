@@ -940,6 +940,8 @@ describe("a lane write in the real runtime", () => {
         ["no request", undefined],
         ["null", null],
         ["a number", 7],
+        ["a prepare naming no commands", { phase: "prepare" }],
+        ["a prepare naming no writes", { phase: "prepare", commands: [] }],
       ])(
         "takes the activation path with nothing proven for %s, and abandons the lane write and its dependent once each",
         async (_label, request) => {

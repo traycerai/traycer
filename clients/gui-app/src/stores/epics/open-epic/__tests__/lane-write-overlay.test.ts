@@ -389,6 +389,57 @@ describe("a carried write the queue abandoned as the prefix was prepared", () =>
   });
 });
 
+describe("a carried write behind one that committed before it was carried", () => {
+  /** Old, then One (committed on the replaced session), then Two, whose proof lists One. */
+  function carriedTwo(rig: Rig): LaneWriteIntent {
+    const identity = { kind: "spec", createdAt: 1 } as const;
+    const two: LaneWriteIntent = {
+      ...renameTo("Two"),
+      lane: {
+        pair: "state2Index1",
+        authorityEpoch: "epoch-before",
+        baseline: { identity, value: "Old" },
+        identity,
+        destinationChain: null,
+      },
+    };
+    expect(rig.overlay.adopt("c2", two, rig.authority(), ["One"])).toBe(true);
+    return two;
+  }
+
+  it("keeps its draw while it is in flight and the pin shows the value that committed, and drops it once the pin moves off its own echo", () => {
+    const rig = openRig([entryOf(ARTIFACT, { title: "One" })]);
+    rig.pin(ARTIFACT);
+    const two = carriedTwo(rig);
+    rig.overlay.followCommands([command("c2", two, "pending", "sending")]);
+    rig.settle();
+
+    expect(rig.overlay.writes().overlay.size).toBe(1);
+
+    rig.lane.upsert([entryOf(ARTIFACT, { title: "Two" })]);
+    rig.settle();
+    rig.overlay.followCommands([committed(two, "c2")]);
+    rig.settle();
+    expect(rig.overlay.writes().overlay.size).toBe(1);
+
+    rig.lane.upsert([entryOf(ARTIFACT, { title: "peer" })]);
+    rig.settle();
+
+    expect(rig.overlay.writes().overlay.size).toBe(0);
+  });
+
+  it("drops it when the pin shows a value that is neither confirmed nor its own", () => {
+    const rig = openRig([entryOf(ARTIFACT, { title: "One" })]);
+    rig.pin(ARTIFACT);
+    carriedTwo(rig);
+
+    rig.lane.upsert([entryOf(ARTIFACT, { title: "peer" })]);
+    rig.settle();
+
+    expect(rig.overlay.writes().overlay.size).toBe(0);
+  });
+});
+
 describe("a command the queue refuses", () => {
   it.each<readonly [string, CommandState]>([
     ["rejected", "rejected"],

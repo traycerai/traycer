@@ -283,6 +283,15 @@ interface PoolReplacementWrite {
   readonly command: AdoptedCommand<EpicWriteCommandIntent>;
   readonly dispatch: PoolReplacementWriteEvidence["dispatch"];
   readonly baseline: PoolReplacementWriteEvidence["baseline"];
+  /**
+   * How a write the fence listed has ended since, as this session's records
+   * show it at the swap; `null` while it is pending. An ended write keeps its
+   * waiter here: only what its end tells the writes behind it moves.
+   */
+  readonly ended: Exclude<
+    CommandRecord<EpicWriteCommandIntent>["state"],
+    "pending"
+  > | null;
 }
 
 /**
@@ -314,12 +323,14 @@ function collectPoolReplacementWrites(
     const projected = commands.get(commandId);
     const command = projected ?? preparing.get(commandId)?.command;
     preparing.delete(commandId);
-    if (
-      command !== undefined &&
-      (projected === undefined || projected.state === "pending")
-    ) {
-      writes.push({ command, dispatch, baseline });
-    }
+    if (command === undefined) continue;
+    const state = projected?.state ?? "pending";
+    writes.push({
+      command,
+      dispatch,
+      baseline,
+      ended: state === "pending" ? null : state,
+    });
   }
   for (const { command, activationPosted } of preparing.values()) {
     const projected = commands.get(command.commandId);
@@ -330,6 +341,7 @@ function collectPoolReplacementWrites(
       command,
       dispatch: activationPosted ? "sent-or-possibly-sent" : "not-sent",
       baseline: null,
+      ended: null,
     });
   }
   return writes;

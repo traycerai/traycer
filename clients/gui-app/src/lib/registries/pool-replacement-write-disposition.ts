@@ -1,6 +1,7 @@
 import type { PoolReplacementWriteDisposition } from "@/stores/epics/open-epic/session-registry";
 import type { PoolReplacementWriteSettlements } from "@/stores/epics/open-epic/store";
 import type { EpicWriteAdoptionCandidate } from "@/stores/epics/open-epic/runtime/epic-write-adoption-prefix";
+import type { EpicWriteAdoptionProof } from "@/stores/epics/open-epic/runtime/epic-write-adoption-baseline";
 import {
   ExpiredEpicWriteOutcomeError,
   PoolReplacementAbandonedWriteError,
@@ -15,7 +16,9 @@ import type {
 import {
   carriedLaneAdmission,
   isLaneWriteIntent,
+  laneWriteTarget,
   laneWriteTouches,
+  sameLaneIdentity,
   type EpicWriteCommandIntent,
 } from "@/stores/epics/open-epic/runtime/epic-write-command";
 
@@ -58,6 +61,12 @@ function settledBySend(
   return unknownOutcome();
 }
 
+/** An earlier write that does not follow, and whether it may still run. */
+interface LeftWrite {
+  readonly intent: EpicWriteCommandIntent;
+  readonly mayStillRun: boolean;
+}
+
 /**
  * Whether a lane write with complete enqueue evidence can follow: no earlier
  * write that does not follow touches it (`laneWriteTouches`). Such a request
@@ -66,14 +75,55 @@ function settledBySend(
  */
 function laneWriteFollows(
   intent: EpicWriteCommandIntent,
-  left: readonly EpicWriteCommandIntent[],
+  left: readonly LeftWrite[],
 ): boolean {
   const lane = carriedLaneAdmission(intent);
   return (
     lane !== null &&
     isLaneWriteIntent(intent) &&
-    !left.some((earlier) => laneWriteTouches(earlier, intent, lane))
+    !left.some((earlier) =>
+      laneWriteTouches(earlier.intent, intent, lane, earlier.mayStillRun),
+    )
   );
+}
+
+/**
+ * A carried write's proof, with the values that earlier lane writes of the
+ * same field, on the same artifact, committed after the fence took the
+ * evidence, which therefore does not hold them.
+ */
+function proofWithCommitted(
+  proof: EpicWriteAdoptionProof,
+  intent: EpicWriteCommandIntent,
+  committed: readonly EpicWriteCommandIntent[],
+): EpicWriteAdoptionProof {
+  return proof.kind === "lane"
+    ? {
+        kind: "lane",
+        confirmedTargets: [
+          ...proof.confirmedTargets,
+          ...committedSinceFence(intent, committed),
+        ],
+      }
+    : proof;
+}
+
+function committedSinceFence(
+  intent: EpicWriteCommandIntent,
+  committed: readonly EpicWriteCommandIntent[],
+): (string | number | null)[] {
+  const identity = carriedLaneAdmission(intent)?.identity ?? null;
+  if (identity === null) return [];
+  return committed.flatMap((earlier) => {
+    const earlierIdentity = carriedLaneAdmission(earlier)?.identity ?? null;
+    return isLaneWriteIntent(earlier) &&
+      earlier.kind === intent.kind &&
+      earlier.artifactId === intent.artifactId &&
+      earlierIdentity !== null &&
+      sameLaneIdentity(earlierIdentity, identity)
+      ? [laneWriteTarget(earlier)]
+      : [];
+  });
 }
 
 export const adoptPoolReplacementWrites: PoolReplacementWriteDisposition = ({
@@ -93,15 +143,24 @@ export const adoptPoolReplacementWrites: PoolReplacementWriteDisposition = ({
   const prefix: EpicWriteAdoptionCandidate[] = [];
   const acceptedPredecessors = new Set<string>();
   /** The writes so far that do not follow, in queue order. */
-  const left: EpicWriteCommandIntent[] = [];
+  const left: LeftWrite[] = [];
+  /** The writes the fence listed that have committed since. */
+  const committed: EpicWriteCommandIntent[] = [];
   const settlements = new Map<
     string,
     Promise<CommandRecord<EpicWriteCommandIntent>>
   >();
-  for (const { command, dispatch, baseline } of writes) {
+  for (const { command, dispatch, baseline, ended } of writes) {
     const { commandId, intent } = command;
+    if (ended !== null) {
+      // Its waiter stays with the replaced session. Only a refusal shows a
+      // request never ran.
+      if (ended === "committed") committed.push(intent);
+      else left.push({ intent, mayStillRun: ended !== "rejected" });
+      continue;
+    }
     if (dispatch === "sent-or-possibly-sent") {
-      left.push(intent);
+      left.push({ intent, mayStillRun: true });
       const send = previous.writeCommandSend(commandId);
       settlements.set(
         commandId,
@@ -116,10 +175,13 @@ export const adoptPoolReplacementWrites: PoolReplacementWriteDisposition = ({
         : baseline.kind !== "dependent" ||
           baseline.predecessorIds.every((id) => acceptedPredecessors.has(id)))
     ) {
-      prefix.push({ command, baseline });
+      prefix.push({
+        command,
+        baseline: proofWithCommitted(baseline, intent, committed),
+      });
       acceptedPredecessors.add(commandId);
     } else {
-      left.push(intent);
+      left.push({ intent, mayStillRun: false });
       if (intent.kind === "reparent-artifact") {
         reparentFailures.push({ state: "abandoned", commandId, intent });
       }
