@@ -326,10 +326,14 @@ export interface ChangeableSkill {
   readonly base: string;
 }
 
-/** The skill as Remove and Restore this version take it, or null where neither is offered. */
+/**
+ * The skill as Remove, Reset and Restore this version take it, or null where
+ * there is no version for them to build on. A change waiting on the skill
+ * also stops them; the caller asks that of the skill, and says so.
+ */
 export function changeableSkill(skill: ListedSkill): ChangeableSkill | null {
   const base = skill.reviewer ? skill.shared : (skill.inUse?.version ?? null);
-  if (base === null || skill.waiting.length > 0) return null;
+  if (base === null) return null;
   return {
     skillId: skill.skillId,
     name: skillName(skill),

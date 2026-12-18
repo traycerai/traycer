@@ -313,6 +313,7 @@ function ReadSkillForm(props: {
               open={choosing}
               onOpenChange={setChoosing}
               disabled={props.pending}
+              unavailable={null}
               pending={false}
               onApply={(appliesTo) => {
                 setChoosing(false);

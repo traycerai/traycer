@@ -56,6 +56,7 @@ import {
   LOCK_TOOLTIP_ADMIN,
   LOCK_TOOLTIP_MEMBER,
   SELF_EVOLVING,
+  UNAVAILABLE_WHILE_WAITING,
   derivedFromLine,
   removeDescription,
   removeTitle,
@@ -207,12 +208,12 @@ function removeOnlyDropsChange(skill: SkillWithCopy): boolean {
   );
 }
 
-/** Traycer's version a customized built-in resets to, offered to its reviewer while it can be changed; null elsewhere. */
+/** Traycer's version a customized built-in resets to, offered to its reviewer while it can be changed and nothing waits on it; null elsewhere. */
 function resetVersion(
   skill: SkillWithCopy,
   changeable: ChangeableSkill | null,
 ): string | null {
-  return changeable !== null && skill.reviewer
+  return changeable !== null && skill.reviewer && skill.waiting.length === 0
     ? (skill.builtIn?.settled ?? null)
     : null;
 }
@@ -251,6 +252,7 @@ function CopyAppliesTo(props: {
       // changed; one that follows the app is listed as the built-in.
       othersKeepTraycers={skill.builtIn !== null}
       disabled={base === null || writing || !ready}
+      waiting={base !== null && skill.waiting.length > 0}
       pending={apply.isPending}
       onApply={(appliesTo, { base, places }) => {
         if (base !== null) apply.mutate({ appliesTo, base, places });
@@ -290,6 +292,7 @@ type SkillDialogViewProps = {
   readonly freezePending: boolean;
   readonly canAct: boolean;
   readonly canChange: boolean;
+  /** Remove applies to the skill; while a change waits it is drawn off and says so. */
   readonly canRemove: boolean;
   readonly removalBase: string | null;
   readonly removeDescription: string;
@@ -313,7 +316,11 @@ export function SkillDialogView(props: SkillDialogViewProps): ReactNode {
   const [removal, setRemoval] = useState<{
     readonly base: string | null;
   } | null>(null);
-  const showRemoval = removal !== null && props.canAct && props.canRemove;
+  const showRemoval =
+    removal !== null &&
+    props.canAct &&
+    props.canRemove &&
+    props.waiting === undefined;
   if (removal !== null && !showRemoval) setRemoval(null);
   const remove = (base: string | null): void =>
     props.onRemove(base, (written) => {
@@ -337,6 +344,7 @@ export function SkillDialogView(props: SkillDialogViewProps): ReactNode {
           />
           <SkillDialogMenu
             canRemove={props.canRemove}
+            waiting={props.waiting !== undefined}
             disabled={props.pending || !props.canAct || !props.canChange}
             onReset={props.onReset}
             onRemove={() => setRemoval({ base: props.removalBase })}
@@ -617,20 +625,45 @@ function SkillLock(props: {
   );
 }
 
+/**
+ * The ⋯ menu: Reset and Remove. Reset is not offered while a change waits,
+ * so then Remove is its only item, and the ⋯ button itself is drawn off and
+ * says why: focusable for its tooltip, it opens nothing.
+ */
 function SkillDialogMenu(props: {
   readonly canRemove: boolean;
+  readonly waiting: boolean;
   readonly disabled: boolean;
   readonly onReset: (() => void) | null;
   readonly onRemove: () => void;
 }): ReactNode {
   if (!props.canRemove && props.onReset === null) return null;
+  const more = (
+    <Button
+      type="button"
+      variant="muted"
+      size="icon-sm"
+      aria-label="More"
+      aria-disabled={props.waiting || undefined}
+      className="aria-disabled:opacity-50"
+    >
+      <MoreHorizontal />
+    </Button>
+  );
+  if (props.waiting)
+    return (
+      <TooltipWrapper
+        label={UNAVAILABLE_WHILE_WAITING}
+        side="bottom"
+        sideOffset={undefined}
+        align="end"
+      >
+        {more}
+      </TooltipWrapper>
+    );
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <Button type="button" variant="muted" size="icon-sm" aria-label="More">
-          <MoreHorizontal />
-        </Button>
-      </DropdownMenuTrigger>
+      <DropdownMenuTrigger asChild>{more}</DropdownMenuTrigger>
       <DropdownMenuContent align="end">
         {props.onReset === null ? null : (
           <DropdownMenuItem disabled={props.disabled} onSelect={props.onReset}>

@@ -17,7 +17,7 @@ import {
 import type { SkillInUse } from "@/lib/skill-store/skill-store-answers";
 import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
 import { AppliesToPopover } from "./applies-to-panel";
-import { narrowTitle } from "./skill-dialog-words";
+import { UNAVAILABLE_WHILE_WAITING, narrowTitle } from "./skill-dialog-words";
 
 /** The version and places shown when the person opened the panel. */
 interface Opened {
@@ -49,8 +49,10 @@ export function SkillHeaderAppliesTo(props: {
   readonly base: string | null;
   /** A built-in its owner changed: the agents a narrowing leaves out keep Traycer's own. */
   readonly othersKeepTraycers: boolean;
-  /** Drawn but off, as Remove is: while something the person can see waits, a write is on its way, or the list cannot be acted on. */
+  /** Drawn but off without a word: while a write is on its way, or the list cannot be acted on. */
   readonly disabled: boolean;
+  /** A change waits on the skill: drawn off, as Remove is, and saying so. */
+  readonly waiting: boolean;
   readonly pending: boolean;
   readonly onApply: (appliesTo: AppliesTo, opened: Opened) => void;
 }): ReactNode {
@@ -59,7 +61,10 @@ export function SkillHeaderAppliesTo(props: {
   const [narrowing, setNarrowing] = useState<Narrowing | null>(null);
   // A change that cannot be made any more closes what the person was
   // answering for it.
-  if (props.disabled && (opened !== null || narrowing !== null)) {
+  if (
+    (props.disabled || props.waiting) &&
+    (opened !== null || narrowing !== null)
+  ) {
     setOpened(null);
     setNarrowing(null);
   }
@@ -88,6 +93,7 @@ export function SkillHeaderAppliesTo(props: {
           setOpened(open ? { base: props.base, places: props.places } : null)
         }
         disabled={props.disabled}
+        unavailable={props.waiting ? UNAVAILABLE_WHILE_WAITING : null}
         pending={props.pending}
         onApply={choose}
       />
