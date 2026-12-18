@@ -107,6 +107,8 @@ interface FollowMount {
   setEditable(editable: boolean): void;
   /** Redraws the tile with the context as `session` now holds it. */
   redraw(): void;
+  /** Closes the tile. */
+  unmount(): void;
 }
 
 /** The tile's contexts: the task's session and the index session it reads. */
@@ -186,6 +188,7 @@ function mountFollow(
     session,
     setEditable: (editable) => view.rerender({ editable }),
     redraw: () => view.rerender({ editable: true }),
+    unmount: () => view.unmount(),
   };
 }
 
@@ -1151,15 +1154,18 @@ describe("a reopened tile whose title already matches its heading", () => {
   /** A fresh tile over `t` titled "Alpha" with the heading "Alpha", read on the lane or the projection. */
   async function openAlpha(
     onLane: boolean,
-  ): Promise<{ readonly seam: LaneSeam; readonly editor: Editor }> {
+    ready: boolean,
+  ): Promise<{
+    readonly seam: LaneSeam;
+    readonly editor: Editor;
+    readonly mount: FollowMount;
+    readonly readiness: Readiness;
+  }> {
     const seam = await openLaneSeam([specEntry("Alpha", true, "spec")]);
     seams.push(seam);
     if (onLane) seam.records.pin("t");
-    const mount = mountFollow(
-      seam,
-      { ready: true, listeners: [] },
-      "<h1>Alpha</h1>",
-    );
+    const readiness: Readiness = { ready, listeners: [] };
+    const mount = mountFollow(seam, readiness, "<h1>Alpha</h1>");
     if (!onLane) {
       seedProjection(seam, 1, "Alpha");
       act(() => {
@@ -1167,13 +1173,33 @@ describe("a reopened tile whose title already matches its heading", () => {
         mount.redraw();
       });
     }
-    return { seam, editor: mount.editor };
+    return { seam, editor: mount.editor, mount, readiness };
+  }
+
+  /** The title the task shows for `t`, as a peer or the sidebar renames it. */
+  function showTitle(seam: LaneSeam, onLane: boolean, title: string): void {
+    if (onLane) {
+      act(() => {
+        seam.records.lane.upsert([specEntry(title, true, "spec")]);
+        seam.records.settle();
+      });
+    } else {
+      seedProjection(seam, 1, title);
+    }
+  }
+
+  /** The host's readiness as `ready`, told to the follow. */
+  function setReady(readiness: Readiness, ready: boolean): void {
+    act(() => {
+      readiness.ready = ready;
+      for (const listener of readiness.listeners) listener();
+    });
   }
 
   it.each(MODES)(
     "sends one rename, to the whole heading typed over several updates inside one debounce, on %s",
     async (label) => {
-      const { seam, editor } = await openAlpha(label === "the lane");
+      const { seam, editor } = await openAlpha(label === "the lane", true);
 
       await typing(editor, async (clock) => {
         for (const title of ["Alpha t", "Alpha tw", "Alpha two"]) {
@@ -1194,7 +1220,7 @@ describe("a reopened tile whose title already matches its heading", () => {
     "sends nothing when an explicit rename lands inside that debounce, on %s",
     async (label) => {
       const onLane = label === "the lane";
-      const { seam, editor } = await openAlpha(onLane);
+      const { seam, editor } = await openAlpha(onLane, true);
 
       await typing(editor, async (clock) => {
         clock.type("<h1>Alpha t</h1>");
@@ -1218,7 +1244,7 @@ describe("a reopened tile whose title already matches its heading", () => {
   );
 
   it("sends nothing when the projection's row is replaced by one with the same title inside that debounce", async () => {
-    const { seam, editor } = await openAlpha(false);
+    const { seam, editor } = await openAlpha(false, true);
 
     await typing(editor, async (clock) => {
       clock.type("<h1>Alpha t</h1>");
@@ -1233,7 +1259,7 @@ describe("a reopened tile whose title already matches its heading", () => {
   it.each(MODES)(
     "does not restart the debounce for an edit below the heading, on %s",
     async (label) => {
-      const { seam, editor } = await openAlpha(label === "the lane");
+      const { seam, editor } = await openAlpha(label === "the lane", true);
 
       await typing(editor, async (clock) => {
         clock.type("<h1>Alpha two</h1>");
@@ -1246,4 +1272,130 @@ describe("a reopened tile whose title already matches its heading", () => {
       expect(seam.requests[0].intent).toMatchObject(renameOf("Alpha two"));
     },
   );
+
+  it("sends nothing to a projected replacement with the default title at the flush, nor for a later edit, and follows the next heading once the tile is reopened", async () => {
+    const { seam, editor, mount } = await openAlpha(false, true);
+
+    await typing(editor, async (clock) => {
+      clock.type("<h1>Alpha two</h1>");
+      await clock.wait(100);
+      seedProjection(seam, 2, DEFAULT_TITLE);
+      await clock.wait(801);
+    });
+    await nothingSent(seam);
+    await typeHeading(editor, "Alpha three");
+    await nothingSent(seam);
+
+    mount.unmount();
+    const reopened = mountFollow(
+      seam,
+      { ready: true, listeners: [] },
+      "<h1>Alpha</h1>",
+    );
+    act(() => {
+      reopened.session.current = null;
+      reopened.redraw();
+    });
+    await typeHeading(reopened.editor, "Alpha two");
+
+    await sentCount(seam, 1);
+    expect(seam.requests[0].intent).toMatchObject(renameOf("Alpha two"));
+  });
+
+  it("sends nothing to a projected replacement when the pending rename turns deferred and the host is ready again, nor for a later edit", async () => {
+    const { seam, editor, readiness } = await openAlpha(false, true);
+
+    await typing(editor, async (clock) => {
+      clock.type("<h1>Alpha two</h1>");
+      await clock.wait(100);
+      seedProjection(seam, 2, "Alpha");
+      setReady(readiness, false);
+      setReady(readiness, true);
+      await clock.wait(801);
+    });
+    await nothingSent(seam);
+    await typeHeading(editor, "Alpha three");
+    await nothingSent(seam);
+  });
+
+  it.each([[true], [false]])(
+    "sends a heading deferred from the start once the host is ready, unless the projected row was replaced meanwhile: %j",
+    async (replaced) => {
+      const { seam, editor, readiness } = await openAlpha(false, false);
+      await typeHeading(editor, "Alpha two");
+
+      if (replaced) seedProjection(seam, 2, "Alpha");
+      setReady(readiness, true);
+
+      if (replaced) {
+        await nothingSent(seam);
+        await typeHeading(editor, "Alpha three");
+        await nothingSent(seam);
+      } else {
+        await sentCount(seam, 1);
+        expect(seam.requests[0].intent).toMatchObject(renameOf("Alpha two"));
+      }
+    },
+  );
+
+  it("sends a heading typed on the projection before its row existed to nothing, and follows the next heading change", async () => {
+    const seam = await openLaneSeam([specEntry(DEFAULT_TITLE, true, "spec")]);
+    seams.push(seam);
+    const readiness: Readiness = { ready: false, listeners: [] };
+    const mount = mountFollow(seam, readiness, "");
+    act(() => {
+      mount.session.current = null;
+      mount.redraw();
+    });
+    await typeHeading(mount.editor, "Hello");
+
+    seedProjection(seam, 1, DEFAULT_TITLE);
+    setReady(readiness, true);
+    await nothingSent(seam);
+
+    await typeHeading(mount.editor, "Hello world");
+    await sentCount(seam, 1);
+    expect(seam.requests[0].intent).toMatchObject(renameOf("Hello world"));
+  });
+
+  it.each(MODES)(
+    "retires a pending rename once a peer's title was seen, though the title is restored before the debounce, on %s",
+    async (label) => {
+      const onLane = label === "the lane";
+      const { seam, editor } = await openAlpha(onLane, true);
+
+      await typing(editor, async (clock) => {
+        clock.type("<h1>Alpha t</h1>");
+        await clock.wait(100);
+        showTitle(seam, onLane, "Foo");
+        clock.type("<h1>Alpha two</h1>");
+        await clock.wait(100);
+        showTitle(seam, onLane, "Alpha");
+        await clock.wait(1000);
+      });
+
+      await nothingSent(seam);
+    },
+  );
+
+  it("keeps the pending rename of a carried run, and its debounce, across a body-only edit in an editor that opens on another heading", async () => {
+    const { seam, editor, mount } = await openAlpha(true, true);
+
+    await typing(editor, async (clock) => {
+      clock.type("<h1>Alpha t</h1>");
+      seam.handle.store.setState({ writeSessionEnded: true });
+      act(() => mount.setEditable(false));
+      editor.commands.setContent("<h1>Bravo</h1>");
+      seam.handle.store.setState({ writeSessionEnded: false });
+      act(() => mount.setEditable(true));
+      await clock.wait(500);
+      clock.type("<h1>Bravo</h1><p>below</p>");
+      await clock.wait(300);
+    });
+
+    await sentCount(seam, 1);
+    expect(seam.requests[0].intent).toMatchObject(renameOf("Alpha t"));
+    await seam.worker.settle();
+    expect(seam.requests).toHaveLength(1);
+  });
 });
