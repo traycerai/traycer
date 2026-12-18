@@ -91,14 +91,15 @@ function laneWriteFollows(
 }
 
 /**
- * A carried write's proof, with the values that earlier lane writes of the
- * same field, on the same artifact, committed after the fence took the
- * evidence, which therefore does not hold them.
+ * A carried write's proof, with what earlier lane writes of the same field,
+ * on the same artifact, that committed after the fence took the evidence
+ * confirm: the value each set, and the values each was itself confirmed on.
+ * The evidence does not hold them.
  */
 function proofWithCommitted(
   proof: EpicWriteAdoptionProof,
   intent: EpicWriteCommandIntent,
-  committed: readonly EpicWriteCommandIntent[],
+  committed: readonly PoolReplacementWrite[],
 ): EpicWriteAdoptionProof {
   return proof.kind === "lane"
     ? {
@@ -113,10 +114,12 @@ function proofWithCommitted(
 
 function committedSinceFence(
   intent: EpicWriteCommandIntent,
-  committed: readonly EpicWriteCommandIntent[],
+  committed: readonly PoolReplacementWrite[],
 ): (string | number | null)[] {
-  return committed.flatMap((earlier) =>
-    setsSameLaneField(earlier, intent) ? [laneWriteTarget(earlier)] : [],
+  return committed.flatMap(({ command, confirmed }) =>
+    setsSameLaneField(command.intent, intent)
+      ? [...confirmed, laneWriteTarget(command.intent)]
+      : [],
   );
 }
 
@@ -129,12 +132,12 @@ function committedSinceFence(
  */
 function noteEndedBeforeSwap(
   write: PoolReplacementWrite,
-  committed: EpicWriteCommandIntent[],
+  committed: PoolReplacementWrite[],
   left: LeftWrite[],
 ): void {
   const { command, dispatch, ended } = write;
   if (ended === "committed") {
-    committed.push(command.intent);
+    committed.push(write);
     return;
   }
   left.push({
@@ -162,7 +165,7 @@ export const adoptPoolReplacementWrites: PoolReplacementWriteDisposition = ({
   /** The writes so far that do not follow, in queue order. */
   const left: LeftWrite[] = [];
   /** The writes the fence listed that have committed since. */
-  const committed: EpicWriteCommandIntent[] = [];
+  const committed: PoolReplacementWrite[] = [];
   const settlements = new Map<
     string,
     Promise<CommandRecord<EpicWriteCommandIntent>>

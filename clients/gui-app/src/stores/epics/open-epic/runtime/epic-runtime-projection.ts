@@ -76,6 +76,13 @@ export interface PoolReplacementWriteEvidence {
     CommandRecord<EpicWriteCommandIntent>["state"],
     "pending"
   > | null;
+  /**
+   * For a lane write, the values its proof confirms earlier writes committed
+   * (`LaneAdoptionProof.confirmedTargets`), whether or not it can carry: if
+   * it commits after the fence, they pass to the writes behind it with its
+   * own target.
+   */
+  readonly confirmed: readonly (string | number | null)[];
 }
 
 export interface SnapshotFetchError {

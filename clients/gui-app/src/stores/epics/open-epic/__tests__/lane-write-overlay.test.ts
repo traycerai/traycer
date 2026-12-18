@@ -551,6 +551,36 @@ describe("the proof of a queue of carried writes", () => {
     });
   });
 
+  it("keeps a write proven behind one that committed and was dismissed, while the pin shows the original baseline", () => {
+    const identity = { kind: "spec", createdAt: 1 } as const;
+    const renameFrom = (title: string): LaneWriteIntent => ({
+      ...renameTo(title),
+      lane: {
+        pair: "state2Index1",
+        authorityEpoch: "epoch-before",
+        baseline: { identity, value: "base" },
+        identity,
+        destinationChain: null,
+      },
+    });
+    const rig = openRig([entryOf(ARTIFACT, { title: "base" })]);
+    rig.pin(ARTIFACT);
+    const first = renameFrom("One");
+    const second = renameFrom("Two");
+    expect(rig.overlay.adopt("first", first, rig.authority(), [])).toBe(true);
+    expect(rig.overlay.adopt("second", second, rig.authority(), [])).toBe(true);
+    rig.overlay.followCommands([
+      committed(first, "first"),
+      command("second", second, "pending", "queued"),
+    ]);
+
+    rig.overlay.followCommands([
+      command("second", second, "pending", "queued"),
+    ]);
+
+    expect(rig.overlay.carriedProofs().get("second")).toBe("proven");
+  });
+
   it("judges only the head when the head is sent, however long the carried suffix is", () => {
     const readsOfOneSend = (count: number): number => {
       const rig = openRig([entryOf(ARTIFACT, { title: "base" })]);

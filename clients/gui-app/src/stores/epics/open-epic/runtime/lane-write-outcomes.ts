@@ -147,6 +147,13 @@ export interface LaneWriteOutcomes {
     confirmed: readonly (string | number | null)[],
   ): void;
   /**
+   * An earlier write of a carried write's field committed: `values`, its
+   * target and the values it was confirmed on, join the carried write's
+   * confirmed values, so they hold after the earlier write leaves the queue.
+   * Nothing for a write not carried here.
+   */
+  confirm(commandId: string, values: readonly (string | number | null)[]): void;
+  /**
    * The authority a lane write executes under: its own, or the one this
    * session bound it to when it was carried here. `null` for any other write.
    */
@@ -327,7 +334,8 @@ export function createLaneWriteOutcomes(
   const ownAtReply = new Map<string, number>();
   /**
    * Each carried write's authority in this session, and the targets earlier
-   * writes of its field committed before it was carried, by its command.
+   * writes of its field committed, before it was carried or since, by its
+   * command.
    */
   const bindings = new Map<
     string,
@@ -931,6 +939,14 @@ export function createLaneWriteOutcomes(
       if (!isAdmitted(command)) return;
       bindings.set(command.commandId, { authorityEpoch, confirmed });
       for (const artifactId of namedBy(command)) heard.delete(artifactId);
+    },
+    confirm(commandId, values) {
+      const binding = bindings.get(commandId);
+      if (binding === undefined) return;
+      bindings.set(commandId, {
+        ...binding,
+        confirmed: [...binding.confirmed, ...values],
+      });
     },
     authorityOf: (command) =>
       isAdmitted(command) ? authorityOf(command) : null,

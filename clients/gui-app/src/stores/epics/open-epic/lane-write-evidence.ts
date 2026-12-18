@@ -592,21 +592,24 @@ export function createLaneWriteEvidence(
   /**
    * Whether a carried write before the one at `index` that it depends on
    * ended uncommitted, or is refuted (`verdicts`) while it has not gone out.
+   * One that ended counts by its end alone, after the person dismisses it as
+   * well.
    */
   function dependsOnFailure(
     index: number,
     verdicts: ReadonlyMap<string, CarriedProof>,
   ): boolean {
     const write = carried[index];
-    return carried
-      .slice(0, index)
-      .some(
-        (earlier) =>
-          laneWriteTouches(earlier.intent, write.intent, write.lane, false) &&
-          (carriedEnds.get(earlier.commandId) === "failed" ||
-            (awaitsSend(earlier.commandId) &&
-              verdicts.get(earlier.commandId) === "refuted")),
-      );
+    return carried.slice(0, index).some((earlier) => {
+      if (!laneWriteTouches(earlier.intent, write.intent, write.lane, false)) {
+        return false;
+      }
+      const ended = carriedEnds.get(earlier.commandId);
+      return ended === undefined
+        ? awaitsSend(earlier.commandId) &&
+            verdicts.get(earlier.commandId) === "refuted"
+        : ended === "failed";
+    });
   }
 
   /** Whether the queue lists the command pending and not yet out, or not yet. */

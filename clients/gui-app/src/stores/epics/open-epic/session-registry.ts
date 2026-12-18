@@ -288,6 +288,8 @@ export interface PoolReplacementWrite {
    * here: only what its end tells the writes behind it moves.
    */
   readonly ended: PoolReplacementWriteEvidence["ended"];
+  /** See `PoolReplacementWriteEvidence.confirmed`. */
+  readonly confirmed: PoolReplacementWriteEvidence["confirmed"];
 }
 
 /**
@@ -317,14 +319,12 @@ function collectPoolReplacementWrites(
   const writes: PoolReplacementWrite[] = [];
   // Each write the fence listed, from its evidence: the person may have
   // dismissed one that ended since.
-  for (const { command: fenced, dispatch, baseline, ended } of evidence) {
-    const { commandId } = fenced;
+  for (const entry of evidence) {
+    const { commandId } = entry.command;
     preparing.delete(commandId);
     writes.push({
-      command: commands.get(commandId) ?? fenced,
-      dispatch,
-      baseline,
-      ended,
+      ...entry,
+      command: commands.get(commandId) ?? entry.command,
     });
   }
   for (const { command, activationPosted } of preparing.values()) {
@@ -337,6 +337,7 @@ function collectPoolReplacementWrites(
       dispatch: activationPosted ? "sent-or-possibly-sent" : "not-sent",
       baseline: null,
       ended: null,
+      confirmed: [],
     });
   }
   return writes;

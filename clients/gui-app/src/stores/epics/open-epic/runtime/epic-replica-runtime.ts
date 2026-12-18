@@ -1055,12 +1055,12 @@ export function createEpicReplicaRuntime(
         );
         attemptedHostByCommandId.delete(command.commandId);
         unsentPoolCommands.delete(command.commandId);
-        writeAdoptionBaselines.delete(command.commandId);
         adoptedBeforeSend.delete(command.commandId);
         adoptedAttempts.delete(command.commandId);
         if (attemptedAdoptedId === command.commandId) attemptedAdoptedId = null;
         releaseSettledAdoptionProofs();
         noteEnded(command, wentOut);
+        writeAdoptionBaselines.delete(command.commandId);
       },
       classifyFailure: classifyEpicWriteCommandFailure,
       send: async (command) => {
@@ -1214,7 +1214,11 @@ export function createEpicReplicaRuntime(
   ): boolean {
     const { commandId } = command;
     if (!adoptedBeforeSend.has(commandId) && attemptedAdoptedId !== commandId) {
-      writeAdoptionBaselines.delete(commandId);
+      // A lane write's proof stays until it settles: its commit passes the
+      // values it was confirmed on to the writes behind it.
+      if (writeAdoptionBaselines.get(commandId)?.kind !== "lane") {
+        writeAdoptionBaselines.delete(commandId);
+      }
       return true;
     }
     if (!stampAdoptedWriteForSend(command)) return false;
@@ -1345,12 +1349,12 @@ export function createEpicReplicaRuntime(
 
   /**
    * What a write that just ended on a pool session means for the unsent lane
-   * writes issued after it. A committed one adds the value it set to the
-   * confirmed targets of each of those of the same field, on the same
-   * artifact. An uncommitted one fails each of them it touches, and what
-   * fails among the writes carried here is abandoned. One that `wentOut` and
-   * that the host did not refuse may have run, or may still: a superseded
-   * write, an expired unknown outcome among them.
+   * writes issued after it. A committed one confirms what it set
+   * (`confirmTarget`). An uncommitted one fails each of them it touches, and
+   * what fails among the writes carried here is abandoned. One that `wentOut`
+   * and that the host did not refuse may have run, or may still: a
+   * superseded write, an expired unknown outcome among them. Read before the
+   * write's own proof is dropped.
    */
   function noteEnded(
     command: CommandRecord<EpicWriteCommandIntent>,
@@ -1362,7 +1366,12 @@ export function createEpicReplicaRuntime(
     if (issued === undefined) return;
     const later = unsentIssuedAfter(issued);
     if (command.state === "committed") {
-      confirmTarget(command.intent, later);
+      const proof = writeAdoptionBaselines.get(command.commandId);
+      confirmTarget(
+        command.intent,
+        proof?.kind === "lane" ? proof.confirmedTargets : [],
+        later,
+      );
       return;
     }
     abandonCarried(
@@ -1379,21 +1388,27 @@ export function createEpicReplicaRuntime(
     );
   }
 
+  /**
+   * Gives the value a committed lane write set, and the values it was itself
+   * confirmed on (`confirmed`), to each write of `later` of its field: to the
+   * write's proof for a replacement, and to its judgement here for one
+   * carried here, so they hold after the committed write leaves the queue.
+   */
   function confirmTarget(
     intent: EpicWriteCommandIntent,
+    confirmed: readonly (string | number | null)[],
     later: readonly CommandRecord<EpicWriteCommandIntent>[],
   ): void {
+    if (!isLaneWriteIntent(intent)) return;
+    const values = [...confirmed, laneWriteTarget(intent)];
     for (const { commandId, intent: next } of later) {
       const proof = writeAdoptionBaselines.get(commandId);
-      if (proof?.kind === "lane" && setsSameLaneField(intent, next)) {
-        writeAdoptionBaselines.set(commandId, {
-          kind: "lane",
-          confirmedTargets: [
-            ...proof.confirmedTargets,
-            laneWriteTarget(intent),
-          ],
-        });
-      }
+      if (proof?.kind !== "lane" || !setsSameLaneField(intent, next)) continue;
+      writeAdoptionBaselines.set(commandId, {
+        kind: "lane",
+        confirmedTargets: [...proof.confirmedTargets, ...values],
+      });
+      laneOutcomes.confirm(commandId, values);
     }
   }
 
@@ -2205,6 +2220,7 @@ export function createEpicReplicaRuntime(
               expectedEntityVersion: command.expectedEntityVersion,
             },
             ended: null,
+            confirmed: proof?.kind === "lane" ? proof.confirmedTargets : [],
             dispatch: unsent ? "not-sent" : "sent-or-possibly-sent",
             baseline:
               unsent &&

@@ -324,12 +324,14 @@ describe("a lane write behind a write the replaced session sent, handed to the d
           dispatch: sentDispatch,
           baseline: null,
           ended: sentEnded,
+          confirmed: [],
         },
         {
           command: command("later-write", later),
           dispatch: "not-sent",
           baseline: { kind: "lane", confirmedTargets: [] },
           ended: null,
+          confirmed: [],
         },
       ],
     });
@@ -1658,6 +1660,191 @@ describe("a reply to a write the fence listed, between the fence and the swap", 
       PoolReplacementAbandonedWriteError,
     );
     expect(successor.requests).toEqual([]);
+  });
+});
+
+describe("a carried write behind one that committed on the successor and was dismissed there", () => {
+  it("is not superseded when the pin shows the committed write's target, and is sent once after the independent write ahead of it", async () => {
+    const source = await openOn(FIRST_EPOCH);
+    const successor = await openOn(SECOND_EPOCH);
+    const [first, independent, behind] = await queuedBehindOneInFlight(source, [
+      renameOf("a", "One"),
+      renameOf("q", "Independent"),
+      renameOf("a", "Two"),
+    ]);
+    await fence(source, FIRST_EPOCH);
+    swap(source, successor, "not mounted yet");
+    await sentCount(successor, 1);
+    expect(successor.requests.at(0)?.commandId).toBe(first);
+
+    successor.records.lane.upsert([entryOf("a", { title: "One" })]);
+    successor.records.settle();
+    successor.requests.at(0)?.answer(COMMITTED_AT_SEAM);
+    await sentCount(successor, 2);
+    expect(successor.requests.at(1)?.commandId).toBe(independent);
+    successor.handle.store.getState().discardWriteCommand(first);
+    await vi.waitFor(() => {
+      expect(
+        successor.handle.store
+          .getState()
+          .writeCommands.some((command) => command.commandId === first),
+      ).toBe(false);
+    });
+    expect(successor.commandOf(behind).state).toBe("pending");
+
+    successor.requests.at(1)?.answer(COMMITTED_AT_SEAM);
+    await sentCount(successor, 3);
+
+    expect(successor.requests.at(2)?.commandId).toBe(behind);
+    expect(successor.commandOf(behind).state).not.toBe("superseded");
+    expect(successor.refused).toEqual([]);
+  });
+});
+
+describe("a write carried on from a successor behind writes that committed before it, on this session and the one before", () => {
+  /**
+   * A commits Old -> One and hands Old -> Two to B, which sends it. The person
+   * queues an independent write and Old -> Three on B behind it.
+   */
+  async function carriedTwoOnB() {
+    const source = await openOn(FIRST_EPOCH);
+    const second = await openOn(SECOND_EPOCH);
+    const third = await openOn("epoch-C");
+    const one = await enqueue(source, renameOf("a", "One"));
+    await sentCount(source, 1);
+    await enqueue(source, renameOf("q", "BlockerA"));
+    const two = await enqueue(source, renameOf("a", "Two"));
+    source.records.lane.upsert([entryOf("a", { title: "One" })]);
+    source.records.settle();
+    source.requests.at(0)?.answer(COMMITTED_AT_SEAM);
+    await listedCommitted(source, one);
+    await sentCount(source, 2);
+    await fence(source, FIRST_EPOCH);
+    swap(source, second, "not mounted yet");
+    await sentCount(second, 1);
+    expect(second.requests.at(0)?.commandId).toBe(two);
+    return { second, third, two };
+  }
+
+  /** `carriedTwoOnB`, then the person queues an independent write and Old -> Three on B. */
+  async function twoOnTheWireOnB() {
+    const { second, third, two } = await carriedTwoOnB();
+    const independent = await enqueue(second, renameOf("q", "BlockerB"));
+    const threeId = await enqueue(second, renameOf("a", "Three"));
+    third.records.lane.upsert([entryOf("a", { title: "One" })]);
+    third.records.settle();
+    return { second, third, two, independent, three: threeId };
+  }
+
+  async function listedCommitted(seam: LaneSeam, commandId: string) {
+    await vi.waitFor(() => {
+      expect(
+        seam.handle.store
+          .getState()
+          .writeCommands.find((command) => command.commandId === commandId)
+          ?.state,
+      ).toBe("committed");
+    });
+  }
+
+  it("passes the values a write made here was confirmed on to the write behind it, though it was sent after they were given", async () => {
+    const { second, two } = await carriedTwoOnB();
+    const three = await enqueue(second, renameOf("a", "Three"));
+    second.records.lane.upsert([entryOf("a", { title: "Two" })]);
+    second.records.settle();
+    second.requests.at(0)?.answer(COMMITTED_AT_SEAM);
+    await listedCommitted(second, two);
+    await sentCount(second, 2);
+    expect(second.requests.at(1)?.commandId).toBe(three);
+    // Queued after the confirmation, behind an independent write, while `three` is on the wire.
+    await enqueue(second, renameOf("q", "BlockerB"));
+    const four = await enqueue(second, renameOf("a", "Four"));
+    second.records.lane.upsert([entryOf("a", { title: "Three" })]);
+    second.records.settle();
+    second.requests.at(1)?.answer(COMMITTED_AT_SEAM);
+    await listedCommitted(second, three);
+    await sentCount(second, 3);
+
+    await fence(second, SECOND_EPOCH);
+
+    const exported = second.handle.store
+      .getState()
+      .poolReplacementWriteEvidence?.find(
+        ({ command }) => command.commandId === four,
+      );
+    expect(exported).toMatchObject({ dispatch: "not-sent" });
+    expect(exported?.baseline).toMatchObject({ kind: "lane" });
+    expect(
+      exported?.baseline?.kind === "lane"
+        ? exported.baseline.confirmedTargets
+        : [],
+    ).toEqual(expect.arrayContaining(["One", "Two", "Three"]));
+  });
+
+  it("exports the sent write's confirmed value at the fence, so its commit can pass it on", async () => {
+    const { second, two } = await twoOnTheWireOnB();
+
+    await fence(second, SECOND_EPOCH);
+
+    expect(
+      second.handle.store
+        .getState()
+        .poolReplacementWriteEvidence?.find(
+          ({ command }) => command.commandId === two,
+        ),
+    ).toMatchObject({ dispatch: "sent-or-possibly-sent", confirmed: ["One"] });
+  });
+
+  it("carries the third write with both earlier targets when the second committed before the fence, and the next session proves it at the first", async () => {
+    const { second, third, two, independent, three } = await twoOnTheWireOnB();
+    second.records.lane.upsert([entryOf("a", { title: "Two" })]);
+    second.records.settle();
+    second.requests.at(0)?.answer(COMMITTED_AT_SEAM);
+    await listedCommitted(second, two);
+    await sentCount(second, 2);
+    expect(second.requests.at(1)?.commandId).toBe(independent);
+    await fence(second, SECOND_EPOCH);
+
+    swap(second, third, "already mounted");
+
+    await sentCount(third, 1);
+    expect(third.requests.at(0)?.commandId).toBe(three);
+    expect(third.refused).toEqual([]);
+    expect(third.adoptions[0]).toMatchObject({
+      phase: "prepare",
+      commands: [
+        {
+          command: { commandId: three },
+          baseline: { kind: "lane", confirmedTargets: ["One", "Two"] },
+        },
+      ],
+    });
+  });
+
+  it("carries the third write with both earlier targets when the second commits between the fence and the swap", async () => {
+    const { second, third, two, independent, three } = await twoOnTheWireOnB();
+    await fence(second, SECOND_EPOCH);
+    second.records.lane.upsert([entryOf("a", { title: "Two" })]);
+    second.records.settle();
+    second.requests.at(0)?.answer(COMMITTED_AT_SEAM);
+    await listedCommitted(second, two);
+
+    swap(second, third, "already mounted");
+
+    await sentCount(third, 1);
+    expect(third.requests.at(0)?.commandId).toBe(independent);
+    third.requests.at(0)?.answer(COMMITTED_AT_SEAM);
+    await sentCount(third, 2);
+    expect(third.requests.at(1)?.commandId).toBe(three);
+    expect(third.adoptions[0]).toMatchObject({
+      commands: [
+        { command: { commandId: independent } },
+        {
+          command: { commandId: three },
+          baseline: { kind: "lane", confirmedTargets: ["One", "Two"] },
+        },
+      ],
+    });
   });
 });
 
