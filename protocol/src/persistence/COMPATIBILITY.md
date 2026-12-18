@@ -193,6 +193,16 @@ interpreted event lacks the key, so publication preserves the provenance. Both
 head and shard move together; no reader floor changes. Older stream subscribers
 receive the frozen event without the key through the negotiated-minor projection.
 
+### Logged change: a Codex goal on a resume trigger
+
+`chat.subscribe` 1.65 adds optional `codexGoal: { objective }` to an
+`autonomous_resume` block's trigger, naming the Codex goal whose continuation
+the turn is. It is optional, not defaulted, so every stored record decodes as
+before: no row digest moves and the fold-state stamp stays. The chat-sync shard
+surface carries the key; an older reader strips it on parse. Lines 1.44 through
+1.64 bind `autonomousResumeBlockSchemaPreCodexGoal` and never see it. The epic
+record is unchanged.
+
 ### Logged change: cloud chat metadata states kind and history
 
 `epic.listCloudChats` 1.3 and `epic.resolveCloudChatHead` 1.3 add optional

@@ -7232,6 +7232,18 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                         "type": "null"
                                                       }
                                                     ]
+                                                  },
+                                                  "codexGoal": {
+                                                    "type": "object",
+                                                    "properties": {
+                                                      "objective": {
+                                                        "type": "string"
+                                                      }
+                                                    },
+                                                    "required": [
+                                                      "objective"
+                                                    ],
+                                                    "additionalProperties": false
                                                   }
                                                 },
                                                 "required": [

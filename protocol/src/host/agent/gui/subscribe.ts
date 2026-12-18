@@ -250,6 +250,7 @@ import {
   openChatRangeResponseSchemaPreNextSteps,
   openChatRangeResponseSchemaPreSkillChange,
   openChatRangeResponseSchemaPreTriggerProposal,
+  openChatRangeResponseSchemaPreCodexGoal,
   openChatRangeResponseSchemaPreRemoteShell,
   openChatRangeResponseSchemaPreQuotedPerson,
   openChatRangeResponseSchemaPreRequest,
@@ -275,6 +276,7 @@ import {
   openChatTranscriptWindowSchemaPreNextSteps,
   openChatTranscriptWindowSchemaPreSkillChange,
   openChatTranscriptWindowSchemaPreTriggerProposal,
+  openChatTranscriptWindowSchemaPreCodexGoal,
   openChatTranscriptWindowSchemaPreRemoteShell,
   openChatTranscriptWindowSchemaPreQuotedPerson,
   openChatTranscriptWindowSchemaPreRequest,
@@ -10108,11 +10110,11 @@ const openChatSubscribeWindowedServerFrameSchemaV162 = lazySchema(() =>
     ...composeOpenChatWindowedServerFrameSchema({
       snapshot: openChatWindowedSnapshotSchemaPreAccessPublication.extend({
         ...accountWaitFieldsV146,
-        tail: openChatTranscriptWindowSchema,
+        tail: openChatTranscriptWindowSchemaPreCodexGoal,
         ...pendingRequestsFields,
       }),
       turnState: chatSubscribeTurnStateChangedServerFrameSchemaV155,
-      range: openChatRangeResponseSchema,
+      range: openChatRangeResponseSchemaPreCodexGoal,
       runtimeEvent: openRuntimeEventSchema,
       managedCommandsChanged:
         chatSubscribeManagedCommandsChangedServerFrameSchemaV151,
@@ -10130,12 +10132,12 @@ const openChatSubscribeWindowedServerFrameSchemaV163 = lazySchema(() =>
     ...composeOpenChatWindowedServerFrameSchema({
       snapshot: openChatWindowedSnapshotSchemaPreAccessPublication.extend({
         ...accountWaitFieldsV146,
-        tail: openChatTranscriptWindowSchema,
+        tail: openChatTranscriptWindowSchemaPreCodexGoal,
         ...pendingRequestsFields,
         ...accessPublicationFieldsRequiredV163,
       }),
       turnState: chatSubscribeTurnStateChangedServerFrameSchemaV155,
-      range: openChatRangeResponseSchema,
+      range: openChatRangeResponseSchemaPreCodexGoal,
       runtimeEvent: openRuntimeEventSchema,
       managedCommandsChanged:
         chatSubscribeManagedCommandsChangedServerFrameSchemaV151,
@@ -10154,13 +10156,13 @@ const openChatSubscribeWindowedServerFrameSchemaV164 = lazySchema(() =>
     ...composeOpenChatWindowedServerFrameSchema({
       snapshot: openChatWindowedSnapshotSchemaPreAccessPublication.extend({
         ...accountWaitFieldsV146,
-        tail: openChatTranscriptWindowSchema,
+        tail: openChatTranscriptWindowSchemaPreCodexGoal,
         ...pendingRequestsFields,
         ...accessPublicationFieldsRequiredV163,
         ...historyFieldsV164,
       }),
       turnState: chatSubscribeTurnStateChangedServerFrameSchemaV155,
-      range: openChatRangeResponseSchema,
+      range: openChatRangeResponseSchemaPreCodexGoal,
       runtimeEvent: openRuntimeEventSchema,
       managedCommandsChanged:
         chatSubscribeManagedCommandsChangedServerFrameSchemaV151,
