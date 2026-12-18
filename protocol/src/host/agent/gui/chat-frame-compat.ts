@@ -15,6 +15,7 @@ export {
   CHAT_SUBSCRIBE_HISTORY_FACT_MINOR,
 } from "./chat-subscribe-connector-minors";
 import { chatSubscribeSupportsHeldRecords } from "./chat-subscribe-held-records";
+import { chatSubscribeSupportsCodexGoal } from "./codex-goal";
 export {
   CHAT_SUBSCRIBE_ACCESS_PUBLICATION_MINOR,
   chatSubscribeSupportsAccessPublication,
@@ -2425,6 +2426,22 @@ function projectToolCallStampsFrame(
   });
 }
 
+function projectCodexGoalFrame(
+  frame: ProjectedChatSubscribeServerFrame,
+  negotiated: SchemaVersion | null,
+): ProjectedChatSubscribeServerFrame {
+  if (chatSubscribeSupportsCodexGoal(negotiated)) return frame;
+  if (
+    frame.kind === "snapshot" &&
+    isRecord(frame.snapshot) &&
+    "codexGoal" in frame.snapshot
+  ) {
+    const { codexGoal: _codexGoal, ...snapshot } = frame.snapshot;
+    return { ...frame, snapshot };
+  }
+  return frame;
+}
+
 function projectHistoryFactFrame(
   frame: ProjectedChatSubscribeServerFrame,
   negotiated: SchemaVersion | null,
@@ -2456,7 +2473,10 @@ export function projectChatServerFrameForVersion(
                   projectToolCallStampsFrame(
                     projectHostCardFrame(
                       projectHeldRecordsFrame(
-                        projectHistoryFactFrame(frame, negotiated),
+                        projectHistoryFactFrame(
+                          projectCodexGoalFrame(frame, negotiated),
+                          negotiated,
+                        ),
                         negotiated,
                       ),
                       negotiated,

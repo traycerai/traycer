@@ -7,6 +7,7 @@ import {
   CHAT_SUBSCRIBE_HISTORY_FACT_MINOR,
 } from "./chat-subscribe-connector-minors";
 import { CHAT_SUBSCRIBE_HELD_RECORDS_MINOR } from "./chat-subscribe-held-records";
+import { CHAT_SUBSCRIBE_CODEX_GOAL_MINOR, codexGoalSchema } from "./codex-goal";
 import {
   CHAT_SUBSCRIBE_ACCESS_PUBLICATION_MINOR,
   chatAccessVerdictSchema,
@@ -9338,6 +9339,26 @@ const chatSubscribeHistoryChangedServerFrameSchema = lazySchema(() =>
   }),
 );
 
+/**
+ * `chat.subscribe@1.65`: a Codex chat's latest goal (`codexGoal`), `null`
+ * when its thread holds none. Absent on any other chat, an older host, or a
+ * line below 1.65; `codexGoalChanged` restates it on every change.
+ */
+const codexGoalFieldsV165 = {
+  codexGoal: lazySchema(() =>
+    codexGoalSchema.nullable().optional().catch(undefined),
+  ),
+};
+
+const chatSubscribeCodexGoalChangedServerFrameSchema = lazySchema(() =>
+  z.object({
+    kind: z.literal("codexGoalChanged"),
+    ...textFrameFields,
+    ...chatReferenceFields,
+    codexGoal: codexGoalSchema.nullable(),
+  }),
+);
+
 export const chatSnapshotSchema = lazySchema(() =>
   chatSnapshotSchemaPreUltracode.extend({
     chat: chatSchemaLive,
@@ -9350,6 +9371,7 @@ export const chatSnapshotSchema = lazySchema(() =>
     ...retirementHoldFieldsV155,
     ...accessPublicationFieldsOptionalV163,
     ...historyFieldsV164,
+    ...codexGoalFieldsV165,
   }),
 );
 export const openChatSnapshotSchema = lazySchema(() =>
@@ -9363,6 +9385,7 @@ export const openChatSnapshotSchema = lazySchema(() =>
     ...retirementHoldFieldsV155,
     ...accessPublicationFieldsOptionalV163,
     ...historyFieldsV164,
+    ...codexGoalFieldsV165,
   }),
 );
 export const chatWindowedSnapshotSchema = lazySchema(() =>
@@ -9378,6 +9401,7 @@ export const chatWindowedSnapshotSchema = lazySchema(() =>
     ...retirementHoldFieldsV155,
     ...accessPublicationFieldsOptionalV163,
     ...historyFieldsV164,
+    ...codexGoalFieldsV165,
   }),
 );
 const openChatWindowedSnapshotSchemaV141 = lazySchema(() =>
@@ -9443,6 +9467,7 @@ export const openChatWindowedSnapshotSchema = lazySchema(() =>
   openChatWindowedSnapshotSchemaPreAccessPublication.extend({
     ...accessPublicationFieldsOptionalV163,
     ...historyFieldsV164,
+    ...codexGoalFieldsV165,
   }),
 );
 const chatSubscribeCommonServerFrameSchemasOpenHarnessV141 =
@@ -10149,6 +10174,34 @@ const openChatSubscribeWindowedServerFrameSchemaV164 = lazySchema(() =>
   ]),
 );
 
+/** The open server frame `chat.subscribe@1.65` ships: 1.64's frames with a Codex chat's `codexGoal` and `codexGoalChanged`. */
+const openChatSubscribeWindowedServerFrameSchemaV165 = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...composeOpenChatWindowedServerFrameSchema({
+      snapshot: openChatWindowedSnapshotSchemaPreAccessPublication.extend({
+        ...accountWaitFieldsV146,
+        tail: openChatTranscriptWindowSchema,
+        ...pendingRequestsFields,
+        ...accessPublicationFieldsRequiredV163,
+        ...historyFieldsV164,
+        ...codexGoalFieldsV165,
+      }),
+      turnState: chatSubscribeTurnStateChangedServerFrameSchemaV155,
+      range: openChatRangeResponseSchema,
+      runtimeEvent: openRuntimeEventSchema,
+      managedCommandsChanged:
+        chatSubscribeManagedCommandsChangedServerFrameSchemaV151,
+      common: chatSubscribeCommonServerFrameSchemasOpenHarnessV155,
+      skeletonChunk: chatSubscribeSkeletonChunkServerFrameSchemaV153,
+      indexChanged: chatSubscribeIndexChangedServerFrameSchemaV153,
+    }).options,
+    chatSubscribePersonWriteChangedServerFrameSchema,
+    chatSubscribeAccessPublicationChangedServerFrameSchema,
+    chatSubscribeHistoryChangedServerFrameSchema,
+    chatSubscribeCodexGoalChangedServerFrameSchema,
+  ]),
+);
+
 export const openChatSubscribeWindowedServerFrameSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     ...composeOpenChatWindowedServerFrameSchema({
@@ -10168,6 +10221,7 @@ export const openChatSubscribeWindowedServerFrameSchema = lazySchema(() =>
     chatSubscribePersonWriteChangedServerFrameSchema,
     chatSubscribeAccessPublicationChangedServerFrameSchema,
     chatSubscribeHistoryChangedServerFrameSchema,
+    chatSubscribeCodexGoalChangedServerFrameSchema,
   ]),
 );
 export const chatSubscribeServerFrameSchema = lazySchema(() =>
@@ -10184,6 +10238,7 @@ export const chatSubscribeServerFrameSchema = lazySchema(() =>
     chatSubscribePersonWriteChangedServerFrameSchema,
     chatSubscribeAccessPublicationChangedServerFrameSchema,
     chatSubscribeHistoryChangedServerFrameSchema,
+    chatSubscribeCodexGoalChangedServerFrameSchema,
     ...chatSubscribeCommonServerFrameSchemasLive,
     blockDeltaServerFrameSchema(runtimeEventSchema),
   ]),
@@ -10857,6 +10912,25 @@ export const chatSubscribeV164 = defineStreamRpcContract({
   serverFrameSchema: openChatSubscribeWindowedServerFrameSchemaV164,
   clientFrameSchema: chatSubscribeWindowedClientFrameSchema,
 });
+
+/**
+ * 1.65: a Codex chat's latest goal on the snapshot (`codexGoal`) and
+ * `codexGoalChanged` on every change. The open request and the client frames
+ * are 1.64's.
+ *
+ * `1.64` and every older line receive no `codexGoalChanged` frame and strip
+ * `codexGoal` off snapshots (`CHAT_SUBSCRIBE_CODEX_GOAL_MINOR`).
+ */
+export const chatSubscribeV165 = defineStreamRpcContract({
+  method: "chat.subscribe",
+  schemaVersion: {
+    major: 1,
+    minor: CHAT_SUBSCRIBE_CODEX_GOAL_MINOR,
+  } as const,
+  openRequestSchema: chatSubscribeV164.openRequestSchema,
+  serverFrameSchema: openChatSubscribeWindowedServerFrameSchemaV165,
+  clientFrameSchema: chatSubscribeV164.clientFrameSchema,
+});
 // The closed live common frames: the 1.54 action set and the request frames.
 const chatSubscribeCommonServerFrameSchemasLive = [
   ...buildChatSubscribeCommonServerFrameSchemas({
@@ -10899,6 +10973,7 @@ export const chatSubscribeWindowedServerFrameSchema = lazySchema(() =>
     chatSubscribePersonWriteChangedServerFrameSchema,
     chatSubscribeAccessPublicationChangedServerFrameSchema,
     chatSubscribeHistoryChangedServerFrameSchema,
+    chatSubscribeCodexGoalChangedServerFrameSchema,
     ...chatSubscribeCommonServerFrameSchemasLive,
     blockDeltaServerFrameSchema(runtimeEventSchema),
   ]),

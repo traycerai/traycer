@@ -238,6 +238,16 @@ export interface ChatStreamCallbacks {
     >,
   ) => void;
   /**
+   * A Codex chat's goal changed (`chat.subscribe@1.65`); `codexGoal` is `null`
+   * once it is cleared. A host below `1.65` never sends it.
+   */
+  readonly onCodexGoalChanged: (
+    frame: Extract<
+      ChatSubscribeServerFrame,
+      { readonly kind: "codexGoalChanged" }
+    >,
+  ) => void;
+  /**
    * `retryCause` is the host's reason for a retryable close, on the
    * `reconnecting` transition it causes, and `null` otherwise (see
    * `StatusChangeHandler`).
@@ -964,6 +974,10 @@ export class ChatStreamClient {
         this.callbacks.onChatHistoryChanged(frame);
         return;
       }
+      case "codexGoalChanged": {
+        this.callbacks.onCodexGoalChanged(frame);
+        return;
+      }
       case "pong": {
         return;
       }
@@ -1240,6 +1254,10 @@ export class ChatStreamClient {
       }
       case "chatHistoryChanged": {
         this.callbacks.onChatHistoryChanged(frame);
+        return;
+      }
+      case "codexGoalChanged": {
+        this.callbacks.onCodexGoalChanged(frame);
         return;
       }
       case "pong": {

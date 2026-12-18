@@ -417,6 +417,7 @@ import type {
   ChatKind,
   ChatRevisionedHistoryFact,
 } from "@traycer/protocol/host/epic/chat-records";
+import type { CodexGoal } from "@traycer/protocol/host/agent/gui/codex-goal";
 import type {
   WorktreeBinding,
   WorktreeIntent,
@@ -2325,6 +2326,12 @@ export interface ChatSessionState {
    * when no retry is in flight.
    */
   readonly retryingHistoryFromRevision: number | null;
+  /**
+   * A Codex chat's latest goal (`chat.subscribe@1.65`), from its snapshot and
+   * each `codexGoalChanged`; `null` when the thread holds none, on any other
+   * chat, or on a host below `1.65`.
+   */
+  readonly codexGoal: CodexGoal | null;
   /**
    * In-flight per-item background stops, keyed by `taskId` → the
    * `clientActionId` of the stop frame that was sent. An entry exists from the
@@ -10684,6 +10691,7 @@ export function createChatSessionStoreWithNotificationDependencies(
             personWrite: personWriteOf(frame.snapshot),
             ...accessPublicationFromSnapshot(frame.snapshot),
             ...nextSnapshotHistory(frame.snapshot),
+            codexGoal: frame.snapshot.codexGoal ?? null,
           },
           latestAssistantAuthFailureTurnKey(frame.snapshot.chat.messages),
           { proof, tailMessageIds: null },
@@ -10736,6 +10744,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           personWrite: personWriteOf(frame.snapshot),
           ...accessPublicationFromSnapshot(frame.snapshot),
           ...nextSnapshotHistory(frame.snapshot),
+          codexGoal: frame.snapshot.codexGoal ?? null,
           transcriptWindow: emptyTranscriptWindow(),
           transcriptDerived: null,
           // The rest of the windowed line's aux state, back to its initial
@@ -12210,6 +12219,12 @@ export function createChatSessionStoreWithNotificationDependencies(
               : state.retryingHistoryFromRevision,
         }));
       },
+      onCodexGoalChanged: (frame) => {
+        if (disposed || !matchesChat(options, frame.epicId, frame.chatId)) {
+          return;
+        }
+        set({ codexGoal: frame.codexGoal });
+      },
       onPortForwardsChanged: (frame) => {
         if (disposed || !matchesChat(options, frame.epicId, frame.chatId)) {
           return;
@@ -12429,6 +12444,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           personWrite: personWriteOf(frame.snapshot),
           ...accessPublicationFromSnapshot(frame.snapshot),
           ...nextSnapshotHistory(frame.snapshot),
+          codexGoal: frame.snapshot.codexGoal ?? null,
           ...poolSnapshotProof(snapshotAccepted),
           transcriptDerived: frame.snapshot.derived,
           // Seated at arrival on both paths: a card reads its block from the
@@ -14590,6 +14606,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           callbacks.onAccessPublicationChanged,
         ),
         onChatHistoryChanged: guarded(callbacks.onChatHistoryChanged),
+        onCodexGoalChanged: guarded(callbacks.onCodexGoalChanged),
         onPortForwardsChanged: guarded(callbacks.onPortForwardsChanged),
         onThinkingTokens: guarded(callbacks.onThinkingTokens),
         onRequestFrame: guarded(callbacks.onRequestFrame),
@@ -14946,6 +14963,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       accessVerdictEpoch: null,
       history: null,
       retryingHistoryFromRevision: null,
+      codexGoal: null,
       fallbackChoiceLease: null,
       confirmedManualFallbackAction: null,
       unattendedFallbackOutcome: null,
