@@ -31,7 +31,7 @@ export const browserTextEditSelectionSchema = lazySchema(() =>
     .strict(),
 );
 
-const browserFieldRectSchema = lazySchema(() =>
+export const browserFieldRectSchema = lazySchema(() =>
   z
     .object({
       x: z.number(),
