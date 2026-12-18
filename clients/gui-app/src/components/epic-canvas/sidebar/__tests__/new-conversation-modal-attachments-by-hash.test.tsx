@@ -24,6 +24,7 @@ import {
 import { STAGED_NEW_TARGET } from "@/stores/composer/__tests__/staged-sandbox-fixtures";
 import { createComposerEditorIncarnation } from "@/lib/composer/composer-editor-incarnation";
 import {
+  createEmptyNewConversationContent,
   readNewConversationAnnotations,
   setNewConversationAnnotations,
   useNewConversationModalStore,
@@ -896,6 +897,8 @@ function releaseOldestPutBlob(ok: boolean): void {
 const DRAFT_CHANGED_NOTICE = "The draft changed. Review it and send again.";
 
 beforeEach(() => {
+  // Drafts are stored per account: no case may inherit another case's rows.
+  window.localStorage.clear();
   QUERY_CLIENT = createAppQueryClient();
   useAuthStore.setState({
     profile: { userId: USER_ID, userName: "Tester", email: "t@example.com" },
@@ -1625,6 +1628,54 @@ describe("new-conversation modal: an account change during the image read", () =
     expect(JSON.stringify(editorContent())).toContain("pressed as A");
     expect(collectImageAtoms(editorContent())).toHaveLength(1);
     expect(testState.createRequests).toHaveLength(0);
+  });
+
+  it("empties the dialog after A to B when B has no stored draft, and a press sends nothing of A's", async () => {
+    const placed = await placeOnRealHost();
+    const aDoc = byHashImageDoc("pressed as A");
+    editAsA(aDoc);
+    renderModal(aDoc);
+    act(() => {
+      testState.bodySubmit?.();
+    });
+    await act(async () => {
+      await placed.reading;
+    });
+    await act(async () => {
+      await placed.signIn.switchTo("user-b");
+      placed.host.signIn("user-b");
+    });
+    await placed.finishRead();
+
+    // B, a fresh account, has nothing stored: the dialog shows an empty draft.
+    expect(
+      useNewConversationModalStore.getState().draftPatchesByEpicId[EPIC_ID],
+    ).toBeUndefined();
+    expect(editorContent()).toEqual(createEmptyNewConversationContent());
+    expect(testState.createRequests).toHaveLength(0);
+
+    // A press as B sends nothing of A's text or image.
+    await submitAndSettle();
+    const sentAsB = testState.createRequests.map(
+      (request) => sentInitialMessage(request).content,
+    );
+    expect(
+      sentAsB.filter((content) =>
+        JSON.stringify(content).includes("pressed as A"),
+      ),
+    ).toEqual([]);
+    expect(sentAsB.flatMap((content) => collectImageAtoms(content))).toEqual(
+      [],
+    );
+    expect(placed.host.sent()).toEqual([]);
+
+    // A's text and image are still A's when A returns.
+    await act(async () => {
+      await placed.signIn.switchTo("user-a");
+      placed.host.signIn("user-a");
+    });
+    expect(editorContent()).toEqual(aDoc);
+    expect(collectImageAtoms(editorContent())).toHaveLength(1);
   });
 
   it("ends the preparation as soon as the account changes during the image read, uploading and creating nothing, and keeps the draft and its image with its account", async () => {
