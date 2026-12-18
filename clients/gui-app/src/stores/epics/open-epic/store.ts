@@ -481,6 +481,23 @@ export interface PendingChatCreationsRead {
   readonly isCurrent: () => boolean;
 }
 
+/**
+ * What the session's chat list covers: every chat of the task, or its
+ * unarchived chats only. See {@link OpenEpicState.chatListCoverage}.
+ */
+export type ChatListCoverage = "whole" | "unarchived";
+
+/** A chat by its record identity, as a confirmed delete names it. */
+export interface ConfirmedChatDeletion {
+  readonly ownerUserId: string;
+  readonly originHostId: string;
+  readonly chatId: string;
+}
+
+const EMPTY_ABSENT_CHAT_IDS: ReadonlySet<string> = new Set();
+const NO_CONFIRMED_CHAT_DELETIONS: readonly ConfirmedChatDeletion[] =
+  Object.freeze([]);
+
 export interface OpenEpicState {
   readonly epicId: string;
   /**
@@ -647,6 +664,34 @@ export interface OpenEpicState {
    * was revoked.
    */
   readonly chatRetractions: Readonly<Record<string, ChatRecordRemovalReason>>;
+  /**
+   * Whether the chat list covers every chat of the task (`whole`) or its
+   * unarchived chats only. Under `whole` a chat the answered list does not
+   * hold is gone; under `unarchived` it may only be archived, so nothing but a
+   * removal fact says it is gone (`chatRemovalFact`). Main-thread.
+   */
+  readonly chatListCoverage: ChatListCoverage;
+  /**
+   * Chats a read by id answered `absent`: no visible row in a complete,
+   * successful answer. As strong as absence from the answered whole list, and
+   * never proof of deletion. Main-thread. A row for the id from any source
+   * drops it; a new viewer drops them all
+   * ({@link OpenEpicState.forgetAbsentChatIds}). The serving host is the
+   * handle's for life, so a re-point starts empty.
+   */
+  readonly absentIds: ReadonlySet<string>;
+  /**
+   * Deletes this app made and the owning host confirmed, by record identity.
+   * Main-thread: recorded where the confirmation is handed to the worker,
+   * whose own set of them it cannot read.
+   */
+  readonly confirmedChatDeletions: readonly ConfirmedChatDeletion[];
+  /**
+   * Forgets every {@link OpenEpicState.absentIds} entry. Each was answered under this
+   * session's host, the signed-in viewer and the list's epoch, so a change of
+   * any of them calls this.
+   */
+  readonly forgetAbsentChatIds: () => void;
   /** Projected - see `EpicRecordsProjection.holdsPendingChatCreations`. */
   readonly holdsPendingChatCreations: boolean;
   /** Projected - see `EpicRecordsProjection.recordStandIns`. */
@@ -1809,6 +1854,24 @@ function withoutExternalFacts(chats: ChatsSlice): ChatsSlice {
 }
 
 /**
+ * A row for an id the session held as `absent`, from any source, ends that
+ * answer: the patch that delivers the row drops the id.
+ */
+function absentIdsLessHeld(
+  absentIds: ReadonlySet<string>,
+  projected: Partial<Pick<OpenEpicState, "chats">>,
+): Partial<Pick<OpenEpicState, "absentIds">> {
+  const chats = projected.chats;
+  if (absentIds.size === 0 || chats === undefined) return {};
+  const remaining = [...absentIds].filter(
+    (id) => !Object.hasOwn(chats.byId, id),
+  );
+  return remaining.length === absentIds.size
+    ? {}
+    : { absentIds: new Set(remaining) };
+}
+
+/**
  * The title the projection currently shows for a node on any of the three
  * record planes, `null` when none holds it. Read by the rename-in-flight
  * release to tell a rolled-back overlay from one still displayed.
@@ -2731,6 +2794,7 @@ export function createOpenEpicStore(
       displayedWriterByArtifactId,
       ...(projected.isDirty === undefined ? {} : projectDirtyState(current)),
       ...(bindingEpoch === undefined ? {} : { bindingVersion: bindingEpoch }),
+      ...absentIdsLessHeld(current.absentIds, projected),
     });
     // The outcome belongs to this projection even if a subscriber disposed
     // the handle while it was being published.
@@ -6021,6 +6085,13 @@ export function createOpenEpicStore(
             EMPTY_CHAT_RECORD_INITIAL_PERMISSION_MODES,
           // List-only, like the head: restated by each snapshot.
           evictedChatIds: EMPTY_EVICTED_CHAT_IDS,
+          chatListCoverage: "whole",
+          absentIds: EMPTY_ABSENT_CHAT_IDS,
+          confirmedChatDeletions: NO_CONFIRMED_CHAT_DELETIONS,
+          forgetAbsentChatIds: () => {
+            if (get().absentIds.size === 0) return;
+            set({ absentIds: EMPTY_ABSENT_CHAT_IDS });
+          },
           chatRecordListReaders: 0,
           chatRecordListFailed: false,
           chatPublicationRedirectRevision: null,
@@ -6444,6 +6515,25 @@ export function createOpenEpicStore(
           },
           applyConfirmedChatMutation: (mutation) => {
             chatCreationInputSeq += 1;
+            if (mutation.kind === "remove") {
+              const { ownerUserId, originHostId, chatId } = mutation;
+              const held = get().confirmedChatDeletions;
+              if (
+                !held.some(
+                  (deletion) =>
+                    deletion.chatId === chatId &&
+                    deletion.ownerUserId === ownerUserId &&
+                    deletion.originHostId === originHostId,
+                )
+              ) {
+                set({
+                  confirmedChatDeletions: [
+                    ...held,
+                    { ownerUserId, originHostId, chatId },
+                  ],
+                });
+              }
+            }
             runtime.command({
               kind: "apply-confirmed-chat-mutation",
               payload: { mutation },
@@ -7020,6 +7110,7 @@ export function createOpenEpicStore(
         store.getState().chatRecordRefs,
       ),
     });
+    store.getState().forgetAbsentChatIds();
     // Re-derive the record slices from the RETAINED raw rows, then re-project.
     // The slices are built for one owner (a `byId` keyed on `chatId` can hold
     // no more), so a user switch has to rebuild them rather than merely

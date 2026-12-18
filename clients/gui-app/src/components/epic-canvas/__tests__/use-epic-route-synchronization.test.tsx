@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import {
   act,
+  cleanup,
   fireEvent,
   render,
   renderHook,
@@ -8,6 +9,13 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  __resetChatOpenExpectationsForTests,
+  chatPlacementAuthority,
+  installChatOpenExpectation,
+  markChatOpenInstanceMatched,
+  readChatOpenExpectation,
+} from "@/lib/chats/chat-open-expectations";
 import type { Mock } from "vitest";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
@@ -96,6 +104,7 @@ type CanvasStoreSlice = Pick<
   | "applyNestedRouteFocus"
   | "closeCanvasTab"
   | "retireSeededOpenerPane"
+  | "retireChatTileInstances"
   | "closedTilePayloadsByTabId"
   | "pendingCreateArtifactIds"
   | "stampLegacyTaskPanesInTab"
@@ -138,6 +147,8 @@ interface TestState {
   chatRecordListFailed: boolean;
   /** Whether the `useCloudChatList` mock has answered (`isSuccess`) yet. */
   cloudChatListAnswered: boolean;
+  /** How the `useCloudChatList` mock fails, or is switched off. */
+  cloudChatListFault: "none" | "failed" | "unsupported" | "disabled";
   cloudArmRows: readonly CloudChatSummary[];
   cloudArmSettled: boolean;
   servingWitness: RetainingChatServingWitness | null;
@@ -171,6 +182,10 @@ interface TestState {
     readonly setLastFocusedArtifactId: Mock;
     readonly setLastFocusedThreadId: Mock;
     chats: OpenEpicState["chats"];
+    readonly chatListCoverage: OpenEpicState["chatListCoverage"];
+    readonly chatRetractions: OpenEpicState["chatRetractions"];
+    readonly absentIds: OpenEpicState["absentIds"];
+    readonly confirmedChatDeletions: OpenEpicState["confirmedChatDeletions"];
     readonly artifacts: { readonly byId: object; readonly allIds: string[] };
     readonly deletedArtifacts: {
       readonly byId: object;
@@ -203,6 +218,7 @@ const testState = vi.hoisted<TestState>(() => ({
   chatRecordListAuthoritative: true,
   chatRecordListFailed: false,
   cloudChatListAnswered: true,
+  cloudChatListFault: "none",
   cloudArmRows: [],
   cloudArmSettled: true,
   servingWitness: null,
@@ -219,6 +235,7 @@ const testState = vi.hoisted<TestState>(() => ({
     applyNestedRouteFocus: vi.fn(),
     closeCanvasTab: vi.fn(),
     retireSeededOpenerPane: vi.fn(),
+    retireChatTileInstances: vi.fn(),
     closedTilePayloadsByTabId: {},
     pendingCreateArtifactIds: new Set<string>(),
     stampLegacyTaskPanesInTab: vi.fn(),
@@ -227,6 +244,10 @@ const testState = vi.hoisted<TestState>(() => ({
     setLastFocusedArtifactId: vi.fn(),
     setLastFocusedThreadId: vi.fn(),
     chats: { byId: {}, allIds: [] },
+    chatListCoverage: "whole",
+    chatRetractions: {},
+    absentIds: new Set<string>(),
+    confirmedChatDeletions: [],
     artifacts: { byId: {}, allIds: [] },
     deletedArtifacts: { byId: {}, allIds: [] },
     chatMigration: {
@@ -485,6 +506,14 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", () => {
     }
     return fakeCloudChats.data;
   }
+  const cloudChatListErrors: Readonly<
+    Record<TestState["cloudChatListFault"], { readonly code: string } | null>
+  > = {
+    none: null,
+    disabled: null,
+    failed: { code: "E_INTERNAL" },
+    unsupported: { code: "E_HOST_UNSUPPORTED" },
+  };
   return {
     useCloudChatList: () => ({
       data: readFakeCloudChats(),
@@ -493,12 +522,16 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", () => {
       // A stub omitting this answers `undefined`, which that predicate reads
       // as disabled - the gate would then be open in every test whatever the
       // other flags said.
-      isEnabled: true,
-      isSuccess: testState.cloudChatListAnswered,
-      isError: false,
+      isEnabled: testState.cloudChatListFault !== "disabled",
+      isSuccess:
+        testState.cloudChatListAnswered &&
+        testState.cloudChatListFault === "none",
+      isError:
+        testState.cloudChatListFault === "failed" ||
+        testState.cloudChatListFault === "unsupported",
       isPending: !testState.cloudChatListAnswered,
       isFetching: false,
-      error: null,
+      error: cloudChatListErrors[testState.cloudChatListFault],
     }),
     // The verdict the list above would have been gated on in production. Read
     // straight from `testState` so a test can model `unverified` (`false`)
@@ -591,6 +624,7 @@ function resetStores(): void {
   testState.chatRecordListAuthoritative = true;
   testState.chatRecordListFailed = false;
   testState.cloudChatListAnswered = true;
+  testState.cloudChatListFault = "none";
   testState.cloudArmRows = [];
   testState.cloudArmSettled = true;
   testState.servingWitness = null;
@@ -608,6 +642,7 @@ function resetStores(): void {
   testState.routerPathname = `/epics/${EPIC_ID}/${TAB_ID}`;
   vi.mocked(testState.canvasStore.applyNestedRouteFocus).mockClear();
   vi.mocked(testState.canvasStore.closeCanvasTab).mockClear();
+  vi.mocked(testState.canvasStore.retireChatTileInstances).mockClear();
   Object.assign(testState.canvasStore, {
     closedTilePayloadsByTabId: {},
     pendingCreateArtifactIds: new Set<string>(),
@@ -617,6 +652,10 @@ function resetStores(): void {
   testState.openEpicState = {
     ...testState.openEpicState,
     chats: { byId: {}, allIds: [] },
+    chatListCoverage: "whole",
+    chatRetractions: {},
+    absentIds: new Set<string>(),
+    confirmedChatDeletions: [],
     chatMigration: EMPTY_CHAT_MIGRATION_SLICE,
   };
   useTabRecoveryHistory.setState({ entries: [], ready: true });
@@ -4599,5 +4638,935 @@ describe("useEpicRouteSynchronization", () => {
       throw new Error("expected navigate state updater");
     }
     expect(isRouteBookkeepingState(state({}))).toBe(true);
+  });
+});
+
+describe("useEpicRouteSynchronization closing a chat tab on a removal fact", () => {
+  type FactsPatch = Partial<
+    Pick<
+      OpenEpicState,
+      | "chatListCoverage"
+      | "chatRetractions"
+      | "absentIds"
+      | "confirmedChatDeletions"
+    >
+  >;
+
+  const OWNER = "user-1";
+
+  // The sweep re-renders when a held open changes, so a hook an earlier test
+  // left mounted must be gone before this suite files one.
+  beforeEach(() => {
+    cleanup();
+    resetStores();
+  });
+  afterEach(() => {
+    cleanup();
+    resetStores();
+  });
+
+  function chatTabOn(id: string, hostId: string): EpicCanvasTileRef {
+    return {
+      id,
+      instanceId: `inst-${id}`,
+      type: "chat",
+      name: id,
+      hostId,
+      ownerUserId: OWNER,
+    };
+  }
+
+  function chatTab(id: string): EpicCanvasTileRef {
+    return chatTabOn(id, "host-1");
+  }
+
+  function holdFacts(patch: FactsPatch): void {
+    testState.openEpicState = { ...testState.openEpicState, ...patch };
+  }
+
+  function openTabs(tabs: ReadonlyArray<EpicCanvasTileRef>): void {
+    testState.autoOpenTarget = null;
+    testState.records = [{ id: "live-artifact" }];
+    setSinglePaneCanvas("group-1", tabs, tabs[0].instanceId);
+  }
+
+  function recordClosedChat(tile: EpicCanvasTileRef): void {
+    recordClosedHeaderTab({
+      kind: "epic",
+      tab: { epicId: EPIC_ID, tabId: `closed-${tile.id}`, name: EPIC_ID },
+      canvas: canvasWithSingleTile(tile),
+      index: 0,
+    });
+  }
+
+  function mountSweep(): { readonly rerender: () => void } {
+    const intent = routeIntent(TAB_ID, undefined, undefined);
+    const hook = renderHook(
+      (props: EpicRouteFocusIntent) => useEpicRouteSynchronization(props),
+      { initialProps: intent },
+    );
+    return { rerender: () => hook.rerender(intent) };
+  }
+
+  async function expectClosed(tile: EpicCanvasTileRef): Promise<void> {
+    await waitFor(() => {
+      expect(testState.canvasStore.closeCanvasTab).toHaveBeenCalledWith(
+        TAB_ID,
+        "group-1",
+        tile.instanceId,
+      );
+    });
+  }
+
+  function retiredInstanceIds(): ReadonlyArray<string> {
+    return vi
+      .mocked(testState.canvasStore.retireChatTileInstances)
+      .mock.calls.flatMap(([epicId, instanceIds]) =>
+        epicId === EPIC_ID ? [...instanceIds] : [],
+      );
+  }
+
+  /** A close on a fact that outranks presence goes through the fake store's retire action. */
+  async function expectRetired(tile: EpicCanvasTileRef): Promise<void> {
+    await waitFor(() => {
+      expect(retiredInstanceIds()).toContain(tile.instanceId);
+    });
+    expect(testState.canvasStore.closeCanvasTab).not.toHaveBeenCalledWith(
+      TAB_ID,
+      "group-1",
+      tile.instanceId,
+    );
+  }
+
+  function expectKeptOpen(tile: EpicCanvasTileRef): void {
+    expect(testState.canvasStore.closeCanvasTab).not.toHaveBeenCalledWith(
+      TAB_ID,
+      "group-1",
+      tile.instanceId,
+    );
+    expect(retiredInstanceIds()).not.toContain(tile.instanceId);
+  }
+
+  function recoveredInstanceIds(): ReadonlyArray<string> {
+    return recoveryTiles().map(({ tile }) => tile.instanceId);
+  }
+
+  describe("under whole coverage", () => {
+    it("keeps a record-less chat tab with a retraction until the record list has answered", async () => {
+      testState.chatRecordListAuthoritative = false;
+      const retracted = chatTab("whole-retracted-unanswered");
+      const removedSpec = specTile("whole-removed-spec", "inst-removed", "x");
+      holdFacts({ chatRetractions: { [retracted.id]: "deleted" } });
+      openTabs([retracted, removedSpec]);
+
+      mountSweep();
+
+      await expectClosed(removedSpec);
+      expectKeptOpen(retracted);
+    });
+
+    it("closes that tab once the record list has answered", async () => {
+      const retracted = chatTab("whole-retracted-answered");
+      holdFacts({ chatRetractions: { [retracted.id]: "deleted" } });
+      openTabs([retracted]);
+
+      mountSweep();
+
+      await expectClosed(retracted);
+    });
+
+    it("closes a tab whose chat this app deleted once the lists have answered", async () => {
+      const deleted = chatTab("whole-own-delete");
+      holdFacts({
+        confirmedChatDeletions: [
+          { ownerUserId: OWNER, originHostId: "host-1", chatId: deleted.id },
+        ],
+      });
+      openTabs([deleted]);
+
+      mountSweep();
+
+      await expectClosed(deleted);
+    });
+
+    it("keeps a tab whose chat the answered list still holds despite a confirmed delete", async () => {
+      const held = chatTab("whole-held-chat");
+      const gone = chatTab("whole-gone-chat");
+      holdTaskChats([settledBotChat(held.id)]);
+      holdFacts({
+        confirmedChatDeletions: [
+          { ownerUserId: OWNER, originHostId: "host-1", chatId: held.id },
+        ],
+      });
+      openTabs([held, gone]);
+
+      mountSweep();
+
+      await expectClosed(gone);
+      expectKeptOpen(held);
+    });
+  });
+
+  describe("under unarchived coverage", () => {
+    it("keeps a record-less chat tab with no removal fact, and keeps its recovery payload", async () => {
+      const unknown = chatTab("unarchived-unknown");
+      const retracted = chatTab("unarchived-control");
+      holdFacts({
+        chatListCoverage: "unarchived",
+        chatRetractions: { [retracted.id]: "deleted" },
+      });
+      openTabs([unknown, retracted]);
+      recordClosedChat(unknown);
+      recordClosedChat(retracted);
+
+      mountSweep();
+
+      await expectClosed(retracted);
+      expectKeptOpen(unknown);
+      expect(recoveredInstanceIds()).toEqual([unknown.instanceId]);
+    });
+
+    it("closes a tab whose chat was retracted", async () => {
+      const retracted = chatTab("unarchived-retracted");
+      holdFacts({
+        chatListCoverage: "unarchived",
+        chatRetractions: { [retracted.id]: "revoked" },
+      });
+      openTabs([retracted]);
+
+      mountSweep();
+
+      await expectClosed(retracted);
+    });
+
+    it("closes a tab on this app's own confirmed delete, but not on one from another host", async () => {
+      const deleted = chatTab("unarchived-own-delete");
+      const otherHost = chatTab("unarchived-other-host-delete");
+      const otherOwner = chatTab("unarchived-other-owner-delete");
+      const control = chatTab("unarchived-own-delete-control");
+      holdFacts({
+        chatListCoverage: "unarchived",
+        chatRetractions: { [control.id]: "deleted" },
+        confirmedChatDeletions: [
+          { ownerUserId: OWNER, originHostId: "host-1", chatId: deleted.id },
+          { ownerUserId: OWNER, originHostId: "host-2", chatId: otherHost.id },
+          {
+            ownerUserId: "user-2",
+            originHostId: "host-1",
+            chatId: otherOwner.id,
+          },
+        ],
+      });
+      openTabs([deleted, otherHost, otherOwner, control]);
+
+      mountSweep();
+
+      await expectClosed(control);
+      await expectRetired(deleted);
+      expectKeptOpen(otherHost);
+      expectKeptOpen(otherOwner);
+    });
+
+    it("closes a tab whose id is absent and prunes its recovery payload", async () => {
+      const absent = chatTab("unarchived-absent");
+      holdFacts({
+        chatListCoverage: "unarchived",
+        absentIds: new Set([absent.id]),
+      });
+      openTabs([absent]);
+      recordClosedChat(absent);
+
+      mountSweep();
+
+      await expectClosed(absent);
+      expect(recoveredInstanceIds()).toEqual([]);
+    });
+
+    it("leaves the closed tab closed when the absent entry is later dropped", async () => {
+      const absent = chatTab("unarchived-absent-dropped");
+      holdFacts({
+        chatListCoverage: "unarchived",
+        absentIds: new Set([absent.id]),
+      });
+      openTabs([absent]);
+      recordClosedChat(absent);
+      const hook = mountSweep();
+      await expectClosed(absent);
+      await waitFor(() => {
+        expect(recoveredInstanceIds()).toEqual([]);
+      });
+      const closesBefore = vi.mocked(testState.canvasStore.closeCanvasTab).mock
+        .calls.length;
+      testState.canvasRoot = {
+        kind: "pane",
+        id: "group-1",
+        tabInstanceIds: [],
+        activeTabId: null,
+        previewTabId: null,
+        activationHistory: [],
+      };
+      testState.canvasTiles = {};
+
+      holdFacts({ absentIds: new Set<string>() });
+      act(() => {
+        publishEpicState();
+      });
+      hook.rerender();
+
+      expect(
+        vi.mocked(testState.canvasStore.closeCanvasTab).mock.calls,
+      ).toHaveLength(closesBefore);
+      expect(tileNavigationMocks.openTile).not.toHaveBeenCalled();
+      expect(recoveredInstanceIds()).toEqual([]);
+    });
+  });
+
+  describe("under unarchived coverage, with the cloud chat list", () => {
+    it("closes a retracted chat's tab while the cloud list is pending, and closes an absent id's tab once it answers", async () => {
+      testState.cloudChatListAnswered = false;
+      const retracted = chatTab("cloud-pending-retracted");
+      const absent = chatTab("cloud-pending-absent");
+      holdFacts({
+        chatListCoverage: "unarchived",
+        chatRetractions: { [retracted.id]: "deleted" },
+        absentIds: new Set([absent.id]),
+      });
+      openTabs([retracted, absent]);
+
+      const hook = mountSweep();
+
+      await expectClosed(retracted);
+      expectKeptOpen(absent);
+
+      testState.cloudChatListAnswered = true;
+      hook.rerender();
+
+      await expectClosed(absent);
+    });
+
+    it("closes a retracted chat's tab that a cloud row keeps live, and keeps an absent id's tab that a cloud row keeps live", async () => {
+      const retracted = chatTab("cloud-known-retracted");
+      const absent = chatTab("cloud-known-absent");
+      testState.cloudChatIds = new Set([retracted.id, absent.id]);
+      holdFacts({
+        chatListCoverage: "unarchived",
+        chatRetractions: { [retracted.id]: "deleted" },
+        absentIds: new Set([absent.id]),
+      });
+      openTabs([retracted, absent]);
+
+      mountSweep();
+
+      await expectClosed(retracted);
+      expectKeptOpen(absent);
+    });
+  });
+
+  describe("under unarchived coverage, when a fact outranks presence", () => {
+    it("closes a tab bound to another host on this app's own delete and prunes its recovery payload", async () => {
+      const remote = chatTabOn("outranks-own-delete-remote", "host-2");
+      holdFacts({
+        chatListCoverage: "unarchived",
+        confirmedChatDeletions: [
+          { ownerUserId: OWNER, originHostId: "host-2", chatId: remote.id },
+        ],
+      });
+      openTabs([remote]);
+      recordClosedChat(remote);
+
+      mountSweep();
+
+      await expectRetired(remote);
+      expect(recoveredInstanceIds()).toEqual([]);
+    });
+
+    it("keeps a tab bound to another host and owned by another user on a retraction of the same id, with its recovery payload", async () => {
+      const deletedRemote = {
+        ...chatTabOn("outranks-deleted-remote", "host-2"),
+        ownerUserId: "user-2",
+      };
+      const revokedRemote = {
+        ...chatTabOn("outranks-revoked-remote", "host-2"),
+        ownerUserId: "user-2",
+      };
+      const control = chatTab("outranks-control");
+      holdFacts({
+        chatListCoverage: "unarchived",
+        chatRetractions: {
+          [deletedRemote.id]: "deleted",
+          [revokedRemote.id]: "revoked",
+          [control.id]: "deleted",
+        },
+      });
+      openTabs([deletedRemote, revokedRemote, control]);
+      recordClosedChat(deletedRemote);
+      recordClosedChat(revokedRemote);
+
+      mountSweep();
+
+      await expectClosed(control);
+      expectKeptOpen(deletedRemote);
+      expectKeptOpen(revokedRemote);
+      expect(recoveredInstanceIds()).toEqual([
+        deletedRemote.instanceId,
+        revokedRemote.instanceId,
+      ]);
+    });
+
+    it("prunes the pending-create recovery payload of a chat this app deleted, and keeps one with no fact", async () => {
+      const deleted = chatTab("outranks-pending-deleted");
+      const unknown = chatTab("outranks-pending-unknown");
+      holdFacts({
+        chatListCoverage: "unarchived",
+        confirmedChatDeletions: [
+          { ownerUserId: OWNER, originHostId: "host-1", chatId: deleted.id },
+        ],
+      });
+      openTabs([chatTab("outranks-pending-open")]);
+      recordClosedChat(deleted);
+      recordClosedChat(unknown);
+      Object.assign(testState.canvasStore, {
+        closedTilePayloadsByTabId: {
+          [TAB_ID]: {
+            [deleted.instanceId]: { node: deleted, pendingCreate: true },
+            [unknown.instanceId]: { node: unknown, pendingCreate: true },
+          },
+        },
+      });
+
+      mountSweep();
+
+      await waitFor(() => {
+        expect(recoveredInstanceIds()).toEqual([unknown.instanceId]);
+      });
+    });
+
+    it("closes a tab bound to another host when a deleted retraction and this app's exact own delete name the same chat", async () => {
+      const remote = chatTabOn("outranks-both-remote", "host-2");
+      holdFacts({
+        chatListCoverage: "unarchived",
+        chatRetractions: { [remote.id]: "deleted" },
+        confirmedChatDeletions: [
+          { ownerUserId: OWNER, originHostId: "host-2", chatId: remote.id },
+        ],
+      });
+      openTabs([remote]);
+
+      mountSweep();
+
+      await expectRetired(remote);
+    });
+
+    it("closes a pending-create tab when a deleted retraction and this app's exact own delete name the same chat", async () => {
+      const pending = chatTab("outranks-both-pending");
+      holdFacts({
+        chatListCoverage: "unarchived",
+        chatRetractions: { [pending.id]: "deleted" },
+        confirmedChatDeletions: [
+          { ownerUserId: OWNER, originHostId: "host-1", chatId: pending.id },
+        ],
+      });
+      openTabs([pending]);
+      Object.assign(testState.canvasStore, {
+        pendingCreateArtifactIds: new Set([pending.id]),
+      });
+
+      mountSweep();
+
+      await expectRetired(pending);
+    });
+
+    it("keeps tabs for the same id that another owner or another host holds, when only a retraction applies to them", async () => {
+      const otherOwner = {
+        ...chatTabOn("outranks-same-id", "host-2"),
+        instanceId: "inst-other-owner",
+        ownerUserId: "user-2",
+      };
+      const otherHost = {
+        ...chatTabOn("outranks-same-id", "host-3"),
+        instanceId: "inst-other-host",
+      };
+      const control = chatTab("outranks-same-id-control");
+      holdFacts({
+        chatListCoverage: "unarchived",
+        chatRetractions: {
+          [otherOwner.id]: "deleted",
+          [control.id]: "deleted",
+        },
+        confirmedChatDeletions: [
+          { ownerUserId: OWNER, originHostId: "host-2", chatId: otherOwner.id },
+        ],
+      });
+      openTabs([otherOwner, otherHost, control]);
+
+      mountSweep();
+
+      await expectClosed(control);
+      expectKeptOpen(otherOwner);
+      expectKeptOpen(otherHost);
+    });
+
+    it("gives a tab with no known owner no own delete", async () => {
+      const ownerless: EpicCanvasTileRef = {
+        id: "outranks-ownerless",
+        instanceId: "inst-outranks-ownerless",
+        type: "chat",
+        name: "Ownerless",
+        hostId: "host-1",
+      };
+      const control = chatTab("outranks-ownerless-control");
+      holdFacts({
+        chatListCoverage: "unarchived",
+        chatRetractions: { [control.id]: "deleted" },
+        confirmedChatDeletions: [
+          { ownerUserId: OWNER, originHostId: "host-1", chatId: ownerless.id },
+        ],
+      });
+      openTabs([ownerless, control]);
+      testState.records = [{ id: "live-artifact" }, { id: ownerless.id }];
+
+      mountSweep();
+
+      await expectClosed(control);
+      expectKeptOpen(ownerless);
+    });
+
+    describe("a tile whose owner its own confirmed open names", () => {
+      const CONFIRMED_OWNER = "owner-u";
+      const REMOTE_HOST = "host-2";
+
+      afterEach(() => {
+        __resetChatOpenExpectationsForTests();
+      });
+
+      /** Places `tile` as an open by address does, admitted under `owner`'s expectation. */
+      function placeAdmitted(
+        store: RealCanvasStore,
+        tabId: string,
+        tile: EpicCanvasTileRef,
+        confirm: boolean,
+      ): string {
+        const address = {
+          epicId: EPIC_ID,
+          chatId: tile.id,
+          hostId: tile.hostId,
+        };
+        installChatOpenExpectation(
+          address,
+          { ownerUserId: CONFIRMED_OWNER, publicId: "agt-public-1" },
+          "agt-public-1",
+        );
+        const held = readChatOpenExpectation(address);
+        if (held === null) throw new Error("no expectation is held");
+        const { placement } = store
+          .getState()
+          .placeTileInTabFromSource(tabId, tile, "direct_ui", {
+            preview: false,
+            authority: chatPlacementAuthority({
+              address,
+              token: held.token,
+              ownerUserId: CONFIRMED_OWNER,
+              focusOnly: false,
+              checkDestination: () => true,
+            }),
+          });
+        if (placement.kind !== "created")
+          throw new Error("no tile was created");
+        if (confirm) {
+          markChatOpenInstanceMatched(
+            address,
+            held.token,
+            placement.instanceId,
+          );
+        }
+        return placement.instanceId;
+      }
+
+      function holdOwnDeleteAndRetraction(chatId: string): void {
+        holdFacts({
+          chatListCoverage: "unarchived",
+          chatRetractions: { [chatId]: "deleted" },
+          confirmedChatDeletions: [
+            {
+              ownerUserId: CONFIRMED_OWNER,
+              originHostId: REMOTE_HOST,
+              chatId,
+            },
+          ],
+        });
+      }
+
+      function tileOf(
+        store: RealCanvasStore,
+        tabId: string,
+        instanceId: string,
+      ): EpicCanvasTileRef | undefined {
+        return store.getState().canvasByTabId[tabId]?.tilesByInstanceId[
+          instanceId
+        ];
+      }
+
+      it("closes an untagged tab for another host's chat once its own open is confirmed for the owner who deleted it", async () => {
+        await withRealCanvas(
+          "Confirmed owner",
+          async ({ store, tabId, mount }) => {
+            testState.autoOpenTarget = null;
+            const remote: EpicCanvasTileRef = {
+              id: "confirmed-owner-chat",
+              instanceId: "inst-confirmed-owner-chat",
+              type: "chat",
+              name: "Remote chat",
+              hostId: REMOTE_HOST,
+            };
+            const instanceId = placeAdmitted(store, tabId, remote, true);
+            holdOwnDeleteAndRetraction(remote.id);
+
+            mount(routeIntent(tabId, undefined, undefined));
+
+            await waitFor(() => {
+              expect(tileOf(store, tabId, instanceId)).toBeUndefined();
+            });
+          },
+        );
+      });
+
+      it("closes an untagged tab once its open is confirmed after the sweep has already kept it, and keeps no Back entry for it", async () => {
+        await withRealCanvas(
+          "Late confirmation",
+          async ({ store, tabId, mount }) => {
+            testState.autoOpenTarget = null;
+            const remote: EpicCanvasTileRef = {
+              id: "late-confirmed-chat",
+              instanceId: "inst-late-confirmed-chat",
+              type: "chat",
+              name: "Remote chat",
+              hostId: REMOTE_HOST,
+            };
+            const instanceId = placeAdmitted(store, tabId, remote, false);
+            const control: EpicCanvasTileRef = {
+              id: "late-confirmed-control",
+              instanceId: "inst-late-confirmed-control",
+              type: "spec",
+              name: "Removed spec",
+              hostId: "host-1",
+            };
+            store
+              .getState()
+              .placeTileInTabFromSource(tabId, control, "direct_ui", {
+                preview: false,
+                authority: undefined,
+              });
+            holdOwnDeleteAndRetraction(remote.id);
+            mount(routeIntent(tabId, undefined, undefined));
+            await waitFor(() => {
+              expect(
+                Object.values(
+                  store.getState().canvasByTabId[tabId]?.tilesByInstanceId ??
+                    {},
+                ).some((tile) => tile?.id === control.id),
+              ).toBe(false);
+            });
+            expect(tileOf(store, tabId, instanceId)).toBeDefined();
+
+            const address = {
+              epicId: EPIC_ID,
+              chatId: remote.id,
+              hostId: remote.hostId,
+            };
+            const held = readChatOpenExpectation(address);
+            if (held === null) throw new Error("no expectation is held");
+            act(() => {
+              markChatOpenInstanceMatched(address, held.token, instanceId);
+            });
+
+            await waitFor(() => {
+              expect(tileOf(store, tabId, instanceId)).toBeUndefined();
+            });
+            // Back reopens a closed tile from this payload; the control's
+            // own close keeps one, so the chat's absence is the retirement.
+            const payloads =
+              store.getState().closedTilePayloadsByTabId[tabId] ?? {};
+            expect(payloads[instanceId]).toBeUndefined();
+            expect(payloads[control.instanceId]).toBeDefined();
+          },
+        );
+      });
+
+      const SHARED_ID = "shared-id-chat";
+
+      /**
+       * Another host's chat whose own delete this app holds, retired by the
+       * first sweep, with this session's new chat of the same id open and
+       * pending create beside it when `withPending` is set.
+       */
+      async function retireOtherHostChatSharingId(
+        { store, tabId, mount }: RealCanvasHarness,
+        withPending: boolean,
+      ): Promise<{
+        readonly rerender: () => void;
+        readonly localInstanceId: string;
+      }> {
+        testState.autoOpenTarget = null;
+        const remote: EpicCanvasTileRef = {
+          id: SHARED_ID,
+          instanceId: "inst-shared-id-remote",
+          type: "chat",
+          name: "Remote chat",
+          hostId: REMOTE_HOST,
+        };
+        const local: EpicCanvasTileRef = {
+          id: SHARED_ID,
+          instanceId: "inst-shared-id-local",
+          type: "chat",
+          name: "New chat",
+          hostId: "host-1",
+        };
+        const remoteInstanceId = placeAdmitted(store, tabId, remote, true);
+        if (withPending) {
+          store.getState().placeTileInTabFromSource(tabId, local, "direct_ui", {
+            preview: false,
+            authority: undefined,
+          });
+        }
+        store.getState().markArtifactPendingCreate(SHARED_ID);
+        holdFacts({
+          chatListCoverage: "unarchived",
+          absentIds: new Set([SHARED_ID]),
+          confirmedChatDeletions: [
+            {
+              ownerUserId: CONFIRMED_OWNER,
+              originHostId: REMOTE_HOST,
+              chatId: SHARED_ID,
+            },
+          ],
+        });
+        const hook = mount(routeIntent(tabId, undefined, undefined));
+        await waitFor(() => {
+          expect(tileOf(store, tabId, remoteInstanceId)).toBeUndefined();
+        });
+        return {
+          rerender: () => {
+            holdFacts({
+              absentIds: new Set([SHARED_ID, "unrelated-absent-chat"]),
+            });
+            act(() => {
+              publishEpicState();
+            });
+            hook.rerender(routeIntent(tabId, undefined, undefined));
+          },
+          localInstanceId: local.instanceId,
+        };
+      }
+
+      it("keeps a pending-create tab of the same id open across later sweeps after retiring another host's chat of that id", async () => {
+        await withRealCanvas("Shared id", async (harness) => {
+          const { rerender, localInstanceId } =
+            await retireOtherHostChatSharingId(harness, true);
+
+          rerender();
+
+          expect(
+            tileOf(harness.store, harness.tabId, localInstanceId),
+          ).toBeDefined();
+          expect(
+            harness.store.getState().pendingCreateArtifactIds.has(SHARED_ID),
+          ).toBe(true);
+        });
+      });
+
+      it("lifts the pending-create mark of an id once its last open tile is retired", async () => {
+        await withRealCanvas("Shared id alone", async (harness) => {
+          await retireOtherHostChatSharingId(harness, false);
+
+          expect(
+            harness.store.getState().pendingCreateArtifactIds.has(SHARED_ID),
+          ).toBe(false);
+        });
+      });
+
+      it("keeps every closed tile's payload when a chat is retired with the tab's payload cache full", async () => {
+        await withRealCanvas("Full cache", async ({ store, tabId, mount }) => {
+          testState.autoOpenTarget = null;
+          const remote: EpicCanvasTileRef = {
+            id: "full-cache-chat",
+            instanceId: "inst-full-cache-chat",
+            type: "chat",
+            name: "Remote chat",
+            hostId: REMOTE_HOST,
+          };
+          const remoteInstanceId = placeAdmitted(store, tabId, remote, true);
+          const paneId = activePaneIdOf(store, tabId);
+          const closedInstanceIds: string[] = [];
+          for (let index = 0; index < 20; index += 1) {
+            const spec: EpicCanvasTileRef = {
+              id: `full-cache-spec-${index}`,
+              instanceId: `inst-full-cache-spec-${index}`,
+              type: "spec",
+              name: `Spec ${index}`,
+              hostId: "host-1",
+            };
+            store.getState().openTileInTab(tabId, spec);
+            store.getState().closeCanvasTab(tabId, paneId, spec.instanceId);
+            closedInstanceIds.push(spec.instanceId);
+          }
+          expect(
+            Object.keys(
+              store.getState().closedTilePayloadsByTabId[tabId] ?? {},
+            ),
+          ).toEqual(closedInstanceIds);
+          holdOwnDeleteAndRetraction(remote.id);
+
+          mount(routeIntent(tabId, undefined, undefined));
+          await waitFor(() => {
+            expect(tileOf(store, tabId, remoteInstanceId)).toBeUndefined();
+          });
+
+          expect(
+            Object.keys(
+              store.getState().closedTilePayloadsByTabId[tabId] ?? {},
+            ),
+          ).toEqual(closedInstanceIds);
+        });
+      });
+
+      it("keeps an untagged tab for another host's chat that is admitted but not confirmed", async () => {
+        await withRealCanvas(
+          "Unconfirmed owner",
+          async ({ store, tabId, mount }) => {
+            testState.autoOpenTarget = null;
+            const remote: EpicCanvasTileRef = {
+              id: "unconfirmed-owner-chat",
+              instanceId: "inst-unconfirmed-owner-chat",
+              type: "chat",
+              name: "Remote chat",
+              hostId: REMOTE_HOST,
+            };
+            const instanceId = placeAdmitted(store, tabId, remote, false);
+            const control: EpicCanvasTileRef = {
+              id: "unconfirmed-owner-control",
+              instanceId: "inst-unconfirmed-owner-control",
+              type: "spec",
+              name: "Removed spec",
+              hostId: "host-1",
+            };
+            store
+              .getState()
+              .placeTileInTabFromSource(tabId, control, "direct_ui", {
+                preview: false,
+                authority: undefined,
+              });
+            holdOwnDeleteAndRetraction(remote.id);
+
+            mount(routeIntent(tabId, undefined, undefined));
+
+            await waitFor(() => {
+              expect(
+                Object.values(
+                  store.getState().canvasByTabId[tabId]?.tilesByInstanceId ??
+                    {},
+                ).some((tile) => tile?.id === control.id),
+              ).toBe(false);
+            });
+            expect(tileOf(store, tabId, instanceId)).toBeDefined();
+          },
+        );
+      });
+    });
+
+    it("closes the tab of a chat this app deleted although a row under its id is held for another owner, and keeps that owner's tab", async () => {
+      const mine = chatTab("outranks-shared-id");
+      const theirs: EpicCanvasTileRef = {
+        id: mine.id,
+        instanceId: "inst-outranks-shared-id-theirs",
+        type: "chat",
+        name: mine.id,
+        hostId: "host-1",
+        ownerUserId: "user-2",
+      };
+      holdFacts({
+        chatListCoverage: "unarchived",
+        confirmedChatDeletions: [
+          { ownerUserId: OWNER, originHostId: "host-1", chatId: mine.id },
+        ],
+      });
+      openTabs([mine, theirs]);
+      testState.records = [{ id: "live-artifact" }, { id: mine.id }];
+
+      mountSweep();
+
+      await expectRetired(mine);
+      expectKeptOpen(theirs);
+    });
+  });
+
+  describe("under unarchived coverage, when the cloud list cannot answer", () => {
+    function holdAbsentChat(id: string): {
+      readonly absent: EpicCanvasTileRef;
+      readonly control: EpicCanvasTileRef;
+    } {
+      const absent = chatTab(id);
+      const control = chatTab(`${id}-control`);
+      holdFacts({
+        chatListCoverage: "unarchived",
+        absentIds: new Set([absent.id]),
+        chatRetractions: { [control.id]: "deleted" },
+      });
+      openTabs([absent, control]);
+      recordClosedChat(absent);
+      return { absent, control };
+    }
+
+    it("keeps an absent id's tab and recovery payload while the list is pending, and closes and prunes them once it answers", async () => {
+      testState.cloudChatListAnswered = false;
+      const { absent, control } = holdAbsentChat("cloud-pending-payload");
+      const hook = mountSweep();
+      await expectClosed(control);
+      expectKeptOpen(absent);
+      expect(recoveredInstanceIds()).toEqual([absent.instanceId]);
+
+      testState.cloudChatListAnswered = true;
+      hook.rerender();
+
+      await expectClosed(absent);
+      expect(recoveredInstanceIds()).toEqual([]);
+    });
+
+    it("keeps an absent id's tab when the list failed", async () => {
+      testState.cloudChatListFault = "failed";
+      const { absent, control } = holdAbsentChat("cloud-failed");
+
+      mountSweep();
+
+      await expectClosed(control);
+      expectKeptOpen(absent);
+    });
+
+    it("keeps an absent id's tab for an unverified session", async () => {
+      testState.cloudAuthorized = false;
+      const { absent, control } = holdAbsentChat("cloud-unverified");
+
+      mountSweep();
+
+      await expectClosed(control);
+      expectKeptOpen(absent);
+    });
+
+    it("closes an absent id's tab when the host does not serve the list", async () => {
+      testState.cloudChatListFault = "unsupported";
+      const { absent } = holdAbsentChat("cloud-unsupported");
+
+      mountSweep();
+
+      await expectClosed(absent);
+    });
+
+    it("closes an absent id's tab when the list is disabled", async () => {
+      testState.cloudChatListFault = "disabled";
+      const { absent } = holdAbsentChat("cloud-disabled");
+
+      mountSweep();
+
+      await expectClosed(absent);
+    });
   });
 });

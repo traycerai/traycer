@@ -1848,6 +1848,67 @@ describe("<TestEpicSessionTab />", () => {
     );
   });
 
+  it("starts the session that replaces a re-pointed one with no absent chat ids", async () => {
+    const streams: ControlledEpicStream[] = [];
+    const seenHandles: OpenEpicStoreHandle[] = [];
+    installStreamFactory((_epicId, callbacks) => {
+      streams.push({ closeCount: 0, callbacks });
+      return {
+        applyUpdate: () => undefined,
+        awareness: () => undefined,
+        applyArtifactRoomUpdate: () => undefined,
+        artifactRoomAwareness: () => undefined,
+        retryMigration: () => undefined,
+        close: () => undefined,
+      };
+    });
+    const tab = () => (
+      <TestEpicSessionTab epicId="epic-session-test" tabId="epic-session-test">
+        <HandleProbe
+          onHandle={(handle) => {
+            seenHandles.push(handle);
+          }}
+        />
+      </TestEpicSessionTab>
+    );
+    const view = render(tab());
+    await waitFor(() => {
+      expect(seenHandles).toHaveLength(1);
+    });
+    const firstHandle = seenHandles.at(-1);
+    if (firstHandle === undefined) {
+      throw new Error("expected initial handle");
+    }
+    act(() => {
+      deliverSnapshot(streams[0], "room-a");
+    });
+    act(() => {
+      firstHandle.store.setState({
+        chatListCoverage: "unarchived",
+        absentIds: new Set(["absent-chat"]),
+      });
+    });
+
+    act(() => {
+      hostState.id = "host-b";
+      view.rerender(tab());
+    });
+    await waitFor(() => {
+      expect(streams).toHaveLength(2);
+    });
+    expect([...firstHandle.store.getState().absentIds]).toEqual([
+      "absent-chat",
+    ]);
+    act(() => {
+      deliverSnapshot(streams[1], "room-a");
+    });
+    await waitFor(() => {
+      expect(seenHandles.at(-1)).not.toBe(firstHandle);
+    });
+
+    expect(seenHandles.at(-1)?.store.getState().absentIds.size).toBe(0);
+  });
+
   it("addresses a re-point candidate's lane unary to the host it was CONSTRUCTED against, not the still-mounted session's host", async () => {
     const fixture = createEpicSessionFixture("lanes");
     try {

@@ -51,6 +51,7 @@ import { Button } from "@/components/ui/button";
 import { ChatOriginalComputerRetryRow } from "@/components/epic-canvas/renderers/chat-tile-runtime-gate";
 import { useChatOriginalComputerRetryAction } from "@/components/epic-canvas/renderers/use-chat-original-computer-retry";
 import type { ChatRecordRemovalReason } from "@traycer/protocol/host/epic/chat-records";
+import type { ChatListCoverage } from "@/stores/epics/open-epic/store";
 import { useCanvasHostId } from "@/components/epic-canvas/hooks/use-canvas-host-id";
 import { useHeldArtifactRecordIds } from "@/components/epic-canvas/hooks/use-held-artifact-record-ids";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
@@ -100,6 +101,17 @@ import type { HostClient } from "@traycer-clients/shared/host-client/host-client
 import type { HostRpcRegistry } from "@/lib/host";
 import { useCloseRefusedAddressOpen } from "@/components/chat/use-close-refused-address-open";
 import { useChatTileCopySurface } from "@/lib/chats/chat-tile-surface-owner";
+import {
+  chatRemovalFact,
+  chatRemovalSubjectOfTile,
+  NO_CHAT_REMOVAL_FACTS,
+  removalOutranksPresence,
+  selectChatRemovalFacts,
+  type ChatRemovalFact,
+  type ChatRemovalState,
+} from "@/lib/chats/chat-removal-fact";
+import { useMaybeEpicStore } from "@/hooks/use-epic-store";
+import { useShallow } from "zustand/react/shallow";
 import { SubstitutedChatOccurrenceContext } from "../renderers/use-chat-tile-load-wait";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { useHostRefusesEpicStore } from "@/hooks/chats/use-host-refuses-epic-store";
@@ -1909,13 +1921,15 @@ type PublishedChatFallbackOptions = {
   readonly liveArtifact: EpicArtifactProjection | EpicChatProjection | null;
   readonly activeHostId: string | null;
   readonly retractedAsRevoked: boolean;
+  /** The session's removal facts, for `chatRemovalFact` on a chat tab. */
+  readonly chatRemoval: ChatRemovalState;
   readonly deletion: Omit<
     ComputeIsRemoteDeletedArgs,
     | "leafArtifact"
     | "liveArtifact"
     | "projectionHostId"
-    | "isCloudKnown"
-    | "cloudListAuthorizesChatAbsence"
+    | "chatListCoverage"
+    | "chatRemovalFact"
   >;
 };
 
@@ -1970,6 +1984,7 @@ function usePublishedChatFallbackRef(args: PublishedChatFallbackOptions): {
     scoped,
     hostUnreachable,
     addressOpen,
+    confirmedOwnerUserId,
   } = useFallbackIdentity(args, tabServing.servingUnreachable);
   const copyOwnerUserId = tabCopyOwnerUserId({
     addressEntry,
@@ -1986,11 +2001,20 @@ function usePublishedChatFallbackRef(args: PublishedChatFallbackOptions): {
       leafArtifact: activeTab,
       liveArtifact,
       projectionHostId: activeHostId,
-      // Any row that keeps this tile live, or the open by address that filed it.
-      isCloudKnown: scoped.managed || addressOpen.isCloudKnown || isCloudKnown,
-      cloudListAuthorizesChatAbsence: cloudChatListAuthorizesRecordSweep(
-        cloudChats,
-        cloudChatsCloudAuthorized,
+      chatListCoverage: args.chatRemoval.chatListCoverage,
+      chatRemovalFact: chatRemovalFact(
+        args.chatRemoval,
+        chatRemovalSubjectOfTile(activeTab, confirmedOwnerUserId),
+        {
+          answered: cloudChatListAuthorizesRecordSweep(
+            cloudChats,
+            cloudChatsCloudAuthorized,
+          ),
+          // Any row that keeps this tile live, or the open by address that
+          // filed it.
+          known: scoped.managed || addressOpen.isCloudKnown || isCloudKnown,
+          authorized: cloudChatsCloudAuthorized,
+        },
       ),
     });
   const admission = poolCopyAdmission({
@@ -2134,6 +2158,7 @@ function useFallbackIdentity(
   return {
     addressEntry,
     instanceConfirmed: confirmed !== null,
+    confirmedOwnerUserId: confirmed?.expected.ownerUserId ?? null,
     expectedOwner,
     fatalClose,
     poolIdentityMismatch,
@@ -2414,6 +2439,11 @@ function poolCopySurfaceProps(
  * exists (the deleted-node body, with its Close), a REVOKED one still exists
  * and is simply not this viewer's to read any more.
  *
+ * A retraction names a bare id. Under `unarchived` coverage it speaks only
+ * for a chat no exemption keeps, as in the sweep: one bound to the session's
+ * host (`sessionHostId`) whose create is not still pending here. Another
+ * host's chat that shares the id keeps its surface.
+ *
  * Other tabs answer `null` without the store ever being asked about them.
  * Extracted from `ActiveTabBody` rather than inlined for the same reason
  * `resolveChatFallbackDecision` is - that function mixes hook calls with
@@ -2421,8 +2451,17 @@ function poolCopySurfaceProps(
  */
 function useTabRetraction(
   activeTab: EpicCanvasTileRef,
+  coverage: ChatListCoverage,
+  sessionHostId: string | null,
+  pendingCreate: boolean,
 ): ChatRecordRemovalReason | null {
-  return useEpicChatRetraction(activeTab.type === "chat" ? activeTab.id : null);
+  const retraction = useEpicChatRetraction(
+    activeTab.type === "chat" ? activeTab.id : null,
+  );
+  return coverage === "whole" ||
+    (activeTab.hostId === sessionHostId && !pendingCreate)
+    ? retraction
+    : null;
 }
 
 /**
@@ -2441,6 +2480,14 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
   const role = useEpicPermissionRole();
   const snapshotLoaded = useEpicSnapshotLoaded();
   const chatRecordListAuthoritative = useEpicChatRecordListAuthoritative();
+  const chatRemovalFacts = useMaybeEpicStore(
+    useShallow(selectChatRemovalFacts),
+    NO_CHAT_REMOVAL_FACTS,
+  );
+  const chatRemoval = useMemo(
+    () => ({ ...chatRemovalFacts, chatRecordListAuthoritative }),
+    [chatRemovalFacts, chatRecordListAuthoritative],
+  );
   const liveArtifact = useEpicArtifact(activeTab.id);
   const heldRecordIds = useHeldArtifactRecordIds(
     liveArtifact === null && isMarkdownArtifactKind(activeTab.type),
@@ -2458,11 +2505,6 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
   // machinery at epic-view altitude, not a chat tab - hence the canvas host,
   // not `useTabHostId()`.
   const activeHostIdForRecordGate = useCanvasHostId();
-  const tabRetraction = useTabRetraction(activeTab);
-  const isRetractedAsRevoked = tabRetraction === "revoked";
-  const revokedChatKind = useChatTitleKind(
-    isRetractedAsRevoked ? activeTab.id : null,
-  );
   // Per-tab membership selectors: each tab only re-renders when its own
   // entry flips, not when any other tab is marked/unmarked.
   const isSelfDeleted = useEpicCanvasStore((s) =>
@@ -2476,6 +2518,16 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
           activeTab.id,
         )
       : s.pendingCreateArtifactIds.has(activeTab.id),
+  );
+  const tabRetraction = useTabRetraction(
+    activeTab,
+    chatRemovalFacts.chatListCoverage,
+    activeHostIdForRecordGate,
+    isPendingCreate,
+  );
+  const isRetractedAsRevoked = tabRetraction === "revoked";
+  const revokedChatKind = useChatTitleKind(
+    isRetractedAsRevoked ? activeTab.id : null,
   );
   // Terminals, browser surfaces, diff/PR tiles, workspace files, output
   // windows, the comm graph, and blank tabs are renderer-only, so a cloud
@@ -2505,12 +2557,12 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
     liveArtifact,
     activeHostId: activeHostIdForRecordGate,
     retractedAsRevoked: isRetractedAsRevoked,
+    chatRemoval,
     deletion: {
       snapshotLoaded,
       isSelfDeleted,
       isPendingCreate,
       recordHeld: heldRecordIds.has(activeTab.id),
-      recordListAuthorizesChatAbsence: chatRecordListAuthoritative,
       retractedAsDeleted: tabRetraction === "deleted",
     },
   });
@@ -2802,40 +2854,19 @@ interface ComputeIsRemoteDeletedArgs {
   /** The host whose projection `liveArtifact` was resolved from. */
   readonly projectionHostId: string | null;
   /**
-   * Same-host counterpart of the cross-host exemption below:
-   * true when this SAME-host chat has no local record but is
-   * still known to `epic.listCloudChats` (whose host-side filter already
-   * excludes anything this host's own registry has tombstoned - see
-   * `usePublishedChatFallbackRef`, which computes this alongside the
-   * substitution ref so the two never disagree).
+   * What `chatRemovalFact` says of the tab's id, read for a chat tab only.
+   * `usePublishedChatFallbackRef` gives it the cloud rows that keep this tile
+   * live, the ones its substitution ref reads, so the two never disagree.
    */
-  readonly isCloudKnown: boolean;
-  /** Whether cloud-list absence is an answered fact, not pending/error. */
-  readonly cloudListAuthorizesChatAbsence: boolean;
-  /** Whether the local record list has answered for this epic session. */
-  readonly recordListAuthorizesChatAbsence: boolean;
+  readonly chatRemovalFact: ChatRemovalFact | null;
   /**
-   * The record plane said this chat was DELETED (a `remove`
-   * delta whose reason is `deleted`), as opposed to merely absent from a
-   * projection.
+   * The record plane said this chat was DELETED (a `remove` delta whose
+   * reason is `deleted`), as opposed to merely absent from a projection.
+   * Read under `whole` coverage only: under `unarchived` a retraction reaches
+   * the body through `chatRemovalFact`, past the exemptions the sweep applies.
    */
   readonly retractedAsDeleted: boolean;
-}
-
-function chatAbsenceIsAuthoritative(args: ComputeIsRemoteDeletedArgs): boolean {
-  return (
-    args.projectionHostId !== null &&
-    args.cloudListAuthorizesChatAbsence &&
-    args.recordListAuthorizesChatAbsence
-  );
-}
-
-function recordListsAnsweredFor(
-  ref: EpicCanvasTileRef,
-  args: ComputeIsRemoteDeletedArgs,
-): boolean {
-  if (ref.type === "chat") return chatAbsenceIsAuthoritative(args);
-  return true;
+  readonly chatListCoverage: ChatListCoverage;
 }
 
 function computeIsRemoteDeleted(args: ComputeIsRemoteDeletedArgs): boolean {
@@ -2846,18 +2877,20 @@ function computeIsRemoteDeleted(args: ComputeIsRemoteDeletedArgs): boolean {
     isSelfDeleted,
     isPendingCreate,
     projectionHostId,
-    isCloudKnown,
     retractedAsDeleted,
   } = args;
   if (!snapshotLoaded) return false;
   if (leafArtifact === null) return false;
-  // The chat record plane's deletion delta is positive evidence, including
-  // when the bound chat is cross-host or its published copy still exists.
-  if (retractedAsDeleted) return true;
-  // Until the app-wide host binding and both record lists answer, absence
-  // cannot be classified. A disabled or failed query is not evidence that the
-  // bound chat disappeared.
-  if (!recordListsAnsweredFor(leafArtifact, args)) return false;
+  // Under `whole` coverage the chat record plane's deletion delta is positive
+  // evidence, including when the bound chat is cross-host or its published
+  // copy still exists. Under any coverage so is a fact that outranks presence.
+  if (
+    (retractedAsDeleted && args.chatListCoverage === "whole") ||
+    (leafArtifact.type === "chat" &&
+      removalOutranksPresence(args.chatRemovalFact))
+  ) {
+    return true;
+  }
   // A ref bound to another host is invisible to this device's projection by
   // construction - its record is HOST-AUTHORITATIVE, living in the OWNER
   // host's registry - so a cross-host live tab (a reachable owner's row
@@ -2868,10 +2901,8 @@ function computeIsRemoteDeleted(args: ComputeIsRemoteDeletedArgs): boolean {
   // window before the inbox has caught up would otherwise close a tile whose
   // agent is alive on its own host. Artifacts stay doc-shared and stay out.
   //
-  // The `projectionHostId === null` half is folded in here rather than left
-  // to `chatAbsenceIsAuthoritative` above, which answers for chats only: with
-  // no projection host there is nothing to compare a ref's binding against,
-  // so absence cannot be classified for either kind.
+  // With no projection host there is nothing to compare a ref's binding
+  // against, so absence cannot be classified.
   //
   // Mirrors `isTileRefRecordLive`'s exemption and shares its predicate - the
   // two record-liveness gates must agree, or a click opens a tile the surface
@@ -2885,6 +2916,8 @@ function computeIsRemoteDeleted(args: ComputeIsRemoteDeletedArgs): boolean {
   if (liveArtifact !== null || args.recordHeld) return false;
   if (isSelfDeleted) return false;
   if (isPendingCreate) return false;
-  if (leafArtifact.type === "chat" && isCloudKnown) return false;
-  return true;
+  if (leafArtifact.type !== "chat") return true;
+  // Whether a chat with no record is gone is `chatRemovalFact`'s answer. A
+  // revoked chat draws its no-longer-shared banner instead.
+  return args.chatRemovalFact !== null && args.chatRemovalFact !== "revoked";
 }

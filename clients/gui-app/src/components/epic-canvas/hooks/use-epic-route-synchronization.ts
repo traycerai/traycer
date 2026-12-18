@@ -36,7 +36,10 @@ import {
   type AgentFocusOpen,
   type AgentFocusTarget,
 } from "@/components/epic-canvas/hooks/use-agent-focus-request";
-import { isTileRefRecordLive } from "@/stores/epics/canvas/canvas-selectors";
+import {
+  chatRemovalOutranksPresence,
+  isTileRefRecordLive,
+} from "@/stores/epics/canvas/canvas-selectors";
 import type {
   EpicCanvasTileRef,
   TileLayoutNode,
@@ -70,11 +73,14 @@ import {
   deferOccupiedChatOpenExpectation,
   hasUnprovenChatOccupant,
   conflictingChatOpenNotice,
+  confirmedOwnerOfTile,
   discardUnplacedChatOpenExpectation,
   installChatOpenExpectation,
   openAgreesWithHeldExpectation,
   placeChatOpenTile,
   readChatOpenExpectation,
+  readChatOpenExpectationsRevision,
+  subscribeChatOpenExpectations,
   useHeldChatOpenExpectation,
 } from "@/lib/chats/chat-open-expectations";
 import { TILE_NOT_PLACED } from "@/stores/epics/canvas/actions";
@@ -91,6 +97,11 @@ import {
   filterDeletedCloudChats,
   useCloudChatDeletions,
 } from "@/lib/chats/cloud-chat-deletions";
+import {
+  chatRemovalFact,
+  chatRemovalSubjectOfTile,
+  selectChatRemovalFacts,
+} from "@/lib/chats/chat-removal-fact";
 import {
   cloudRowIsViewersOwn,
   cloudRowKeepsChatTileLive,
@@ -174,6 +185,7 @@ import {
   uncheckedTaskChatIds,
 } from "@/lib/bots-in-tasks/task-chat-census";
 import { useStore } from "zustand";
+import { useShallow } from "zustand/react/shallow";
 
 const PRIMARY_CHAT_COMPOSER_SELECTOR =
   "[data-chat-composer] [data-composer-editor]";
@@ -370,6 +382,9 @@ export function useEpicRouteSynchronization(
     (s) => s.applyNestedRouteFocus,
   );
   const closeCanvasTab = useEpicCanvasStore((s) => s.closeCanvasTab);
+  const retireChatTileInstances = useEpicCanvasStore(
+    (s) => s.retireChatTileInstances,
+  );
   const [nestedRouteRetryToken, setNestedRouteRetryToken] = useState(0);
   const pendingCreateArtifactIds = useEpicCanvasStore(
     (s) => s.pendingCreateArtifactIds,
@@ -1083,19 +1098,38 @@ export function useEpicRouteSynchronization(
   // Only the chat verdict is withheld, though, not the sweep. Artifacts are
   // doc-shared; an absent artifact outside a body hold can be closed without
   // consulting the cloud list. This keeps local deletion working for an
-  // unverified user. The sweep runs for an unauthorized session
-  // with chat absence marked NON-authoritative: `isTileRefRecordLive` keeps
-  // every record-less chat on that flag alone, and the cloud-known set is
-  // empty by construction. An authorized session whose list has not answered
-  // is a different ignorance and still stops the whole sweep, as before.
+  // unverified user. The sweep runs for an unauthorized session with its
+  // cloud list counted as unanswered, so under `whole` coverage
+  // `chatRemovalFact` finds no record-less chat gone, and the cloud-known set
+  // is empty by construction. An authorized session whose list has not
+  // answered is a different ignorance and still stops the whole sweep, as
+  // before.
   const cloudChatsAuthorizeSweep = cloudChatListAuthorizesRecordSweep(
     cloudChats,
     cloudChatsCloudAuthorized,
   );
+  const chatRemovalFacts = useStore(
+    handle.store,
+    useShallow(selectChatRemovalFacts),
+  );
+  // Under `unarchived` coverage an open confirmed later can name the owner a
+  // held own delete matches, so while one is held a change to the held opens
+  // re-runs the sweep.
+  const chatOpensRevision = useSyncExternalStore(
+    subscribeChatOpenExpectations,
+    () =>
+      chatRemovalFacts.chatListCoverage === "unarchived" &&
+      chatRemovalFacts.confirmedChatDeletions.length > 0
+        ? readChatOpenExpectationsRevision()
+        : 0,
+  );
+  // Under `unarchived` coverage a retraction or an own delete closes a chat
+  // tab whatever the cloud list says, and absence waits for that list inside
+  // `chatRemovalFact`, so nothing here waits for it.
   const recordSweepRuns =
-    cloudChatsAuthorizeSweep || !cloudChatsCloudAuthorized;
-  const chatAbsenceAuthoritative =
-    chatRecordListAuthoritative && cloudChatsAuthorizeSweep;
+    cloudChatsAuthorizeSweep ||
+    !cloudChatsCloudAuthorized ||
+    chatRemovalFacts.chatListCoverage === "unarchived";
   useEffect(() => {
     if (!snapshotLoaded) return;
     if (!recordSweepRuns) return;
@@ -1125,10 +1159,19 @@ export function useEpicRouteSynchronization(
           chatId: id,
           hostId: activeHostId,
         }) !== null);
+    const chatRemoval = { ...chatRemovalFacts, chatRecordListAuthoritative };
     const recordContext = {
       hasLiveRecord,
-      isCloudKnown,
-      recordListAuthorizesChatAbsence: chatAbsenceAuthoritative,
+      chatRemoval: (tile: EpicCanvasTileRef) =>
+        chatRemovalFact(
+          chatRemoval,
+          chatRemovalSubjectOfTile(tile, confirmedOwnerOfTile(tile, epicId)),
+          {
+            answered: cloudChatsAuthorizeSweep,
+            known: isCloudKnown(tile.id),
+            authorized: cloudChatsCloudAuthorized,
+          },
+        ),
     };
     const keepsTile = (tile: EpicCanvasTileRef) =>
       (isMarkdownArtifactKind(tile.type) && heldRecordIds.has(tile.id)) ||
@@ -1151,21 +1194,35 @@ export function useEpicRouteSynchronization(
     pruneRecoveryTiles(
       (tile, ownerEpicId) =>
         ownerEpicId === epicId &&
-        !pendingClosedInstances.has(tile.instanceId) &&
+        (!pendingClosedInstances.has(tile.instanceId) ||
+          chatRemovalOutranksPresence(tile, recordContext)) &&
         !keepsTile(tile),
     );
+    // A close on a fact that outranks presence may rest on the owner this
+    // instance's own confirmed open names, which goes with the instance. It
+    // is retired, not captured for Back/Forward, while the proof is held.
+    const retired = new Set<string>();
     for (const pane of collectPanes(canvas.root)) {
       for (const instanceId of pane.tabInstanceIds) {
         const tab = canvas.tilesByInstanceId[instanceId];
         if (tab === undefined) continue;
         if (keepsTile(tab)) continue;
-        closeCanvasTab(tabId, pane.id, tab.instanceId);
+        if (chatRemovalOutranksPresence(tab, recordContext)) {
+          retired.add(tab.instanceId);
+        } else {
+          closeCanvasTab(tabId, pane.id, tab.instanceId);
+        }
       }
     }
+    if (retired.size > 0) retireChatTileInstances(epicId, retired);
   }, [
     snapshotLoaded,
     recordSweepRuns,
-    chatAbsenceAuthoritative,
+    chatRemovalFacts,
+    chatRecordListAuthoritative,
+    cloudChatsAuthorizeSweep,
+    cloudChatsCloudAuthorized,
+    chatOpensRevision,
     canvas,
     records,
     heldRecordIds,
@@ -1175,6 +1232,7 @@ export function useEpicRouteSynchronization(
     epicId,
     tabId,
     closeCanvasTab,
+    retireChatTileInstances,
   ]);
 }
 
