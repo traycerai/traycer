@@ -46,11 +46,9 @@ function mountSubmit(args: {
   readonly taskId: string;
   readonly editorRef: RefObject<ComposerPromptEditorHandle | null>;
   readonly onSubmitMessage:
-    | ((input: ChatComposerSubmitInput) => boolean)
-    | null;
+    ((input: ChatComposerSubmitInput) => boolean) | null;
   readonly onSideChat:
-    | ((input: ChatComposerSideChatInput) => boolean | Promise<boolean>)
-    | null;
+    ((input: ChatComposerSideChatInput) => boolean | Promise<boolean>) | null;
 }) {
   const pickerStore = createComposerPickerStore();
   const toolbarStore = createComposerToolbarStore({
@@ -74,35 +72,38 @@ function mountSubmit(args: {
     hostId: null,
   });
 
-  return renderHook(() =>
-    useChatComposerSubmit({
-      taskId: args.taskId,
-      draftAddress: epic1Chat(args.taskId),
-      draftStored: true,
-      textOnly: false,
-      editorRef: args.editorRef,
-      pickerStore,
-      toolbarStore,
-      activeTurnStatus: null,
-      steerCapable: false,
-      steerEnabled: true,
-      steerProtocolSupported: true,
-      getActiveTurnForSteer: () => null,
-      hasPendingApprovals: false,
-      sendDisabled: false,
-      sendDisabledHint: null,
-      workspaceBlocked: false,
-      imagesUnsupported: false,
-      attachmentPreparationPending: false,
-      onSubmitMessage: args.onSubmitMessage,
-      onSideChat: args.onSideChat,
-      targetHostId: null,
-      queueEditTargetId: null,
-      // The gate is off in these fixtures: they predate it and assert the
-      // inline behaviour, which is what `false` preserves exactly.
-      getDraftBlobBridgeSupported: () => false,
-    }),
-  );
+  return {
+    toolbarStore,
+    ...renderHook(() =>
+      useChatComposerSubmit({
+        taskId: args.taskId,
+        draftAddress: epic1Chat(args.taskId),
+        draftStored: true,
+        textOnly: false,
+        editorRef: args.editorRef,
+        pickerStore,
+        toolbarStore,
+        activeTurnStatus: null,
+        steerCapable: false,
+        steerEnabled: true,
+        steerProtocolSupported: true,
+        getActiveTurnForSteer: () => null,
+        hasPendingApprovals: false,
+        sendDisabled: false,
+        sendDisabledHint: null,
+        workspaceBlocked: false,
+        imagesUnsupported: false,
+        attachmentPreparationPending: false,
+        onSubmitMessage: args.onSubmitMessage,
+        onSideChat: args.onSideChat,
+        targetHostId: null,
+        queueEditTargetId: null,
+        // The gate is off in these fixtures: they predate it and assert the
+        // inline behaviour, which is what `false` preserves exactly.
+        getDraftBlobBridgeSupported: () => false,
+      }),
+    ),
+  };
 }
 
 describe("useChatComposerSubmit: /btw side-chat interception", () => {
@@ -276,7 +277,7 @@ describe("useChatComposerSubmit: an async side chat answering after the draft mo
     useComposerDraftStore
       .getState()
       .setSnapshot(address, doc("/btw why is it slow?"), null);
-    const { result } = mountSubmit({
+    const { result, toolbarStore } = mountSubmit({
       taskId: TASK,
       editorRef,
       onSubmitMessage: null,
@@ -285,11 +286,25 @@ describe("useChatComposerSubmit: an async side chat answering after the draft mo
     act(() => {
       result.current.submitDraft("enter");
     });
-    return { answer, clear, editorRef };
+    return { answer, clear, editorRef, toolbarStore };
   }
 
   it("clears the submitted draft when nothing moved", async () => {
     const { answer, clear } = pressWithAnswerOut();
+
+    await act(async () => {
+      answer.resolve(true);
+      await answer.promise;
+    });
+
+    expect(clear).toHaveBeenCalledTimes(1);
+  });
+
+  it("clears the submitted draft when a toolbar setting changed after Send", async () => {
+    const { answer, clear, toolbarStore } = pressWithAnswerOut();
+    act(() => {
+      toolbarStore.getState().setReasoning("high");
+    });
 
     await act(async () => {
       answer.resolve(true);
