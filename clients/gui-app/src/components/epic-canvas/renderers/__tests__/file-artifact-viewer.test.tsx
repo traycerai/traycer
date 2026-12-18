@@ -2064,6 +2064,58 @@ describe("<FileArtifactViewer /> under an object guard", () => {
     expect(mocks.urlRequests).toHaveLength(1);
   });
 
+  it("hands on no address another viewer minted for the same file when its own press is refused", async () => {
+    const downloadUrl = nativeDownloadShell();
+    const guarded = switchableGuard({
+      maySend: true,
+      waits: false,
+      holds: true,
+    });
+    mocks.urlResponse = {
+      kind: "url",
+      url: SIGNED,
+      expiresAt: Date.now() + 60_000,
+    };
+    const { readSpan } = servingSpan(DOWNLOAD_BYTES);
+    const object = objectOf(
+      DOWNLOAD_BYTES,
+      "a".repeat(64),
+      "application/octet-stream",
+    );
+    const queryClient = new QueryClient();
+    const viewer = () => (
+      <FileArtifactViewer
+        epicId="epic-1"
+        hostId="host-1"
+        name="data.bin"
+        object={object}
+        readSpan={readSpan}
+        guard={guarded.guard}
+        toolbarControls={null}
+      />
+    );
+    render(
+      <QueryClientProvider client={queryClient}>
+        {viewer()}
+        {viewer()}
+      </QueryClientProvider>,
+    );
+    const buttons = screen.getAllByRole("button", { name: "Download" });
+    expect(buttons).toHaveLength(2);
+    const [first, second] = buttons;
+
+    fireEvent.click(second);
+    await waitFor(() => expect(downloadUrl).toHaveBeenCalledTimes(1));
+    guarded.state.maySend = false;
+    fireEvent.click(first);
+
+    await waitFor(() =>
+      expect(mocks.downloadBlobToDevice).toHaveBeenCalledTimes(1),
+    );
+    expect(downloadUrl).toHaveBeenCalledTimes(1);
+    expect(mocks.urlRequests).toHaveLength(1);
+  });
+
   describe("a preview read in more than one span", () => {
     const TOTAL = 2 * ARTIFACT_OBJECT_SPAN_BYTES + 10;
     const IMAGE_SHA = "e".repeat(64);

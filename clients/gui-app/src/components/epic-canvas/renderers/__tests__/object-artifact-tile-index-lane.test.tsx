@@ -7,7 +7,7 @@
  * `use-stable-outside-reference-resolver-index-lane.test.tsx`.
  */
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
-import { useEffect, type ReactNode } from "react";
+import { use, useEffect, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import {
@@ -24,6 +24,11 @@ import {
   epicReadArtifactObjectRequestSchema,
   type EpicReadArtifactObjectResponse,
 } from "@traycer/protocol/host/epic/artifact-objects";
+import { HostRequestAbortedError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { hostDispatchIsCurrent } from "@traycer/protocol/host-transport/dispatch-lifetime";
+import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
+import { HtmlArtifactLinkContext } from "@/components/html-artifact/html-artifact-link-context";
+import type { SandboxArtifactLink } from "@/lib/sandbox/bridge-host";
 import type { EpicListFileArtifactVersionsResponse } from "@traycer/protocol/host/epic/file-artifact-versions";
 import type { EpicListHtmlArtifactVersionsResponse } from "@traycer/protocol/host/epic/html-artifact-versions";
 import type { SandboxSource } from "@/components/sandbox/sandbox-frame";
@@ -99,6 +104,10 @@ const mocks = vi.hoisted(() => ({
   // The tile's own reader: a different requester from the task session's.
   tabHostReads: [] as unknown[],
   sandboxProps: [] as Array<{ readonly source: SandboxSource }>,
+  // The link opener the frame is given by the tile's own link provider.
+  openPageLink: null as
+    | ((link: SandboxArtifactLink, documentSignal: AbortSignal) => void)
+    | null,
   sessionClient: null as HostClient<
     import("@/lib/host").HostRpcRegistry
   > | null,
@@ -109,6 +118,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock("@/components/sandbox/sandbox-frame", () => ({
   SandboxFrame: (props: { readonly source: SandboxSource }) => {
     mocks.sandboxProps.push(props);
+    mocks.openPageLink = use(HtmlArtifactLinkContext);
     useEffect(() => {
       mocks.frameMounts += 1;
     }, []);
@@ -206,6 +216,10 @@ const sessionReads: Array<{
 const payloads = new Map<string, Uint8Array>();
 /** Objects the peer answers `unavailable`, with the reason. */
 const refused = new Map<string, "missing" | "failed">();
+/** Objects whose read is checked at dispatch, after its gate, as a queued request is. */
+const queuedDispatch = new Set<string>();
+/** Settles when a queued read of the object is withdrawn at dispatch. */
+const withdrawals = new Map<string, () => void>();
 /** A read of an object waits here until its gate opens. */
 const gates = new Map<
   string,
@@ -242,6 +256,15 @@ function holdReadsOf(sha256: string): {
   return { open, received };
 }
 
+function dispatchSignalOf(options: unknown): object | null {
+  return typeof options === "object" &&
+    options !== null &&
+    "dispatchSignal" in options &&
+    typeof options.dispatchSignal === "object"
+    ? options.dispatchSignal
+    : null;
+}
+
 /** The task session's requester: byte reads are scripted, all else is the fake's. */
 function sessionRequester(
   original: HostClient<import("@/lib/host").HostRpcRegistry>,
@@ -271,6 +294,18 @@ function sessionRequester(
           const held = gates.get(request.sha256);
           held?.arrived();
           await held?.gate;
+          if (
+            queuedDispatch.has(request.sha256) &&
+            !hostDispatchIsCurrent(dispatchSignalOf(options))
+          ) {
+            withdrawals.get(request.sha256)?.();
+            throw new HostRequestAbortedError({
+              message: "withdrawn before dispatch",
+              requestId: "queued",
+              method,
+              mayHaveDispatched: false,
+            });
+          }
           const reason = refused.get(request.sha256);
           if (reason !== undefined) return { kind: "unavailable", reason };
           const all = bytesOf(request.sha256);
@@ -436,6 +471,21 @@ function mountTile(node: EpicArtifactRef): {
   return { show: (next) => view.rerender(tree(next)) };
 }
 
+/** A tile open in a task's view tab, which is what gives its page's links a tree to open in. */
+function mountTileInViewTab(node: EpicArtifactRef): void {
+  render(
+    <rig.Wrapper>
+      <WhenSessionOpen>
+        <EpicViewTabContext value={TAB_ID}>
+          <TabHostContext.Provider value="host-tile">
+            <ObjectArtifactTile node={node} epicId={EPIC_ID} />
+          </TabHostContext.Provider>
+        </EpicViewTabContext>
+      </WhenSessionOpen>
+    </rig.Wrapper>,
+  );
+}
+
 type ArtifactSource = Extract<SandboxSource, { kind: "artifact" }>;
 
 function latestSource(): ArtifactSource {
@@ -582,12 +632,15 @@ describe("<ObjectArtifactTile /> on a task read through the index lane", () => {
     mocks.fileVersionsPage = null;
     mocks.frameMounts = 0;
     mocks.sandboxProps = [];
+    mocks.openPageLink = null;
     sessionReads.length = 0;
     payloads.clear();
     payloads.set(OUTSIDE_SHA, CONTENT);
     payloads.set(FILE_SHA, FILE_BYTES);
     refused.clear();
     gates.clear();
+    queuedDispatch.clear();
+    withdrawals.clear();
     rig = createIndexLaneRig({ epicId: EPIC_ID, tabId: TAB_ID, lane: true });
     mocks.sessionClient = sessionRequester(
       rig.questions.hostClient,
@@ -687,6 +740,50 @@ describe("<ObjectArtifactTile /> on a task read through the index lane", () => {
     held.open();
 
     expect(await held.result).toEqual({ unavailable: "failed" });
+  });
+
+  it("waits out the gap for a read withdrawn into a pending pin, then sends it and delivers once the pin answers naming the object", async () => {
+    const source = await mountPage(
+      confirmedHead({ "index.html": PAGE_SHA }, 1),
+      {},
+    );
+    queuedDispatch.add(PAGE_SHA);
+    const withdrawn = Promise.withResolvers<void>();
+    withdrawals.set(PAGE_SHA, withdrawn.resolve);
+    const held = await readHeldInFlight(source, PAGE_SHA);
+    expect(sessionReads).toHaveLength(1);
+
+    holdPinPending();
+    held.open();
+    await withdrawn.promise;
+    act(() => {
+      rig.lane.flush();
+    });
+
+    expect(deliveredBytes(await held.result)).toEqual(FIRST_PAGE_BYTES);
+    expect(sessionReads.map((r) => r.sha256)).toEqual([PAGE_SHA, PAGE_SHA]);
+  });
+
+  it("ends a read withdrawn into a pending pin unavailable, without sending it again, when the pin answers without naming the object", async () => {
+    const source = await mountPage(
+      confirmedHead({ "index.html": PAGE_SHA }, 1),
+      {},
+    );
+    queuedDispatch.add(PAGE_SHA);
+    const withdrawn = Promise.withResolvers<void>();
+    withdrawals.set(PAGE_SHA, withdrawn.resolve);
+    const held = await readHeldInFlight(source, PAGE_SHA);
+
+    holdPinPending();
+    held.open();
+    await withdrawn.promise;
+    rig.lane.upsert([pageEntry(confirmedHead({ "index.html": SHA_B }, 2), {})]);
+    act(() => {
+      rig.lane.flush();
+    });
+
+    expect(await held.result).toEqual({ unavailable: "failed" });
+    expect(sessionReads.map((r) => r.sha256)).toEqual([PAGE_SHA]);
   });
 
   it("delivers a late read of an object the new head still names", async () => {
@@ -1211,6 +1308,42 @@ describe("<ObjectArtifactTile /> on a task read through the index lane", () => {
       ]);
     });
 
+    it("opens a page link only while the pin answers live: none is looked up through the gap, and one is after the live answer", async () => {
+      rig.lane.upsert([pageEntry(confirmedHead(PAGE_ONLY, 1), {})]);
+      mountTileInViewTab({ ...NODE, htmlVersion: captureOf(PAGE_ONLY) });
+      await screen.findByTestId("sandbox-frame");
+      rig.questions.answer("resolvePaths", (request) => ({
+        kind: "answer",
+        paths: request.paths.map((path) => ({
+          path,
+          resolved: { result: "notFound" },
+        })),
+      }));
+      const open = (): void => {
+        if (mocks.openPageLink === null) throw new Error("no link opener");
+        mocks.openPageLink(
+          {
+            href: "../sibling/index.html",
+            pagePath: "report/index.html",
+            pageUrl: "traycer-artifact://artifact-page--m1/report/index.html",
+          },
+          SIGNAL,
+        );
+      };
+      holdPinPending();
+
+      open();
+
+      expect(rig.questions.requests("resolvePaths")).toEqual([]);
+      act(() => {
+        rig.lane.flush();
+      });
+      open();
+      await waitFor(() => {
+        expect(rig.questions.requests("resolvePaths")).toHaveLength(1);
+      });
+    });
+
     it("shows the stored capture through the tile's host, with no outside lookup, once the live answer moves to another head", async () => {
       await showLatest(PAGE_ONLY);
       holdPinPending();
@@ -1351,6 +1484,29 @@ describe("<ObjectArtifactTile /> on a task read through the index lane", () => {
       expect(await screen.findByText("Couldn't load this file.")).toBeTruthy();
       expect(mocks.tabHostReads.length).toBeGreaterThan(0);
       expect(sessionReads.filter((r) => r.sha256 === SHA_B)).toEqual([]);
+    });
+
+    it("never moves a tile that showed its capture to Latest during the gap, even when the version history then says the capture is current", async () => {
+      rig.lane.upsert([notesEntry(textObject())]);
+      const view = mountTile({ ...FILE_NODE, fileVersion: stored });
+      expect(await screen.findByText("Couldn't load this file.")).toBeTruthy();
+      expect(sessionReads).toEqual([]);
+      holdPinPending();
+
+      mocks.fileVersionsPage = {
+        versions: [stored],
+        nextCursor: null,
+        currentVersionNumber: 1,
+      };
+      view.show({ ...FILE_NODE, fileVersion: stored });
+
+      expect(screen.getByText("Couldn't load this file.")).toBeTruthy();
+      expect(sessionReads).toEqual([]);
+      act(() => {
+        rig.lane.flush();
+      });
+      expect(await screen.findByText(/hello file/)).toBeTruthy();
+      expect(sessionReads.map((r) => r.sha256)).toEqual([FILE_SHA]);
     });
 
     it("shows the stored capture through the tile's host for a tile mounted during the gap", async () => {

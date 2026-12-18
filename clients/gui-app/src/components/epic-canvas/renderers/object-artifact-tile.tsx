@@ -25,6 +25,7 @@ import {
 } from "@/hooks/epic/use-epic-file-artifact-version";
 import {
   useIndexArtifactContent,
+  useIndexPagePlacement,
   type IndexArtifactContent,
   type IndexContentReader,
   type IndexShownContent,
@@ -222,6 +223,7 @@ function ProjectedObjectArtifactTile(props: {
         source={source}
         title={artifact.title}
         version={version}
+        pageIsCurrent={null}
       />
     );
   return <ArtifactMetadata artifact={artifact} />;
@@ -240,8 +242,10 @@ function HtmlTileBody(props: {
   readonly source: ArtifactSource;
   readonly title: string;
   readonly version: HtmlArtifactVersionState;
+  /** Whether the page is still where its artifact is placed; see `HtmlArtifactLinks`. */
+  readonly pageIsCurrent: (() => boolean) | null;
 }) {
-  const { node, epicId, source, title, version } = props;
+  const { node, epicId, source, title, version, pageIsCurrent } = props;
   const hostId = useTabHostId();
   const viewTabId = useEpicViewTabId();
   const toolbarControls = <HtmlArtifactVersionPicker version={version} />;
@@ -256,7 +260,11 @@ function HtmlTileBody(props: {
   // Its links still open what they name in the tree as it is now.
   if (viewTabId === null || version.selectedVersion !== null)
     return (
-      <HtmlArtifactLinks epicId={epicId} viewTabId={viewTabId}>
+      <HtmlArtifactLinks
+        epicId={epicId}
+        viewTabId={viewTabId}
+        pageIsCurrent={pageIsCurrent}
+      >
         <HtmlArtifactFrame
           key={node.id}
           source={source}
@@ -272,7 +280,11 @@ function HtmlTileBody(props: {
       </HtmlArtifactLinks>
     );
   return (
-    <HtmlArtifactLinks epicId={epicId} viewTabId={viewTabId}>
+    <HtmlArtifactLinks
+      epicId={epicId}
+      viewTabId={viewTabId}
+      pageIsCurrent={pageIsCurrent}
+    >
       <HtmlArtifactCommentSurface
         draftOwner={node.instanceId}
         key={node.id}
@@ -409,8 +421,8 @@ function showsAnswer(content: IndexArtifactContent | null): boolean {
   return content?.state === "shown" && content.shown.answered;
 }
 
-/** Content a tile showed on the pin's live answer, and what it was shown under. */
-interface AnswerShown {
+/** Content a tile showed as Latest on the pin's live answer, and what it was shown under. */
+interface LatestShown {
   readonly scope: string;
   readonly content: IndexPinContentWithRefs;
   /** The version the tab had chosen, `null` for none. */
@@ -418,18 +430,22 @@ interface AnswerShown {
 }
 
 /**
- * Whether the content drawn while the pin waits for its next answer is the
- * one this tile showed on the pin's live answer, under the same reader and
- * the same chosen version. Such a tile keeps the view it had, so nothing is
- * mounted or read again. A previous answer alone never stands for what the
- * artifact serves now: a new mount, a new choice or a new reader takes it
- * as kept content.
+ * Whether a tile keeps showing Latest while its pin waits for its next
+ * answer: only the content it showed as Latest on the pin's live answer,
+ * under the same reader and the same chosen version, so nothing is mounted
+ * or read again. A previous answer alone never makes Latest: a new mount, a
+ * new choice, a new reader, or a tile that showed a capture takes it as kept
+ * content. `settle` is told, once the version is chosen, whether this render
+ * shows Latest.
  */
-function useAnswerThroughGap(
+function useLatestThroughGap(
   content: IndexArtifactContent | null,
   selection: string | null,
-): boolean {
-  const [kept, setKept] = useState<AnswerShown | null>(null);
+): {
+  readonly continuing: boolean;
+  readonly settle: (latest: boolean) => void;
+} {
+  const [kept, setKept] = useState<LatestShown | null>(null);
   const shown = content?.state === "shown" ? content.shown : null;
   const same =
     shown !== null &&
@@ -438,13 +454,28 @@ function useAnswerThroughGap(
     kept.content === shown.content &&
     kept.selection === selection;
   const continuing = same && shown.awaiting;
-  let next: AnswerShown | null = continuing ? kept : null;
-  if (shown?.answered === true)
-    next = same
-      ? kept
-      : { scope: shown.reader.scope, content: shown.content, selection };
-  if (next !== kept) setKept(next);
-  return continuing;
+  return {
+    continuing,
+    settle: (latest) => {
+      let next: LatestShown | null = continuing ? kept : null;
+      if (shown?.answered === true)
+        next = same
+          ? kept
+          : { scope: shown.reader.scope, content: shown.content, selection };
+      if (!latest) next = null;
+      if (next !== kept) setKept(next);
+    },
+  };
+}
+
+/**
+ * How a page looks outside its artifact: a captured version not at all, the
+ * pin's answer against the tree as it is now, and content not answered now
+ * not until the pin answers, since its location may be stale.
+ */
+function outsideLookupFor(latest: boolean, answered: boolean): OutsideLookup {
+  if (!latest) return "none";
+  return answered ? "live" : "paused";
 }
 
 /**
@@ -465,14 +496,14 @@ function IndexedHtmlTile(props: {
   const capturedAt = head?.capturedAt ?? null;
   const answered = showsAnswer(content);
   const pinned = node.htmlVersion ?? null;
-  const continuing = useAnswerThroughGap(
+  const gap = useLatestThroughGap(
     content,
     pinned === null ? null : htmlArtifactVersionIdentity(pinned),
   );
   // Only an answered head is what the artifact serves now, or one this tile
   // showed answered while the pin waits for its next answer: a kept one is
   // drawn, but a tab's chosen capture is never taken for it.
-  const latest = answered || continuing;
+  const latest = answered || gap.continuing;
   const live = useMemo(
     () =>
       !latest || served === null || capturedAt === null
@@ -490,14 +521,11 @@ function IndexedHtmlTile(props: {
     live,
   });
   const selected = version.selectedVersion;
-  // A location not answered now starts no lookup: what was resolved under
-  // it stops counting until the pin answers again.
-  let lookup: OutsideLookup = "none";
-  if (selected === null) lookup = answered ? "live" : "paused";
+  gap.settle(selected === null);
   const resolveOutsideReference = useStableOutsideReferenceResolver(
     NO_PROJECTED_ARTIFACTS,
     epicId,
-    lookup,
+    outsideLookupFor(selected === null, answered),
   );
   const tabReadSpan = useTabHostReadSpan(epicId);
   const row = rowOf(content);
@@ -530,6 +558,7 @@ function IndexedHtmlTile(props: {
           },
     [chosen, node.id, resolveOutsideReference],
   );
+  const pageIsCurrent = useIndexPagePlacement(node.id, source);
   if (content?.state === "closed") return <ArtifactUnavailable />;
   if (source === null || row === null)
     return <IndexedContentAbsent row={row} />;
@@ -540,6 +569,7 @@ function IndexedHtmlTile(props: {
       source={source}
       title={row.artifact.title}
       version={version}
+      pageIsCurrent={pageIsCurrent}
     />
   );
 }
@@ -559,7 +589,7 @@ function IndexedFileTile(props: {
   const content = useIndexArtifactContent(node.id);
   const shown = content?.state === "shown" ? content.shown : null;
   const pinned = node.fileVersion ?? null;
-  const continuing = useAnswerThroughGap(
+  const gap = useLatestThroughGap(
     content,
     pinned === null ? null : `${pinned.versionNumber}:${pinned.object.sha256}`,
   );
@@ -567,8 +597,9 @@ function IndexedFileTile(props: {
     epicId,
     node,
     file: true,
-    live: showsAnswer(content) || continuing ? shownObjectOf(shown) : null,
+    live: showsAnswer(content) || gap.continuing ? shownObjectOf(shown) : null,
   });
+  gap.settle(fileVersion.selectedVersion === null);
   const commentScope = usePresentationCommentScope(
     epicId,
     node,

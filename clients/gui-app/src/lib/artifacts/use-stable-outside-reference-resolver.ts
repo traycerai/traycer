@@ -33,6 +33,14 @@ export type OutsideLookup = "live" | "paused" | "none";
 
 const PAUSED: ScopedResolver = () => "unavailable";
 
+/** The delegate lookups go to, and the demand they hold while it is. */
+interface MountedResolver {
+  readonly resolve: ScopedResolver;
+  readonly demand: AbortSignal;
+}
+
+const STANDING_DEMAND = new AbortController().signal;
+
 async function resolveBoundReference({
   queryClient,
   source,
@@ -139,16 +147,30 @@ export function useStableOutsideReferenceResolver(
       createScopedResolver({ lookup, projected, source, epicId, queryClient }),
     [epicId, lookup, projected, queryClient, source],
   );
-  const current = useRef<ScopedResolver>(resolver);
+  const current = useRef<MountedResolver>({
+    resolve: resolver,
+    demand: STANDING_DEMAND,
+  });
   useLayoutEffect(() => {
-    current.current = resolver;
+    const demand = new AbortController();
+    current.current = { resolve: resolver, demand: demand.signal };
     return () => {
-      current.current = NO_OUTSIDE_REFERENCE;
+      // A lookup still in flight loses its demand with the delegate it
+      // started under, so a path read queued for it is not sent for it.
+      demand.abort();
+      current.current = {
+        resolve: NO_OUTSIDE_REFERENCE,
+        demand: demand.signal,
+      };
     };
   }, [resolver]);
   const resolveCurrent = useCallback((path: string, signal: AbortSignal) => {
-    const resolve = current.current;
-    return resolve(path, signal, () => current.current === resolve);
+    const { resolve, demand } = current.current;
+    return resolve(
+      path,
+      AbortSignal.any([signal, demand]),
+      () => current.current.resolve === resolve,
+    );
   }, []);
   return lookup === "none" ? NO_OUTSIDE_REFERENCE : resolveCurrent;
 }

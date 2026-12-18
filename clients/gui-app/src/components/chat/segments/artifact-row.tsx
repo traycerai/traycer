@@ -427,7 +427,11 @@ function CardPage(props: {
     // only the version the artifact serves now takes one, and an older one
     // keeps the toggle in its place, unavailable.
     return (
-      <HtmlArtifactLinks epicId={scope.epicId} viewTabId={viewTabId}>
+      <HtmlArtifactLinks
+        epicId={scope.epicId}
+        viewTabId={viewTabId}
+        pageIsCurrent={null}
+      >
         <HtmlArtifactCommentSurface
           draftOwner={tileInstanceId}
           commentCardId={props.toolCallId}
@@ -464,7 +468,11 @@ function CardPage(props: {
   return (
     <ArtifactExpansion title={stamp.title} commentsInline>
       {caption}
-      <HtmlArtifactLinks epicId={scope.epicId} viewTabId={null}>
+      <HtmlArtifactLinks
+        epicId={scope.epicId}
+        viewTabId={null}
+        pageIsCurrent={null}
+      >
         <ArtifactPagesFrame
           source={source}
           title={stamp.title}

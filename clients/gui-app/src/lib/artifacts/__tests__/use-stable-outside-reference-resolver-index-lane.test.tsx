@@ -168,6 +168,8 @@ const session: {
 
 /** `epic.index.resolvePaths` asks the session's requester was handed. */
 const submitted: { count: number } = { count: 0 };
+/** While set, a path ask waits here before the client sends it, as a queued one does. */
+const dispatchHold: { gate: Promise<void> | null } = { gate: null };
 
 const own: { reads: Array<{ offset: number; length: number }> } = {
   reads: [],
@@ -209,7 +211,14 @@ function sessionRequester(
         return value;
       return (method: string, params: unknown, options: unknown): unknown => {
         if (method !== "epic.readArtifactObject") {
-          if (method === "epic.index.resolvePaths") submitted.count += 1;
+          if (method === "epic.index.resolvePaths") {
+            submitted.count += 1;
+            const held = dispatchHold.gate;
+            if (held !== null)
+              return held.then((): unknown =>
+                Reflect.apply(value, target, [method, params, options]),
+              );
+          }
           return Reflect.apply(value, target, [method, params, options]);
         }
         const request = epicReadArtifactObjectRequestSchema.parse(params);
@@ -484,6 +493,7 @@ describe("an outside reference from a mounted page, on a task read through the i
     session.answer = (read) => Promise.resolve(bytesAnswer(read));
     own.reads = [];
     submitted.count = 0;
+    dispatchHold.gate = null;
     rig = createIndexLaneRig({ epicId: EPIC_ID, tabId: TAB_ID, lane: true });
     spies.hostClient = sessionRequester(rig.questions.hostClient);
     setTestEpicSessionHostClientResolver(() => spies.hostClient);
@@ -554,6 +564,34 @@ describe("an outside reference from a mounted page, on a task read through the i
       epicId: EPIC_ID,
       paths: ["other.bin"],
     });
+  });
+
+  it("sends no ask for a lookup still queued when its lookup is paused, and sends a new one once live again", async () => {
+    answerWith(outsideObject("local"));
+    const setLookup = await mountSteppedResolver();
+    const resolver = probe.resolver;
+    if (resolver === null) throw new Error("no resolver mounted");
+    const release = Promise.withResolvers<void>();
+    dispatchHold.gate = release.promise;
+    const signal = new AbortController().signal;
+    const queued = resolver(OUTSIDE_PATH, signal);
+    await waitFor(() => {
+      expect(submitted.count).toBe(1);
+    });
+
+    setLookup("paused");
+    release.resolve();
+
+    // However the lookup ends, no ask was sent for it.
+    await Promise.allSettled([queued]);
+    expect(rig.questions.requests("resolvePaths")).toEqual([]);
+
+    dispatchHold.gate = null;
+    setLookup("live");
+    await resolver("other.bin", signal);
+    expect(rig.questions.requests("resolvePaths")).toEqual([
+      { epicId: EPIC_ID, paths: ["other.bin"] },
+    ]);
   });
 
   it("keeps an unconfirmed outside path unavailable, reading no bytes, even where the projection names it", async () => {

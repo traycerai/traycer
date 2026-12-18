@@ -142,6 +142,8 @@ interface PageProps {
   readonly frameKey: number;
   /** The tile's computer; `null` is a page with no tile host around it. */
   readonly tileHost: string | null;
+  /** Whether the page is still where its artifact is placed; `null` is no check. */
+  readonly pageIsCurrent: (() => boolean) | null;
 }
 
 function Frame(): ReactNode {
@@ -166,7 +168,11 @@ function Page(props: PageProps): ReactNode {
   return (
     <TabHostContext value={props.tileHost}>
       <PaneVisibilityContext value={props.visible}>
-        <HtmlArtifactLinks epicId={props.epicId} viewTabId={props.viewTabId}>
+        <HtmlArtifactLinks
+          epicId={props.epicId}
+          viewTabId={props.viewTabId}
+          pageIsCurrent={props.pageIsCurrent}
+        >
           <Frame key={props.frameKey} />
         </HtmlArtifactLinks>
       </PaneVisibilityContext>
@@ -185,6 +191,7 @@ const FIRST_PAGE: PageProps = {
   visible: true,
   frameKey: 0,
   tileHost: TILE_HOST_ID,
+  pageIsCurrent: null,
 };
 
 function ui(props: PageProps): ReactNode {
@@ -531,6 +538,59 @@ describe("a link in an html artifact page, on a task read through the index lane
       expect(spies.openTile).not.toHaveBeenCalled();
       expect(rig.questions.requests("resolvePaths")).toEqual([]);
       expectNoLegacyRead();
+    });
+  });
+
+  describe("a page that is no longer where its artifact is placed", () => {
+    it("reports the link and asks nothing when the page is not current as the link is opened", async () => {
+      answerPaths({ [SIBLING]: pageArtifact("sibling-html", "html") });
+      await mountWith({ ...FIRST_PAGE, pageIsCurrent: () => false });
+
+      click(SIBLING_LINK);
+
+      await failedOnce();
+      expect(asked()).toEqual([]);
+      expect(spies.openTile).not.toHaveBeenCalled();
+      expectNoLegacyRead();
+    });
+
+    it("opens nothing, and reports nothing, from an answer that arrives after the page stopped being current", async () => {
+      let placed = true;
+      answerPaths({ [SIBLING]: pageArtifact("sibling-html", "html") });
+      const held = rig.questions.holdNext("resolvePaths");
+      await mountWith({ ...FIRST_PAGE, pageIsCurrent: () => placed });
+      click(SIBLING_LINK);
+      await requestsSeen(1);
+
+      placed = false;
+      await act(async () => {
+        held.release({
+          kind: "answer",
+          paths: [
+            {
+              path: SIBLING,
+              resolved: pageArtifact("held-target", "html"),
+            },
+          ],
+        });
+        await waitFor(() => {
+          expect(rig.queryClient.isFetching()).toBe(0);
+        });
+      });
+
+      expect(spies.openTile).not.toHaveBeenCalled();
+      expect(spies.toast).not.toHaveBeenCalled();
+    });
+
+    it("opens the destination as before while the page stays current", async () => {
+      answerPaths({ [SIBLING]: pageArtifact("sibling-html", "html") });
+      await mountWith({ ...FIRST_PAGE, pageIsCurrent: () => true });
+
+      click(SIBLING_LINK);
+
+      await openedOnce();
+      expect(openedNode()).toMatchObject({ id: "sibling-html" });
+      expect(spies.toast).not.toHaveBeenCalled();
     });
   });
 

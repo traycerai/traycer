@@ -28,6 +28,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { HostRequestAbortedError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import type { EpicReadArtifactObjectResponse } from "@traycer/protocol/host/epic/artifact-objects";
 import type {
@@ -36,6 +37,7 @@ import type {
 } from "@traycer/protocol/host/epic/index-subscribe";
 import type { HostRpcRegistry } from "@traycer/protocol/host/registry";
 import { useIndexArtifactPathSource } from "@/hooks/epic/use-index-artifact-path-source";
+import { indexArtifactSourcePaths } from "@/lib/artifacts/index-artifact-paths";
 import {
   readHostReadiness,
   useReactiveHostReadiness,
@@ -242,7 +244,7 @@ function createIndexContentReader(input: {
     authorityHolds(sha256);
   const readSpan = createHostObjectReader({
     epicId: session.epicId,
-    request: async (method, params, signal) => {
+    request: async function read(method, params, signal) {
       const { sha256 } = params;
       const holds = (): boolean => authorityHolds(sha256);
       if (
@@ -250,13 +252,14 @@ function createIndexContentReader(input: {
         !(await liveAnswerNames(session, artifactId, sha256, signal))
       )
         return SUPERSEDED;
+      const dispatch: { withdrawn: boolean } = { withdrawn: false };
       try {
         const response = await client.requestWithOptions(method, params, {
           signal,
-          dispatchSignal: guardHostDispatch(
-            AbortSignal.any([signal]),
-            () => maySend(sha256) && readHostReadiness(client).canExecute,
-          ),
+          dispatchSignal: guardHostDispatch(AbortSignal.any([signal]), () => {
+            dispatch.withdrawn = !maySend(sha256);
+            return !dispatch.withdrawn && readHostReadiness(client).canExecute;
+          }),
           responseTimeoutMs: null,
           requiredHostMethodVersion: null,
           idempotencyKey: null,
@@ -264,6 +267,15 @@ function createIndexContentReader(input: {
         return holds() ? response : SUPERSEDED;
       } catch (error) {
         if (!holds()) return SUPERSEDED;
+        // Withdrawn by the pin's answer before it was sent, while the pin
+        // still names the object: it waits for the pin's next answer again.
+        if (
+          dispatch.withdrawn &&
+          error instanceof HostRequestAbortedError &&
+          !error.mayHaveDispatched &&
+          !signal.aborted
+        )
+          return read(method, params, signal);
         throw error;
       }
     },
@@ -368,4 +380,31 @@ export function useIndexArtifactContent(
       ? { state: "waiting" }
       : { state: "unavailable", row };
   }, [view, pair, reader]);
+}
+
+/**
+ * Whether `artifactId`'s content pin answers now with a row that mounts the
+ * artifact at `page`'s folder: only then does a page mounted there resolve its
+ * links against where the artifact is. `null` where the task is not read
+ * through the index lane, or there is no page.
+ */
+export function useIndexPagePlacement(
+  artifactId: string,
+  page: { readonly treePath: string } | null,
+): (() => boolean) | null {
+  const session = useIndexArtifactPathSource()?.session ?? null;
+  const treePath = page?.treePath ?? null;
+  return useMemo(
+    () =>
+      session === null || treePath === null
+        ? null
+        : () => {
+            const view = readArtifactPin(session, artifactId, "content");
+            return (
+              view.state === "live" &&
+              indexArtifactSourcePaths(view.row)?.treePath === treePath
+            );
+          },
+    [session, artifactId, treePath],
+  );
 }

@@ -1,7 +1,7 @@
 import { showHostUpdateNeededForGesture } from "@/lib/host-error-toast";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import { MediaArtifactContent } from "./media-artifact-content";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
 import { MAX_ASSET_BYTES } from "@traycer/protocol/host/asset-stream-schemas";
 import type { EpicReadArtifactObjectResponse } from "@traycer/protocol/host/epic/artifact-objects";
@@ -377,6 +377,14 @@ function useCloudDownload(input: {
   const { sha256 } = input.object;
   const hostClient = useHostClientForHostId(input.hostId);
   const localHostId = useReactiveLocalHostId();
+  // This viewer's own successful mints. A refetch withdrawn before it was sent
+  // quietly keeps whatever the cache held, which may be an earlier press's
+  // URL or another viewer's, so a press hands on only a URL it minted.
+  const mints = useRef(0);
+  const held = heldObjectResponse<EpicReadArtifactObjectResponse>(
+    guard,
+    sha256,
+  );
   const url = useHostQueryWithResponseMap({
     client: guard?.client ?? hostClient,
     method: "epic.readArtifactObject",
@@ -387,10 +395,11 @@ function useCloudDownload(input: {
     },
     cacheKeyIdentity: [input.viewerUserId, guard?.scope ?? null],
     ...guardedObjectQuery(guard, sha256),
-    mapResponse: heldObjectResponse<EpicReadArtifactObjectResponse>(
-      guard,
-      sha256,
-    ),
+    mapResponse: (args) => {
+      const response = held(args);
+      mints.current += 1;
+      return response;
+    },
     // Read only when Download is pressed: a signed URL is short-lived.
     options: { enabled: false, staleTime: 0 },
   });
@@ -402,13 +411,16 @@ function useCloudDownload(input: {
   )
     return null;
   return async () => {
-    const before = url.data;
+    const before = mints.current;
     const minted = await url.refetch();
     // A host that cannot mint a URL may still read the bytes, so the press
-    // falls through to the byte read. Only a URL minted for this press is
-    // handed on: a failed refetch, or one withdrawn before it was sent, keeps
-    // an earlier press's URL in `data`, which must not be reused.
-    if (minted.isError || minted.data === before || minted.data?.kind !== "url")
+    // falls through to the byte read, as it does when this press minted
+    // nothing: a failed refetch keeps an earlier URL in `data`, too.
+    if (
+      minted.isError ||
+      mints.current === before ||
+      minted.data?.kind !== "url"
+    )
       return false;
     // An address got for an answer since replaced is not handed on.
     if (guard?.holds(sha256) === false) return false;

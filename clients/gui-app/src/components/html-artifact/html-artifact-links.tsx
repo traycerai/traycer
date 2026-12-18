@@ -242,6 +242,13 @@ function authoredTreeLinkFor(link: SandboxArtifactLink): {
 export function HtmlArtifactLinks(props: {
   readonly epicId: string;
   readonly viewTabId: string | null;
+  /**
+   * Whether the page is still where its artifact is placed now, so its
+   * relative links resolve against the right folder: checked when a link is
+   * opened and again when its destination arrives. `null` where the page's
+   * place needs no check.
+   */
+  readonly pageIsCurrent: (() => boolean) | null;
   readonly children: ReactNode;
 }): ReactNode {
   const tileHost = use(TabHostContext);
@@ -254,6 +261,7 @@ export function HtmlArtifactLinks(props: {
         epicId={props.epicId}
         viewTabId={props.viewTabId}
         source={source}
+        pageIsCurrent={props.pageIsCurrent}
       >
         {props.children}
       </IndexedTreeLinks>
@@ -301,6 +309,7 @@ interface IndexedLinkView {
   readonly epicId: string;
   readonly viewTabId: string;
   readonly source: IndexArtifactPathSource;
+  readonly pageIsCurrent: (() => boolean) | null;
   pending: AbortController | null;
 }
 
@@ -308,11 +317,13 @@ function IndexedTreeLinks({
   epicId,
   viewTabId,
   source,
+  pageIsCurrent,
   children,
 }: {
   readonly epicId: string;
   readonly viewTabId: string;
   readonly source: IndexArtifactPathSource;
+  readonly pageIsCurrent: (() => boolean) | null;
   readonly children: ReactNode;
 }) {
   const queryClient = useQueryClient();
@@ -322,13 +333,19 @@ function IndexedTreeLinks({
 
   useLayoutEffect(() => {
     if (!visible) return;
-    const view: IndexedLinkView = { epicId, viewTabId, source, pending: null };
+    const view: IndexedLinkView = {
+      epicId,
+      viewTabId,
+      source,
+      pageIsCurrent,
+      pending: null,
+    };
     current.current = view;
     return () => {
       view.pending?.abort();
       current.current = null;
     };
-  }, [epicId, viewTabId, source, visible]);
+  }, [epicId, viewTabId, source, pageIsCurrent, visible]);
 
   const openPageLink = useCallback(
     (link: SandboxArtifactLink, documentSignal: AbortSignal): void => {
@@ -338,7 +355,8 @@ function IndexedTreeLinks({
         view === null ||
         view.epicId !== epicId ||
         view.viewTabId !== viewTabId ||
-        view.source !== source
+        view.source !== source ||
+        view.pageIsCurrent !== pageIsCurrent
       ) {
         return;
       }
@@ -349,7 +367,9 @@ function IndexedTreeLinks({
         target === null
           ? null
           : deriveArtifactPathLayoutRootAgnostic(target.lookup, epicId);
-      if (layout === null || source.session.epicId !== epicId) {
+      // A page no longer where its artifact is would name the wrong place.
+      const placed = pageIsCurrent?.() ?? true;
+      if (layout === null || !placed || source.session.epicId !== epicId) {
         toast("Couldn't open link");
         return;
       }
@@ -367,7 +387,7 @@ function IndexedTreeLinks({
             toast("Couldn't open link");
             return;
           }
-          if (!result.isCurrent()) return;
+          if (!result.isCurrent() || pageIsCurrent?.() === false) return;
           if (result.path.result !== "artifact") {
             toast("Couldn't open link");
             return;
@@ -391,7 +411,7 @@ function IndexedTreeLinks({
         },
       );
     },
-    [epicId, viewTabId, source, queryClient, openTile],
+    [epicId, viewTabId, source, pageIsCurrent, queryClient, openTile],
   );
 
   return (
