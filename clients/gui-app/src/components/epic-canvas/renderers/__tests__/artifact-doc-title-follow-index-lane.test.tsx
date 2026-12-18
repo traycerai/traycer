@@ -1976,52 +1976,71 @@ describe("a reopened tile whose title already matches its heading", () => {
     },
   );
 
-  it("sends nothing of a heading owed behind a queued rename the worker supersedes before it is sent, though the pin shows the pre-write title again by then, on the lane", async () => {
-    const seam = await openLaneSeam([
-      specEntry("Alpha", true, "spec"),
-      entryOf("b", { kind: "spec", title: "other" }),
-    ]);
-    seams.push(seam);
-    seam.records.pin("t");
-    seam.records.pin("b");
-    const { editor } = mountFollow(
-      seam,
-      { ready: true, listeners: [] },
-      "<h1>Alpha</h1>",
-    );
-    try {
-      // An unanswered write ahead of it keeps the queue from sending the rename.
-      const blocker = await seam.handle.store.getState().enqueueWriteCommand({
-        kind: "rename-artifact",
-        artifactId: "b",
-        title: "blocker",
-      });
-      if (blocker === null) throw new Error("the blocker was refused");
-      await sentCount(seam, 1);
-      await typeHeading(editor, "Bravo");
-      await vi.waitFor(() => expect(seam.enqueued).toHaveLength(2));
-      await typeHeading(editor, "Bravo two");
-      // The worker hears "Foo" while main already shows "Alpha" again.
-      seam.holdEvidence();
-      showTitle(seam, true, "Foo");
-      showTitle(seam, true, "Alpha");
-      seam.releaseEvidence();
-      await vi.waitFor(() =>
-        expect(
-          (seam.worker.view().writeCommands ?? []).find(
-            (command) =>
-              command.commandId !== blocker && command.state === "superseded",
-          ),
-        ).toBeDefined(),
+  it.each([
+    ["Alpha", false],
+    ["Bravo", false],
+    [DEFAULT_TITLE, true],
+  ] as const)(
+    "sends nothing of a heading owed behind a queued rename the worker supersedes before it is sent, though the pin shows %s again by then, nor of a paragraph edited after, on the lane; follows a fresh heading: %s",
+    async (finalTitle, followsFreshHeading) => {
+      const seam = await openLaneSeam([
+        specEntry("Alpha", true, "spec"),
+        entryOf("b", { kind: "spec", title: "other" }),
+      ]);
+      seams.push(seam);
+      seam.records.pin("t");
+      seam.records.pin("b");
+      const { editor } = mountFollow(
+        seam,
+        { ready: true, listeners: [] },
+        "<h1>Alpha</h1>",
       );
-      seam.requests[0].answer(COMMITTED_AT_SEAM);
-      await seam.worker.settle();
-      await seam.worker.settle();
+      try {
+        // An unanswered write ahead of it keeps the queue from sending the rename.
+        const blocker = await seam.handle.store.getState().enqueueWriteCommand({
+          kind: "rename-artifact",
+          artifactId: "b",
+          title: "blocker",
+        });
+        if (blocker === null) throw new Error("the blocker was refused");
+        await sentCount(seam, 1);
+        await typeHeading(editor, "Bravo");
+        await vi.waitFor(() => expect(seam.enqueued).toHaveLength(2));
+        await typeHeading(editor, "Bravo two");
+        // The worker hears "Foo" while main already shows `finalTitle`.
+        seam.holdEvidence();
+        showTitle(seam, true, "Foo");
+        showTitle(seam, true, finalTitle);
+        seam.releaseEvidence();
+        await vi.waitFor(() =>
+          expect(
+            (seam.worker.view().writeCommands ?? []).find(
+              (command) =>
+                command.commandId !== blocker && command.state === "superseded",
+            ),
+          ).toBeDefined(),
+        );
+        seam.requests[0].answer(COMMITTED_AT_SEAM);
+        await seam.worker.settle();
+        await seam.worker.settle();
 
-      expect(seam.requests).toHaveLength(1);
-      expect(seam.enqueued).toHaveLength(2);
-    } finally {
-      seam.releaseEvidence();
-    }
-  });
+        expect(seam.requests).toHaveLength(1);
+        expect(seam.enqueued).toHaveLength(2);
+
+        await typeContent(editor, "<h1>Bravo two</h1><p>below</p>");
+        await seam.worker.settle();
+        await seam.worker.settle();
+
+        expect(seam.requests).toHaveLength(1);
+        expect(seam.enqueued).toHaveLength(2);
+
+        if (followsFreshHeading) {
+          await typeHeading(editor, "Bravo three");
+          await vi.waitFor(() => expect(seam.enqueued).toHaveLength(3));
+        }
+      } finally {
+        seam.releaseEvidence();
+      }
+    },
+  );
 });

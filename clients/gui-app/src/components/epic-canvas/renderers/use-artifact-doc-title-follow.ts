@@ -412,10 +412,14 @@ export function useArtifactDocTitleFollow(params: {
       ownTitles = { from, to: title };
       const finish = (settlement: RenameSettlement): void => {
         settling = false;
-        // A heading deferred behind the rename: see `acceptedTitle`.
+        // A heading deferred behind the rename: see `acceptedTitle`. Retired
+        // on a newer change to the title, it counts as seen, as a peer's
+        // title seen in an edit does, so a later edit doesn't take it for new.
         if (ownTitles !== null && acceptedTitle !== null) {
-          if (settlement === "superseded") retireOwed();
-          else if (settlement === "failed") acceptedTitle = ownTitles.from;
+          if (settlement === "superseded") {
+            retireOwed();
+            lastDocTitle = leadingDocTitle(activeEditor) ?? lastDocTitle;
+          } else if (settlement === "failed") acceptedTitle = ownTitles.from;
         }
         ownTitles = null;
         if (settlement === "committed")
