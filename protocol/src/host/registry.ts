@@ -63,9 +63,14 @@ import {
   chatSubscribeV162,
   chatSubscribeV163,
   chatSubscribeV164,
+  chatSubscribeV165,
 } from "./agent/gui/subscribe";
 import type { RequiredHostMethodVersion } from "../host-transport/remote/rpc-types";
 import { chatPrestartRuntimeV10 } from "./agent/gui/prestart-runtime";
+import {
+  CHAT_SUBSCRIBE_CODEX_GOAL_MINOR,
+  chatCodexGoalV10,
+} from "./agent/gui/codex-goal";
 import { chatDraftPrestartSubscribeV10 } from "./agent/gui/draft-prestart";
 import { courierLastSendsV10 } from "./courier/last-sends";
 import { ENVIRONMENT_RPC_METHODS } from "./environment-contracts";
@@ -10288,6 +10293,19 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
       downgradePathsFromLatest: {},
     },
   },
+  "chat.codexGoal": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: chatCodexGoalV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    degrade: { kind: "unsupported" },
+  },
   "chat.prestartRuntime": {
     1: {
       latestMinor: 0,
@@ -17232,7 +17250,7 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
   ...HOST_STREAM_RPC_REGISTRY_OTHER_DEFINITION,
   "chat.subscribe": {
     1: {
-      latestMinor: CHAT_SUBSCRIBE_HISTORY_FACT_MINOR,
+      latestMinor: CHAT_SUBSCRIBE_CODEX_GOAL_MINOR,
       versions: {
         0: {
           contract: chatSubscribeV10,
@@ -17513,6 +17531,10 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
         // @1.64: revisioned live `history` fact, `chatHistoryChanged` and `retryHistoryBackfill`.
         [CHAT_SUBSCRIBE_HISTORY_FACT_MINOR]: {
           contract: chatSubscribeV164,
+        },
+        // @1.65: a Codex chat's `codexGoal` and `codexGoalChanged` (stripped/withheld below).
+        [CHAT_SUBSCRIBE_CODEX_GOAL_MINOR]: {
+          contract: chatSubscribeV165,
         },
       },
     },

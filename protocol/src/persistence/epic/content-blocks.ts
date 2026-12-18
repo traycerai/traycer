@@ -2377,11 +2377,50 @@ export const autonomousResumeTriggerSchema = lazySchema(() =>
     conversationMessage: autonomousResumeConversationMessageSchema
       .nullable()
       .default(null),
+    // The Codex goal whose continuation Codex started this turn for: the
+    // objective as Codex held it when the turn began. A key that may be
+    // absent, for the reason `mcp` and `managedCommand` are: `kind` stays
+    // `"monitor"` with `live` set. Absent on every other trigger and on every
+    // trigger written before the key; optional rather than defaulted, so a
+    // stored record decodes exactly as before and no row digest moves. Added
+    // on `chat.subscribe@1.65`; every line through `1.64` binds
+    // `autonomousResumeTriggerSchemaPreCodexGoal` below.
+    codexGoal: z.object({ objective: z.string() }).optional(),
   }),
 );
 export type AutonomousResumeTrigger = z.infer<
   typeof autonomousResumeTriggerSchema
 >;
+
+// Wire-freeze copy of the trigger as `chat.subscribe@1.44` through `@1.64`
+// ship it: no `codexGoal`. Hand-frozen field-for-field, NOT `.omit()` off the
+// live shape.
+const autonomousResumeTriggerSchemaPreCodexGoal = lazySchema(() =>
+  z.object({
+    kind: z.enum(["command", "monitor", "subagent", "wakeup"]),
+    title: z.string(),
+    status: z.enum(["completed", "failed", "stopped"]),
+    summary: z.string(),
+    blockId: z.string().default(""),
+    outputFile: autonomousResumeOutputFileSchema.nullable().default(null),
+    mcp: z
+      .object({ serverName: z.string(), toolName: z.string() })
+      .nullable()
+      .default(null),
+    live: z.boolean().default(false),
+    managedCommand: z
+      .object({
+        commandId: z.string(),
+        monitoring: z.boolean().default(false),
+        hostId: z.string().nullable().default(null),
+      })
+      .nullable()
+      .default(null),
+    conversationMessage: autonomousResumeConversationMessageSchema
+      .nullable()
+      .default(null),
+  }),
+);
 
 // Wire-freeze copy of the trigger as `chat.subscribe@1.43` ships it: the
 // member's message without the `images` that `1.44` added. Hand-frozen
@@ -2662,6 +2701,37 @@ type RawStoredAutonomousResumeBlockPreConversationImages = Omit<
   deliveryPlacement?: AutonomousResumeDeliveryPlacement;
 };
 
+// Checkpoint for chat.subscribe 1.44 through 1.64: the member's message and
+// its images on a trigger, no Codex goal. Same key order as the checkpoint.
+const persistedAutonomousResumeBlockSchemaPreCodexGoal = lazySchema(() =>
+  persistedAutonomousResumeBlockSchemaV18
+    .omit({ triggers: true, wakeTriggers: true })
+    .extend({
+      deliveryPlacement: autonomousResumeDeliveryPlacementSchema,
+      triggers: z.array(autonomousResumeTriggerSchemaPreCodexGoal),
+      wakeTriggers: persistedAutonomousResumeBlockSchemaV18.shape.wakeTriggers,
+    }),
+);
+const domainAutonomousResumeBlockSchemaPreCodexGoal = lazySchema(() =>
+  domainAutonomousResumeBlockSchemaV18.omit({ triggers: true }).extend({
+    deliveryPlacement: autonomousResumeDeliveryPlacementSchema,
+    triggers: z.array(autonomousResumeTriggerSchemaPreCodexGoal),
+  }),
+);
+type AutonomousResumeBlockPreCodexGoal = z.infer<
+  typeof domainAutonomousResumeBlockSchemaPreCodexGoal
+>;
+type PersistedAutonomousResumeBlockPreCodexGoal = z.infer<
+  typeof persistedAutonomousResumeBlockSchemaPreCodexGoal
+>;
+type RawStoredAutonomousResumeBlockPreCodexGoal = Omit<
+  PersistedAutonomousResumeBlockPreCodexGoal,
+  "wakeTriggers" | "deliveryPlacement"
+> & {
+  wakeTriggers: AutonomousResumeWakeTrigger[] | undefined;
+  deliveryPlacement?: AutonomousResumeDeliveryPlacement;
+};
+
 // The live shape: the 1.11-1.42 checkpoint with `triggers` swapped for the
 // live trigger, which can carry the member's message a delivery carried and
 // the images it brought. Same key order as the checkpoint for the same reason.
@@ -2844,6 +2914,26 @@ export function encodeAutonomousResumeBlock(
   return { ...domain, ...splitWakeTriggers(domain.triggers) };
 }
 
+function decodeAutonomousResumeBlockPreCodexGoal(
+  stored: RawStoredAutonomousResumeBlockPreCodexGoal,
+): AutonomousResumeBlockPreCodexGoal {
+  const { deliveryPlacement, wakeTriggers, ...rest } = stored;
+  return {
+    ...rest,
+    triggers:
+      wakeTriggers === undefined || wakeTriggers.length === 0
+        ? rest.triggers
+        : withWakeTriggers(rest.triggers, wakeTriggers),
+    deliveryPlacement: deliveryPlacement ?? null,
+  };
+}
+
+function encodeAutonomousResumeBlockPreCodexGoal(
+  domain: AutonomousResumeBlockPreCodexGoal,
+): PersistedAutonomousResumeBlockPreCodexGoal {
+  return { ...domain, ...splitWakeTriggers(domain.triggers) };
+}
+
 function encodeAutonomousResumeBlockPreConversationImages(
   domain: AutonomousResumeBlockPreConversationImages,
 ): PersistedAutonomousResumeBlockPreConversationImages {
@@ -2899,6 +2989,23 @@ export const autonomousResumeBlockSchemaV18 = lazySchema(() =>
       encode: (domain) =>
         encodeAutonomousResumeBlockV18(
           domainAutonomousResumeBlockSchemaV18.parse(domain),
+        ),
+    },
+  ),
+);
+
+// Frozen wire shape for chat.subscribe 1.44 through 1.64: no Codex goal on a
+// trigger. Bound through every frozen content-block union of those lines,
+// here and in `open-harness-records.ts`.
+export const autonomousResumeBlockSchemaPreCodexGoal = lazySchema(() =>
+  z.codec(
+    persistedAutonomousResumeBlockSchemaPreCodexGoal,
+    domainAutonomousResumeBlockSchemaPreCodexGoal,
+    {
+      decode: decodeAutonomousResumeBlockPreCodexGoal,
+      encode: (domain) =>
+        encodeAutonomousResumeBlockPreCodexGoal(
+          domainAutonomousResumeBlockSchemaPreCodexGoal.parse(domain),
         ),
     },
   ),
@@ -3449,7 +3556,7 @@ export const contentBlockSchemaPreFeedbackOrigin = lazySchema(() =>
     planBlockSchema,
     errorBlockSchema,
     compactionBlockSchema,
-    autonomousResumeBlockSchema,
+    autonomousResumeBlockSchemaPreCodexGoal,
     steerBlockSchema,
     interviewBlockSchema,
     artifactOperationBlockSchema,
