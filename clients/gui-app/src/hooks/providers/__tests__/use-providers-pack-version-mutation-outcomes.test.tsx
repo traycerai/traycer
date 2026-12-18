@@ -149,6 +149,34 @@ describe("pack policy saves and the list the next save is built from", () => {
     expect(result.current.list.data).toBe("after the save");
   });
 
+  it("ends a refused pin at once, with the list still being read", async () => {
+    mocks.request.mockResolvedValue({
+      result: { ok: false, code: "below-security-floor", detail: null },
+    });
+    const list = heldListReread();
+    const { result } = renderHook(
+      () => ({
+        list: useQuery(list.options),
+        save: useProvidersUsePackVersion(null),
+      }),
+      { wrapper: wrapper() },
+    );
+    await waitFor(() => {
+      expect(result.current.list.data).toBe("before the save");
+    });
+
+    result.current.save.mutate({
+      packId: "opencode",
+      version: "2.0.0",
+      policy: null,
+    });
+
+    await waitFor(() => {
+      expect(result.current.save.isSuccess).toBe(true);
+    });
+    expect(result.current.list.isFetching).toBe(true);
+  });
+
   it("keeps an auto-download save pending until the list is read again", async () => {
     mocks.request.mockResolvedValue({ autoDownload: false });
     const list = heldListReread();

@@ -117,9 +117,6 @@ export function useProvidersUsePackVersionForClient(
       mutationKey: providersMutationKeys.usePackVersion(),
       onMutate: () => ({ hostId: client?.getActiveHostId() ?? null, panel }),
       onSuccess: (response, _variables, context) => {
-        // Returned, so the save stays pending until the list is read again:
-        // the panel sends both halves of the pack's policy from that list, and
-        // its next save must not carry the value this one replaced.
         const listRead =
           context.hostId === null
             ? Promise.resolve()
@@ -146,6 +143,10 @@ export function useProvidersUsePackVersionForClient(
               ? "Pin cleared — new sessions follow automatic version selection"
               : `New sessions will use ${pinned}`,
           );
+          // Returned, so a save that changed the pin stays pending until the
+          // list is read again: the panel sends both halves of the pack's
+          // policy from that list, and its next save must not carry the pin
+          // this one replaced.
           return listRead;
         }
         // A typed refusal is a SUCCESSFUL response, so `onError` never sees it.
@@ -158,7 +159,9 @@ export function useProvidersUsePackVersionForClient(
         if (!versionManagerPanelIsMounted(context.panel)) {
           toast.error(packVersionUseRefusalMessage(response.result));
         }
-        return listRead;
+        // A refusal changed nothing, so it does not wait for the list: the
+        // panel that draws it must still be the one that was asked just above.
+        return undefined;
       },
       onError: (error, variables) => {
         // One RPC, two user actions: `version: null` is "use latest
