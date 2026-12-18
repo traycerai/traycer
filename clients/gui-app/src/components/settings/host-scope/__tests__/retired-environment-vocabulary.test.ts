@@ -212,6 +212,22 @@ const ALLOWED_COPY: ReadonlyArray<VocabularyAllowance> = [
     file: "components/settings/environment/cloud-model-providers-section.tsx",
     texts: ["Local"],
   },
+  // Approved Environments UX prototype copy for the Move: the computer's
+  // "Local" chip and "Keep <name> local" on the upgrade card, the "Local"
+  // destination ("<name>'s own settings") in the picker, and "Move <name> to
+  // Local" in the review.
+  {
+    file: "components/settings/move/one-plan/local-upgrade-card.tsx",
+    texts: ["Local", "local"],
+  },
+  {
+    file: "components/settings/move/one-plan/move-destination-picker.tsx",
+    texts: ["Local"],
+  },
+  {
+    file: "components/settings/move/one-plan/move-review-model.ts",
+    texts: ["Local"],
+  },
   {
     file: "components/settings/skill-store/built-in-following-dialog.tsx",
     texts: ["Frozen"],

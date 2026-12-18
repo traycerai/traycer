@@ -322,6 +322,46 @@ function movedStatus(): EnvironmentStatusResponseV13 {
   return movedStatusOf(["applied", "applied", "applied"]);
 }
 
+/**
+ * A committed one-plan move that still owes `rows` stage operations: Personal's
+ * three items are applied, and the host keeps the move at `moving_settings`.
+ */
+function owedStatus(
+  state: "running" | "stalled",
+  rows: readonly string[],
+): EnvironmentStatusResponseV13 {
+  return environmentStatusFixture({
+    setup: { stage: "moving_settings", state },
+    items: itemStatusesOf(3, 3).map((status, index) =>
+      itemStatusFixture({
+        kind: "variable",
+        key: `ITEM_${String(index)}`,
+        status,
+      }),
+    ),
+    pendingUploads: rows.map((key) =>
+      pendingUploadFixture({ kind: "model_provider_key", key }),
+    ),
+  });
+}
+
+/**
+ * What the host answers once a one-plan move into Personal has finished: bound
+ * to Personal on Personal's planes, with no accepted-move marker (`consent`
+ * stays null) and no setup left. Personal's three items are applied.
+ */
+function followedStatus(): EnvironmentStatusResponseV13 {
+  return environmentStatusFixture({
+    items: itemStatusesOf(3, 3).map((status, index) =>
+      itemStatusFixture({
+        kind: "variable",
+        key: `ITEM_${String(index)}`,
+        status,
+      }),
+    ),
+  });
+}
+
 /** A computer at rest on its own settings, the status the Overview card reads as `local`. */
 function localStatus(): EnvironmentStatusResponseV13 {
   return environmentStatusFixture({ planes: LOCAL_PLANES });
@@ -455,6 +495,16 @@ async function advanceInSteps(ms: number): Promise<void> {
 async function deliverNextStatusRead(): Promise<void> {
   await advance(2_000);
   await advance(1);
+}
+
+/** Advances until the done view shows, which closes itself a few seconds after. */
+async function advanceUntilDone(): Promise<void> {
+  for (
+    let step = 0;
+    step < 20 && screen.queryByTestId("move-progress-dialog-done") === null;
+    step += 1
+  )
+    await advance(500);
 }
 
 /** Lets the dialog's pending status read land and render. */
@@ -946,6 +996,81 @@ describe("<MoveProgressDialog />", () => {
       expect(dialogIsGone()).toBe(true);
       expect(harness.requests("environment.setup.retry")).toEqual([]);
     });
+  });
+
+  describe("a committed one-plan move that still owes steps", () => {
+    it("shows the moving words with the count of what is applied, then the stopped words with the rows left, and is done only when the rows clear", async () => {
+      const harness = mount(owedStatus("running", ["a:x", "b:y"]));
+      openDialog();
+      await settle();
+
+      expect(
+        screen.getByTestId("move-progress-dialog-progress").textContent,
+      ).toBe(
+        "Moving this computer's settings to Personal · 3 of 5 items applied",
+      );
+      expect(screen.queryByTestId("move-progress-dialog-done")).toBeNull();
+
+      harness.feed.answer = owedStatus("stalled", ["a:x", "b:y"]);
+      await deliverNextStatusRead();
+      expect(
+        screen.getByTestId("move-progress-dialog-stopped").textContent,
+      ).toBe("Moving stopped: it timed out. 2 items left.");
+      expect(screen.queryByTestId("move-progress-dialog-done")).toBeNull();
+
+      harness.feed.answer = owedStatus("stalled", ["b:y"]);
+      await advance(10_000);
+      expect(
+        screen.getByTestId("move-progress-dialog-stopped").textContent,
+      ).toBe("Moving stopped: it timed out. 1 item left.");
+
+      harness.feed.answer = followedStatus();
+      await advanceUntilDone();
+      expect(screen.getByText("Old laptop is on Personal")).toBeTruthy();
+      expect(screen.getByTestId("move-progress-dialog-done")).toBeTruthy();
+    });
+
+    it("reaches Done when a lost answer on Local to Personal is followed by the host's status after the follow", async () => {
+      const harness = mount(localStatus());
+      openDialog();
+      await settle();
+      expect(screen.getByTestId("move-progress-dialog-progress")).toBeTruthy();
+
+      harness.feed.answer = followedStatus();
+      await advanceUntilDone();
+
+      expect(screen.getByText("Old laptop is on Personal")).toBeTruthy();
+      expect(
+        screen.getByTestId("move-progress-dialog-done-count").textContent,
+      ).toBe("3 of 3 items applied");
+    });
+
+    it.each([
+      ["personal", true],
+      ["local", false],
+    ] as const)(
+      "to %s, the sentence that the computer keeps its own settings is shown: %s",
+      async (destinationKind, shown) => {
+        mount(movingStatus(1, 3));
+        act(() => {
+          useMoveProgressDialogStore.getState().openDialog({
+            hostId: HOST_ID,
+            hostName: "Old laptop",
+            planId: `plan-${destinationKind}`,
+            destinationLabel:
+              destinationKind === "local" ? "Local" : "Personal",
+            destinationKind,
+          });
+        });
+        await settle();
+
+        expect(
+          screen.queryByText(
+            "This computer keeps its own settings until the move finishes.",
+          ) !== null,
+        ).toBe(shown);
+      },
+    );
   });
 
   describe("Export diagnostics on a computer with no binding", () => {

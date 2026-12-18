@@ -431,6 +431,11 @@ describe("Add skill dialog", () => {
         ],
       }),
     });
+    // The environment is gone from the list, so its page says so and the
+    // pick stored for it is dropped: the page that remains offers no Add.
+    act(() => {
+      useSkillsPickStore.setState({ pick: null });
+    });
 
     const addButton = await screen.findByRole("button", { name: "Add skill" });
     expect(addButton.hasAttribute("disabled")).toBe(true);

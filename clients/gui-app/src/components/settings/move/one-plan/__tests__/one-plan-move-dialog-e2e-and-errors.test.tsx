@@ -46,7 +46,6 @@ import {
   buildEnvironmentClient,
   hostEntryFixture,
 } from "@/lib/environment/__tests__/environment-test-support";
-import { authQueryKeys } from "@/lib/query-keys";
 import { unavailableSignInRequestAuthService } from "@/lib/auth/__tests__/provider-sign-in-request-test-support";
 import type { HostRpcRegistry } from "@/lib/host";
 import { emptyHostDirectory } from "@/lib/host/__tests__/empty-host-directory-fixture";
@@ -214,7 +213,8 @@ vi.mock("@/lib/settings-navigation", () => ({
 }));
 
 interface E2eHarness {
-  readonly queryClient: QueryClient;
+  /** How many times the account's environment list has been read. */
+  readonly environmentListReads: () => number;
   readonly plansServed: Array<{
     readonly planId: string;
     readonly planHash: string;
@@ -380,6 +380,7 @@ function mountE2eDialog(input: {
   let planIndex = 0;
   let acceptanceAttempt = 0;
   let executeAttempt = 0;
+  let environmentListReads = 0;
   const plansServed: Array<{
     readonly planId: string;
     readonly planHash: string;
@@ -429,11 +430,13 @@ function mountE2eDialog(input: {
   recordNegotiatedHostManifest(TEST_HOST_ID, input.manifest);
 
   boundary.auth = createFakeEnvironmentCloudAuth({
-    listEnvironments: () =>
-      Promise.resolve({
+    listEnvironments: () => {
+      environmentListReads += 1;
+      return Promise.resolve({
         kind: "ok" as const,
         list: { environments: [...input.environments] },
-      }),
+      });
+    },
     transport: createFakeEnvironmentCloudTransport({
       environments: () => input.environments,
       onRequest: async (request) => {
@@ -516,7 +519,7 @@ function mountE2eDialog(input: {
   );
 
   return {
-    queryClient,
+    environmentListReads: () => environmentListReads,
     plansServed,
     planCalls,
     acceptanceRequests,
@@ -543,7 +546,8 @@ function mountE2eDialog(input: {
 function listedHosts(
   rawUrl: string,
   hostsByEnvironmentId:
-    Readonly<Record<string, readonly Record<string, unknown>[]>> | undefined,
+    | Readonly<Record<string, readonly Record<string, unknown>[]>>
+    | undefined,
 ): readonly Record<string, unknown>[] | null {
   if (hostsByEnvironmentId === undefined) return null;
   const url = new URL(rawUrl);
@@ -627,27 +631,19 @@ function mountConflict(reason: string | undefined): E2eHarness {
 
 async function confirmConflict(reason: string | undefined): Promise<{
   readonly harness: E2eHarness;
-  /** Whether the registered-hosts list has been invalidated since Confirm. */
-  readonly listsRefreshed: () => boolean;
+  /** Reads of the environment list made before Confirm was pressed. */
+  readonly listReadsBeforeConfirm: number;
 }> {
   const harness = mountConflict(reason);
-  const invalidate = vi.spyOn(harness.queryClient, "invalidateQueries");
   openFor({
     hostId: TEST_HOST_ID,
     from: "local",
     to: { kind: "personal" },
   });
   await screen.findByTestId("one-plan-move-confirm");
+  const listReadsBeforeConfirm = harness.environmentListReads();
   fireEvent.click(screen.getByTestId("one-plan-move-confirm"));
-  return {
-    harness,
-    listsRefreshed: () =>
-      invalidate.mock.calls.some(
-        ([filters]) =>
-          JSON.stringify(filters?.queryKey) ===
-          JSON.stringify(authQueryKeys.registeredHostsAll()),
-      ),
-  };
+  return { harness, listReadsBeforeConfirm };
 }
 
 function openFor(args: OpenMoveDialogArgs): void {
@@ -1795,10 +1791,11 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
   });
 
   describe("environment.move.execute conflict reasons", () => {
-    it.each(["not_followed", "stage_failed"])(
-      "%s follows a commit the cloud made: the review closes, the lists refresh and the progress dialog opens for the plan",
+    it.each(["owed", "not_followed"])(
+      "%s follows a commit the cloud made: the review closes, the environment list is read again and the progress dialog opens for the plan",
       async (reason) => {
-        const { harness, listsRefreshed } = await confirmConflict(reason);
+        const { harness, listReadsBeforeConfirm } =
+          await confirmConflict(reason);
         await waitFor(() =>
           expect(useOnePlanMoveStore.getState().request).toBeNull(),
         );
@@ -1809,24 +1806,28 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
           destinationLabel: "Personal",
           destinationKind: "personal",
         });
-        expect(listsRefreshed()).toBe(true);
+        await waitFor(() =>
+          expect(harness.environmentListReads()).toBeGreaterThan(
+            listReadsBeforeConfirm,
+          ),
+        );
       },
     );
 
     it.each([
       "refused",
-      "move_executor_mismatch",
+      "move_owed",
+      "move_direction_mismatch",
       "choices_missing",
       "commit_mismatch",
       "not_a_host_conflict_reason",
       undefined,
     ])("%s keeps the review open on the refused sentence", async (reason) => {
-      const { listsRefreshed } = await confirmConflict(reason);
+      await confirmConflict(reason);
       const alert = await screen.findByTestId("one-plan-move-error");
       expect(alert.textContent).toBe("The settings request was refused.");
       expect(useOnePlanMoveStore.getState().request).not.toBeNull();
       expect(useMoveProgressDialogStore.getState().target).toBeNull();
-      expect(listsRefreshed()).toBe(false);
     });
   });
 

@@ -218,6 +218,10 @@ describe("a bot pick stored by an earlier build", () => {
         ...extra,
         environment: ACME_PLACE,
       });
+      // The page shows only the sidebar's environment, which the pick names.
+      useSettingsEnvironmentPickStore.setState({
+        pick: { kind: "team", environmentId: ENVIRONMENT_ID },
+      });
 
       mountSkillsPageInApp(shell, "admin");
 

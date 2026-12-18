@@ -111,7 +111,12 @@ export function useMoveHost(hostId: string): {
  * - `unreachable`: the host cannot be reached, and the route needs it.
  */
 export type OnePlanMoveMode =
-  "live" | "stored" | "legacy" | "needs_update" | "waiting" | "unreachable";
+  | "live"
+  | "stored"
+  | "legacy"
+  | "needs_update"
+  | "waiting"
+  | "unreachable";
 
 export function onePlanMoveMode(input: {
   readonly direction: MoveDirection;
@@ -266,15 +271,13 @@ export type OnePlanMoveOutcome =
 
 /**
  * The host's conflict reasons that answer after the cloud committed the move,
- * which this computer then applies on its own next status read:
- * `not_followed` (the follow into Personal did not land) and `stage_failed`
- * (a stage operation failed with no cloud code). A stage failure that carries
- * a cloud code reads as that code, which a commit refusal can also carry, so
- * it cannot be told apart and is not listed.
+ * which this computer then finishes on its own: `owed` (a step the commit
+ * promised is still owed and the host runs it again) and `not_followed` (the
+ * follow into Personal did not land, and the next status read retries it).
  */
 const COMMITTED_CONFLICT_REASONS: ReadonlySet<string> = new Set([
+  "owed",
   "not_followed",
-  "stage_failed",
 ]);
 
 interface ConfirmPress {

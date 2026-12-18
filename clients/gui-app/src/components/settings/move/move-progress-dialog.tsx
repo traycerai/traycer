@@ -129,9 +129,7 @@ function MoveProgressDialogBody(props: {
     };
   }, [moved, onClose]);
   const allApplied =
-    destinationKind === "personal" && state?.kind === "moved" && data !== null
-      ? completedMoveCount(data)
-      : null;
+    destinationKind === "personal" ? appliedAtFinish(state, data) : null;
   const awaitingCount =
     destinationKind === "personal" && moved && allApplied === null;
   // While the finished view waits on its count, this host's status is asked
@@ -177,8 +175,9 @@ function MoveProgressDialogBody(props: {
       pastAccept.current = true;
       return;
     }
-    if ((kind === "local" || kind === "other") && pastAccept.current) onClose();
-  }, [destinationKind, kind, onClose]);
+    if ((kind === "local" || kind === "other") && pastAccept.current && !moved)
+      onClose();
+  }, [destinationKind, kind, moved, onClose]);
   const lineProps: OverviewCardLineProps | null =
     client === null || data === null
       ? null
@@ -197,6 +196,7 @@ function MoveProgressDialogBody(props: {
     state,
     finished: moved,
     allApplied,
+    owedCounts: owedMoveCounts(state, data),
     away: moveAway({ scope, readError, refusal }),
     client,
     lineProps,
@@ -211,6 +211,11 @@ function MoveProgressDialogBody(props: {
       {view}
     </DialogContent>
   );
+}
+
+interface MovingCounts {
+  readonly applied: number;
+  readonly total: number;
 }
 
 interface MoveAway {
@@ -228,7 +233,7 @@ function moveFinishedForDestination(
   if (state === null || data === null) return false;
   switch (destinationKind) {
     case "personal":
-      return state.kind === "moved";
+      return state.kind === "moved" || computerRunsPersonal(state, data);
     case "local":
       return state.kind === "local";
     case "team":
@@ -240,6 +245,41 @@ function moveFinishedForDestination(
   }
 }
 
+/**
+ * A one-plan move into Personal ends with the computer on Personal's planes
+ * and no accepted-move marker: its status keeps `consent` null, which reads as
+ * `other`, never `moved`.
+ */
+function computerRunsPersonal(
+  state: HostSettingsCardState,
+  data: EnvironmentStatusResponseV13,
+): boolean {
+  return state.kind === "other" && data.principal?.kind === "personal";
+}
+
+/** What the finished move applied, once the status shows it finished; null before. */
+function appliedAtFinish(
+  state: HostSettingsCardState | null,
+  data: EnvironmentStatusResponseV13 | null,
+): number | null {
+  if (state === null || data === null) return null;
+  return state.kind === "moved" || computerRunsPersonal(state, data)
+    ? completedMoveCount(data)
+    : null;
+}
+
+/** The count of a move that still owes uploads; null while it owes none. */
+function owedMoveCounts(
+  state: HostSettingsCardState | null,
+  data: EnvironmentStatusResponseV13 | null,
+): MovingCounts | null {
+  return state?.kind === "moving" &&
+    data !== null &&
+    data.pendingUploads.length > 0
+    ? state
+    : null;
+}
+
 /** The finished move, then the away notice, the stopped move and, failing all three, the moving view. */
 function moveDialogView(input: {
   readonly target: MoveProgressDialogTarget;
@@ -248,6 +288,8 @@ function moveDialogView(input: {
   readonly state: HostSettingsCardState | null;
   readonly finished: boolean;
   readonly allApplied: number | null;
+  /** The count of a move that still owes uploads; null while it owes none. */
+  readonly owedCounts: MovingCounts | null;
   readonly away: MoveAway | null;
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly lineProps: OverviewCardLineProps | null;
@@ -284,6 +326,8 @@ function moveDialogView(input: {
     <MovingView
       hostName={target.hostName}
       destinationLabel={destinationLabel}
+      destinationKind={destinationKind}
+      counts={input.owedCounts}
       lineProps={input.lineProps}
     />
   );
@@ -350,6 +394,8 @@ function statusReadError(
 function MovingView(props: {
   readonly hostName: string;
   readonly destinationLabel: string;
+  readonly destinationKind: "local" | "personal" | "team";
+  readonly counts: MovingCounts | null;
   readonly lineProps: OverviewCardLineProps | null;
 }): ReactNode {
   const title = `Moving ${props.hostName} to ${props.destinationLabel}`;
@@ -359,12 +405,14 @@ function MovingView(props: {
         <DialogTitle>{title}</DialogTitle>
       </DialogHeader>
       <p data-testid="move-progress-dialog-progress">
-        {moveProgressText(0, 0)}
+        {moveProgressText(props.counts?.applied ?? 0, props.counts?.total ?? 0)}
       </p>
       <UpdateProgressBar percent={null} label={title} className={undefined} />
-      <DialogDescription>
-        This computer keeps its own settings until the move finishes.
-      </DialogDescription>
+      {props.destinationKind === "local" ? null : (
+        <DialogDescription>
+          This computer keeps its own settings until the move finishes.
+        </DialogDescription>
+      )}
       <DialogFooter>
         {props.lineProps === null ? null : (
           <OverviewCardDetailsLine {...props.lineProps} />

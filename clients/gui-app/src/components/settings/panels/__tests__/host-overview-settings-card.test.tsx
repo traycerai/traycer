@@ -1203,6 +1203,63 @@ describe("<HostOverviewSettingsCard />", () => {
     expect(moveDiagnosticsExport(status, null, 0).stopReason).toBeNull();
   });
 
+  describe("a committed one-plan move that still owes stage operations", () => {
+    const owedStatus = (
+      state: "running" | "stalled",
+      rows: readonly string[],
+    ) =>
+      environmentStatusFixture({
+        setup: { stage: "moving_settings", state },
+        items: [
+          itemStatusFixture({ kind: "variable", key: "A", status: "applied" }),
+          itemStatusFixture({ kind: "variable", key: "B", status: "applied" }),
+          itemStatusFixture({ kind: "variable", key: "C", status: "applied" }),
+        ],
+        pendingUploads: rows.map((key) =>
+          pendingUploadFixture({
+            uploadId: `move:acceptance-1:stage_model_provider_key:${key}`,
+            kind: "model_provider_key",
+            key,
+          }),
+        ),
+      });
+
+    it("shows the moving line with the rows counted while a try runs", () => {
+      renderCard(
+        owedStatus("running", ["opencode:openai", "opencode:groq"]),
+        {},
+      );
+
+      expect(
+        screen
+          .getByTestId("host-settings-card-progress")
+          .textContent.replace(/\s+/g, " "),
+      ).toBe(
+        "Moving this computer's settings to Personal · 3 of 5 items applied",
+      );
+    });
+
+    it.each([
+      [["opencode:openai", "opencode:groq"], "2 items left"],
+      [["opencode:groq"], "1 item left"],
+    ])("shows how many rows are left once a try failed: %j", (rows, left) => {
+      renderCard(owedStatus("stalled", rows), {});
+
+      expect(
+        screen.getByTestId("host-settings-card-move-stopped").textContent,
+      ).toBe(`Moving stopped: it timed out. ${left}.`);
+    });
+
+    it("shows no move line once the rows clear", () => {
+      renderCard(environmentStatusFixture({}), {});
+
+      expect(
+        screen.queryByTestId("host-settings-card-move-stopped"),
+      ).toBeNull();
+      expect(screen.queryByTestId("host-settings-card-progress")).toBeNull();
+    });
+  });
+
   describe("when the move stopped", () => {
     const stoppedStatus = (state: "stalled" | "failed") =>
       environmentStatusFixture({
