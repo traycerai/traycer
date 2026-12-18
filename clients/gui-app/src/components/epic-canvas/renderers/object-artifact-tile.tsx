@@ -37,7 +37,6 @@ import {
 } from "@/lib/artifacts/artifact-object-paths";
 import { useStableOutsideReferenceResolver } from "@/lib/artifacts/use-stable-outside-reference-resolver";
 import { createHostObjectReader } from "@/lib/sandbox/artifact-serving/host-object-reader";
-import { NO_OUTSIDE_REFERENCE } from "@/lib/sandbox/artifact-serving";
 import type { EpicArtifactRef } from "@/stores/epics/canvas/types";
 
 const noop = (): void => undefined;
@@ -88,8 +87,12 @@ export function ObjectArtifactTile(props: {
       }),
     [client, props.epicId],
   );
-  const resolveOutsideReference = useStableOutsideReferenceResolver(artifacts);
   const latest = version.selectedVersion === null;
+  const resolveOutsideReference = useStableOutsideReferenceResolver(
+    artifacts,
+    props.epicId,
+    latest,
+  );
   const source = useMemo<SandboxSource | null>(() => {
     if (artifact?.kind !== "html" || version.manifest === null) return null;
     const paths = artifactSourcePathsFor(artifact, artifacts);
@@ -99,9 +102,7 @@ export function ObjectArtifactTile(props: {
       artifactId: artifact.id,
       manifest: version.manifest,
       readSpan,
-      resolveOutsideReference: latest
-        ? resolveOutsideReference
-        : NO_OUTSIDE_REFERENCE,
+      resolveOutsideReference,
       ...paths,
       entryPath: version.entryPath ?? paths.entryPath,
     };
@@ -112,7 +113,6 @@ export function ObjectArtifactTile(props: {
     resolveOutsideReference,
     version.manifest,
     version.entryPath,
-    latest,
   ]);
   if (artifact === null)
     return (

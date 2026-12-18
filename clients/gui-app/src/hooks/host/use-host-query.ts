@@ -210,7 +210,7 @@ export interface UseHostQueryWithResponseMapOptions<
    * demand can end while it waits, which neither `enabled` nor `preflight`
    * reaches once the request has left the queryFn.
    */
-  readonly dispatchIsCurrent?: () => boolean;
+  readonly dispatchIsCurrent?: (dispatchSignal: AbortSignal) => boolean;
   /** Version floor checked by the connection carrying this dispatch. */
   readonly requiredHostMethodVersion?: () => RequiredHostMethodVersion | null;
   /**
@@ -259,7 +259,7 @@ export type UseHostQueryOptions<
 function dispatchesWithOptions(args: {
   readonly responseTimeoutMs?: number;
   readonly copyReadRetryId?: string | undefined;
-  readonly dispatchIsCurrent?: () => boolean;
+  readonly dispatchIsCurrent?: (dispatchSignal: AbortSignal) => boolean;
 }): boolean {
   return (
     args.responseTimeoutMs !== undefined ||
@@ -281,13 +281,14 @@ interface DispatchGuardRecord {
  */
 function dispatchLifetime(
   signal: AbortSignal,
-  dispatchIsCurrent: (() => boolean) | undefined,
+  dispatchIsCurrent: ((dispatchSignal: AbortSignal) => boolean) | undefined,
   record: DispatchGuardRecord,
 ): { readonly dispatchSignal?: AbortSignal } {
   if (dispatchIsCurrent === undefined) return {};
+  const dispatchSignal = AbortSignal.any([signal]);
   return {
-    dispatchSignal: guardHostDispatch(AbortSignal.any([signal]), () => {
-      const current = dispatchIsCurrent();
+    dispatchSignal: guardHostDispatch(dispatchSignal, () => {
+      const current = dispatchIsCurrent(dispatchSignal);
       if (!current) record.refused = true;
       return current;
     }),

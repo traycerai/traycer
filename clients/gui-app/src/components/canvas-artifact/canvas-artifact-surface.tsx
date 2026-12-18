@@ -132,7 +132,11 @@ function LiveCanvasEditorBody({
     [epicId, client],
   );
   const cachedReadSpan = useCachedBoardReader(readSpan);
-  const resolveOutsideReference = useStableOutsideReferenceResolver(artifacts);
+  const resolveOutsideReference = useStableOutsideReferenceResolver(
+    artifacts,
+    epicId,
+    true,
+  );
   const sourceForBoard = useBoardSource(
     artifact,
     artifactTreePath(artifacts, artifactId),

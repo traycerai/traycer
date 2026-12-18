@@ -36,9 +36,29 @@ export type ArtifactReadSpan = (
   signal: AbortSignal,
 ) => Promise<ArtifactReadSpanResult>;
 
+interface BoundOutsideReference {
+  readonly entry: ArtifactManifestEntry;
+  readonly readSpan: ArtifactReadSpan;
+  readonly authorityKey: string;
+  readonly isCurrent: () => boolean;
+}
+
+interface BoundMissingReference {
+  readonly kind: "missing";
+  readonly isCurrent: () => boolean;
+}
+
+export type ArtifactOutsideReference =
+  | BoundMissingReference
+  | ArtifactManifestEntry
+  | BoundOutsideReference
+  | "unavailable"
+  | null;
+
 export type ArtifactOutsideReferenceResolver = (
   path: string,
-) => ArtifactManifestEntry | null;
+  signal: AbortSignal,
+) => ArtifactOutsideReference | Promise<ArtifactOutsideReference>;
 
 export interface ArtifactServerOptions {
   /** Folder relative to the artifacts tree root; empty for its root artifact. */
@@ -57,7 +77,7 @@ export interface ArtifactServeRequest {
   readonly signal: AbortSignal;
 }
 
-export type ArtifactServeResult =
+export type ArtifactServeResult = (
   | {
       readonly kind: "bytes";
       readonly bytes: Uint8Array;
@@ -70,13 +90,28 @@ export type ArtifactServeResult =
       readonly kind: "unavailable";
       readonly reason: string;
       readonly status: 404 | 503;
-    };
+    }
+) & {
+  /** Renderer-only authority check before handing a reply to the shell. */
+  readonly isCurrent?: () => boolean;
+};
 
 type Unavailable = Extract<ArtifactServeResult, { kind: "unavailable" }>;
 
 interface ResolvedFile {
   readonly entry: ArtifactManifestEntry;
   readonly compose: boolean;
+  readonly bound: BoundOutsideReference | null;
+}
+
+type FileLookup = ResolvedFile | BoundMissingReference | "unavailable" | null;
+
+function outsideFile(reference: ArtifactOutsideReference): FileLookup {
+  if (reference === null || reference === "unavailable" || "kind" in reference)
+    return reference;
+  return "entry" in reference
+    ? { entry: reference.entry, compose: false, bound: reference }
+    : { entry: reference, compose: false, bound: null };
 }
 
 interface CachedBytes {
@@ -150,10 +185,7 @@ function isValidRange(offset: number, length: number): boolean {
 }
 
 /** An individual cancellation must not cancel a load another request shares. */
-function waitForRead(
-  pending: Promise<ReadResult>,
-  signal: AbortSignal,
-): Promise<ReadResult> {
+function waitForRead<T>(pending: Promise<T>, signal: AbortSignal): Promise<T> {
   signal.throwIfAborted();
   return new Promise((resolve, reject) => {
     const abort = (): void => {
@@ -232,59 +264,51 @@ export class ArtifactServer {
     if (!isValidRange(offset, request.length)) {
       return unavailable("invalid-range", 404);
     }
-    const resolved = this.resolve(path);
-    if (resolved === null) {
-      // A page link that misses still gets a document with the prelude, so
-      // the frame can show that the page is missing. Other files stay 404.
-      if (!/\.html?$/i.test(path)) return unavailable("missing", 404);
-      return this.missingPage(offset, request.length);
-    }
-    const { entry } = resolved;
+    const lifetime = AbortSignal.any([signal, this.readSignal]);
+    const lookup = this.resolve(path, lifetime);
+    const resolved =
+      lookup instanceof Promise ? await waitForRead(lookup, lifetime) : lookup;
+    signal.throwIfAborted();
+    this.readSignal.throwIfAborted();
+    if (resolved === "unavailable") return this.outsideUnavailable(request);
+    if (resolved === null) return this.outsideMissing(request);
+    const missing = "kind" in resolved;
+    const isCurrent = missing ? resolved.isCurrent : resolved.bound?.isCurrent;
+    if (isCurrent?.() === false) return this.outsideUnavailable(request);
+    const reply = missing
+      ? this.outsideMissing(request)
+      : await this.serveFile(request, resolved, lifetime);
+    return isCurrent === undefined ? reply : { ...reply, isCurrent };
+  }
+
+  private serveFile(
+    request: ArtifactServeRequest,
+    file: ResolvedFile,
+    signal: AbortSignal,
+  ): ArtifactServeResult | Promise<ArtifactServeResult> {
+    const { entry } = file;
     if (!Number.isSafeInteger(entry.byteLength) || entry.byteLength < 0) {
       return unavailable("invalid-size", 503);
     }
     const length = Math.min(request.length, REPLY_MAX_BYTES);
-    if (resolved.compose) {
-      const document = await waitForRead(
-        this.documentBytes(path, entry),
-        signal,
-      );
-      if (document.kind === "unavailable") {
-        // A page the folder HAS, whose bytes the host would not give up.
-        // Answering the frame with the status would put the wire reason on
-        // screen as the whole page — the reader is shown the bare word
-        // "failed" — so they get the stand-in that says the content could not
-        // be fetched and offers the read again.
-        if (!Object.hasOwn(HOST_OBJECT_REFUSAL, document.reason)) {
-          return document;
-        }
-        return this.unreachablePage(offset, request.length);
-      }
-      if (document.sourceSize !== entry.byteLength) {
-        return unavailable("invalid-span", 503);
-      }
-      signal.throwIfAborted();
-      // The native v1 response has no 416 variant; a range past EOF maps to 404.
-      if (offset > document.bytes.length) {
-        return unavailable("invalid-range", 404);
-      }
-      return {
-        kind: "bytes",
-        bytes: document.bytes.slice(offset, offset + length),
-        offset,
-        totalBytes: document.bytes.length,
-        mediaType: "text/html; charset=utf-8",
-        representationId: sandboxArtifactRepresentationId([
-          "document",
-          this.options.document.nonce,
-          document.sha256,
-        ]),
-      };
-    }
+    return file.compose
+      ? this.serveDocument(request, file, length)
+      : this.serveRaw(request, file, length, signal);
+  }
+
+  private async serveRaw(
+    request: ArtifactServeRequest,
+    file: ResolvedFile,
+    length: number,
+    signal: AbortSignal,
+  ): Promise<ArtifactServeResult> {
+    const { offset } = request;
+    const { entry, bound } = file;
     // The native v1 response has no 416 variant; a range past EOF maps to 404.
     if (offset > entry.byteLength) return unavailable("invalid-range", 404);
-    const bytes = await this.rangeBytes(entry, offset, length, signal);
+    const bytes = await this.rangeBytes(file, offset, length, signal);
     signal.throwIfAborted();
+    if (bound?.isCurrent() === false) return this.outsideUnavailable(request);
     if (!(bytes instanceof Uint8Array)) return bytes;
     return {
       kind: "bytes",
@@ -292,7 +316,51 @@ export class ArtifactServer {
       offset,
       totalBytes: entry.byteLength,
       mediaType: entry.mediaType,
-      representationId: sandboxArtifactRepresentationId(["raw", entry.sha256]),
+      representationId: sandboxArtifactRepresentationId(
+        bound === null
+          ? ["raw", entry.sha256]
+          : ["raw", entry.sha256, bound.authorityKey],
+      ),
+    };
+  }
+
+  private async serveDocument(
+    request: ArtifactServeRequest,
+    file: ResolvedFile,
+    length: number,
+  ): Promise<ArtifactServeResult> {
+    const { path, offset, signal } = request;
+    const document = await waitForRead(this.documentBytes(path, file), signal);
+    if (document.kind === "unavailable") {
+      // A page the folder HAS, whose bytes the host would not give up.
+      // Answering the frame with the status would put the wire reason on
+      // screen as the whole page — the reader is shown the bare word
+      // "failed" — so they get the stand-in that says the content could not
+      // be fetched and offers the read again.
+      if (!Object.hasOwn(HOST_OBJECT_REFUSAL, document.reason)) {
+        return document;
+      }
+      return this.unreachablePage(offset, request.length);
+    }
+    if (document.sourceSize !== file.entry.byteLength) {
+      return unavailable("invalid-span", 503);
+    }
+    signal.throwIfAborted();
+    // The native v1 response has no 416 variant; a range past EOF maps to 404.
+    if (offset > document.bytes.length) {
+      return unavailable("invalid-range", 404);
+    }
+    return {
+      kind: "bytes",
+      bytes: document.bytes.slice(offset, offset + length),
+      offset,
+      totalBytes: document.bytes.length,
+      mediaType: "text/html; charset=utf-8",
+      representationId: sandboxArtifactRepresentationId([
+        "document",
+        this.options.document.nonce,
+        document.sha256,
+      ]),
     };
   }
 
@@ -346,34 +414,63 @@ export class ArtifactServer {
     };
   }
 
-  private resolve(path: string): ResolvedFile | null {
-    const own = path.startsWith(this.treePrefix)
-      ? resolveManifestPath(this.manifest, path.slice(this.treePrefix.length))
-      : null;
-    if (own !== null) return { entry: own, compose: isDocument(path, own) };
+  private outsideMissing(request: ArtifactServeRequest): ArtifactServeResult {
+    return /\.html?$/i.test(request.path)
+      ? this.missingPage(request.offset, request.length)
+      : unavailable("missing", 404);
+  }
+
+  private outsideUnavailable(
+    request: ArtifactServeRequest,
+  ): ArtifactServeResult {
+    return /\.html?$/i.test(request.path)
+      ? this.unreachablePage(request.offset, request.length)
+      : unavailable("failed", 503);
+  }
+
+  private resolve(
+    path: string,
+    signal: AbortSignal,
+  ): FileLookup | Promise<FileLookup> {
+    const own = this.resolveOwn(path);
+    if (own !== null) return own;
     // A miss inside our prefix may name a child artifact. The resolver needs
     // the full tree path in both cases, and referenced files stay unmodified.
-    const outside = this.outside(path);
-    return outside === null ? null : { entry: outside, compose: false };
+    const outside = this.outside(path, signal);
+    return outside instanceof Promise
+      ? outside.then(
+          (reference) => this.resolveOwn(path) ?? outsideFile(reference),
+        )
+      : outsideFile(outside);
+  }
+
+  private resolveOwn(path: string): ResolvedFile | null {
+    const entry = path.startsWith(this.treePrefix)
+      ? resolveManifestPath(this.manifest, path.slice(this.treePrefix.length))
+      : null;
+    return entry === null
+      ? null
+      : { entry, compose: isDocument(path, entry), bound: null };
   }
 
   private async rangeBytes(
-    entry: ArtifactManifestEntry,
+    file: ResolvedFile,
     offset: number,
     length: number,
     signal: AbortSignal,
   ): Promise<Uint8Array | Unavailable> {
+    const { entry } = file;
     const end = offset + Math.min(length, entry.byteLength - offset);
     const bytes = new Uint8Array(end - offset);
     // Even an empty object must be checked for availability at least once.
     if (entry.byteLength === 0) {
-      const block = await waitForRead(this.block(entry, 0), signal);
+      const block = await waitForRead(this.block(file, 0), signal);
       return block.kind === "unavailable" ? block : bytes;
     }
     let cursor = offset;
     while (cursor < end) {
       const index = Math.floor(cursor / BLOCK_BYTES);
-      const block = await waitForRead(this.block(entry, index), signal);
+      const block = await waitForRead(this.block(file, index), signal);
       if (block.kind === "unavailable") return block;
       if (block.sourceSize !== entry.byteLength) {
         return unavailable("invalid-span", 503);
@@ -387,10 +484,8 @@ export class ArtifactServer {
     return bytes;
   }
 
-  private documentBytes(
-    path: string,
-    entry: ArtifactManifestEntry,
-  ): Promise<ReadResult> {
+  private documentBytes(path: string, file: ResolvedFile): Promise<ReadResult> {
+    const { entry } = file;
     if (entry.byteLength > EPIC_READ_ARTIFACT_OBJECT_TEXT_MAX_BYTES) {
       return Promise.resolve(unavailable("document-too-large", 503));
     }
@@ -411,7 +506,7 @@ export class ArtifactServer {
     }
     return this.coalesce(`compose:${entry.sha256}`, async () => {
       const bytes = await this.rangeBytes(
-        entry,
+        file,
         0,
         entry.byteLength,
         this.readSignal,
@@ -433,24 +528,28 @@ export class ArtifactServer {
     });
   }
 
-  private block(
-    entry: ArtifactManifestEntry,
-    index: number,
-  ): Promise<ReadResult> {
-    const key = `block:${entry.sha256}:${index}`;
+  private block(file: ResolvedFile, index: number): Promise<ReadResult> {
+    const { entry, bound } = file;
+    // A span on the mount's own reader cannot stand in for a destination read.
+    const key =
+      bound === null
+        ? `block:${entry.sha256}:${index}`
+        : `outside:${bound.authorityKey}:${entry.sha256}:${index}`;
     const cached = this.cached(key, entry);
     if (cached !== null) return Promise.resolve(cached);
     return this.coalesce(key, async () => {
-      const result = await this.loadBlock(entry, index);
+      const result = await this.loadBlock(file, index);
       if (result.kind !== "unavailable") this.insert(key, result);
       return result;
     });
   }
 
   private async loadBlock(
-    entry: ArtifactManifestEntry,
+    file: ResolvedFile,
     index: number,
   ): Promise<ReadResult> {
+    const { entry, bound } = file;
+    const readSpan = bound?.readSpan ?? this.options.readSpan;
     const offset = index * BLOCK_BYTES;
     const bytes = new Uint8Array(
       Math.min(BLOCK_BYTES, entry.byteLength - offset),
@@ -461,7 +560,7 @@ export class ArtifactServer {
       const length = Math.max(1, bytes.length - received);
       let response: ArtifactReadSpanResult;
       try {
-        response = await this.options.readSpan(
+        response = await readSpan(
           entry.sha256,
           offset + received,
           length,
@@ -480,6 +579,7 @@ export class ArtifactServer {
         return unavailable("failed", 503);
       }
       this.readSignal.throwIfAborted();
+      if (bound?.isCurrent() === false) return unavailable("failed", 503);
       if ("unavailable" in response) {
         return unavailable(
           response.unavailable,

@@ -34,7 +34,6 @@ import type {
   ArtifactManifest,
   ArtifactReadSpan,
 } from "@/lib/sandbox/artifact-serving";
-import { NO_OUTSIDE_REFERENCE } from "@/lib/sandbox/artifact-serving";
 import { createHostObjectReader } from "@/lib/sandbox/artifact-serving/host-object-reader";
 import type { SandboxSize, SandboxStatus } from "@/lib/sandbox/bridge-host";
 import {
@@ -352,8 +351,9 @@ function useCardSource(props: {
   }, [scope.client, scope.epicId, stampedManifest, onCaptureMissing]);
   const resolveOutsideReference = useStableOutsideReferenceResolver(
     props.artifacts,
+    scope.epicId,
+    props.shown?.outsideReferences ?? false,
   );
-  const outsideReferences = props.shown?.outsideReferences ?? false;
   const treePath = props.location?.treePath;
   const entryPath = props.shown?.entryPath ?? props.location?.entryPath;
   return useMemo<ArtifactFrameSource | null>(() => {
@@ -366,9 +366,7 @@ function useCardSource(props: {
       treePath,
       entryPath,
       readSpan,
-      resolveOutsideReference: outsideReferences
-        ? resolveOutsideReference
-        : NO_OUTSIDE_REFERENCE,
+      resolveOutsideReference,
     };
   }, [
     treePath,
@@ -377,7 +375,6 @@ function useCardSource(props: {
     manifest,
     readSpan,
     resolveOutsideReference,
-    outsideReferences,
   ]);
 }
 

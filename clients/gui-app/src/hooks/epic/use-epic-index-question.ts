@@ -33,6 +33,7 @@ const NO_SUBSCRIPTION = (): (() => void) => () => undefined;
  * cancels reverts to that answer, and this keeps it from being asked again.
  */
 const RECOVERY_SENT = new WeakSet<object>();
+const PATH_DISPATCHES_ADMITTED = new WeakSet<AbortSignal>();
 
 /**
  * A number for each index session, so a task opened again on the same
@@ -80,6 +81,27 @@ export function useEpicIndexConfirmation(
     session === null ? NO_SUBSCRIPTION : session.store.subscribe,
     readConfirmation,
   );
+}
+
+/**
+ * Retire a path flight synchronously when its confirmation ends. The host
+ * coordinator can otherwise join a new confirmation to the old queued ask.
+ */
+export function subscribeToEpicIndexConfirmationLoss(
+  session: ArtifactIndexSession,
+  confirmation: string,
+  onLoss: () => void,
+): () => void {
+  return session.store.subscribe((current, previous) => {
+    if (
+      current.indexConfirmed === previous.indexConfirmed &&
+      current.authorityEpoch === previous.authorityEpoch &&
+      current.indexConfirmations === previous.indexConfirmations
+    ) {
+      return;
+    }
+    if (epicIndexConfirmationOf(session) !== confirmation) onLoss();
+  });
 }
 
 function isUnavailableAnswer(data: unknown): boolean {
@@ -143,6 +165,17 @@ export function claimEpicIndexQuestionAsk(
     return false;
   }
   if (unavailable) RECOVERY_SENT.add(entry);
+  return true;
+}
+
+/** The coordinator and transport can check the same attempt more than once. */
+export function claimEpicIndexResolvePathsDispatch(
+  entry: EpicIndexQuestionEntry,
+  dispatch: AbortSignal,
+): boolean {
+  if (PATH_DISPATCHES_ADMITTED.has(dispatch)) return true;
+  if (!claimEpicIndexQuestionAsk(entry, false)) return false;
+  PATH_DISPATCHES_ADMITTED.add(dispatch);
   return true;
 }
 
@@ -247,9 +280,13 @@ export function useEpicIndexQuestion<Method extends EpicIndexQuestionMethod>(
       entry.isActive(),
     [passIsCurrent, confirmation, session],
   );
-  const dispatchIsCurrent = (): boolean => {
+  const dispatchIsCurrent = (dispatch: AbortSignal): boolean => {
     const entry = queryClient.getQueryCache().get(entryHash);
-    return entry !== undefined && admits(entry);
+    if (entry === undefined || !admits(entry)) return false;
+    return (
+      method !== "epic.index.resolvePaths" ||
+      claimEpicIndexResolvePathsDispatch(entry, dispatch)
+    );
   };
   // Inferred here rather than in place: `Method` leaves the host query's
   // option type conditional, and a `retry` written into it is refused.
@@ -294,10 +331,25 @@ export function useEpicIndexQuestion<Method extends EpicIndexQuestionMethod>(
     preflight: () => {
       const entry = queryClient.getQueryCache().get(entryHash);
       if (entry === undefined || !admits(entry)) throw refused();
-      if (!claimEpicIndexQuestionAsk(entry, interactive)) throw refused();
+      const admitted =
+        method === "epic.index.resolvePaths"
+          ? epicIndexQuestionMayAsk(entry)
+          : claimEpicIndexQuestionAsk(entry, interactive);
+      if (!admitted) throw refused();
     },
     dispatchIsCurrent,
   });
+  useEffect(() => {
+    if (
+      method !== "epic.index.resolvePaths" ||
+      session === null ||
+      confirmation === null
+    )
+      return;
+    return subscribeToEpicIndexConfirmationLoss(session, confirmation, () => {
+      void queryClient.getQueryCache().get(entryHash)?.cancel({ revert: true });
+    });
+  }, [confirmation, entryHash, method, queryClient, session]);
   // The recovery ask for a cached `loading` answer, sent while a reader wants
   // the entry and the lane still holds the index confirmed under the
   // confirmation it is filed under. `isEnabled` is the query's own, which
