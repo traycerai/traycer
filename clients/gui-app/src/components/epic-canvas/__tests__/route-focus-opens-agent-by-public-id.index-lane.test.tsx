@@ -30,6 +30,7 @@ import { chatProjection } from "@/components/chat/__tests__/agent-reference-chip
 import {
   laneOf,
   openLaneListing,
+  untilRecordIs,
   type LaneListing,
 } from "@/components/chat/__tests__/agent-record-lane-listing";
 import { AGENT_ARTIFACT_RECORD_WAIT_MS } from "@/components/chat/agent-artifact-record-hold";
@@ -37,8 +38,15 @@ import {
   type EpicRouteFocusIntent,
   useEpicRouteSynchronization,
 } from "@/components/epic-canvas/hooks/use-epic-route-synchronization";
-import { __resetChatOpenExpectationsForTests } from "@/lib/chats/chat-open-expectations";
-import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
+import {
+  __resetChatOpenExpectationsForTests,
+  installChatOpenExpectation,
+  readChatOpenExpectation,
+} from "@/lib/chats/chat-open-expectations";
+import {
+  EpicSessionContext,
+  getOpenEpicRegistry,
+} from "@/lib/registries/epic-session-registry";
 import { resetNestedFocusNavigationIntentsForTests } from "@/lib/nested-focus-navigation-intent";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
@@ -106,6 +114,16 @@ vi.mock("@tanstack/react-router", async (importOriginal) => {
       };
       return router;
     },
+  };
+});
+
+// Every install the route makes goes through the real one; only the calls are kept.
+vi.mock("@/lib/chats/chat-open-expectations", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/lib/chats/chat-open-expectations")>();
+  return {
+    ...actual,
+    installChatOpenExpectation: vi.fn(actual.installChatOpenExpectation),
   };
 });
 
@@ -192,10 +210,14 @@ function agentAnswer(): ReferencedAgent {
   };
 }
 
-function answerNow(): void {
+function answerWith(agent: ReferencedAgent): void {
   hostMocks.request.mockImplementation(() =>
-    Promise.resolve({ result: { match: "agent", agent: agentAnswer() } }),
+    Promise.resolve({ result: { match: "agent", agent } }),
   );
+}
+
+function answerNow(): void {
+  answerWith(agentAnswer());
 }
 
 function openTiles(): ReadonlyArray<EpicCanvasTileRef> {
@@ -278,7 +300,7 @@ interface TaskInput {
 }
 
 /** A task that lists the answered chat and holds no artifact in its projection. */
-function openTask(input: TaskInput): LaneListing {
+function openTask(input: TaskInput, register: boolean): LaneListing {
   const task = openLaneListing({
     epicId: EPIC_ID,
     hostId: HOST_ID,
@@ -290,28 +312,61 @@ function openTask(input: TaskInput): LaneListing {
       },
     ],
     ...input,
-    register: true,
+    register,
   });
   listing = task;
   listings.push(task);
   return task;
 }
 
-function routeOn(task: LaneListing): ReactNode {
+function routeOn(task: LaneListing, intent: EpicRouteFocusIntent): ReactNode {
   return (
     <QueryClientProvider client={queryClient}>
       <EpicSessionContext value={task.handle}>
-        <Route intent={INTENT} />
+        <Route intent={intent} />
       </EpicSessionContext>
     </QueryClientProvider>
   );
 }
 
 function mountOnLane(input: TaskInput): LaneListing {
-  const task = openTask(input);
+  const task = openTask(input, true);
   answerNow();
-  view = render(routeOn(task));
+  view = render(routeOn(task, INTENT));
   return task;
+}
+
+/** A hold the request took on a task's record, and whether it has been released. */
+interface TrackedHold {
+  released: boolean;
+}
+
+/** Records every hold taken on the task's handle from now on. */
+function trackHolds(task: LaneListing): TrackedHold[] {
+  const holds: TrackedHold[] = [];
+  const takeHold = task.handle.holdArtifactRecord;
+  vi.spyOn(task.handle, "holdArtifactRecord").mockImplementation((id) => {
+    const hold: TrackedHold = { released: false };
+    holds.push(hold);
+    const release = takeHold(id);
+    return () => {
+      hold.released = true;
+      release();
+    };
+  });
+  return holds;
+}
+
+/** {@link mountOnLane}, recording the holds the request takes. */
+function mountTracked(input: TaskInput): {
+  readonly task: LaneListing;
+  readonly holds: TrackedHold[];
+} {
+  const task = openTask(input, true);
+  const holds = trackHolds(task);
+  answerNow();
+  view = render(routeOn(task, INTENT));
+  return { task, holds };
 }
 
 /** The task's handle replaced as production does: the registry lets it go, and the next is acquired and provided. */
@@ -320,9 +375,18 @@ function replaceTask(input: TaskInput): LaneListing {
   if (mounted === null || listing === null)
     throw new Error("no route is mounted");
   listing.leaveRegistry();
-  const next = openTask(input);
-  mounted.rerender(routeOn(next));
+  const next = openTask(input, true);
+  mounted.rerender(routeOn(next, INTENT));
   return next;
+}
+
+/** The task's handle replaced by `next`, which was opened without the registry: the old one is let go, `next` acquired and provided. */
+function swapInto(previous: LaneListing, next: LaneListing): void {
+  const mounted = view;
+  if (mounted === null) throw new Error("no route is mounted");
+  previous.leaveRegistry();
+  getOpenEpicRegistry().acquire(EPIC_ID, () => next.handle);
+  mounted.rerender(routeOn(next, INTENT));
 }
 
 /** Whether the request had answered, once the fake clock has run `ms`. */
@@ -376,6 +440,7 @@ afterEach(() => {
   view = null;
   vi.useRealTimers();
   hostMocks.request.mockReset();
+  vi.mocked(installChatOpenExpectation).mockReset();
   resetNegotiatedManifests();
   resetNegotiatedStreamVersions();
   __resetChatOpenExpectationsForTests();
@@ -466,7 +531,7 @@ describe("a route that names an agent by its public id, on a task read through t
     },
   );
 
-  it("refuses when the one budget runs out on a pin never answered, and a late unknownId answer does not reopen it", async () => {
+  it("refuses when the one budget runs out on a pin never answered, releasing the pin while the route stays mounted, and a late unknownId answer does not reopen it", async () => {
     const lane = laneOf([], "queued");
     const task = mountOnLane({ readsThroughLane: true, lane, arm: "lanes" });
     const session = task.session();
@@ -482,6 +547,9 @@ describe("a route that names an agent by its public id, on a task read through t
       expect(toastError).toHaveBeenCalledTimes(1);
     });
     const refusal = toastError.mock.calls[0];
+    await waitFor(() => {
+      expect(task.isPinned(session, CHAT_ID)).toBe(false);
+    });
     act(() => {
       lane.flush();
     });
@@ -539,6 +607,236 @@ describe("a route that names an agent by its public id, on a task read through t
       expect(toastError).toHaveBeenCalledTimes(1);
     });
     expect(openTiles()).toEqual([]);
+  });
+
+  it("places no tile and keeps no expectation when the pin turns pending after the route installed the expectation and before the tile is placed", async () => {
+    const real = vi.mocked(installChatOpenExpectation).getMockImplementation();
+    if (real === undefined) throw new Error("the install is not wrapped");
+    let installed = false;
+    vi.mocked(installChatOpenExpectation).mockImplementation(
+      (address, expected, askedText) => {
+        const install = real(address, expected, askedText);
+        const task = listing;
+        if (task === null) throw new Error("no task is open");
+        task.bind(laneOf([], "queued"));
+        installed = true;
+        return install;
+      },
+    );
+
+    mountOnLane({
+      readsThroughLane: true,
+      lane: laneOf([], "sync"),
+      arm: "lanes",
+    });
+    await waitFor(() => {
+      expect(installed).toBe(true);
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(AGENT_ARTIFACT_RECORD_WAIT_MS / 4);
+    });
+
+    expect(openTiles()).toEqual([]);
+    expect(
+      readChatOpenExpectation({
+        epicId: EPIC_ID,
+        chatId: CHAT_ID,
+        hostId: HOST_ID,
+      }),
+    ).toBeNull();
+  });
+
+  it("refuses at the original deadline when the pin turns pending again after its first answer and before the tile is placed, and a late answer does not reopen it", async () => {
+    const lane = laneOf([], "sync");
+    const real = vi.mocked(installChatOpenExpectation).getMockImplementation();
+    if (real === undefined) throw new Error("the install is not wrapped");
+    let installed = false;
+    vi.mocked(installChatOpenExpectation).mockImplementation(
+      (address, expected, askedText) => {
+        const install = real(address, expected, askedText);
+        lane.setIndexConfirmed(false);
+        installed = true;
+        return install;
+      },
+    );
+    mountOnLane({ readsThroughLane: true, lane, arm: "lanes" });
+    await waitFor(() => {
+      expect(installed).toBe(true);
+    });
+    const noticesBefore = toastError.mock.calls.length;
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(AGENT_ARTIFACT_RECORD_WAIT_MS);
+    });
+    await waitFor(() => {
+      expect(toastError.mock.calls.length).toBeGreaterThan(noticesBefore);
+    });
+    const noticesAtDeadline = toastError.mock.calls.length;
+    act(() => {
+      lane.setIndexConfirmed(true);
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(AGENT_ARTIFACT_RECORD_WAIT_MS);
+    });
+
+    expect(openTiles()).toEqual([]);
+    expect(toastError).toHaveBeenCalledTimes(noticesAtDeadline);
+  });
+
+  it("refuses a request whose deadline is past, though no timer ran, when the handle is replaced by one that already reads the record answered, and the new handle takes no hold", async () => {
+    const { task: first, holds } = mountTracked({
+      readsThroughLane: true,
+      lane: laneOf([], "queued"),
+      arm: "lanes",
+    });
+    await waitFor(() => {
+      expect(holds).toHaveLength(1);
+    });
+    const next = openTask(
+      { readsThroughLane: true, lane: laneOf([], "sync"), arm: "lanes" },
+      false,
+    );
+    next.handle.holdArtifactRecord(CHAT_ID);
+    await untilRecordIs(next.handle, CHAT_ID, "unknown");
+    const taken = vi.spyOn(next.handle, "holdArtifactRecord");
+
+    act(() => {
+      vi.setSystemTime(Date.now() + AGENT_ARTIFACT_RECORD_WAIT_MS + 1_000);
+      swapInto(first, next);
+    });
+
+    await waitFor(() => {
+      expect(toastError).toHaveBeenCalledTimes(1);
+    });
+    expect(openTiles()).toEqual([]);
+    expect(taken).not.toHaveBeenCalled();
+  });
+
+  it("takes no hold again on a replacement of the handle once the request has expired", async () => {
+    const { task: first, holds } = mountTracked({
+      readsThroughLane: true,
+      lane: laneOf([], "queued"),
+      arm: "lanes",
+    });
+    await waitFor(() => {
+      expect(holds).toHaveLength(1);
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(AGENT_ARTIFACT_RECORD_WAIT_MS);
+    });
+    await waitFor(() => {
+      expect(toastError).toHaveBeenCalledTimes(1);
+    });
+    const next = openTask(
+      { readsThroughLane: true, lane: laneOf([], "queued"), arm: "lanes" },
+      false,
+    );
+    const nextHolds = trackHolds(next);
+    const nextSession = next.session();
+    if (nextSession === null) throw new Error("no index session is open");
+
+    act(() => {
+      swapInto(first, next);
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(AGENT_ARTIFACT_RECORD_WAIT_MS / 4);
+    });
+
+    expect(nextHolds).toEqual([]);
+    expect(next.isPinned(nextSession, CHAT_ID)).toBe(false);
+    expect(toastError).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { name: "another public id", publicId: "other-public-id" },
+    { name: "no public id", publicId: null },
+  ])(
+    "holds nothing for an answer of the task with $name",
+    async ({ publicId }) => {
+      const task = openTask(
+        { readsThroughLane: true, lane: laneOf([], "queued"), arm: "lanes" },
+        true,
+      );
+      const holds = trackHolds(task);
+      answerWith({ ...agentAnswer(), publicId });
+      view = render(routeOn(task, INTENT));
+
+      await act(async () => {
+        await routeAnswered.promise;
+      });
+
+      expect(holds).toEqual([]);
+    },
+  );
+
+  describe("a refusal on a known collision", () => {
+    it.each([
+      {
+        name: "a new request",
+        unpinned: false,
+        exit: (task: LaneListing): void => {
+          view?.rerender(routeOn(task, { ...INTENT, focusedAt: 2 }));
+        },
+      },
+      {
+        name: "a replacement of the handle",
+        unpinned: true,
+        exit: (_task: LaneListing): void => {
+          replaceTask({
+            readsThroughLane: true,
+            lane: laneOf([LIVE_ENTRY], "sync"),
+            arm: "lanes",
+          });
+        },
+      },
+      {
+        name: "an unmount",
+        unpinned: true,
+        exit: (_task: LaneListing): void => {
+          view?.unmount();
+        },
+      },
+    ])(
+      "stands, holding the pin, long past the budget, and $name releases the hold",
+      async ({ unpinned, exit }) => {
+        const { task, holds } = mountTracked({
+          readsThroughLane: true,
+          lane: laneOf([LIVE_ENTRY], "sync"),
+          arm: "lanes",
+        });
+        const session = task.session();
+        if (session === null) throw new Error("no index session is open");
+        await act(async () => {
+          await routeAnswered.promise;
+        });
+        await waitFor(() => {
+          expect(toastError).toHaveBeenCalled();
+        });
+        const refused = toastError.mock.calls.length;
+
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(AGENT_ARTIFACT_RECORD_WAIT_MS * 3);
+        });
+
+        expect(toastError).toHaveBeenCalledTimes(refused);
+        expect(openTiles()).toEqual([]);
+        expect(holds.some((hold) => !hold.released)).toBe(true);
+        expect(task.isPinned(session, CHAT_ID)).toBe(true);
+
+        act(() => {
+          exit(task);
+        });
+
+        await waitFor(() => {
+          expect(holds[0].released).toBe(true);
+        });
+        if (unpinned) {
+          await waitFor(() => {
+            expect(task.isPinned(session, CHAT_ID)).toBe(false);
+          });
+        }
+      },
+    );
   });
 
   describe("the route re-reads the record the request decided on", () => {

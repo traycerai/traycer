@@ -1805,7 +1805,9 @@ export interface OpenEpicStoreHandle {
    * projection holds every record: the legacy arm, or a session that does not
    * read through the lane. Otherwise the row pin's answer, `pending` while the
    * lane is undecided, chosen but not open, or not answered yet, whether or
-   * not the worker has installed its arm yet.
+   * not the worker has installed its arm yet. A `deleted` or `unknown` answer
+   * reads `pending` unless it arrived under the index confirmation that holds
+   * now.
    */
   readonly pinnedArtifactRecordIn: (
     state: OpenEpicState,
@@ -7705,10 +7707,17 @@ export function createOpenEpicStore(
       if (shown !== undefined) return { state: "live", kind: shown.kind };
       return grant ?? pinned;
     },
-    pinnedArtifactRecordIn: (state, artifactId) =>
-      state.installedArm === "legacy"
-        ? null
-        : (options.artifactRecords?.read(artifactId) ?? null),
+    pinnedArtifactRecordIn: (state, artifactId) => {
+      const records = options.artifactRecords;
+      if (state.installedArm === "legacy" || records === undefined) return null;
+      const record = records.read(artifactId);
+      // A negative answer proves absence only under the confirmation that
+      // holds now: one kept across a dropped confirmation is stale.
+      return (record?.state === "unknown" || record?.state === "deleted") &&
+        !records.answerConfirmed(artifactId)
+        ? PENDING_ARTIFACT_RECORD
+        : record;
+    },
     holdArtifactRecord: (artifactId) =>
       options.artifactRecords?.hold(artifactId) ?? NO_RECORD_HOLD,
     subscribeArtifactRecords: (listener) =>

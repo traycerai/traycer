@@ -534,10 +534,7 @@ function decideFocusVerdict(input: {
   if (agent.publicId === null) {
     return { kind: "refused", notice: AGENT_MATCH_UNAVAILABLE_NOTICE };
   }
-  if (
-    agent.identity.taskId !== epicId ||
-    agent.publicId.toLowerCase() !== publicId.toLowerCase()
-  ) {
+  if (!answersFocusRequest(agent, epicId, publicId)) {
     return { kind: "refused", notice: AGENT_TARGET_CHANGED_NOTICE };
   }
   if (facts.listed === "pending" && !facts.listedWaitExpired) return ASKING;
@@ -810,27 +807,37 @@ function focusOpenRefusal(input: FocusOpenInput, notice: string): Verdict {
 /**
  * A focus request's wait for its task's index lane to say whether an
  * artifact holds the answered chat id. It holds the record until the route
- * has spent the request (`applied`) or the request ends, with one budget per
- * request (`key`): counted from its first hold and kept across a handle
- * replacement. Returns whether that budget ran out with the record still
- * pending. An answer for another task holds nothing.
+ * has spent the request (`applied`), the request ends, or its budget runs
+ * out: one budget per request (`key`), counted from its first hold and kept
+ * across a handle replacement. Returns whether the record was pending at
+ * the deadline or at any moment after it; from then on nothing is held
+ * again. An answer that cannot open for this request holds nothing.
+ *
+ * A refusal on a known collision keeps the hold: a refusal is decided again
+ * on the facts as they move, and a released pin would read `pending` and
+ * turn the request back to asking.
  */
 function useAnsweredRecordWait(input: {
   readonly handle: OpenEpicStoreHandle;
   readonly key: string;
   readonly epicId: string;
+  readonly publicId: string;
   readonly agent: ReferencedAgent | null;
   readonly applied: boolean;
 }): boolean {
-  const { handle, key } = input;
+  const { handle, key, agent } = input;
   const [expiredKey, setExpiredKey] = useState<string | null>(null);
+  const expired = expiredKey === key;
   const budget = useRef<{
     readonly key: string;
     readonly deadline: number;
   } | null>(null);
   const chatId =
-    !input.applied && input.agent?.identity.taskId === input.epicId
-      ? input.agent.identity.chatId
+    !input.applied &&
+    !expired &&
+    agent !== null &&
+    answersFocusRequest(agent, input.epicId, input.publicId)
+      ? agent.identity.chatId
       : null;
   useEffect(() => {
     if (chatId === null) return undefined;
@@ -841,21 +848,34 @@ function useAnsweredRecordWait(input: {
       };
     }
     const ended = new AbortController();
-    const hold = holdAgentArtifactRecord(
-      handle,
-      chatId,
-      ended.signal,
-      Math.max(0, budget.current.deadline - Date.now()),
-    );
-    void hold.settled.then(() => {
-      if (!ended.signal.aborted && hold.expired()) setExpiredKey(key);
+    // A replaced handle ends its hold `lost`: the next handle takes the rest
+    // of the budget when this effect runs again for it.
+    const hold = holdAgentArtifactRecord(handle, chatId, {
+      signal: ended.signal,
+      deadline: budget.current.deadline,
+      onEnd: (end) => {
+        if (end === "expired") setExpiredKey(key);
+      },
     });
     return () => {
       ended.abort();
       hold.release();
     };
   }, [chatId, handle, key]);
-  return expiredKey === key;
+  return expired;
+}
+
+/** Whether `agent` is an agent of task `epicId` under the public id the request names. */
+function answersFocusRequest(
+  agent: ReferencedAgent,
+  epicId: string,
+  publicId: string,
+): boolean {
+  return (
+    agent.publicId !== null &&
+    agent.identity.taskId === epicId &&
+    agent.publicId.toLowerCase() === publicId.toLowerCase()
+  );
 }
 
 /**
@@ -919,6 +939,7 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
     handle,
     key,
     epicId,
+    publicId,
     agent,
     applied,
   });

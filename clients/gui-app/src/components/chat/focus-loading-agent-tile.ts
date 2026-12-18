@@ -30,6 +30,7 @@ import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import type { ReferencedAgent } from "@traycer/protocol/host/agent/reference";
 import { listedAgentMatch, listedAgentMatchIn } from "./located-agent-open";
+import { agentOpenTaskServed } from "./agent-artifact-record-hold";
 import { listedOwnersOf } from "./use-listed-chat-rows";
 
 interface LoadingFocusTarget {
@@ -149,6 +150,7 @@ function findTarget(input: FocusLoadingAgentInput): LoadingFocusTarget | null {
     !state.openTabOrder.includes(tabId) ||
     state.tabsById[tabId]?.epicId !== epicId ||
     task.epicId !== epicId ||
+    !agentOpenTaskServed(task) ||
     listedAgentMatchIn(task, agent, taskHostId) !== "same"
   )
     return null;

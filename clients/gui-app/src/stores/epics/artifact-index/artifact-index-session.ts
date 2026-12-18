@@ -187,6 +187,17 @@ export interface ArtifactIndexSession {
   /** Pin `artifactId` at `grade` until the returned release runs. */
   acquirePin(artifactId: string, grade: EpicIndexPinGrade): () => void;
   /**
+   * Whether the answer `artifactId`'s pin holds arrived while the index was
+   * confirmed, and the index has stayed confirmed since. A `standing` that
+   * drops confirmation leaves answers in place, and the one that restores it
+   * is not ordered before the answers of pins that moved meanwhile; a pin
+   * that did not move is not answered again. Holders of one id share its pin
+   * and an unpin waits for the next flush, so an id held, or held again
+   * before that flush, across a drop stays unconfirmed until it moves; one
+   * pinned after its unpin flushed is answered afresh.
+   */
+  pinAnswerConfirmed(artifactId: string): boolean;
+  /**
    * The first answer a holder at `grade` may act on, pinning `artifactId`
    * until it arrives: for an action on an artifact nothing on screen holds (a
    * click on a search hit, a chip, a reference). Ends only on that answer,
@@ -374,6 +385,8 @@ export function createArtifactIndexSession(
   /** The grade each id is held at on the wire. */
   const wirePins = new Map<string, EpicIndexPinGrade>();
   const recentAnswers = new Map<string, ArtifactPinAnswer>();
+  /** Each answer taken while the index was confirmed: the confirmation it came under. */
+  const answeredUnder = new WeakMap<ArtifactPinAnswer, number>();
   const sizer = createIndexMemorySizer();
   const rowBound: IndexCacheTarget = {
     maxCachedRows: CACHED_INDEX_ROWS,
@@ -1232,14 +1245,24 @@ export function createArtifactIndexSession(
         handleLevelEvent(event);
         return;
       case "pin-answer":
-        update((state) =>
-          applyIndexPinAnswer(
+        // Stamped inside the transition, so a subscriber the publication
+        // calls already reads the answer as confirmed.
+        update((state) => {
+          const next = applyIndexPinAnswer(
             state,
             event.artifactId,
             event.grade,
             event.answer,
-          ),
-        );
+          );
+          const answer =
+            next === state
+              ? null
+              : (indexPinOf(next, event.artifactId)?.answer ?? null);
+          if (answer !== null && next.indexConfirmed) {
+            answeredUnder.set(answer, next.indexConfirmations);
+          }
+          return next;
+        });
         return;
       case "pin-uncovered":
         wirePins.delete(event.artifactId);
@@ -1280,6 +1303,15 @@ export function createArtifactIndexSession(
     store,
     holdLevel,
     acquirePin,
+    pinAnswerConfirmed(artifactId) {
+      const state = store.getState();
+      const answer = indexPinOf(state, artifactId)?.answer ?? null;
+      return (
+        answer !== null &&
+        state.indexConfirmed &&
+        answeredUnder.get(answer) === state.indexConfirmations
+      );
+    },
     awaitPinAnswer,
 
     locate(purpose, artifactId, sort) {

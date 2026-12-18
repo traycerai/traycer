@@ -138,6 +138,8 @@ export function createArtifactRecordPort(
     },
     authorityEpoch: () =>
       laneSession()?.store.getState().authorityEpoch ?? null,
+    answerConfirmed: (artifactId) =>
+      laneSession()?.pinAnswerConfirmed(artifactId) ?? false,
     hold(artifactId) {
       holds.set(artifactId, (holds.get(artifactId) ?? 0) + 1);
       settleWatching();

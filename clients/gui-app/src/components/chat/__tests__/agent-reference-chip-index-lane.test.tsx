@@ -10,6 +10,7 @@ import {
   answerReference,
   chatInstancesOnCanvas,
   chipOfChatA,
+  holdReCheck,
   mocks,
   navigation,
   renderMarkdown,
@@ -19,6 +20,10 @@ import {
 import {
   laneOf,
   openLaneListing,
+  replaceInRegistry,
+  untilIndexConfirmed,
+  untilRecordIs,
+  untilUnpinned,
   type LaneListing,
   type LaneListingInput,
 } from "@/components/chat/__tests__/agent-record-lane-listing";
@@ -35,19 +40,34 @@ import {
 import { AGENT_ARTIFACT_RECORD_WAIT_MS } from "@/components/chat/agent-artifact-record-hold";
 import { AGENT_MATCH_UNAVAILABLE_NOTICE } from "@/lib/chats/address-open-notices";
 
-let listing: LaneListing | null = null;
+const listings: LaneListing[] = [];
 
 afterEach(() => {
-  listing?.dispose();
-  listing = null;
+  for (const task of listings.splice(0)) task.dispose();
 });
 
 const LIVE_ENTRY = entryOf(CHAT_A_ID, { kind: "spec" });
 
 function laneTask(input: LaneListingInput): LaneListing {
-  listing = openLaneListing(input);
-  statePublicIds(listing.handle, [{ chatId: CHAT_A_ID, publicId: PUBLIC_A }]);
-  return listing;
+  const task = openLaneListing(input);
+  listings.push(task);
+  statePublicIds(task.handle, [{ chatId: CHAT_A_ID, publicId: PUBLIC_A }]);
+  return task;
+}
+
+/** The task's handle replaced in the registry as production does, by one on a lane of its own. */
+function replaceTask(task: LaneListing): LaneListing {
+  const next = replaceInRegistry(task, {
+    epicId: OPEN_TASK_ID,
+    hostId: HOST_ID,
+    chats: [CHAT_A],
+    readsThroughLane: true,
+    lane: laneOf([], "queued"),
+    register: true,
+    arm: "lanes",
+  });
+  listings.push(next);
+  return next;
 }
 
 /** The click on the chip of chat A, which the list draws and the host re-checks. */
@@ -66,6 +86,32 @@ async function clickChip(task: LaneListing): Promise<void> {
   await waitFor(() => {
     expect(resolveCalls(mocks.request)).toBe(1);
   });
+}
+
+/** The host's answer to the click's re-check, held back until released. */
+interface HeldResolver {
+  readonly release: () => void;
+}
+
+/** {@link clickChip}, with the host's re-check asked at once and left unanswered. */
+async function clickChipWithResolverHeld(
+  task: LaneListing,
+): Promise<HeldResolver> {
+  answerReference(
+    referencedAgent({
+      taskId: OPEN_TASK_ID,
+      chatId: CHAT_A_ID,
+      publicId: PUBLIC_A,
+    }),
+    {},
+  );
+  const held = holdReCheck();
+  renderMarkdown(task.handle, `Ask ${PUBLIC_A} now.`);
+  fireEvent.click(await chipOfChatA());
+  await waitFor(() => {
+    expect(resolveCalls(mocks.request)).toBe(1);
+  });
+  return { release: held.release };
 }
 
 /** The click's own budget, run out on the fake clock. */
@@ -210,6 +256,150 @@ describe("a click on a chat of a task read through the index lane", () => {
     expect(mocks.openTile).not.toHaveBeenCalled();
   });
 
+  it("refuses once at the deadline while the re-check is still in flight, and a late pin answer and a late re-check answer open nothing", async () => {
+    const lane = laneOf([], "queued");
+    const task = laneTask({
+      epicId: OPEN_TASK_ID,
+      hostId: HOST_ID,
+      chats: [CHAT_A],
+      readsThroughLane: true,
+      lane,
+      register: true,
+      arm: "lanes",
+    });
+    const session = task.session();
+    if (session === null) throw new Error("no index session is open");
+    const resolver = await clickChipWithResolverHeld(task);
+
+    await runOutTheBudget();
+
+    await waitFor(() => {
+      expect(toastError).toHaveBeenCalledTimes(1);
+    });
+    expect(toastError).toHaveBeenCalledWith(AGENT_MATCH_UNAVAILABLE_NOTICE);
+    await waitFor(() => {
+      expect(task.isPinned(session, CHAT_A_ID)).toBe(false);
+    });
+    act(() => {
+      lane.flush();
+      resolver.release();
+    });
+    await runOutTheBudget();
+    expect(toastError).toHaveBeenCalledTimes(1);
+    expect(mocks.openTile).not.toHaveBeenCalled();
+  });
+
+  it("refuses once, opening nothing, when the task's handle is replaced in the middle of the wait, whatever the old handle's lane says after", async () => {
+    const replaced = laneOf([], "queued");
+    const task = laneTask({
+      epicId: OPEN_TASK_ID,
+      hostId: HOST_ID,
+      chats: [CHAT_A],
+      readsThroughLane: true,
+      lane: replaced,
+      register: true,
+      arm: "lanes",
+    });
+    const resolver = await clickChipWithResolverHeld(task);
+
+    replaceTask(task);
+
+    await waitFor(() => {
+      expect(toastError).toHaveBeenCalledTimes(1);
+    });
+    act(() => {
+      replaced.flush();
+      resolver.release();
+    });
+    await runOutTheBudget();
+    expect(toastError).toHaveBeenCalledTimes(1);
+    expect(mocks.openTile).not.toHaveBeenCalled();
+    expect(chatInstancesOnCanvas(CHAT_A_ID)).toEqual([]);
+  });
+
+  it("refuses once, opening nothing, when the answers arrive past the deadline though the click's timer has not run", async () => {
+    const lane = laneOf([], "queued");
+    const task = laneTask({
+      epicId: OPEN_TASK_ID,
+      hostId: HOST_ID,
+      chats: [CHAT_A],
+      readsThroughLane: true,
+      lane,
+      register: true,
+      arm: "lanes",
+    });
+    const resolver = await clickChipWithResolverHeld(task);
+
+    act(() => {
+      vi.setSystemTime(Date.now() + AGENT_ARTIFACT_RECORD_WAIT_MS + 1_000);
+      lane.flush();
+      resolver.release();
+    });
+
+    await waitFor(() => {
+      expect(toastError).toHaveBeenCalledTimes(1);
+    });
+    await runOutTheBudget();
+    expect(toastError).toHaveBeenCalledTimes(1);
+    expect(mocks.openTile).not.toHaveBeenCalled();
+  });
+
+  describe("a negative answer made stale by a same-epoch drop and restore of the index", () => {
+    /** The chat id's pin, answered `unknownId` for a holder of the test's own, then stale. */
+    async function staleNegative(): Promise<{
+      readonly task: LaneListing;
+      readonly releaseHolder: () => void;
+    }> {
+      const lane = laneOf([], "sync");
+      const task = laneTask({
+        epicId: OPEN_TASK_ID,
+        hostId: HOST_ID,
+        chats: [CHAT_A],
+        readsThroughLane: true,
+        lane,
+        register: true,
+        arm: "lanes",
+      });
+      const index = task.session();
+      if (index === null) throw new Error("no index session is open");
+      const releaseHolder = task.handle.holdArtifactRecord(CHAT_A_ID);
+      await untilRecordIs(task.handle, CHAT_A_ID, "unknown");
+      lane.setIndexConfirmed(false);
+      await untilRecordIs(task.handle, CHAT_A_ID, "pending");
+      lane.setIndexConfirmed(true);
+      await untilIndexConfirmed(index, true);
+      return { task, releaseHolder };
+    }
+
+    it("is not read as absence by a click that shares the pin with a holder that keeps it, and the click refuses at its deadline", async () => {
+      const { task, releaseHolder } = await staleNegative();
+
+      await clickChip(task);
+      await runOutTheBudget();
+
+      await waitFor(() => {
+        expect(toastError).toHaveBeenCalledTimes(1);
+      });
+      expect(mocks.openTile).not.toHaveBeenCalled();
+      releaseHolder();
+    });
+
+    it("lets a click open once the pin was unpinned, the unpin flushed, and the click's pin is answered afresh", async () => {
+      const { task, releaseHolder } = await staleNegative();
+      const index = task.session();
+      if (index === null) throw new Error("no index session is open");
+      releaseHolder();
+      await untilUnpinned(index, CHAT_A_ID);
+
+      await clickChip(task);
+
+      await waitFor(() => {
+        expect(mocks.openTile).toHaveBeenCalledTimes(1);
+      });
+      expect(toastError).not.toHaveBeenCalled();
+    });
+  });
+
   describe("cold, before the worker has installed an arm, with the chat listed and the projection empty", () => {
     it.each([
       {
@@ -329,6 +519,85 @@ describe("a click on a chat of a task read through the index lane", () => {
           expect(mocks.openTile).toHaveBeenCalledTimes(1);
         });
         expect(chatInstancesOnCanvas(CHAT_A_ID)).toHaveLength(placed);
+      },
+    );
+  });
+  describe("the placement reads a task handle that still serves the task, on the facts as they are", () => {
+    it.each([
+      {
+        name: "loses its confirmation",
+        change: (lane: FakeEpicIndexLane): void => {
+          lane.setIndexConfirmed(false);
+        },
+      },
+      {
+        name: "loses its confirmation and regains it, with no fresh answer for the pin",
+        change: (lane: FakeEpicIndexLane): void => {
+          lane.setIndexConfirmed(false);
+          lane.setIndexConfirmed(true);
+        },
+      },
+    ])(
+      "places no tile when the index $name between the decision and the placement",
+      async ({ change }) => {
+        const lane = laneOf([], "sync");
+        const task = laneTask({
+          epicId: OPEN_TASK_ID,
+          hostId: HOST_ID,
+          chats: [CHAT_A],
+          readsThroughLane: true,
+          lane,
+          register: true,
+          arm: "lanes",
+        });
+        navigation.beforeOpen = () => {
+          change(lane);
+        };
+
+        await clickChip(task);
+
+        await waitFor(() => {
+          expect(mocks.openTile).toHaveBeenCalledTimes(1);
+        });
+        expect(chatInstancesOnCanvas(CHAT_A_ID)).toEqual([]);
+      },
+    );
+
+    it.each([
+      {
+        name: "handle is replaced",
+        change: (task: LaneListing): void => {
+          replaceTask(task);
+        },
+      },
+      {
+        name: "access is lost",
+        change: (task: LaneListing): void => {
+          task.handle.store.setState({ accessLost: true });
+        },
+      },
+    ])(
+      "places no tile when the task's $name between the decision and the placement",
+      async ({ change }) => {
+        const task = laneTask({
+          epicId: OPEN_TASK_ID,
+          hostId: HOST_ID,
+          chats: [CHAT_A],
+          readsThroughLane: true,
+          lane: laneOf([], "sync"),
+          register: true,
+          arm: "lanes",
+        });
+        navigation.beforeOpen = () => {
+          change(task);
+        };
+
+        await clickChip(task);
+
+        await waitFor(() => {
+          expect(mocks.openTile).toHaveBeenCalledTimes(1);
+        });
+        expect(chatInstancesOnCanvas(CHAT_A_ID)).toEqual([]);
       },
     );
   });

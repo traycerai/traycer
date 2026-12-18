@@ -32,7 +32,7 @@ export interface LaneListing {
     session: ArtifactIndexSession,
     artifactId: string,
   ) => boolean;
-  /** Takes the task out of the registry: the handle is no longer the one serving it. */
+  /** Lets the registry go of the task's handle. Another acquired afterwards replaces it. */
   readonly leaveRegistry: () => void;
   readonly dispose: () => void;
 }
@@ -163,4 +163,71 @@ export function openLaneListing(input: LaneListingInput): LaneListing {
       sources.dispose();
     },
   };
+}
+
+/**
+ * Replaces the task's handle in the registry as production does: the registry
+ * lets `previous` go, and a new handle is acquired for the task.
+ */
+export function replaceInRegistry(
+  previous: LaneListing,
+  input: LaneListingInput,
+): LaneListing {
+  previous.leaveRegistry();
+  return openLaneListing({ ...input, register: true });
+}
+
+/** Resolves once the handle reads the artifact's record as `state`. */
+export function untilRecordIs(
+  handle: OpenEpicStoreHandle,
+  artifactId: string,
+  state: "live" | "deleted" | "unknown" | "pending",
+): Promise<void> {
+  return new Promise((resolve) => {
+    const check = (): void => {
+      if (
+        handle.pinnedArtifactRecordIn(handle.store.getState(), artifactId)
+          ?.state === state
+      ) {
+        off();
+        resolve();
+      }
+    };
+    const off = handle.subscribeArtifactRecords(check);
+    check();
+  });
+}
+
+/** Resolves once the session holds the index as confirmed (or not), as the lane last stated it. */
+export function untilIndexConfirmed(
+  session: ArtifactIndexSession,
+  confirmed: boolean,
+): Promise<void> {
+  return new Promise((resolve) => {
+    const check = (): void => {
+      if (session.store.getState().indexConfirmed === confirmed) {
+        off();
+        resolve();
+      }
+    };
+    const off = session.store.subscribe(check);
+    check();
+  });
+}
+
+/** Resolves once the session no longer holds a pin for the artifact: its unpin has flushed. */
+export function untilUnpinned(
+  session: ArtifactIndexSession,
+  artifactId: string,
+): Promise<void> {
+  return new Promise((resolve) => {
+    const check = (): void => {
+      if (indexPinOf(session.store.getState(), artifactId) === null) {
+        off();
+        resolve();
+      }
+    };
+    const off = session.store.subscribe(check);
+    check();
+  });
 }

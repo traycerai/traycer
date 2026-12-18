@@ -100,8 +100,10 @@ import {
 } from "./focus-loading-agent-tile";
 import {
   AGENT_ARTIFACT_RECORD_WAIT_MS,
+  agentOpenTaskServed,
   holdAgentArtifactRecord,
 } from "./agent-artifact-record-hold";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 
 const METHOD = "agent.resolveReference";
 
@@ -389,6 +391,23 @@ export function useAgentAddressOpen(args: {
         handle === null
           ? null
           : (getEpicSessionHandleHostId(handle) ?? canvasHostId);
+      // The open task's handle and host while that handle still serves the
+      // task `epicId`: a placement never reads a replaced handle's list.
+      const servingTask = (
+        epicId: string,
+      ): {
+        readonly task: OpenEpicStoreHandle;
+        readonly host: string;
+      } | null => {
+        if (
+          handle === null ||
+          handle.epicId !== epicId ||
+          !agentOpenTaskServed(handle)
+        )
+          return null;
+        const host = getEpicSessionHandleHostId(handle) ?? canvasHostId;
+        return host === null ? null : { task: handle, host };
+      };
       const unavailableOpenNotice = reachable
         ? AGENT_MATCH_UNAVAILABLE_NOTICE
         : AGENT_LOOKUP_UNAVAILABLE_NOTICE;
@@ -464,17 +483,13 @@ export function useAgentAddressOpen(args: {
           focusOnly: verdict.focusOnly === true,
           ...(joinConnection ? { joinConnection: true as const } : {}),
           checkDestination: (canvasState, tabId, placement) => {
-            const host =
-              handle === null
-                ? null
-                : (getEpicSessionHandleHostId(handle) ?? canvasHostId);
-            if (
-              handle === null ||
-              handle.epicId !== address.epicId ||
-              host === null
-            )
-              return false;
-            const listed = listedAgentMatchIn(handle, agent, host);
+            const serving = servingTask(address.epicId);
+            if (serving === null) return false;
+            const listed = listedAgentMatchIn(
+              serving.task,
+              agent,
+              serving.host,
+            );
             if (placement.kind === "created") {
               if (verdict.expected !== null)
                 return !listedRefusesNewOpen(listed);
@@ -789,16 +804,20 @@ export function useAgentAddressOpen(args: {
       asking.current = true;
       pendingClicks.current.add(click);
       // Kept through the decision and the placement or refusal it makes, so
-      // every check of the click reads the same answer for the chat id.
+      // every check of the click reads the same answer for the chat id. A
+      // budget run out with the record pending, or a task handle replaced or
+      // its access lost, ends the click whatever its re-check answers later.
       const hold =
         ownTask === null
           ? null
-          : holdAgentArtifactRecord(
-              ownTask,
-              shown.identity.chatId,
-              click.signal,
-              AGENT_ARTIFACT_RECORD_WAIT_MS,
-            );
+          : holdAgentArtifactRecord(ownTask, shown.identity.chatId, {
+              signal: click.signal,
+              deadline: Date.now() + AGENT_ARTIFACT_RECORD_WAIT_MS,
+              onEnd: () => {
+                if (!click.signal.aborted) raiseNotice(unavailableOpenNotice);
+                click.abort();
+              },
+            });
       // Once started, a re-check that cannot answer is not tried again. It
       // refuses only once the chat is known to be served by a computer.
       const lookUp = (): Promise<AddressLookup> =>
