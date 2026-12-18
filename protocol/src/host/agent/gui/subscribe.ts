@@ -3417,7 +3417,7 @@ const chatSubscribePortForwardsChangedServerFrameSchema = lazySchema(() =>
 );
 
 /** `1.65`: the same frame with forwards on any port from 1. */
-const chatSubscribePortForwardsChangedServerFrameSchemaLive = lazySchema(() =>
+const chatSubscribePortForwardsChangedServerFrameSchemaV165 = lazySchema(() =>
   chatSubscribePortForwardsChangedServerFrameSchema.extend({
     portForwards: z.array(chatPortForwardSchema).default([]),
   }),
@@ -9783,7 +9783,7 @@ function composeOpenChatWindowedServerFrameSchema<
     | typeof chatSubscribeIndexChangedServerFrameSchemaV153,
   PortForwardsChanged extends
     | typeof chatSubscribePortForwardsChangedServerFrameSchema
-    | typeof chatSubscribePortForwardsChangedServerFrameSchemaLive,
+    | typeof chatSubscribePortForwardsChangedServerFrameSchemaV165,
 >(parts: {
   snapshot: Snapshot;
   turnState: TurnState;
@@ -10215,7 +10215,7 @@ const openChatSubscribeWindowedServerFrameSchemaV165 = lazySchema(() =>
       skeletonChunk: chatSubscribeSkeletonChunkServerFrameSchemaV153,
       indexChanged: chatSubscribeIndexChangedServerFrameSchemaV153,
       portForwardsChanged:
-        chatSubscribePortForwardsChangedServerFrameSchemaLive,
+        chatSubscribePortForwardsChangedServerFrameSchemaV165,
     }).options,
     chatSubscribePersonWriteChangedServerFrameSchema,
     chatSubscribeAccessPublicationChangedServerFrameSchema,
@@ -10239,7 +10239,7 @@ export const openChatSubscribeWindowedServerFrameSchema = lazySchema(() =>
       skeletonChunk: chatSubscribeSkeletonChunkServerFrameSchemaV153,
       indexChanged: chatSubscribeIndexChangedServerFrameSchemaV153,
       portForwardsChanged:
-        chatSubscribePortForwardsChangedServerFrameSchemaLive,
+        chatSubscribePortForwardsChangedServerFrameSchemaV165,
     }).options,
     chatSubscribePersonWriteChangedServerFrameSchema,
     chatSubscribeAccessPublicationChangedServerFrameSchema,
@@ -10253,7 +10253,7 @@ export const chatSubscribeServerFrameSchema = lazySchema(() =>
     }),
     chatSubscribeTurnStateChangedServerFrameSchemaLive,
     chatSubscribeManagedCommandsChangedServerFrameSchemaV151,
-    chatSubscribePortForwardsChangedServerFrameSchemaLive,
+    chatSubscribePortForwardsChangedServerFrameSchemaV165,
     chatSubscribeHeldUpdatesChangedServerFrameSchema,
     chatSubscribeThinkingTokensServerFrameSchema,
     messageDeliveryChangedServerFrameSchemaV142,
@@ -10985,7 +10985,7 @@ export const chatSubscribeWindowedServerFrameSchema = lazySchema(() =>
     }),
     chatSubscribeTurnStateChangedServerFrameSchemaLive,
     chatSubscribeManagedCommandsChangedServerFrameSchemaV151,
-    chatSubscribePortForwardsChangedServerFrameSchemaLive,
+    chatSubscribePortForwardsChangedServerFrameSchemaV165,
     chatSubscribeHeldUpdatesChangedServerFrameSchema,
     chatSubscribeThinkingTokensServerFrameSchema,
     messageDeliveryChangedServerFrameSchemaV142,

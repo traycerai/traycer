@@ -30,17 +30,16 @@ import {
 import { z } from "zod";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 
-/** The lowest port a current line carries. Port 0 is never a forward's port. */
-export const PORT_FORWARD_MIN_PORT = 1;
+/**
+ * The lowest port a host offers to forward or creates a forward on. It comes
+ * down only once both computers support lower ports and older apps can read
+ * them; until then a lower port is read, never created.
+ */
+export const PORT_FORWARD_MIN_PORT = 1024;
 export const PORT_FORWARD_MAX_PORT = 65_535;
 
-/**
- * The lowest port a host offers to forward or creates a forward on. Separate
- * from {@link PORT_FORWARD_MIN_PORT}: apps and hosts read the whole range
- * first, and the offer comes down only once older apps, which read nothing
- * below 1024, are gone.
- */
-export const PORT_FORWARD_OFFER_MIN_PORT = 1024;
+/** The lowest port a current line carries. Port 0 is never a forward's port. */
+const PORT_FORWARD_READ_MIN_PORT = 1;
 
 /** How many recent events an owned forward keeps; older ones fall off the front. */
 export const PORT_FORWARD_RECENT_EVENT_LIMIT = 20;
@@ -62,7 +61,7 @@ const portForwardPortSchemaPreLowPorts = lazySchema(() =>
 export const portForwardPortSchema = lazySchema(() =>
   z.union([
     portForwardPortSchemaPreLowPorts,
-    z.number().int().min(PORT_FORWARD_MIN_PORT).max(1023),
+    z.number().int().min(PORT_FORWARD_READ_MIN_PORT).max(1023),
   ]),
 );
 
@@ -119,14 +118,22 @@ export const portForwardCountersSchema = lazySchema(() =>
 );
 export type PortForwardCounters = z.infer<typeof portForwardCountersSchema>;
 
-/** The owned forward, as the owning host reports it. */
-export const ownedPortForwardSchema = lazySchema(() =>
+/** The owned forward as `portForward.listForHost` 1.0 binds it. Frozen. */
+const ownedPortForwardSchemaPreLowPorts = lazySchema(() =>
   z.object({
     forwardId: z.string().min(1),
     epicId: z.string().min(1),
     ownerAgentId: z.string().min(1),
     description: z.string(),
-    ...forwardEndsFields(portForwardPortSchema),
+    target: z.object({
+      hostId: z.string().min(1),
+      port: portForwardPortSchemaPreLowPorts,
+    }),
+    listen: z.object({
+      hostId: z.string().min(1),
+      requestedPort: portForwardPortSchemaPreLowPorts,
+      boundPort: portForwardPortSchemaPreLowPorts.nullable(),
+    }),
     state: portForwardStateSchema,
     /** Why it is `interrupted` or `stopped`; null otherwise. */
     stateReason: z.string().nullable(),
@@ -135,13 +142,14 @@ export const ownedPortForwardSchema = lazySchema(() =>
     recentEvents: z.array(portForwardEventSchema),
   }),
 );
-export type OwnedPortForward = z.infer<typeof ownedPortForwardSchema>;
 
-const ownedPortForwardSchemaPreLowPorts = lazySchema(() =>
-  ownedPortForwardSchema.extend(
-    forwardEndsFields(portForwardPortSchemaPreLowPorts),
+/** The owned forward, as the owning host reports it. */
+export const ownedPortForwardSchema = lazySchema(() =>
+  ownedPortForwardSchemaPreLowPorts.extend(
+    forwardEndsFields(portForwardPortSchema),
   ),
 );
+export type OwnedPortForward = z.infer<typeof ownedPortForwardSchema>;
 
 /**
  * One of an agent's forwards as its CHAT shows it (`chat.subscribe@1.14`,
@@ -166,11 +174,20 @@ export const chatPortForwardStateSchema = lazySchema(() =>
 );
 export type ChatPortForwardState = z.infer<typeof chatPortForwardStateSchema>;
 
-export const chatPortForwardSchema = lazySchema(() =>
+/** The chat row as `chat.subscribe` 1.14 to 1.64 bind it. Frozen. */
+export const chatPortForwardSchemaPreLowPorts = lazySchema(() =>
   z.object({
     forwardId: z.string().min(1),
     description: z.string(),
-    ...forwardEndsFields(portForwardPortSchema),
+    target: z.object({
+      hostId: z.string().min(1),
+      port: portForwardPortSchemaPreLowPorts,
+    }),
+    listen: z.object({
+      hostId: z.string().min(1),
+      requestedPort: portForwardPortSchemaPreLowPorts,
+      boundPort: portForwardPortSchemaPreLowPorts.nullable(),
+    }),
     state: chatPortForwardStateSchema,
     /** Why it is `interrupted`; null otherwise. */
     stateReason: z.string().nullable(),
@@ -178,14 +195,13 @@ export const chatPortForwardSchema = lazySchema(() =>
     recentEvents: z.array(portForwardEventSchema),
   }),
 );
-export type ChatPortForward = z.infer<typeof chatPortForwardSchema>;
 
-/** The chat row as `chat.subscribe` 1.14 to 1.64 bind it. */
-export const chatPortForwardSchemaPreLowPorts = lazySchema(() =>
-  chatPortForwardSchema.extend(
-    forwardEndsFields(portForwardPortSchemaPreLowPorts),
+export const chatPortForwardSchema = lazySchema(() =>
+  chatPortForwardSchemaPreLowPorts.extend(
+    forwardEndsFields(portForwardPortSchema),
   ),
 );
+export type ChatPortForward = z.infer<typeof chatPortForwardSchema>;
 
 /**
  * Whether a line before low ports can read this forward: its target,
@@ -212,8 +228,8 @@ export const portForwardLeaseRoleSchema = lazySchema(() =>
 );
 export type PortForwardLeaseRole = z.infer<typeof portForwardLeaseRoleSchema>;
 
-/** A held lease, as the machine holding it reports it. */
-export const heldPortForwardLeaseSchema = lazySchema(() =>
+/** A held lease as `portForward.listForHost` 1.0 binds it. Frozen. */
+const heldPortForwardLeaseSchemaPreLowPorts = lazySchema(() =>
   z.object({
     leaseId: z.string().min(1),
     forwardId: z.string().min(1),
@@ -221,23 +237,25 @@ export const heldPortForwardLeaseSchema = lazySchema(() =>
     ownerHostId: z.string().min(1),
     role: portForwardLeaseRoleSchema,
     /** The bound listener's port for `listen`; the reachable port for `target`. */
-    port: portForwardPortSchema,
+    port: portForwardPortSchemaPreLowPorts,
     description: z.string(),
     createdAtMs: z.number(),
     openConnections: z.number().int().nonnegative(),
   }),
 );
-export type HeldPortForwardLease = z.infer<typeof heldPortForwardLeaseSchema>;
 
-const heldPortForwardLeaseSchemaPreLowPorts = lazySchema(() =>
-  heldPortForwardLeaseSchema.extend({
-    port: portForwardPortSchemaPreLowPorts,
+/** A held lease, as the machine holding it reports it. */
+export const heldPortForwardLeaseSchema = lazySchema(() =>
+  heldPortForwardLeaseSchemaPreLowPorts.extend({
+    port: portForwardPortSchema,
   }),
 );
+export type HeldPortForwardLease = z.infer<typeof heldPortForwardLeaseSchema>;
 
 // ─── host-to-host ───────────────────────────────────────────────────────────
 
-export const hostPortForwardAcquireLeaseRequestSchema = lazySchema(() =>
+/** The acquire request as `host.portForward.acquireLease` 1.0 binds it. Frozen. */
+const hostPortForwardAcquireLeaseRequestSchemaPreLowPorts = lazySchema(() =>
   z.object({
     epicId: z.string().min(1),
     leaseId: z.string().min(1),
@@ -245,19 +263,19 @@ export const hostPortForwardAcquireLeaseRequestSchema = lazySchema(() =>
     ownerIncarnation: z.string().min(1),
     role: portForwardLeaseRoleSchema,
     /** The port to listen on (same port first) for `listen`; the port to reach for `target`. */
-    port: portForwardPortSchema,
+    port: portForwardPortSchemaPreLowPorts,
     description: z.string(),
+  }),
+);
+
+export const hostPortForwardAcquireLeaseRequestSchema = lazySchema(() =>
+  hostPortForwardAcquireLeaseRequestSchemaPreLowPorts.extend({
+    port: portForwardPortSchema,
   }),
 );
 export type HostPortForwardAcquireLeaseRequest = z.infer<
   typeof hostPortForwardAcquireLeaseRequestSchema
 >;
-
-const hostPortForwardAcquireLeaseRequestSchemaPreLowPorts = lazySchema(() =>
-  hostPortForwardAcquireLeaseRequestSchema.extend({
-    port: portForwardPortSchemaPreLowPorts,
-  }),
-);
 
 export const portForwardLeaseRefusalReasonSchema = lazySchema(() =>
   z.enum([
@@ -277,32 +295,42 @@ export type PortForwardLeaseRefusalReason = z.infer<
   typeof portForwardLeaseRefusalReasonSchema
 >;
 
-function acquireLeaseResponseSchema(port: z.ZodType<number>) {
-  return z.discriminatedUnion("outcome", [
-    z.object({
-      outcome: z.literal("held"),
-      /** The port actually bound or admitted. */
-      port,
-      /** False when the requested listen port was taken and another was bound. */
-      keptRequestedPort: z.boolean(),
-    }),
-    z.object({
-      outcome: z.literal("refused"),
-      reason: portForwardLeaseRefusalReasonSchema,
-    }),
-  ]);
-}
+/** The answer's `held` arm as `host.portForward.acquireLease` 1.0 binds it. Frozen. */
+const hostPortForwardAcquireLeaseHeldSchemaPreLowPorts = lazySchema(() =>
+  z.object({
+    outcome: z.literal("held"),
+    /** The port actually bound or admitted. */
+    port: portForwardPortSchemaPreLowPorts,
+    /** False when the requested listen port was taken and another was bound. */
+    keptRequestedPort: z.boolean(),
+  }),
+);
+
+const hostPortForwardAcquireLeaseRefusedSchema = lazySchema(() =>
+  z.object({
+    outcome: z.literal("refused"),
+    reason: portForwardLeaseRefusalReasonSchema,
+  }),
+);
+
+const hostPortForwardAcquireLeaseResponseSchemaPreLowPorts = lazySchema(() =>
+  z.discriminatedUnion("outcome", [
+    hostPortForwardAcquireLeaseHeldSchemaPreLowPorts,
+    hostPortForwardAcquireLeaseRefusedSchema,
+  ]),
+);
 
 export const hostPortForwardAcquireLeaseResponseSchema = lazySchema(() =>
-  acquireLeaseResponseSchema(portForwardPortSchema),
+  z.discriminatedUnion("outcome", [
+    hostPortForwardAcquireLeaseHeldSchemaPreLowPorts.extend({
+      port: portForwardPortSchema,
+    }),
+    hostPortForwardAcquireLeaseRefusedSchema,
+  ]),
 );
 export type HostPortForwardAcquireLeaseResponse = z.infer<
   typeof hostPortForwardAcquireLeaseResponseSchema
 >;
-
-const hostPortForwardAcquireLeaseResponseSchemaPreLowPorts = lazySchema(() =>
-  acquireLeaseResponseSchema(portForwardPortSchemaPreLowPorts),
-);
 
 export const hostPortForwardAcquireLeaseV10 = defineRpcContract({
   method: "host.portForward.acquireLease",

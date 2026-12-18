@@ -6,6 +6,11 @@ import {
   chatSubscribeV165,
   openChatSubscribeWindowedServerFrameSchema,
 } from "../subscribe";
+import { hostStreamRpcRegistry } from "../../../registry";
+import {
+  chatPortForwardSchema,
+  portForwardReadableBeforeLowPorts,
+} from "../../../port-forward";
 import { assistantRow, snapshotFrame } from "./chat-subscribe-frame-fixtures";
 
 function forward(ports: { target: number; requested: number; bound: number }) {
@@ -119,6 +124,60 @@ describe("chat.subscribe@1.65: forwards on ports below 1024", () => {
       expect(
         LINE_SCHEMAS[line].safeParse(windowedSnapshot([HIGH])).success,
       ).toBe(true);
+    },
+  );
+});
+
+describe("chat.subscribe 1.14 to 1.64: a forward with any port below 1024", () => {
+  const versions = hostStreamRpcRegistry["chat.subscribe"][1].versions;
+  const minors = Object.keys(versions)
+    .map(Number)
+    .filter((minor) => minor >= 14);
+  const HIGH_ONE = { ...HIGH, forwardId: "high" };
+  const LOW_FORWARDS = {
+    "low target": forward({ target: 80, requested: 8080, bound: 8080 }),
+    "low requested": forward({ target: 8080, requested: 80, bound: 8080 }),
+    "low bound": forward({ target: 8080, requested: 8080, bound: 80 }),
+    "low target, unbound": {
+      ...forward({ target: 80, requested: 8080, bound: 8080 }),
+      listen: {
+        hostId: "host-a",
+        requestedPort: 8080,
+        boundPort: null,
+      },
+    },
+  };
+
+  it("covers every line from 1.14 to 1.65", () => {
+    expect(minors).toEqual(Array.from({ length: 52 }, (_, i) => i + 14));
+  });
+
+  it.each(Object.entries(LOW_FORWARDS))(
+    "%s: every line refuses it, and reads the frame once it is left out",
+    (_name, low) => {
+      const lowForward = { ...low, forwardId: "low" };
+      const frame = changedFrame([HIGH_ONE, lowForward]);
+      const readable = [HIGH_ONE, lowForward]
+        .map((item) => chatPortForwardSchema.parse(item))
+        .filter(portForwardReadableBeforeLowPorts);
+      expect(readable.map((item) => item.forwardId)).toEqual(["high"]);
+      const filtered = changedFrame(readable);
+      const misjudged: number[] = [];
+      const unreadable: number[] = [];
+      for (const minor of minors) {
+        const schema = versions[minor].contract.serverFrameSchema;
+        const unfiltered = schema.safeParse(frame).success;
+        if (minor < 65 ? unfiltered : !unfiltered) misjudged.push(minor);
+        if (!schema.safeParse(filtered).success) unreadable.push(minor);
+      }
+      const live = chatSubscribeV165.serverFrameSchema.parse(frame);
+      expect(
+        live.kind === "portForwardsChanged"
+          ? live.portForwards.map((item) => item.forwardId)
+          : [],
+      ).toEqual(["high", "low"]);
+      expect(misjudged).toEqual([]);
+      expect(unreadable).toEqual([]);
     },
   );
 });
