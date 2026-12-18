@@ -296,9 +296,19 @@ function useAgentFocusRequest(input: {
     publicId === undefined
       ? null
       : keyOf({ epicId, tabId, publicId, focusedAt });
-  return useSyncExternalStore(subscribe, () =>
-    key === null ? NONE : (published.get(key) ?? ASKING),
-  );
+  return useSyncExternalStore(subscribe, () => routeStandingOf(key));
+}
+
+/**
+ * A request whose wait latched its match refuses and holds the landing until
+ * the person returns to it or the request changes, whatever it publishes
+ * meanwhile: a lookup that can no longer be asked, is unsupported or fails
+ * must not let the landing open the chat it refused.
+ */
+function routeStandingOf(key: string | null): AgentFocusRequest {
+  if (key === null) return NONE;
+  if (latchedMatches.has(key)) return REFUSED_WITH_LANDING_HELD;
+  return published.get(key) ?? ASKING;
 }
 
 /** The route's explicit focus request, in either form, as the focus sync reads it. */
@@ -602,8 +612,9 @@ function decideFocusVerdict(input: {
 }
 
 /**
- * A refusal on the request's latched wait holds the landing for this visit:
- * the landing's own fallback must not open the chat the request just refused.
+ * A refusal on the request's latched wait is published holding the landing.
+ * The route reads the latch itself while it stands; this keeps the landing
+ * held after a return releases the latch, until the request decides again.
  */
 function withLatchedLanding(verdict: Verdict, latched: boolean): Verdict {
   return latched && verdict.kind === "refused"
@@ -869,11 +880,11 @@ function focusOpenRefusal(input: FocusOpenInput, notice: string): Verdict {
  * its match: `pending` when its budget runs out with the record pending, or
  * `collides` when the lane answers a live artifact at the chat id. From a
  * latch on nothing is held again and the match stays latched, until the
- * person returns to the request. One budget per ask of the request (`key`,
- * and each return to it), counted from its first hold and carried, with
- * whether the record was pending, across a handle replacement. An answer that
- * cannot open for this request holds nothing. Returns the latched match,
- * `null` while none is.
+ * person returns to the request. One budget per ask of the request (each
+ * visit to `key`, and each return to it), counted from its first hold and
+ * carried, with whether the record was pending, across a handle replacement.
+ * An answer that cannot open for this request holds nothing. Returns the
+ * latched match, `null` while none is.
  */
 function useAnsweredRecordWait(input: {
   readonly handle: OpenEpicStoreHandle;
@@ -896,6 +907,14 @@ function useAnsweredRecordWait(input: {
     readonly ask: string;
     readonly budget: AgentArtifactRecordBudget;
   } | null>(null);
+  // The route moving off a request releases what it asked: coming back to it,
+  // its returns count from none again, and its last visit's budget is spent.
+  useEffect(
+    () => () => {
+      budget.current = null;
+    },
+    [key],
+  );
   const chatId =
     !applied &&
     latched === null &&

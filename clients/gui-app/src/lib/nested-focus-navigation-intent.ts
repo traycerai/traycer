@@ -2,6 +2,7 @@ import {
   areNestedFocusTargetsEqual,
   type NestedFocusTarget,
 } from "@/lib/epic-nested-focus-route";
+import type { EpicFocusSearch } from "@/routes/epic-route-search";
 
 interface PendingNestedFocusNavigation {
   readonly target: NestedFocusTarget;
@@ -165,6 +166,34 @@ interface TabFocusSignals {
    * their own Back.
    */
   readonly returnedToRequestSeq: number;
+  /**
+   * The request that return landed on ({@link nestedFocusRequestIdentity}).
+   * The stamp is taken before the router commits the destination, so the
+   * route the person is leaving reads it too: only the request it names is
+   * restored by it.
+   */
+  readonly returnedToRequest: string | null;
+}
+
+/**
+ * Names the request a route carries: the bare id, which wins when both are
+ * present, or the agent's public id, with the click's `focusedAt`. `null` for a
+ * route that carries no request.
+ */
+export function nestedFocusRequestIdentity(
+  request: Pick<
+    EpicFocusSearch,
+    "focusArtifactId" | "focusAgentPublicId" | "focusedAt"
+  >,
+): string | null {
+  const focusedAt = String(request.focusedAt ?? "");
+  if (request.focusArtifactId !== undefined) {
+    return `artifact:${request.focusArtifactId}|${focusedAt}`;
+  }
+  if (request.focusAgentPublicId !== undefined) {
+    return `agent:${request.focusAgentPublicId}|${focusedAt}`;
+  }
+  return null;
 }
 
 /**
@@ -220,12 +249,13 @@ export function markExplicitNestedFocusIntent(
   stampTabSignal(epicId, tabId, (seq, previous) => ({
     choseTileSeq: seq,
     returnedToRequestSeq: previous?.returnedToRequestSeq ?? 0,
+    returnedToRequest: previous?.returnedToRequest ?? null,
   }));
 }
 
 /**
  * Record that a traversal landed back on a waiting request's OWN entry - the
- * request's `focusArtifactId` with no tile named.
+ * request (`request`, {@link nestedFocusRequestIdentity}) with no tile named.
  *
  * Only `observeNestedFocusTraversals` calls this, because only a committed
  * history destination proves it: the person moved, and where they moved to is
@@ -235,10 +265,12 @@ export function markExplicitNestedFocusIntent(
 export function markReturnedToNestedFocusRequest(
   epicId: string,
   tabId: string,
+  request: string,
 ): void {
   stampTabSignal(epicId, tabId, (seq, previous) => ({
     choseTileSeq: previous?.choseTileSeq ?? 0,
     returnedToRequestSeq: seq,
+    returnedToRequest: request,
   }));
 }
 
@@ -295,6 +327,16 @@ export function lastReturnedToNestedFocusRequestSeq(
 ): number {
   return (
     tabSignalsByTab.get(pendingKey(epicId, tabId))?.returnedToRequestSeq ?? 0
+  );
+}
+
+/** The request this tab's most recent return landed on, `null` if none is kept. */
+export function lastReturnedNestedFocusRequest(
+  epicId: string,
+  tabId: string,
+): string | null {
+  return (
+    tabSignalsByTab.get(pendingKey(epicId, tabId))?.returnedToRequest ?? null
   );
 }
 

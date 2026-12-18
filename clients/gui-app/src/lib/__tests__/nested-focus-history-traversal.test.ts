@@ -9,11 +9,16 @@
  * through the real route hook; this file pins the decision the observer makes.
  */
 import { afterEach, describe, expect, it } from "vitest";
-import { createMemoryHistory } from "@tanstack/react-router";
+import {
+  createMemoryHistory,
+  defaultStringifySearch,
+} from "@tanstack/react-router";
 import { observeNestedFocusTraversals } from "@/lib/nested-focus-history-traversal";
 import {
   lastExplicitNestedFocusIntentSeq,
+  lastReturnedNestedFocusRequest,
   lastReturnedToNestedFocusRequestSeq,
+  nestedFocusRequestIdentity,
   resetNestedFocusNavigationIntentsForTests,
 } from "@/lib/nested-focus-navigation-intent";
 
@@ -160,5 +165,55 @@ describe("observeNestedFocusTraversals", () => {
     history.go(0);
 
     expect(lastReturnedToNestedFocusRequestSeq(EPIC_ID, TAB_ID)).toBe(0);
+  });
+
+  // The stamp names the request it returned to, read as the router reads the
+  // entry's search: TanStack writes a JSON-looking string such as "123" with
+  // its quotes and strips them again on the way in, so the route's request is
+  // `123`, not `"123"`.
+  it("records the public-id request an entry carries, as the route reads it", () => {
+    const search = defaultStringifySearch({
+      focusAgentPublicId: "123",
+      focusedAt: 5,
+    });
+    const request = `/epics/${EPIC_ID}/${TAB_ID}${search.startsWith("?") ? search : `?${search}`}`;
+    const history = createMemoryHistory({
+      initialEntries: [
+        request,
+        `${request}&focusPaneId=pane-1&focusTileInstanceId=inst-y`,
+      ],
+    });
+    observeNestedFocusTraversals(history);
+
+    history.back();
+
+    expect(lastReturnedNestedFocusRequest(EPIC_ID, TAB_ID)).toBe(
+      nestedFocusRequestIdentity({
+        focusArtifactId: undefined,
+        focusAgentPublicId: "123",
+        focusedAt: 5,
+      }),
+    );
+  });
+
+  it("records the bare id's request when an entry names both a bare id and a public id", () => {
+    const request = `/epics/${EPIC_ID}/${TAB_ID}?focusArtifactId=a1&focusAgentPublicId=agt-1&focusedAt=5`;
+    const history = createMemoryHistory({
+      initialEntries: [
+        request,
+        `${request}&focusPaneId=pane-1&focusTileInstanceId=inst-y`,
+      ],
+    });
+    observeNestedFocusTraversals(history);
+
+    history.back();
+
+    expect(lastReturnedNestedFocusRequest(EPIC_ID, TAB_ID)).toBe(
+      nestedFocusRequestIdentity({
+        focusArtifactId: "a1",
+        focusAgentPublicId: undefined,
+        focusedAt: 5,
+      }),
+    );
   });
 });

@@ -167,7 +167,9 @@ import {
   forgetExplicitNestedFocusIntents,
   getNestedRouteApplicationDeferralMs,
   lastExplicitNestedFocusIntentSeq,
+  lastReturnedNestedFocusRequest,
   lastReturnedToNestedFocusRequestSeq,
+  nestedFocusRequestIdentity,
   subscribeExplicitNestedFocusIntents,
 } from "@/lib/nested-focus-navigation-intent";
 import { shouldYieldPaneActivationRouteFocus } from "@/components/epic-canvas/pane-activation";
@@ -527,6 +529,22 @@ export function useEpicRouteSynchronization(
       [epicId, tabId],
     ),
   );
+  // The return is stamped before the router commits where it lands, so the
+  // request being left reads it too: it restores only the request it names.
+  const routeRequest = nestedFocusRequestIdentity({
+    focusArtifactId,
+    focusAgentPublicId,
+    focusedAt,
+  });
+  const returnedHere = useSyncExternalStore(
+    subscribeExplicitNestedFocusIntents,
+    useCallback(
+      () =>
+        routeRequest !== null &&
+        lastReturnedNestedFocusRequest(epicId, tabId) === routeRequest,
+      [epicId, tabId, routeRequest],
+    ),
+  );
   // Sampled the first time this key is RENDERED - before any effect, so before
   // the `snapshotLoaded` gate below: the task can still be loading when the
   // person acts, and a baseline taken once the snapshot had landed would read
@@ -555,6 +573,7 @@ export function useEpicRouteSynchronization(
   } = readFocusRequestState(focusRequestBaseline, focusRequestKey, {
     lastIntentSeq,
     lastReturnSeq,
+    returnedHere,
   });
 
   // The bare id or the public id's answer, less an optional request the
@@ -2075,19 +2094,26 @@ interface FocusRequestState {
 function readFocusRequestState(
   baseline: FocusRequestBaseline | null,
   key: string | null,
-  signals: { readonly lastIntentSeq: number; readonly lastReturnSeq: number },
+  signals: {
+    readonly lastIntentSeq: number;
+    readonly lastReturnSeq: number;
+    /** The latest return landed on this route's request. */
+    readonly returnedHere: boolean;
+  },
 ): FocusRequestState {
   if (baseline === null || baseline.key !== key) {
     return { retired: false, restored: false, outranksNestedRoute: false };
   }
-  const { lastIntentSeq, lastReturnSeq } = signals;
+  const { lastIntentSeq, lastReturnSeq, returnedHere } = signals;
   // Newer than the baseline AND newer than the other signal: the first asks
   // whether it happened during this request's wait, the second which of the two
   // happened last.
   const retired =
     lastIntentSeq > baseline.lastIntentSeq && lastIntentSeq > lastReturnSeq;
   const restored =
-    lastReturnSeq > baseline.lastReturnSeq && lastReturnSeq > lastIntentSeq;
+    returnedHere &&
+    lastReturnSeq > baseline.lastReturnSeq &&
+    lastReturnSeq > lastIntentSeq;
   return {
     retired,
     restored,

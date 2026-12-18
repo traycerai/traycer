@@ -19,6 +19,7 @@ import {
 } from "vitest";
 import {
   createMemoryHistory,
+  type RouterHistory,
   type UseNavigateResult,
 } from "@tanstack/react-router";
 import type { FakeEpicIndexLane } from "@traycer-clients/shared/epic-lanes/__testing__/fake-epic-index-lane";
@@ -71,6 +72,7 @@ import { observeNestedFocusTraversals } from "@/lib/nested-focus-history-travers
 import {
   markExplicitNestedFocusIntent,
   markReturnedToNestedFocusRequest,
+  nestedFocusRequestIdentity,
   resetNestedFocusNavigationIntentsForTests,
 } from "@/lib/nested-focus-navigation-intent";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -492,9 +494,21 @@ function plainRouteOn(
   );
 }
 
+/** The identity a return to `intent`'s request stamps, as the traversal observer names it. */
+function requestIdentityOf(intent: EpicRouteFocusIntent): string {
+  const identity = nestedFocusRequestIdentity(intent);
+  if (identity === null) throw new Error("the intent names no request");
+  return identity;
+}
+
 const ROUTE_PATH = `/epics/${EPIC_ID}/${TAB_ID}`;
+/** Two visits to one agent's request: the same public id, asked at two moments. */
+const REQUEST_A_HREF = `${ROUTE_PATH}?focusAgentPublicId=${PUBLIC_ID}&focusedAt=1`;
+const REQUEST_B_HREF = `${ROUTE_PATH}?focusAgentPublicId=${PUBLIC_ID}&focusedAt=2`;
+const INTENT_B: EpicRouteFocusIntent = { ...INTENT, focusedAt: 2 };
 const REQUEST_SEARCH = { focusAgentPublicId: PUBLIC_ID, focusedAt: 1 };
 const OTHER_CHAT_ID = "chat-other";
+const LATER_CHAT_ID = "chat-later";
 
 interface NavigateCallOptions {
   readonly search?:
@@ -591,6 +605,40 @@ async function stillAskingAfter(ms: number): Promise<boolean> {
     await vi.advanceTimersByTimeAsync(ms);
   });
   return !answered;
+}
+
+/**
+ * The route on request A (`focusedAt=1`) of a task with a queued lane, whose
+ * history is observed, once A's wait has run out: one notice, A's match
+ * latched, its hold and pin released.
+ */
+async function mountLatchedRequestA(): Promise<{
+  readonly task: LaneListing;
+  readonly lane: FakeEpicIndexLane;
+  readonly holds: TrackedHold[];
+  readonly history: RouterHistory;
+}> {
+  historyState.enabled = true;
+  const history = createMemoryHistory({ initialEntries: [REQUEST_A_HREF] });
+  onTestFinished(observeNestedFocusTraversals(history));
+  const lane = laneOf([], "queued");
+  const { task, holds } = mountTracked({
+    readsThroughLane: true,
+    lane,
+    arm: "lanes",
+  });
+  await waitFor(() => {
+    expect(holds).toHaveLength(1);
+  });
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(AGENT_ARTIFACT_RECORD_WAIT_MS);
+  });
+  await waitFor(() => {
+    expect(toastError).toHaveBeenCalledTimes(1);
+  });
+  expect(holds[0].released).toBe(true);
+  expect(openTiles()).toEqual([]);
+  return { task, lane, holds, history };
 }
 
 beforeEach(() => {
@@ -1135,7 +1183,11 @@ describe("a route that names an agent by its public id, on a task read through t
       await vi.advanceTimersByTimeAsync(AGENT_ARTIFACT_RECORD_WAIT_MS * 2);
     });
     act(() => {
-      markReturnedToNestedFocusRequest(EPIC_ID, TAB_ID);
+      markReturnedToNestedFocusRequest(
+        EPIC_ID,
+        TAB_ID,
+        requestIdentityOf(INTENT),
+      );
     });
     await waitFor(() => {
       expect(holds).toHaveLength(2);
@@ -1390,7 +1442,7 @@ describe("a route that names an agent by its public id, on a task read through t
         waitRunsOut: true,
       },
     ])(
-      "holds the landing for $name: no tile, no bot seeded, one notice, no pin held, through a rerender and late chat records, and the person's own tile choice still opens",
+      "holds the landing for $name: no tile, no bot seeded, one notice, no pin held, through a rerender, late chat records, a lookup that can no longer be asked and a peer that does not state the resolver, and the person's own tile choice still opens",
       async ({ lane, waitRunsOut }) => {
         const task = openTask(
           { readsThroughLane: true, lane: lane(), arm: "lanes" },
@@ -1444,6 +1496,33 @@ describe("a route that names an agent by its public id, on a task read through t
           await vi.advanceTimersByTimeAsync(AGENT_ARTIFACT_RECORD_WAIT_MS / 4);
         });
         held();
+
+        // The lookup can no longer be asked: the host's methods are not known.
+        act(() => {
+          resetNegotiatedManifests();
+        });
+        act(() => {
+          listSettledBots(task, [CHAT_ID, OTHER_CHAT_ID, LATER_CHAT_ID]);
+          view?.rerender(routeOn(task, INTENT));
+        });
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(AGENT_ARTIFACT_RECORD_WAIT_MS / 4);
+        });
+        held();
+
+        // The peer's handshake states no resolver. The refusal that states
+        // may say its reason once; the landing stays held either way.
+        act(() => {
+          recordNegotiatedHostMethods(HOST_ID, ["epic.listCloudChats"]);
+        });
+        act(() => {
+          view?.rerender(routeOn(task, INTENT));
+        });
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(AGENT_ARTIFACT_RECORD_WAIT_MS / 4);
+        });
+        expect(openTiles()).toEqual([]);
+        expect(botsPaneChatIds() ?? []).toEqual([]);
 
         act(() => {
           useEpicCanvasStore.getState().prepareOpenTileInTabFocusTarget(
@@ -1561,6 +1640,165 @@ describe("a route that names an agent by its public id, on a task read through t
       expect(nextHolds).toEqual([]);
       expect(openTiles().map((tile) => tile.id)).toEqual([CHAT_ID]);
       expect(toastError).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe("a return to one of two requests for the same agent, asked at different moments", () => {
+    it("restores only the request the history landed on: a Back whose destination the route has not rendered yet does not release the request still on screen, and the destination, rendered, is a fresh visit that opens", async () => {
+      const { task, lane, holds, history } = await mountLatchedRequestA();
+      act(() => {
+        history.push(REQUEST_B_HREF);
+      });
+      act(() => {
+        view?.rerender(routeOn(task, INTENT_B));
+      });
+      await waitFor(() => {
+        expect(holds).toHaveLength(2);
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(AGENT_ARTIFACT_RECORD_WAIT_MS);
+      });
+      await waitFor(() => {
+        expect(toastError).toHaveBeenCalledTimes(2);
+      });
+      expect(holds[1].released).toBe(true);
+
+      act(() => {
+        history.back();
+      });
+      act(() => {
+        lane.flush();
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(AGENT_ARTIFACT_RECORD_WAIT_MS / 4);
+      });
+
+      expect(holds, "B is not asked again").toHaveLength(2);
+      expect(toastError).toHaveBeenCalledTimes(2);
+      expect(openTiles()).toEqual([]);
+      expect(holds.some((hold) => !hold.released)).toBe(false);
+
+      act(() => {
+        view?.rerender(routeOn(task, INTENT));
+      });
+      await waitFor(() => {
+        expect(holds).toHaveLength(3);
+      });
+      act(() => {
+        lane.flush();
+      });
+
+      await waitFor(() => {
+        expect(openTiles().map((tile) => tile.id)).toEqual([CHAT_ID]);
+      });
+      expect(holds).toHaveLength(3);
+      expect(toastError).toHaveBeenCalledTimes(2);
+    });
+
+    it("gives the request the route comes back to a fresh budget when the request between never took a hold", async () => {
+      const { task, lane, holds, history } = await mountLatchedRequestA();
+      // B's lookup is never answered, so B takes no hold.
+      hostMocks.request.mockImplementation(
+        () => new Promise<unknown>(() => undefined),
+      );
+      act(() => {
+        history.push(REQUEST_B_HREF);
+      });
+      act(() => {
+        view?.rerender(routeOn(task, INTENT_B));
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(AGENT_ARTIFACT_RECORD_WAIT_MS * 2);
+      });
+      expect(holds).toHaveLength(1);
+
+      answerNow();
+      act(() => {
+        history.back();
+      });
+      act(() => {
+        view?.rerender(routeOn(task, INTENT));
+      });
+      await waitFor(() => {
+        expect(holds).toHaveLength(2);
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(AGENT_ARTIFACT_RECORD_WAIT_MS / 2);
+      });
+      expect(holds[1].released, "the first wait's budget is not reused").toBe(
+        false,
+      );
+      act(() => {
+        lane.flush();
+      });
+
+      await waitFor(() => {
+        expect(openTiles().map((tile) => tile.id)).toEqual([CHAT_ID]);
+      });
+      expect(toastError).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe("a return to a cold-landing refusal that held the landing", () => {
+    it("seeds no bot in the commit where the return releases the latch, nor while the request asks again, and opens the chat when the record answers", async () => {
+      historyState.enabled = true;
+      const history = createMemoryHistory({ initialEntries: [REQUEST_A_HREF] });
+      onTestFinished(observeNestedFocusTraversals(history));
+      const lane = laneOf([], "queued");
+      const task = openTask(
+        { readsThroughLane: true, lane, arm: "lanes" },
+        true,
+      );
+      listSettledBots(task, [CHAT_ID]);
+      const holds = trackHolds(task);
+      answerNow();
+      view = render(routeOn(task, INTENT));
+      await waitFor(() => {
+        expect(holds).toHaveLength(1);
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(AGENT_ARTIFACT_RECORD_WAIT_MS);
+      });
+      await waitFor(() => {
+        expect(toastError).toHaveBeenCalledTimes(1);
+      });
+      expect(botsPaneChatIds() ?? []).toEqual([]);
+
+      act(() => {
+        history.push(
+          `${REQUEST_A_HREF}&focusPaneId=pane-moved&focusTileInstanceId=inst-moved`,
+        );
+      });
+      act(() => {
+        view?.rerender(
+          routeOn(task, {
+            ...INTENT,
+            focusPaneId: "pane-moved",
+            focusTileInstanceId: "inst-moved",
+          }),
+        );
+      });
+      act(() => {
+        history.back();
+      });
+      act(() => {
+        view?.rerender(routeOn(task, INTENT));
+      });
+      await waitFor(() => {
+        expect(holds).toHaveLength(2);
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(AGENT_ARTIFACT_RECORD_WAIT_MS / 4);
+      });
+
+      expect(botsPaneChatIds() ?? []).toEqual([]);
+      expect(openTiles()).toEqual([]);
+      act(() => {
+        lane.flush();
+      });
+      await waitFor(() => {
+        expect(openTiles().map((tile) => tile.id)).toEqual([CHAT_ID]);
+      });
     });
   });
 
