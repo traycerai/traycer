@@ -159,11 +159,18 @@ interface RemoteTransport {
   readonly writtenStreams: number[];
   /** A write failure ends the connection: the session recovers from it. */
   readonly connectionErrors: unknown[];
+  /** The stream client's send: queues `frame` on a stream of its own. */
+  send(frame: ChatSubscribeClientFrame): void;
+  /** Resolves once `count` frames have been sent. */
+  sent(count: number): Promise<void>;
 }
 
 function createTransport(): RemoteTransport {
+  const frames: ChatSubscribeClientFrame[] = [];
   const writtenStreams: number[] = [];
   const connectionErrors: unknown[] = [];
+  const waiting: { readonly count: number; readonly resolve: () => void }[] =
+    [];
   const scheduler = new PriorityScheduler({
     write: (frame) => {
       writtenStreams.push(frame.streamId);
@@ -176,7 +183,39 @@ function createTransport(): RemoteTransport {
     now: undefined,
   });
   scheduler.pause();
-  return { scheduler, frames: [], writtenStreams, connectionErrors };
+  return {
+    scheduler,
+    frames,
+    writtenStreams,
+    connectionErrors,
+    send: (frame) => {
+      frames.push(frame);
+      scheduler.enqueue(
+        new OutboundChunkSource(
+          {
+            type: MuxFrameType.STREAM_FRAME,
+            streamId: frames.length,
+            qos: QosClass.INTERACTIVE,
+            json: { kind: frame.kind },
+            binary: null,
+            dispatchIsCurrent: () => hostDispatchIsCurrent(frame),
+          },
+          () => 0,
+          false,
+        ),
+      );
+      for (const waiter of waiting.splice(0)) {
+        if (frames.length >= waiter.count) waiter.resolve();
+        else waiting.push(waiter);
+      }
+    },
+    sent: (count) => {
+      if (frames.length >= count) return Promise.resolve();
+      const { promise, resolve } = Promise.withResolvers<void>();
+      waiting.push({ count, resolve });
+      return promise;
+    },
+  };
 }
 
 /** Resume the scheduler until it has pulled everything queued, then hold it. */
@@ -214,21 +253,7 @@ function createStore(transport: RemoteTransport): OpenStore {
       callbacks = next;
       return {
         sendAction: (frame) => {
-          transport.frames.push(frame);
-          transport.scheduler.enqueue(
-            new OutboundChunkSource(
-              {
-                type: MuxFrameType.STREAM_FRAME,
-                streamId: transport.frames.length,
-                qos: QosClass.INTERACTIVE,
-                json: { kind: frame.kind },
-                binary: null,
-                dispatchIsCurrent: () => hostDispatchIsCurrent(frame),
-              },
-              () => 0,
-              false,
-            ),
-          );
+          transport.send(frame);
         },
         sameTurnSteeringProtocolSupported: () => true,
         draftBlobBridgeSupported: () => true,
@@ -389,7 +414,8 @@ async function sendUntilRetryQueued(
     token: null,
   });
   // The inline retry is queued: the store's own checks passed.
-  await vi.waitFor(() => expect(transport.frames).toHaveLength(2));
+  await transport.sent(2);
+  expect(transport.frames).toHaveLength(2);
   const retry = transport.frames[1];
   if (retry.kind !== "send") throw new Error("expected the retry's send");
   expect(retry.messageId).toBe(sent.messageId);
@@ -410,6 +436,23 @@ function retrySettled(
   return !Object.hasOwn(state.pendingActions, retry.clientActionId);
 }
 
+/** Resolves once the store no longer holds `retry` as pending. */
+function retrySettles(
+  handle: ChatSessionStoreHandle,
+  retry: Extract<ChatSubscribeClientFrame, { kind: "send" }>,
+): Promise<void> {
+  const { promise, resolve } = Promise.withResolvers<void>();
+  if (retrySettled(handle.store.getState(), retry)) resolve();
+  else {
+    const unsubscribe = handle.store.subscribe((state) => {
+      if (!retrySettled(state, retry)) return;
+      unsubscribe();
+      resolve();
+    });
+  }
+  return promise;
+}
+
 it("does not keep a retry pending as sent when the transport drops it at its first pull after another window's Clear", async () => {
   const opened = await openChat([]);
   const content = hashOnlyContent(await seedConfirmedImage());
@@ -425,9 +468,8 @@ it("does not keep a retry pending as sent when the transport drops it at its fir
   expect(opened.transport.scheduler.queuedCount()).toBe(0);
   // The host was never sent it and no answer will come: no pending action and
   // no echo stays behind.
-  await vi.waitFor(() =>
-    expect(retrySettled(opened.handle.store.getState(), retry)).toBe(true),
-  );
+  await retrySettles(opened.handle, retry);
+  expect(retrySettled(opened.handle.store.getState(), retry)).toBe(true);
   expect(
     opened.handle.store
       .getState()
@@ -461,9 +503,8 @@ it("removes a queued retry's row and settles desktop main's draft take as not de
   await clearThenPull(opened);
 
   expect(wasWritten(opened.transport, retry)).toBe(false);
-  await vi.waitFor(() =>
-    expect(retrySettled(opened.handle.store.getState(), retry)).toBe(true),
-  );
+  await retrySettles(opened.handle, retry);
+  expect(retrySettled(opened.handle.store.getState(), retry)).toBe(true);
   expect(
     opened.handle.store.getState().queue.items.map((item) => item.queueItemId),
   ).not.toContain(retryRow);
@@ -489,9 +530,8 @@ it("settles the chat's memory budget to its state once the transport drops a que
   ).toContain(retryRow);
 
   await clearThenPull(opened);
-  await vi.waitFor(() =>
-    expect(retrySettled(opened.handle.store.getState(), retry)).toBe(true),
-  );
+  await retrySettles(opened.handle, retry);
+  expect(retrySettled(opened.handle.store.getState(), retry)).toBe(true);
 
   const state = opened.handle.store.getState();
   const ownedStateAccount = createChatOwnedStateAccount();
@@ -579,12 +619,11 @@ it("retires the retry's sweep evidence when the transport drops it", async () =>
     });
   try {
     await clearThenPull(opened);
-    await vi.waitFor(() =>
-      expect(retrySettled(opened.handle.store.getState(), retry)).toBe(true),
-    );
+    await retrySettles(opened.handle, retry);
   } finally {
     deleteSpy.mockRestore();
   }
+  expect(retrySettled(opened.handle.store.getState(), retry)).toBe(true);
 
   expect(wasWritten(opened.transport, retry)).toBe(false);
   expect(retiredEvidence).toContainEqual({
@@ -601,22 +640,26 @@ it("keeps the remote connection when a store subscriber throws while the dropped
     browserAnnotations: [],
   });
   const fault = new Error("subscriber failed");
-  const uncaught: unknown[] = [];
+  const thrown = Promise.withResolvers<void>();
+  const surfaced = Promise.withResolvers<unknown>();
   const onUncaught = (error: unknown): void => {
-    uncaught.push(error);
+    surfaced.resolve(error);
   };
   process.on("uncaughtException", onUncaught);
+  // The store stops telling its subscribers at a throw, so this subscriber's
+  // own throw is the checkpoint, not a later subscription.
   const unsubscribe = opened.handle.store.subscribe((state) => {
-    if (retrySettled(state, retry)) throw fault;
+    if (!retrySettled(state, retry)) return;
+    thrown.resolve();
+    throw fault;
   });
   try {
     await clearThenPull(opened);
-    await vi.waitFor(() =>
-      expect(retrySettled(opened.handle.store.getState(), retry)).toBe(true),
-    );
+    await thrown.promise;
+    expect(retrySettled(opened.handle.store.getState(), retry)).toBe(true);
     expect(opened.transport.connectionErrors).toEqual([]);
     // The fault still surfaces, outside the scheduler.
-    await vi.waitFor(() => expect(uncaught).toContain(fault));
+    expect(await surfaced.promise).toBe(fault);
   } finally {
     unsubscribe();
     process.off("uncaughtException", onUncaught);
