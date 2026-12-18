@@ -9,10 +9,7 @@ import {
 } from "@testing-library/react";
 import { readStagedWorktreeIntent } from "@/stores/worktree/worktree-intent-staging-store";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
-import type {
-  ChatRecordSummaryV17,
-  ChatRecordSummaryV110,
-} from "@traycer/protocol/host/epic/chat-records";
+import type { CompatibleChatRecordSummary } from "@traycer/protocol/host/epic/chat-records";
 import {
   selectorCapture,
   submitCapture,
@@ -59,28 +56,28 @@ afterEach(cleanUpQueueEditTileTest);
 
 /** The chat's record, labelled an agent's, as the migration publishes it. */
 function labelAgent(): void {
-  const record: ChatRecordSummaryV17 & Pick<ChatRecordSummaryV110, "chatKind"> =
-    {
-      chatId: CHAT_ARTIFACT.id,
-      ownerUserId: "owner-1",
-      originHostId: CHAT_ARTIFACT.hostId,
-      title: CHAT_ARTIFACT.name,
-      isTitleEditedByUser: false,
-      parentChatId: null,
-      createdAt: 0,
-      updatedAt: 0,
-      archived: false,
-      archivedAt: null,
-      runSettingsSummary: null,
-      revision: 2,
-      visibility: "private",
-      origin: "own",
-      docResident: false,
-      head: null,
-      evicted: false,
-      pendingMove: false,
-      chatKind: "agent",
-    };
+  const record: CompatibleChatRecordSummary = {
+    chatId: CHAT_ARTIFACT.id,
+    ownerUserId: "owner-1",
+    originHostId: CHAT_ARTIFACT.hostId,
+    title: CHAT_ARTIFACT.name,
+    isTitleEditedByUser: false,
+    parentChatId: null,
+    createdAt: 0,
+    updatedAt: 0,
+    archived: false,
+    archivedAt: null,
+    runSettingsSummary: null,
+    revision: 2,
+    visibility: "private",
+    origin: "own",
+    docResident: false,
+    head: null,
+    evicted: false,
+    pendingMove: false,
+    ownerEpoch: 0,
+    chatKind: "agent",
+  };
   const handle = __getOpenEpicRegistryForTests().get(EPIC_ID);
   if (handle === null) throw new Error("expected live epic handle");
   act(() => {

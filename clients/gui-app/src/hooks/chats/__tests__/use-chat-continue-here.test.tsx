@@ -820,6 +820,28 @@ describe("useChatContinueHere errors", () => {
     expect(harness.openTile).not.toHaveBeenCalled();
   });
 
+  it("says in one sentence the agent can't continue here yet, hides the KIND_UNSTATED prefix, and opens nothing, when the chat states no kind", async () => {
+    await press(
+      clientFailing(
+        new HostRpcError({
+          code: "RPC_ERROR",
+          message:
+            "KIND_UNSTATED: this chat can't be moved to another computer. Nothing was changed.",
+          requestId: "req-1",
+          method: "chat.continueHere",
+          fatalDetails: null,
+        }),
+      ),
+    );
+
+    expect(harness.toast).toHaveBeenCalledWith(
+      "This agent can't continue here yet.",
+    );
+    expect(harness.toastFromHostError).not.toHaveBeenCalled();
+    expect(harness.fallback).not.toHaveBeenCalled();
+    expect(harness.openTile).not.toHaveBeenCalled();
+  });
+
   it("toasts any other error and does not fall back", async () => {
     await press(clientFailing(rpcError("RPC_ERROR")));
 
@@ -919,6 +941,19 @@ describe("useChatContinueHere names the chat by its kind", () => {
     );
   }
 
+  function kindUnstatedRefusal(): HostClient<HostRpcRegistry> {
+    return clientFailing(
+      new HostRpcError({
+        code: "RPC_ERROR",
+        message:
+          "KIND_UNSTATED: this chat can't be moved to another computer. Nothing was changed.",
+        requestId: "req-1",
+        method: "chat.continueHere",
+        fatalDetails: null,
+      }),
+    );
+  }
+
   function otherFailure(): HostClient<HostRpcRegistry> {
     return clientFailing(
       new HostRpcError({
@@ -943,6 +978,11 @@ describe("useChatContinueHere names the chat by its kind", () => {
       const task = taskHolding(overrides);
 
       await pressIn(task, storeRefusal());
+      expect(harness.toast).toHaveBeenLastCalledWith(
+        `This ${noun} can't continue here yet.`,
+      );
+
+      await pressIn(task, kindUnstatedRefusal());
       expect(harness.toast).toHaveBeenLastCalledWith(
         `This ${noun} can't continue here yet.`,
       );

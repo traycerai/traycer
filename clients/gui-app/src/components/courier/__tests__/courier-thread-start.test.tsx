@@ -293,7 +293,7 @@ function publishBotHead(
   act(() => {
     session.store.setState({
       chatRecordHeads: {
-        [chatRecordKey(OWNER_ID, BOT_CHAT_ID)]: {
+        [chatRecordKey(OWNER_ID, HOST_ID, BOT_CHAT_ID)]: {
           headSha256,
           throughRecordSeq: 1,
           publishedAt,

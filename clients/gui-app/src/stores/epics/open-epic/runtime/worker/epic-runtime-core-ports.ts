@@ -26,7 +26,7 @@ import {
  * copy.
  */
 import type { SendOutcome } from "@traycer-clients/shared/replica-runtime/adapter";
-import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
+import type { CompatibleChatRecordSummary } from "@traycer/protocol/host/epic/chat-records";
 import {
   createChatThreadSchema,
   type CreateChatThread,
@@ -210,7 +210,7 @@ export interface EpicRuntimeCorePortSource {
    */
   readWriteCommandIntent(intent: unknown): EpicWriteCommandIntent | null;
   applyChatRecords(
-    records: readonly ChatRecordSummaryV17[],
+    records: readonly CompatibleChatRecordSummary[],
     issuedAtSeq: number | null,
   ): void;
   applyChatRecordTouches(patches: readonly RecordListRecencyPatch[]): void;

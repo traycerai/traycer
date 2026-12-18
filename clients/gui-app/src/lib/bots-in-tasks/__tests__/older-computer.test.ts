@@ -36,6 +36,21 @@ describe("hostRunsOlderTraycer", () => {
     expect(hostRunsOlderTraycer(HOST)).toBe(false);
   });
 
+  it.each([
+    [12, true],
+    [13, false],
+  ])(
+    "reads a computer whose epic.listChatRecords is at @1.%i as older: %s, because it states no transfer watermark",
+    (minor, older) => {
+      recordNegotiatedHostManifest(HOST, {
+        "epic.listChatRecords": { major: 1, minor },
+        "epic.retryChatMigration": { major: 1, minor: 0 },
+      });
+
+      expect(hostRunsOlderTraycer(HOST)).toBe(older);
+    },
+  );
+
   it("never finds a stream's name in what a real computer negotiates, so a stream can never be the marker", () => {
     for (const methods of [BASE_COMPUTER_METHODS, BRANCH_COMPUTER_METHODS]) {
       expect(methods).not.toContain("epic.status.subscribe");

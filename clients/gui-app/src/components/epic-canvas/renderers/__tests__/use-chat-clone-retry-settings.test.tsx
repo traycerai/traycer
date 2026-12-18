@@ -752,6 +752,7 @@ describe("a source listing on the clone click", () => {
           chatId: CHAT_ID,
           ownerUserId: input.listing.userId ?? "",
           originHostId: input.listing.hostId ?? "",
+          ownerEpoch: 0,
           title: "Listed chat",
           pendingMove: false,
           runSettingsSummary: input.listing.runSettingsSummary ?? null,

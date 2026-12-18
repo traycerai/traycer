@@ -19,7 +19,10 @@
  * would cost a snapshot per delta, which is the entire saving this epic buys.
  */
 import { beforeEach, describe, expect, it } from "vitest";
-import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
+import type {
+  ChatRecordSummaryStreamV112,
+  ChatRecordSummaryV17,
+} from "@traycer/protocol/host/epic/chat-records";
 import {
   createChatRecordTable,
   type ChatRecordTable,
@@ -29,9 +32,10 @@ const EPIC_ID = "epic-incomplete-delta";
 const VIEWER_ID = "viewer-1";
 const HOST_ID = "host-1";
 
-function chatRow(
-  overrides: Partial<ChatRecordSummaryV17>,
-): ChatRecordSummaryV17 {
+type ListedRow = ChatRecordSummaryV17 &
+  Pick<ChatRecordSummaryStreamV112, "publicId" | "ownerEpoch">;
+
+function chatRow(overrides: Partial<ListedRow>): ListedRow {
   return {
     chatId: "c1",
     ownerUserId: VIEWER_ID,
@@ -50,13 +54,17 @@ function chatRow(
     docResident: false,
     evicted: false,
     pendingMove: false,
+    publicId: null,
+    ownerEpoch: 0,
     ...overrides,
   };
 }
 
 /** The stream's chat row: everything the list row has EXCEPT the home. */
-function chatStreamRow(overrides: Partial<ChatRecordSummaryV17>) {
-  const { docResident: _home, ...rest } = chatRow(overrides);
+function chatStreamRow(
+  overrides: Partial<ListedRow>,
+): ChatRecordSummaryStreamV112 {
+  const { docResident: _home, evicted: _evicted, ...rest } = chatRow(overrides);
   return rest;
 }
 

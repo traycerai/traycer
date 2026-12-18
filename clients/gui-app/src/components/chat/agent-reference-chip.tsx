@@ -254,6 +254,7 @@ function ListedChatReferenceButton(props: {
     (event: MouseEvent<HTMLButtonElement>) => {
       const readListedWinner = (
         ownerUserId: string,
+        ownerHostId: string,
         allowPublicId: boolean,
       ): boolean => {
         const state = handle.store.getState();
@@ -264,7 +265,11 @@ function ListedChatReferenceButton(props: {
         };
         return (
           (allowPublicId || legacyWinnerAt(input)) &&
-          listedChipStillNamedAt({ ...input, ownerUserId })
+          listedChipStillNamedAt({
+            ...input,
+            ownerUserId,
+            hostId: ownerHostId.length > 0 ? ownerHostId : null,
+          })
         );
       };
       const readRow = () =>
@@ -286,6 +291,7 @@ function ListedChatReferenceButton(props: {
               openByAddress(event, current.shown, (allowPublicId) =>
                 readListedWinner(
                   current.shown.identity.ownerUserId,
+                  current.shown.ownerHostId,
                   allowPublicId,
                 ),
               );
@@ -298,6 +304,7 @@ function ListedChatReferenceButton(props: {
                 text: askedText,
                 chatId: record.id,
                 ownerUserId: null,
+                hostId: null,
               })
             )
               return true;
@@ -307,7 +314,11 @@ function ListedChatReferenceButton(props: {
           return;
         case "owned":
           openByAddress(event, row.shown, (allowPublicId) =>
-            readListedWinner(row.shown.identity.ownerUserId, allowPublicId),
+            readListedWinner(
+              row.shown.identity.ownerUserId,
+              row.shown.ownerHostId,
+              allowPublicId,
+            ),
           );
           return;
       }

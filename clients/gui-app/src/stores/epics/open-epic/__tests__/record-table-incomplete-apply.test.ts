@@ -20,16 +20,19 @@
  * `hooks/chats/__tests__/record-list-revision-gating.test.tsx`.
  */
 import { describe, expect, it } from "vitest";
-import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
-import type { ChatRecordSummaryStreamV16 } from "@traycer/protocol/host/epic/chat-records";
+import type {
+  ChatRecordSummaryStreamV112,
+  ChatRecordSummaryV17,
+} from "@traycer/protocol/host/epic/chat-records";
 import { createChatRecordTable } from "../runtime/chat-record-table";
 
 const EPIC_ID = "epic-incomplete";
 const OWNER_A = "user-a";
 
-function chatRow(
-  overrides: Partial<ChatRecordSummaryV17>,
-): ChatRecordSummaryV17 {
+type ListedRow = ChatRecordSummaryV17 &
+  Pick<ChatRecordSummaryStreamV112, "publicId" | "ownerEpoch">;
+
+function chatRow(overrides: Partial<ListedRow>): ListedRow {
   return {
     chatId: "chat-1",
     ownerUserId: OWNER_A,
@@ -48,15 +51,17 @@ function chatRow(
     docResident: false,
     evicted: false,
     pendingMove: false,
+    publicId: null,
+    ownerEpoch: 0,
     ...overrides,
   };
 }
 
 /** The STREAM row a `host.chatRecords.subscribe` upsert carries: no home. */
 function chatStreamRow(
-  overrides: Partial<ChatRecordSummaryStreamV16>,
-): ChatRecordSummaryStreamV16 {
-  const { docResident: _ignored, ...base } = chatRow({});
+  overrides: Partial<ChatRecordSummaryStreamV112>,
+): ChatRecordSummaryStreamV112 {
+  const { docResident: _ignored, evicted: _evicted, ...base } = chatRow({});
   return { ...base, ...overrides };
 }
 
@@ -202,6 +207,9 @@ describe("only the FENCE marks an apply incomplete (I4)", () => {
       kind: "remove",
       epicId: EPIC_ID,
       chatId: "c1",
+      ownerUserId: OWNER_A,
+      originHostId: "host-1",
+      ownerEpoch: 0,
       reason: "deleted",
     });
 

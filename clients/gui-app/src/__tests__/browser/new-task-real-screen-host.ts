@@ -303,6 +303,7 @@ export function installNewTaskRealScreen(input: {
           head: null,
           evicted: false,
           pendingMove: false,
+          ownerEpoch: 0,
           chatKind: "bot",
         },
       ],

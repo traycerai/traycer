@@ -2,7 +2,7 @@ import "./chat-tile-queue-edit-stubs";
 import { forgetChatCreatedHere } from "@/lib/bots-in-tasks/created-here";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { act, screen } from "@testing-library/react";
-import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
+import type { CompatibleChatRecordSummary } from "@traycer/protocol/host/epic/chat-records";
 import { advanceLegendListTime } from "@/components/chat/__tests__/legend-list-test-environment";
 import type { ChatStreamClientHandle } from "@/stores/chats/chat-session-store";
 import {
@@ -111,7 +111,7 @@ function liveHandle() {
 }
 
 /** The tile's chat, with no kind, living on the host the status lane is bound to. */
-function kindlessRecord(): ChatRecordSummaryV17 {
+function kindlessRecord(): CompatibleChatRecordSummary {
   const laneHostId = getEpicSessionHandleHostId(liveHandle());
   if (laneHostId === null) throw new Error("expected the session's host");
   return {
@@ -133,6 +133,7 @@ function kindlessRecord(): ChatRecordSummaryV17 {
     head: null,
     evicted: false,
     pendingMove: false,
+    ownerEpoch: 0,
   };
 }
 

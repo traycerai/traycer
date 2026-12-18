@@ -184,7 +184,7 @@ export function taskChatRowOf(
     ownedByViewer: chat.ownedByViewer,
     hostId: chat.hostId,
     userId: chat.userId,
-    starterUserId: recordedStarter(starters, chat.userId, chat.id),
+    starterUserId: recordedStarter(starters, chat.userId, chat.hostId, chat.id),
     pendingMove: chat.pendingMove,
   };
 }
@@ -193,10 +193,18 @@ export function taskChatRowOf(
 export function recordedStarter(
   starters: Readonly<Record<string, string>>,
   ownerUserId: string | null,
+  originHostId: string | null,
   chatId: string,
 ): string | null {
-  if (ownerUserId === null || ownerUserId.length === 0) return null;
-  const key = chatRecordKey(ownerUserId, chatId);
+  if (
+    ownerUserId === null ||
+    ownerUserId.length === 0 ||
+    originHostId === null ||
+    originHostId.length === 0
+  ) {
+    return null;
+  }
+  const key = chatRecordKey(ownerUserId, originHostId, chatId);
   return Object.hasOwn(starters, key) ? starters[key] : null;
 }
 

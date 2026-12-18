@@ -41,12 +41,13 @@ import type {
   RecordListStamp,
 } from "@traycer/protocol/host/epic/record-list-revision";
 import {
-  chatRecordSummaryStreamV111Schema,
-  chatRecordSummaryV112Schema,
-  type ChatRecordSummaryStreamV111,
+  chatRecordSummaryStreamV112Schema,
+  chatRecordSummaryV113Schema,
+  type ChatRecordSummaryStreamV112,
   type ChatRecordSummaryV18,
+  type ChatRecordWatermark,
 } from "@traycer/protocol/host/epic/chat-records";
-import { epicListChatRecordsV112 } from "@traycer/protocol/host/epic/contracts";
+import { epicListChatRecordsV113 } from "@traycer/protocol/host/epic/contracts";
 import {
   HostRpcError,
   type RequestOfMethod,
@@ -192,9 +193,11 @@ vi.mock(
   }),
 );
 
-function chatRow(
-  overrides: Partial<ChatRecordSummaryV18>,
-): ChatRecordSummaryV18 {
+type ChatRow = ChatRecordSummaryV18 & {
+  readonly ownerEpoch: ChatRecordWatermark;
+};
+
+function chatRow(overrides: Partial<ChatRow>): ChatRow {
   return {
     chatId: "chat-1",
     ownerUserId: VIEWER_ID,
@@ -214,6 +217,7 @@ function chatRow(
     evicted: false,
     pendingMove: false,
     publicId: null,
+    ownerEpoch: 0,
     ...overrides,
   };
 }
@@ -945,7 +949,7 @@ describe("external metadata waits for a revision-confirmable B list", () => {
       title: "B's current external fact",
       url: "https://app.slack.com/archives/B/p2",
     } as const;
-    const h1A = chatRecordSummaryV112Schema.parse({
+    const h1A = chatRecordSummaryV113Schema.parse({
       ...chatRow({
         chatId: "chat-seed",
         ownerUserId: "env_team",
@@ -967,21 +971,21 @@ describe("external metadata waits for a revision-confirmable B list", () => {
       chats: [h1A],
     });
     recordNegotiatedHostManifest(HOST_ID, {
-      "epic.listChatRecords": epicListChatRecordsV112.schemaVersion,
+      "epic.listChatRecords": epicListChatRecordsV113.schemaVersion,
     });
 
     const store = fixture.handle.store;
     const bList = Promise.withResolvers<ChatListResponse>();
     const bDispatchSeq = { value: -1 };
-    const h1B = chatRecordSummaryV112Schema.parse({
+    const h1B = chatRecordSummaryV113Schema.parse({
       ...h1A,
       revision: 6,
       title: "B H1 r6 stream",
       external: externalB,
     });
     const { docResident: _home, evicted: _evicted, ...streamFields } = h1B;
-    const bH1Delta: ChatRecordSummaryStreamV111 =
-      chatRecordSummaryStreamV111Schema.parse({
+    const bH1Delta: ChatRecordSummaryStreamV112 =
+      chatRecordSummaryStreamV112Schema.parse({
         ...streamFields,
         head: null,
       });
@@ -1045,7 +1049,7 @@ describe("external metadata waits for a revision-confirmable B list", () => {
 
       // B's first GET is sequence-fresh, but its compatible legacy H1/r5 row
       // is rejected by the registry revision guard because the store holds r6.
-      const h1B5Legacy = chatRecordSummaryV112Schema.parse({
+      const h1B5Legacy = chatRecordSummaryV113Schema.parse({
         ...h1B,
         revision: 5,
         title: "B H1 r5 legacy list",
@@ -1077,7 +1081,7 @@ describe("external metadata waits for a revision-confirmable B list", () => {
         publicationRedirectRevision: null,
         listStamp: { epoch: "E", revision: 6, touchRevision: 1 },
         chats: [
-          chatRecordSummaryV112Schema.parse({
+          chatRecordSummaryV113Schema.parse({
             ...h1B,
             title: "B H1 r6 stream",
           }),
@@ -4002,7 +4006,7 @@ describe("R12 - what forces a snapshot instead of the held stamp, and what an ol
   });
 
   describe("at a downgrade to @1.7", () => {
-    const key = chatRecordKey(VIEWER_ID, "chat-1");
+    const key = chatRecordKey(VIEWER_ID, HOST_ID, "chat-1");
 
     it("states no public id after the snapshot, and no unchanged reply keeps the richer value", async () => {
       recordNegotiatedHostManifest(HOST_ID, {
@@ -4064,7 +4068,7 @@ describe("R12 - what forces a snapshot instead of the held stamp, and what an ol
   });
 
   describe("an edge while the first request is out", () => {
-    const key = chatRecordKey(VIEWER_ID, "chat-1");
+    const key = chatRecordKey(VIEWER_ID, HOST_ID, "chat-1");
 
     /**
      * Holds the first two list dispatches. `arrived` settles when a dispatch

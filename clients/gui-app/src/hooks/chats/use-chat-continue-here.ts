@@ -360,8 +360,14 @@ function useContinueMutation(
           return;
         }
         // The target refuses before the chat moves when its store cannot keep
-        // the chat's kind or thread: the chat stays where it was.
-        if (error.code === "CHAT_STORE_FEATURE_UNAVAILABLE") {
+        // the chat's kind or thread, or when the chat states no kind for a
+        // copy to carry: the chat stays where it was. The latter rides
+        // `RPC_ERROR` with a machine prefix that is never shown.
+        if (
+          error.code === "CHAT_STORE_FEATURE_UNAVAILABLE" ||
+          (error.code === "RPC_ERROR" &&
+            error.message.startsWith("KIND_UNSTATED:"))
+        ) {
           toast(`This ${noun} can't continue here yet.`);
           return;
         }
