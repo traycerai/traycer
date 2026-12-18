@@ -324,9 +324,13 @@ function externalFactsEq(
 
 function chatOldHistoryKey(oldHistory: ChatOldHistory | undefined): string {
   if (oldHistory === undefined) return "";
-  return oldHistory.state === "folded"
-    ? `folded:${oldHistory.messageId}:${String(oldHistory.at)}`
-    : oldHistory.state;
+  if (oldHistory.state === "folded") {
+    return `folded:${oldHistory.messageId}:${String(oldHistory.at)}`;
+  }
+  if (oldHistory.state === "unavailable") {
+    return `unavailable:${oldHistory.reason}`;
+  }
+  return oldHistory.state;
 }
 
 function chatAppearanceKey(appearance: ChatAppearance | undefined): string {

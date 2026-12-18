@@ -172,7 +172,10 @@ import {
   setCloudChatVisibilityRequestSchema,
   setCloudChatVisibilityResponseSchema,
 } from "@traycer/protocol/host/epic/cloud-chat";
-import { listCloudChatsResponseV13Schema } from "@traycer/protocol/host/epic/cloud-chat-kind";
+import {
+  listCloudChatsResponseV13Schema,
+  resolveCloudChatHeadResponseV13Schema,
+} from "@traycer/protocol/host/epic/cloud-chat-kind";
 import {
   listChatPublicationTargetsRequestSchema,
   listChatPublicationTargetsResponseSchema,
@@ -1437,6 +1440,24 @@ export const epicResolveCloudChatHeadV12 = defineRpcContract({
   responseSchema: resolveCloudChatHeadResponseSchema,
 });
 
+// Carries `chatKind`, `threadOf` and `oldHistory` on the resolved summary so a
+// published copy tile opened directly has the same stated facts as a list row.
+export const epicResolveCloudChatHeadV13 = defineRpcContract({
+  method: "epic.resolveCloudChatHead",
+  schemaVersion: { major: 1, minor: 3 } as const,
+  requestSchema: resolveCloudChatHeadRequestSchema,
+  responseSchema: resolveCloudChatHeadResponseV13Schema,
+});
+
+export const epicResolveCloudChatHeadUpgradeV12ToV13 = defineUpgradePath<
+  typeof epicResolveCloudChatHeadV12,
+  typeof epicResolveCloudChatHeadV13
+>({
+  from: epicResolveCloudChatHeadV12.schemaVersion,
+  to: epicResolveCloudChatHeadV13.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
 // The title a reference to a chat is drawn with, read by task and chat id.
 // Its own optional method: a peer without it answers `E_HOST_UNSUPPORTED` and
 // the reference keeps the text it was written with.

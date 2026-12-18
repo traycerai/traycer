@@ -335,10 +335,10 @@ const SEND_SETTINGS: ChatRunSettings = {
   profileId: null,
 };
 
-/** An outbound frame these tests read; `attention` carries no action id. */
+/** An outbound frame these tests read; `attention` and `retryHistoryBackfill` carry no action id. */
 type ChatOwnerFrame = Exclude<
   ChatSubscribeClientFrame,
-  { readonly kind: "attention" }
+  { readonly kind: "attention" } | { readonly kind: "retryHistoryBackfill" }
 >;
 
 /**
@@ -371,7 +371,12 @@ function buildTestChatHandleWithFrames(
       callbacks = nextCallbacks;
       return {
         sendAction: (frame) => {
-          if (frame.kind !== "attention") sent.push(frame);
+          if (
+            frame.kind !== "attention" &&
+            frame.kind !== "retryHistoryBackfill"
+          ) {
+            sent.push(frame);
+          }
         },
         sameTurnSteeringProtocolSupported: () => true,
         draftBlobBridgeSupported: () => true,

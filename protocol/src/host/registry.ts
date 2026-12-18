@@ -4,6 +4,7 @@ import {
   CHAT_SUBSCRIBE_REPLY_NEXT_STEPS_MINOR,
   CHAT_SUBSCRIBE_SKILL_CHANGE_MINOR,
   CHAT_SUBSCRIBE_TRIGGER_PROPOSAL_MINOR,
+  CHAT_SUBSCRIBE_HISTORY_FACT_MINOR,
 } from "./agent/gui/chat-subscribe-connector-minors";
 import { CHAT_SUBSCRIBE_HELD_RECORDS_MINOR } from "./agent/gui/chat-subscribe-held-records";
 import { CHAT_SUBSCRIBE_ACCESS_PUBLICATION_MINOR } from "./agent/gui/chat-subscribe-access-publication";
@@ -58,6 +59,7 @@ import {
   chatSubscribeV161,
   chatSubscribeV162,
   chatSubscribeV163,
+  chatSubscribeV164,
 } from "./agent/gui/subscribe";
 import type { RequiredHostMethodVersion } from "../host-transport/remote/rpc-types";
 import { chatPrestartRuntimeV10 } from "./agent/gui/prestart-runtime";
@@ -966,6 +968,8 @@ import {
   epicReadCloudChatPartV10,
   epicReadCloudChatPayloadV10,
   epicResolveCloudChatHeadV12,
+  epicResolveCloudChatHeadV13,
+  epicResolveCloudChatHeadUpgradeV12ToV13,
   epicGetChatTitleV10,
   epicListTasksV111,
   epicMentionArtifactsV10,
@@ -11071,11 +11075,15 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   },
   "epic.resolveCloudChatHead": {
     1: {
-      latestMinor: 2,
+      latestMinor: 3,
       versions: {
         2: {
           contract: epicResolveCloudChatHeadV12,
           upgradeFromPreviousVersion: null,
+        },
+        3: {
+          contract: epicResolveCloudChatHeadV13,
+          upgradeFromPreviousVersion: epicResolveCloudChatHeadUpgradeV12ToV13,
         },
       },
       downgradePathsFromLatest: {},
@@ -17269,7 +17277,7 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
   ...HOST_STREAM_RPC_REGISTRY_OTHER_DEFINITION,
   "chat.subscribe": {
     1: {
-      latestMinor: CHAT_SUBSCRIBE_ACCESS_PUBLICATION_MINOR,
+      latestMinor: CHAT_SUBSCRIBE_HISTORY_FACT_MINOR,
       versions: {
         0: {
           contract: chatSubscribeV10,
@@ -17546,6 +17554,10 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
         // @1.63: per-subscriber `chatRole`, `accessVerdict` and `publication`, and `accessPublicationChanged` (stripped/dropped below).
         [CHAT_SUBSCRIBE_ACCESS_PUBLICATION_MINOR]: {
           contract: chatSubscribeV163,
+        },
+        // @1.64: revisioned live `history` fact, `chatHistoryChanged` and `retryHistoryBackfill`.
+        [CHAT_SUBSCRIBE_HISTORY_FACT_MINOR]: {
+          contract: chatSubscribeV164,
         },
       },
     },

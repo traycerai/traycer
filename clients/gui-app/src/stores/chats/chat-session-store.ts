@@ -413,7 +413,10 @@ import {
   type ChatPersonWriteRefusal,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import { hostRunsOlderTraycer } from "@/lib/bots-in-tasks/older-computer";
-import type { ChatKind } from "@traycer/protocol/host/epic/chat-records";
+import type {
+  ChatKind,
+  ChatRevisionedHistoryFact,
+} from "@traycer/protocol/host/epic/chat-records";
 import type {
   WorktreeBinding,
   WorktreeIntent,
@@ -543,6 +546,7 @@ export type ChatStreamClientHandle = Pick<
       // Optional, and absent reads as `null`, for the same reason.
       | "queuePauseReasonProtocolSupported"
       | "managedCommandsOpenOnlyProtocolSupported"
+      | "historyFactProtocolSupported"
       | "queuedWorktreeIntentProtocolSupported"
       | "accessPublicationProtocolSupported"
     >
@@ -2000,6 +2004,12 @@ export interface ChatSessionState {
    */
   readonly managedCommandsOpenOnly: boolean | null;
   /**
+   * Whether THIS tab's negotiated `chat.subscribe` line carries revisioned
+   * history facts (`@1.64`), or `null` while the session cannot say. Kept
+   * across reconnects like {@link queuePauseReasonProtocolSupported}.
+   */
+  readonly historyFactProtocolSupported: boolean | null;
+  /**
    * The host's own `isTurnInProgress()`: is a turn genuinely active or
    * activating right now? Narrower than `runStatus !== "idle"`, which also
    * reads "running" for a pending queued item or visible background work
@@ -2303,6 +2313,18 @@ export interface ChatSessionState {
   readonly accessVerdict: ChatAccessVerdict;
   readonly publication: ChatPublicationFact | null;
   readonly accessVerdictEpoch: number | null;
+  /**
+   * The chat's revisioned history fact (`chat.subscribe@1.64`), from its
+   * snapshot and each `chatHistoryChanged`. `null` while the host has not said
+   * (before the first snapshot, on a host below `1.64`, or on a published copy).
+   */
+  readonly history: ChatRevisionedHistoryFact | null;
+  /**
+   * The `history.revision` a person's `retryHistoryBackfill` press was sent
+   * from, until an advanced revision arrives or the connection drops; `null`
+   * when no retry is in flight.
+   */
+  readonly retryingHistoryFromRevision: number | null;
   /**
    * In-flight per-item background stops, keyed by `taskId` → the
    * `clientActionId` of the stop frame that was sent. An entry exists from the
@@ -2663,6 +2685,7 @@ export interface ChatSessionState {
   retryFromUser: () => void;
   /** Keep the cached transcript readable and report whether a live read started. */
   retryKeepingTranscript: () => boolean | void;
+  retryHistoryBackfill: () => void;
   /**
    * Stops this session's transport waiting out its backoff and re-dials now.
    *
@@ -7005,6 +7028,38 @@ export function createChatSessionStoreWithNotificationDependencies(
       deferredWindowedSnapshotAux = null;
     };
 
+    let historyConnectionEpoch = -1;
+
+    const nextSnapshotHistory = (snapshot: {
+      readonly history?: ChatRevisionedHistoryFact;
+    }): {
+      readonly history: ChatRevisionedHistoryFact | null;
+      readonly retryingHistoryFromRevision: number | null;
+    } => {
+      const incoming = snapshot.history ?? null;
+      if (historyConnectionEpoch !== connectionEpoch) {
+        historyConnectionEpoch = connectionEpoch;
+        return { history: incoming, retryingHistoryFromRevision: null };
+      }
+      const current = get().history;
+      const retrying = get().retryingHistoryFromRevision;
+      if (
+        current !== null &&
+        incoming !== null &&
+        incoming.revision < current.revision
+      ) {
+        return { history: current, retryingHistoryFromRevision: retrying };
+      }
+      return {
+        history: incoming,
+        retryingHistoryFromRevision:
+          incoming === null ||
+          (retrying !== null && incoming.revision > retrying)
+            ? null
+            : retrying,
+      };
+    };
+
     /**
      * Whether this session negotiated the windowed line.
      *
@@ -10617,6 +10672,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           {
             personWrite: personWriteOf(frame.snapshot),
             ...accessPublicationFromSnapshot(frame.snapshot),
+            ...nextSnapshotHistory(frame.snapshot),
           },
           latestAssistantAuthFailureTurnKey(frame.snapshot.chat.messages),
           { proof, tailMessageIds: null },
@@ -10668,6 +10724,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         {
           personWrite: personWriteOf(frame.snapshot),
           ...accessPublicationFromSnapshot(frame.snapshot),
+          ...nextSnapshotHistory(frame.snapshot),
           transcriptWindow: emptyTranscriptWindow(),
           transcriptDerived: null,
           // The rest of the windowed line's aux state, back to its initial
@@ -12120,6 +12177,28 @@ export function createChatSessionStoreWithNotificationDependencies(
           publication: frame.publication,
         });
       },
+      onChatHistoryChanged: (frame) => {
+        if (disposed || !matchesChat(options, frame.epicId, frame.chatId)) {
+          return;
+        }
+        const current = get().history;
+        if (
+          historyConnectionEpoch === connectionEpoch &&
+          current !== null &&
+          frame.history.revision < current.revision
+        ) {
+          return;
+        }
+        historyConnectionEpoch = connectionEpoch;
+        set((state) => ({
+          history: frame.history,
+          retryingHistoryFromRevision:
+            state.retryingHistoryFromRevision !== null &&
+            frame.history.revision > state.retryingHistoryFromRevision
+              ? null
+              : state.retryingHistoryFromRevision,
+        }));
+      },
       onPortForwardsChanged: (frame) => {
         if (disposed || !matchesChat(options, frame.epicId, frame.chatId)) {
           return;
@@ -12338,6 +12417,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           // transcript it was stated beside, in the same notification.
           personWrite: personWriteOf(frame.snapshot),
           ...accessPublicationFromSnapshot(frame.snapshot),
+          ...nextSnapshotHistory(frame.snapshot),
           ...poolSnapshotProof(snapshotAccepted),
           transcriptDerived: frame.snapshot.derived,
           // Seated at arrival on both paths: a card reads its block from the
@@ -14209,6 +14289,8 @@ export function createChatSessionStoreWithNotificationDependencies(
           // until an authoritative post-reconnect snapshot arrives.
           bumpConnectionEpoch();
         }
+        const resetHistoryRetry =
+          status === "open" ? null : { retryingHistoryFromRevision: null };
         set((state) => {
           const turn =
             status === "closed"
@@ -14273,6 +14355,12 @@ export function createChatSessionStoreWithNotificationDependencies(
               streamClient?.managedCommandsOpenOnlyProtocolSupported?.() ?? null
             );
           };
+          const resolveHistoryFactProtocolSupported = () => {
+            if (status !== "open") {
+              return state.historyFactProtocolSupported;
+            }
+            return streamClient?.historyFactProtocolSupported?.() ?? null;
+          };
           // One attempt that failed before delivering a snapshot, counted for
           // the tile's bounded loading gate (see `PreSnapshotRetryEvidence`).
           //
@@ -14301,6 +14389,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           };
           return {
             connectionStatus: status,
+            ...resetHistoryRetry,
             snapshotLoaded: poolBuildFailed ? false : state.snapshotLoaded,
             ...turn,
             retirementHold: status === "closed" ? null : state.retirementHold,
@@ -14318,6 +14407,7 @@ export function createChatSessionStoreWithNotificationDependencies(
             queuePauseReasonProtocolSupported:
               resolveQueuePauseReasonProtocolSupported(),
             managedCommandsOpenOnly: resolveManagedCommandsOpenOnly(),
+            historyFactProtocolSupported: resolveHistoryFactProtocolSupported(),
             fatalClose: resolveFatalClose(),
             poolStreamHandshake: poolHandshake ?? state.poolStreamHandshake,
             poolCopyRefusal: keepsPoolCopyRefusal
@@ -14488,6 +14578,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         onAccessPublicationChanged: guarded(
           callbacks.onAccessPublicationChanged,
         ),
+        onChatHistoryChanged: guarded(callbacks.onChatHistoryChanged),
         onPortForwardsChanged: guarded(callbacks.onPortForwardsChanged),
         onThinkingTokens: guarded(callbacks.onThinkingTokens),
         onRequestFrame: guarded(callbacks.onRequestFrame),
@@ -14636,6 +14727,9 @@ export function createChatSessionStoreWithNotificationDependencies(
         managedCommandsOpenOnly: keepTranscript
           ? prior.managedCommandsOpenOnly
           : null,
+        historyFactProtocolSupported: keepTranscript
+          ? prior.historyFactProtocolSupported
+          : null,
         fatalClose: null,
         poolCopyRefusal: null,
         poolStreamHandshake: handshake ?? null,
@@ -14675,6 +14769,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           queuePauseReasonProtocolSupported:
             prior.queuePauseReasonProtocolSupported,
           managedCommandsOpenOnly: prior.managedCommandsOpenOnly,
+          historyFactProtocolSupported: prior.historyFactProtocolSupported,
           poolChatIdentityMismatch: prior.poolChatIdentityMismatch,
           // No attempt began, so no later wait did either.
           preSnapshotReloadStartedAt: prior.preSnapshotReloadStartedAt,
@@ -14794,6 +14889,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       queuedWorktreeIntentProtocolSupported: null,
       queuePauseReasonProtocolSupported: null,
       managedCommandsOpenOnly: null,
+      historyFactProtocolSupported: null,
       turnInProgress: undefined,
       sendWouldQueue: undefined,
       sendHostFrameRevision: 0,
@@ -14837,6 +14933,8 @@ export function createChatSessionStoreWithNotificationDependencies(
       accessVerdict: PENDING_CHAT_ACCESS_VERDICT,
       publication: null,
       accessVerdictEpoch: null,
+      history: null,
+      retryingHistoryFromRevision: null,
       fallbackChoiceLease: null,
       confirmedManualFallbackAction: null,
       unattendedFallbackOutcome: null,
@@ -14869,6 +14967,25 @@ export function createChatSessionStoreWithNotificationDependencies(
       reportVisibleTranscriptRange: (range) => {
         if (disposed) return;
         applyVisibleTranscriptRange(range);
+      },
+
+      retryHistoryBackfill: () => {
+        if (
+          disposed ||
+          streamClient === null ||
+          get().connectionStatus !== "open"
+        ) {
+          return;
+        }
+        const current = get().history;
+        if (current === null || current.value.state !== "pending") return;
+        set({ retryingHistoryFromRevision: current.revision });
+        streamClient.sendAction({
+          kind: "retryHistoryBackfill",
+          hasBinaryPayload: false,
+          epicId: options.epicId,
+          chatId: options.chatId,
+        });
       },
 
       /**
@@ -16940,6 +17057,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           queuedWorktreeIntentProtocolSupported: null,
           queuePauseReasonProtocolSupported: null,
           managedCommandsOpenOnly: null,
+          historyFactProtocolSupported: null,
         });
       },
     };

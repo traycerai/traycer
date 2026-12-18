@@ -14,6 +14,7 @@
 import {
   forgetChatCreatedHere,
   noteChatCreatedHere,
+  noteForkedChatCreatedHere,
 } from "@/lib/bots-in-tasks/created-here";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -32,7 +33,11 @@ export function beginPendingChatCreation(
   epicId: string,
   pending: PendingChatCreation,
 ): void {
-  noteChatCreatedHere(pending.chatId);
+  if (pending.fromFork === true) {
+    noteForkedChatCreatedHere(pending.chatId);
+  } else {
+    noteChatCreatedHere(pending.chatId);
+  }
   const handle = getOpenEpicRegistry().get(epicId);
   if (handle === null) return;
   const { chats } = handle.store.getState();

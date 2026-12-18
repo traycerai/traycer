@@ -350,6 +350,8 @@ export function publishedChatSessionState(
     accessVerdict: { kind: "inapplicable" },
     publication: { kind: "published" },
     accessVerdictEpoch: 0,
+    history: null,
+    retryingHistoryFromRevision: null,
     runStatus: "idle",
     activeTurn: null,
     turnLifecycleRevision: 0,
@@ -366,6 +368,7 @@ export function publishedChatSessionState(
     // queue-pause notice stays in the transcript. Published and replica alike.
     queuePauseReasonProtocolSupported: false,
     managedCommandsOpenOnly: null,
+    historyFactProtocolSupported: null,
     draftBlobBridgeSupported: false,
     interviewDeliveryRetryProtocolSupported: false,
     turnInProgress: false,
@@ -472,6 +475,7 @@ export function publishedChatSessionState(
     retryPoolStream: () => undefined,
     retryFromUser: () => undefined,
     retryKeepingTranscript: () => undefined,
+    retryHistoryBackfill: () => undefined,
     wake: () => undefined,
     // A published copy is complete: every ordinal is hydrated by construction,
     // so a viewport report has nothing to request.
