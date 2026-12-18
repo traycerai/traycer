@@ -21,6 +21,7 @@ import {
   useExistingChatSessionHandle,
   useTileSessionAddress,
 } from "@/lib/registries/chat-session-registry";
+import { effectiveChatAccessVerdict } from "@/stores/chats/chat-session-store";
 import {
   isChatRemoteDeleted,
   subscribeChatRemoteDeletion,
@@ -139,9 +140,8 @@ function useTabShowsOwnLiveBot(
   );
   const sessionReadOnly = useSyncExternalStore(subscribeSession, () => {
     if (session === null) return false;
-    if (session.readOnlyPool === true) return true;
-    const { access } = session.store.getState();
-    return access !== null && access.role !== "owner";
+    const verdict = effectiveChatAccessVerdict(session.store.getState());
+    return verdict.kind !== "pending" && verdict.kind !== "allowed";
   });
   const takenInline = useSyncExternalStore(subscribeChatRemoteDeletion, () =>
     isChatRemoteDeleted(tile.instanceId),

@@ -78,7 +78,13 @@ const buttonVariants = cva(
         // taking the popover case from 1.000 - identical to the surface - up
         // to a visible 1.087. The `dark:*-input/*` fills stay: `--input`
         // never collapses.
-        outline: `border-border bg-background hover:bg-foreground/5 hover:text-foreground active:press-scrim dark:border-input dark:bg-input/30 dark:hover:bg-input/50 ${ON_STATE}`,
+        //
+        // Soft-disabled (`aria-disabled`, which keeps it focusable for the
+        // tooltip that says why), it keeps its resting fill under the
+        // pointer, so it reads as off rather than as something to press;
+        // keyboard focus still draws its ring. The attribute outranks the
+        // hover fill, and the `dark:` twin outranks the dark one.
+        outline: `border-border bg-background hover:bg-foreground/5 hover:text-foreground active:press-scrim dark:border-input dark:bg-input/30 dark:hover:bg-input/50 aria-disabled:hover:bg-background dark:aria-disabled:hover:bg-input/30 ${ON_STATE}`,
         // `outline`'s border with a translucent fill: a clickable ROW sitting
         // over other rows scrolling underneath it (session import's
         // already-imported task), where `outline`'s opaque `bg-background`
@@ -262,6 +268,13 @@ const buttonVariants = cva(
         // exactly as the static chip wraps.
         "route-chip":
           "h-auto min-h-7 min-w-0 max-w-full shrink flex-wrap justify-start gap-1.5 rounded-lg px-2.5 py-1 text-left text-ui-sm font-normal whitespace-normal has-data-[icon=inline-end]:pr-2 [&_svg:not([class*='size-'])]:size-3.5",
+        // A quiet activity row of a conversation, as the Detailed view's
+        // activity rows are drawn (`chat/segments/segment-row.tsx`): a muted
+        // one-line label at the text size of its neighbours, left-aligned and
+        // no taller than its line. The bot view's lines lay one under their
+        // words, so it is their hover and their click.
+        "activity-row":
+          "h-auto min-w-0 max-w-full shrink justify-start gap-2 rounded-sm px-1 py-1 text-left text-ui-sm font-normal",
         // A multiline disclosure spanning one row of a divided settings list.
         "disclosure-row":
           "h-auto min-h-11 min-w-0 items-start justify-start gap-3 rounded-none px-4 py-4 text-left whitespace-normal",

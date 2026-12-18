@@ -107,6 +107,25 @@ const {
   ...PRIMARY_DELTA_UNNAMED
 } = PRIMARY_DELTA_WITH_A_FIRST_MINUTE_REMOVAL;
 
+/** A tap's answer as a host before 2.7 sent it: no field's hints. */
+const TEXT_FOCUS_WITHOUT_FIELD = {
+  kind: "textFocus",
+  hasBinaryPayload: false,
+  armEpoch: 1,
+  documentRevision: 1,
+  settledTapId: 3,
+  editable: true,
+} as const;
+
+const ANSWERED_FIELD = {
+  inputType: "email",
+  inputMode: null,
+  enterKeyHint: "go",
+  autocapitalize: null,
+  autocorrect: null,
+  spellcheck: null,
+} as const;
+
 class StubStreamWebSocket implements StreamWebSocketLike {
   onopen: ((event: WebSocketOpenEvent) => void) | null = null;
   onmessage: ((event: StreamWebSocketMessageEvent) => void) | null = null;
@@ -674,6 +693,67 @@ describe("BrowserScreencastStreamClient", () => {
       "sdpOffer",
       "captureMode",
     ]);
+    stream.close();
+  });
+
+  it.each([
+    {
+      case: "a 2.5 host's answer, which has no field",
+      minor: 5,
+      sent: TEXT_FOCUS_WITHOUT_FIELD,
+      delivered: [{ ...TEXT_FOCUS_WITHOUT_FIELD, field: null }],
+    },
+    {
+      case: "a 2.6 host's answer, which has no field",
+      minor: 6,
+      sent: TEXT_FOCUS_WITHOUT_FIELD,
+      delivered: [{ ...TEXT_FOCUS_WITHOUT_FIELD, field: null }],
+    },
+    {
+      case: "an answer carrying a field, which a 2.6 host does not send",
+      minor: 6,
+      sent: { ...TEXT_FOCUS_WITHOUT_FIELD, field: ANSWERED_FIELD },
+      delivered: [],
+    },
+    {
+      case: "a 2.7 host's answer with its field",
+      minor: 7,
+      sent: { ...TEXT_FOCUS_WITHOUT_FIELD, field: ANSWERED_FIELD },
+      delivered: [{ ...TEXT_FOCUS_WITHOUT_FIELD, field: ANSWERED_FIELD }],
+    },
+    {
+      case: "an answer without a field, which a 2.7 host always sends",
+      minor: 7,
+      sent: TEXT_FOCUS_WITHOUT_FIELD,
+      delivered: [],
+    },
+  ])("delivers $case", ({ minor, sent, delivered }) => {
+    const { factory, sockets } = makeFactory();
+    const received: BrowserScreencastServerFrame[] = [];
+    const stream = new BrowserScreencastStreamClient({
+      wsStreamClient: makeClient(factory),
+      scope: { kind: "independent" },
+      viewerId: "viewer-1",
+      sessionId: "browser-session-1",
+      tabId: "browser-tab-1",
+      maxWidth: 1280,
+      maxHeight: 720,
+      quality: 80,
+      format: "jpeg",
+      role: "tile",
+      handoffToken: null,
+      callbacks: {
+        onServerFrame: (frame) => {
+          received.push(frame);
+        },
+        onConnectionStatus: () => undefined,
+      },
+    });
+    completeHandshakeAtBrowserScreencastMinor(sockets[0], minor);
+
+    sockets[0].fireText(sent);
+
+    expect(received).toEqual(delivered);
     stream.close();
   });
 });

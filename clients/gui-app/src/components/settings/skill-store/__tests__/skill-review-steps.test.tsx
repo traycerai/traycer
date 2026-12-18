@@ -1,0 +1,785 @@
+import "../../../../../__tests__/test-browser-apis";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { SkillListAnswer } from "@/hooks/skill-store/use-skill-store-reads";
+import { skillStoreQueryKeys } from "@/lib/query-keys";
+import {
+  armSkillReviewOpenIntent,
+  resetSettingsOpenIntentForTests,
+} from "@/stores/tabs/settings-open-intent-store";
+import {
+  ENVIRONMENT_ID,
+  SIGNED_IN_USER,
+  SkillStoreShell,
+  answered,
+  findNotice,
+  listedSkill,
+  minutesAgo,
+  mountSkillsPage,
+  noticeIsShown,
+  unmountSkillsPage,
+  waitingChange,
+  type ListedSkill,
+  type WaitingChange,
+} from "./skill-store-test-support";
+
+vi.mock("@/components/diff/diff-content-primitive", async () => {
+  const { DiffStandIn, DiffFrameStandIn } = await import("./diff-stand-in");
+  return {
+    DiffContentFrame: DiffFrameStandIn,
+    DiffContentPrimitive: DiffStandIn,
+  };
+});
+vi.mock(
+  "@/components/settings/host-scope/use-host-scope",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/components/settings/host-scope/use-host-scope")
+    >()),
+    usePersonalHostScope: () => ({ hosts: [] }),
+  }),
+);
+
+afterEach(() => {
+  unmountSkillsPage();
+  resetSettingsOpenIntentForTests();
+});
+
+const CHANGED = "This changed while you were looking.";
+
+/** A frozen skill, so the change waiting on it is all a review has to say. */
+function skillWaiting(
+  skillId: string,
+  waiting: readonly WaitingChange[],
+): ListedSkill {
+  return listedSkill({ skillId, frozen: true, waiting });
+}
+
+/** A change made at `at`; its reason is its version, which names the change a review shows. */
+function changeOn(skillId: string, version: string, at: number): WaitingChange {
+  return waitingChange({ version, name: skillId, reason: version, at });
+}
+
+/** Three skills with one change each, in Needs approval's order: alpha's has waited longest. */
+function threeSkills(): {
+  readonly alpha: ListedSkill;
+  readonly beta: ListedSkill;
+  readonly gamma: ListedSkill;
+} {
+  return {
+    alpha: skillWaiting("alpha", [
+      changeOn("alpha", "alpha-w", minutesAgo(90)),
+    ]),
+    beta: skillWaiting("beta", [changeOn("beta", "beta-w", minutesAgo(60))]),
+    gamma: skillWaiting("gamma", [
+      changeOn("gamma", "gamma-w", minutesAgo(30)),
+    ]),
+  };
+}
+
+/** A skill nobody has shared or used, with one change waiting: its review is a new skill's. */
+function newSkillWaiting(skillId: string, minutes: number): ListedSkill {
+  return {
+    ...skillWaiting(skillId, [
+      changeOn(skillId, `${skillId}-w`, minutesAgo(minutes)),
+    ]),
+    shared: null,
+    inUse: null,
+  };
+}
+
+/** Two skills whose changes were made at the same moment. */
+function sameMoment(): {
+  readonly alpha: ListedSkill;
+  readonly beta: ListedSkill;
+} {
+  const at = minutesAgo(30);
+  return {
+    alpha: skillWaiting("alpha", [changeOn("alpha", "alpha-w", at)]),
+    beta: skillWaiting("beta", [changeOn("beta", "beta-w", at)]),
+  };
+}
+
+/**
+ * A store whose decision settles every change waiting on the skill, as the
+ * real one does. A new skill it accepts is in use afterwards.
+ */
+function shellOf(...skills: ListedSkill[]): SkillStoreShell {
+  const shell = new SkillStoreShell();
+  shell.skills = skills;
+  for (const skill of skills) {
+    shell.addVersion(
+      `${skill.skillId}-v1`,
+      { "SKILL.md": "old line\n" },
+      { name: skill.skillId },
+    );
+    for (const change of skill.waiting) {
+      shell.addVersion(
+        change.version,
+        { "SKILL.md": `${change.version} wording\n` },
+        { name: skill.skillId },
+      );
+    }
+  }
+  shell.onWrite = (operation) => {
+    const skillId = String(operation.skillId);
+    shell.skills = shell.skills.map((skill) => {
+      if (skill.skillId !== skillId) return skill;
+      if (skill.shared !== null || skill.inUse !== null)
+        return { ...skill, waiting: [] };
+      const [accepted] = skill.waiting;
+      return {
+        ...skill,
+        waiting: [],
+        shared: accepted.version,
+        inUse: {
+          version: accepted.version,
+          name: skillId,
+          description: null,
+          places: [{ kind: "environment" }],
+          changedAt: Date.now(),
+        },
+      };
+    });
+    return answered({ outcome: "live", skillId, version: `${skillId}-v1` });
+  };
+  return shell;
+}
+
+/** Opens the review of one line of Needs approval, counted from the longest waiting. */
+async function openReviewAt(
+  user: UserEvent,
+  index: number,
+): Promise<HTMLElement> {
+  const strip = await screen.findByRole("region", { name: "Needs approval" });
+  await user.click(
+    within(strip).getAllByRole("button", { name: "Review" })[index],
+  );
+  return screen.findByRole("dialog");
+}
+
+/** The open review, once it shows this change of this skill. */
+async function reviewShowing(
+  skillId: string,
+  version: string,
+): Promise<HTMLElement> {
+  const review = await screen.findByRole("dialog", { name: skillId });
+  await within(review).findByText(version);
+  return review;
+}
+
+/** The skills on Needs approval's lines, in order, also while a review hides the page behind it. */
+function needsApprovalNames(): string[] {
+  const strip = screen.getByRole("region", {
+    name: "Needs approval",
+    hidden: true,
+  });
+  return within(strip)
+    .getAllByRole("button", { name: /^[a-z]+$/, hidden: true })
+    .map((button) => button.textContent);
+}
+
+async function decide(
+  user: UserEvent,
+  review: HTMLElement,
+  choice: "Accept" | "Decline",
+): Promise<void> {
+  const button = await waitFor(() => {
+    const found = within(review).getByRole("button", { name: choice });
+    if (found.hasAttribute("disabled")) throw new Error(`${choice} is off`);
+    return found;
+  });
+  await user.click(button);
+}
+
+/** The review of a new skill, once it shows its "Once accepted" choice. */
+async function newSkillReviewShowing(skillId: string): Promise<HTMLElement> {
+  const review = await screen.findByRole("dialog", { name: skillId });
+  await within(review).findByRole("group", { name: "Once accepted" });
+  return review;
+}
+
+/** Which word of a new skill's "Once accepted" choice is pressed. */
+function onceAccepted(review: HTMLElement): "frozen" | "self-evolving" {
+  const group = within(review).getByRole("group", { name: "Once accepted" });
+  const frozen = within(group).getByRole("button", { name: "Frozen" });
+  return frozen.getAttribute("aria-pressed") === "true"
+    ? "frozen"
+    : "self-evolving";
+}
+
+function stepButton(
+  review: HTMLElement,
+  name: "Previous change" | "Next change",
+): HTMLElement {
+  return within(review).getByRole("button", { name });
+}
+
+function decisionsAreOff(review: HTMLElement): boolean {
+  return (["Accept", "Decline"] as const).every((choice) =>
+    within(review)
+      .getByRole("button", { name: choice })
+      .hasAttribute("disabled"),
+  );
+}
+
+function refocus(): void {
+  fireEvent(window, new Event("focus"));
+}
+
+describe("a review that steps through the changes waiting", () => {
+  it("stays open on the next change after Accept, counting what is left", async () => {
+    const { alpha, beta, gamma } = threeSkills();
+    const shell = shellOf(alpha, beta, gamma);
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    await openReviewAt(user, 1);
+    const review = await reviewShowing("beta", "beta-w");
+    expect(within(review).getByText("2 of 3")).toBeTruthy();
+
+    await decide(user, review, "Accept");
+
+    const next = await reviewShowing("gamma", "gamma-w");
+    expect(within(next).getByText("2 of 2")).toBeTruthy();
+    expect(shell.writes()).toEqual([
+      {
+        kind: "reconcile",
+        skillId: "beta",
+        base: "beta-v1",
+        replaced: ["beta-w"],
+        result: { version: "beta-w" },
+        reason: "Accepted",
+        frozen: null,
+      },
+    ]);
+    expect(noticeIsShown(CHANGED)).toBe(false);
+  });
+
+  it("keeps the focus in the review as Accept moves it on, so Tab reaches only the review's controls", async () => {
+    const { alpha, beta, gamma } = threeSkills();
+    mountSkillsPage(shellOf(alpha, beta, gamma), "team", "admin");
+    const user = userEvent.setup();
+    await openReviewAt(user, 1);
+    const review = await reviewShowing("beta", "beta-w");
+
+    await decide(user, review, "Accept");
+
+    const next = await reviewShowing("gamma", "gamma-w");
+    expect(next.contains(document.activeElement)).toBe(true);
+    expect(document.activeElement).not.toBe(document.body);
+    await user.tab();
+    expect(next.contains(document.activeElement)).toBe(true);
+    expect(document.activeElement).not.toBe(document.body);
+  });
+
+  it("closes after the last change is decided, and leaves the earlier ones in Needs approval", async () => {
+    const { alpha, beta, gamma } = threeSkills();
+    mountSkillsPage(shellOf(alpha, beta, gamma), "team", "admin");
+    const user = userEvent.setup();
+    const review = await openReviewAt(user, 2);
+    await reviewShowing("gamma", "gamma-w");
+
+    await decide(user, review, "Decline");
+
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    await waitFor(() => {
+      expect(within(strip).queryByRole("button", { name: "gamma" })).toBeNull();
+    });
+    expect(within(strip).getByRole("button", { name: "alpha" })).toBeTruthy();
+    expect(within(strip).getByRole("button", { name: "beta" })).toBeTruthy();
+    expect(noticeIsShown(CHANGED)).toBe(false);
+  });
+
+  it("passes over the decided skill's other changes, which the decision settled with it", async () => {
+    const alpha = skillWaiting("alpha", [
+      changeOn("alpha", "alpha-w1", minutesAgo(90)),
+      changeOn("alpha", "alpha-w2", minutesAgo(60)),
+    ]);
+    const beta = skillWaiting("beta", [
+      changeOn("beta", "beta-w", minutesAgo(30)),
+    ]);
+    const shell = shellOf(alpha, beta);
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const review = await openReviewAt(user, 0);
+    await reviewShowing("alpha", "alpha-w1");
+
+    await decide(user, review, "Accept");
+
+    await reviewShowing("beta", "beta-w");
+    expect(shell.writes()).toHaveLength(1);
+    expect(noticeIsShown(CHANGED)).toBe(false);
+  });
+
+  it("closes a review whose decision came too late, and never opens the change after it", async () => {
+    const { alpha, beta } = threeSkills();
+    const shell = shellOf(alpha, beta);
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const review = await openReviewAt(user, 0);
+    await reviewShowing("alpha", "alpha-w");
+    // Another admin settled alpha first, which this window has not read yet.
+    shell.skills = [{ ...alpha, waiting: [] }, beta];
+    shell.onWrite = () => ({
+      status: 409,
+      body: { outcome: "stale", skillId: "alpha", version: "alpha-v1" },
+    });
+    const releaseDeleted = shell.hold("deleted");
+
+    await decide(user, review, "Accept");
+
+    await waitFor(() => {
+      expect(needsApprovalNames()).toEqual(["beta"]);
+    });
+    expect(screen.getByRole("dialog", { name: "alpha" })).toBeTruthy();
+    releaseDeleted();
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+    await findNotice(CHANGED);
+    expect(shell.writes()).toHaveLength(1);
+  });
+
+  it("keeps the review on its change, counted as before, while its own decision is on its way", async () => {
+    const { alpha, beta, gamma } = threeSkills();
+    const shell = shellOf(alpha, beta, gamma);
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const review = await openReviewAt(user, 0);
+    await reviewShowing("alpha", "alpha-w");
+    const releaseList = shell.hold("list");
+
+    await decide(user, review, "Accept");
+
+    await waitFor(() => {
+      expect(needsApprovalNames()).toEqual(["beta", "gamma"]);
+    });
+    expect(screen.getByRole("dialog", { name: "alpha" })).toBeTruthy();
+    expect(within(review).getByText("1 of 3")).toBeTruthy();
+    expect(decisionsAreOff(review)).toBe(true);
+    releaseList();
+    const next = await reviewShowing("beta", "beta-w");
+    expect(within(next).getByText("1 of 2")).toBeTruthy();
+  });
+
+  it("moves to the change after it in the list as read again, not to one another admin settled meanwhile", async () => {
+    const { alpha, beta, gamma } = threeSkills();
+    const shell = shellOf(alpha, beta, gamma);
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const review = await openReviewAt(user, 0);
+    await reviewShowing("alpha", "alpha-w");
+    // Another admin settled beta, which this window has not read yet.
+    shell.skills = [alpha, { ...beta, waiting: [] }, gamma];
+
+    await decide(user, review, "Accept");
+
+    const next = await reviewShowing("gamma", "gamma-w");
+    expect(
+      within(next).queryByRole("button", { name: "Previous change" }),
+    ).toBeNull();
+    expect(noticeIsShown(CHANGED)).toBe(false);
+  });
+
+  it("holds a review opened from a chat card on its change until Deleted is read, then moves it on", async () => {
+    const { alpha, beta } = threeSkills();
+    const shell = shellOf(alpha, beta);
+    const releaseDeleted = shell.hold("deleted");
+    const { harness } = mountSkillsPage(shell, "team", "admin");
+    act(() =>
+      armSkillReviewOpenIntent({
+        environmentId: ENVIRONMENT_ID,
+        skillId: "alpha",
+        opens: { kind: "review", version: "alpha-w" },
+      }),
+    );
+    const review = await reviewShowing("alpha", "alpha-w");
+    const user = userEvent.setup();
+
+    await decide(user, review, "Accept");
+
+    await waitFor(() => {
+      const list = harness.queryClient.getQueryData<SkillListAnswer>(
+        skillStoreQueryKeys.list(SIGNED_IN_USER, ENVIRONMENT_ID),
+      );
+      expect(
+        list?.skills.find((skill) => skill.skillId === "alpha")?.waiting,
+      ).toEqual([]);
+    });
+    expect(screen.getByRole("dialog", { name: "alpha" })).toBeTruthy();
+    expect(decisionsAreOff(review)).toBe(true);
+    releaseDeleted();
+    await reviewShowing("beta", "beta-w");
+    expect(noticeIsShown(CHANGED)).toBe(false);
+  });
+
+  it.each([
+    { read: "Skills", route: "list" },
+    { read: "Deleted", route: "deleted" },
+  ] as const)(
+    "closes a decided review rather than step on when $read cannot be read again",
+    async ({ route }) => {
+      const { alpha, beta, gamma } = threeSkills();
+      const shell = shellOf(alpha, beta, gamma);
+      const { harness } = mountSkillsPage(shell, "team", "admin");
+      const user = userEvent.setup();
+      const review = await openReviewAt(user, 0);
+      await reviewShowing("alpha", "alpha-w");
+      // Another admin settled beta, which this window has not read yet.
+      shell.skills = [alpha, { ...beta, waiting: [] }, gamma];
+      shell.failing.set(route, { kind: "no_response" });
+
+      await decide(user, review, "Accept");
+
+      await waitFor(() => {
+        expect(screen.queryByRole("dialog")).toBeNull();
+      });
+      await waitFor(() => {
+        expect(harness.queryClient.isMutating()).toBe(0);
+      });
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(shell.writes()).toHaveLength(1);
+      expect(noticeIsShown(CHANGED)).toBe(false);
+    },
+  );
+
+  it("holds a card's review while its reads are on their way, then closes it on the page's failed read", async () => {
+    const { alpha, beta } = threeSkills();
+    const shell = shellOf(alpha, beta);
+    shell.failing.set("deleted", { kind: "no_response" });
+    mountSkillsPage(shell, "team", "admin");
+    act(() =>
+      armSkillReviewOpenIntent({
+        environmentId: ENVIRONMENT_ID,
+        skillId: "alpha",
+        opens: { kind: "review", version: "alpha-w" },
+      }),
+    );
+    const review = await reviewShowing("alpha", "alpha-w");
+    const user = userEvent.setup();
+    const releaseList = shell.hold("list");
+
+    await decide(user, review, "Accept");
+
+    await waitFor(() => {
+      expect(shell.writes()).toHaveLength(1);
+    });
+    expect(screen.getByRole("dialog", { name: "alpha" })).toBeTruthy();
+    expect(decisionsAreOff(review)).toBe(true);
+    releaseList();
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+    expect(
+      await screen.findByText("Couldn't read Acme's skills."),
+    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+    expect(noticeIsShown(CHANGED)).toBe(false);
+  });
+
+  describe("when the person leaves the review before its decision is answered", () => {
+    async function acceptThenLeave(
+      leave: "Next change" | "Close",
+    ): Promise<void> {
+      const { alpha, beta, gamma } = threeSkills();
+      const shell = shellOf(alpha, beta, gamma);
+      const { harness } = mountSkillsPage(shell, "team", "admin");
+      const user = userEvent.setup();
+      const review = await openReviewAt(user, 0);
+      await reviewShowing("alpha", "alpha-w");
+      const answer = shell.hold("write");
+      await decide(user, review, "Accept");
+      await user.click(within(review).getByRole("button", { name: leave }));
+
+      answer();
+
+      await waitFor(() => {
+        expect(harness.queryClient.isMutating()).toBe(0);
+      });
+      expect(shell.writes()).toHaveLength(1);
+      expect(noticeIsShown(CHANGED)).toBe(false);
+    }
+
+    it("leaves it on the change the person stepped to", async () => {
+      await acceptThenLeave("Next change");
+
+      const review = screen.getByRole("dialog", { name: "beta" });
+      expect(within(review).getByText("1 of 2")).toBeTruthy();
+    });
+
+    it("leaves it closed", async () => {
+      await acceptThenLeave("Close");
+
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+  });
+
+  describe("for changes made at the same moment", () => {
+    it("closes after the one Needs approval lists last", async () => {
+      const { alpha, beta } = sameMoment();
+      mountSkillsPage(shellOf(beta, alpha), "team", "admin");
+      const user = userEvent.setup();
+      await screen.findByRole("region", { name: "Needs approval" });
+      expect(needsApprovalNames()).toEqual(["alpha", "beta"]);
+      const review = await openReviewAt(user, 1);
+      await reviewShowing("beta", "beta-w");
+
+      await decide(user, review, "Decline");
+
+      await waitFor(() => {
+        expect(screen.queryByRole("dialog")).toBeNull();
+      });
+      expect(noticeIsShown(CHANGED)).toBe(false);
+    });
+
+    it("opens the one listed after it", async () => {
+      const { alpha, beta } = sameMoment();
+      mountSkillsPage(shellOf(beta, alpha), "team", "admin");
+      const user = userEvent.setup();
+      const review = await openReviewAt(user, 0);
+      await reviewShowing("alpha", "alpha-w");
+
+      await decide(user, review, "Decline");
+
+      await reviewShowing("beta", "beta-w");
+    });
+  });
+});
+
+describe("the stepper in a review's header", () => {
+  it("is not drawn when only one change waits", async () => {
+    const alpha = skillWaiting("alpha", [
+      changeOn("alpha", "alpha-w", minutesAgo(30)),
+    ]);
+    mountSkillsPage(shellOf(alpha), "team", "admin");
+    const user = userEvent.setup();
+    await openReviewAt(user, 0);
+
+    const review = await reviewShowing("alpha", "alpha-w");
+
+    expect(
+      within(review).queryByRole("button", { name: "Previous change" }),
+    ).toBeNull();
+    expect(
+      within(review).queryByRole("button", { name: "Next change" }),
+    ).toBeNull();
+  });
+
+  it("opens with the focus on the review itself, not on a Previous change that leads nowhere", async () => {
+    const { alpha, beta, gamma } = threeSkills();
+    mountSkillsPage(shellOf(alpha, beta, gamma), "team", "admin");
+    const user = userEvent.setup();
+    await openReviewAt(user, 0);
+
+    const review = await reviewShowing("alpha", "alpha-w");
+
+    expect(within(review).getByText("1 of 3")).toBeTruthy();
+    expect(document.activeElement).toBe(review);
+  });
+
+  it("moves to the change before or after without deciding anything, and ends at the first and the last", async () => {
+    const { alpha, beta, gamma } = threeSkills();
+    const shell = shellOf(alpha, beta, gamma);
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    await openReviewAt(user, 0);
+    let review = await reviewShowing("alpha", "alpha-w");
+    expect(within(review).getByText("1 of 3")).toBeTruthy();
+    expect(
+      stepButton(review, "Previous change").getAttribute("aria-disabled"),
+    ).toBe("true");
+
+    await user.click(stepButton(review, "Next change"));
+    review = await reviewShowing("beta", "beta-w");
+    expect(within(review).getByText("2 of 3")).toBeTruthy();
+
+    await user.click(stepButton(review, "Next change"));
+    review = await reviewShowing("gamma", "gamma-w");
+    expect(within(review).getByText("3 of 3")).toBeTruthy();
+    expect(
+      stepButton(review, "Next change").getAttribute("aria-disabled"),
+    ).toBe("true");
+
+    await user.click(stepButton(review, "Previous change"));
+    review = await reviewShowing("beta", "beta-w");
+    expect(within(review).getByText("2 of 3")).toBeTruthy();
+    expect(shell.writes()).toEqual([]);
+  });
+
+  it("keeps the focus on the arrow that reaches either end, and a further press steps nowhere", async () => {
+    const { alpha, beta, gamma } = threeSkills();
+    mountSkillsPage(shellOf(alpha, beta, gamma), "team", "admin");
+    const user = userEvent.setup();
+    await openReviewAt(user, 1);
+    let review = await reviewShowing("beta", "beta-w");
+    const next = stepButton(review, "Next change");
+    next.focus();
+
+    await user.keyboard("{Enter}");
+    review = await reviewShowing("gamma", "gamma-w");
+
+    expect(within(review).getByText("3 of 3")).toBeTruthy();
+    expect(next.getAttribute("aria-disabled")).toBe("true");
+    expect(document.activeElement).toBe(next);
+    await user.keyboard("{Enter}");
+    expect(within(review).getByText("3 of 3")).toBeTruthy();
+    expect(document.activeElement).toBe(next);
+
+    const previous = stepButton(review, "Previous change");
+    previous.focus();
+    await user.keyboard("{Enter}");
+    await reviewShowing("beta", "beta-w");
+    await user.keyboard("{Enter}");
+    review = await reviewShowing("alpha", "alpha-w");
+
+    expect(within(review).getByText("1 of 3")).toBeTruthy();
+    expect(previous.getAttribute("aria-disabled")).toBe("true");
+    expect(document.activeElement).toBe(previous);
+    await user.keyboard("{Enter}");
+    expect(within(review).getByText("1 of 3")).toBeTruthy();
+    expect(document.activeElement).toBe(previous);
+  });
+
+  it("hands the focus to Close when a re-read leaves one change and the stepper goes", async () => {
+    const { alpha, beta } = threeSkills();
+    const shell = shellOf(alpha, beta);
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    await openReviewAt(user, 0);
+    const review = await reviewShowing("alpha", "alpha-w");
+    stepButton(review, "Next change").focus();
+    shell.skills = [alpha, { ...beta, waiting: [] }];
+
+    refocus();
+
+    await waitFor(() => {
+      expect(
+        within(review).queryByRole("button", { name: "Next change" }),
+      ).toBeNull();
+    });
+    expect(document.activeElement).toBe(
+      within(review).getByRole("button", { name: "Close" }),
+    );
+  });
+
+  it("follows the list as read again: a change another admin settled leaves the count, and Next skips it", async () => {
+    const { alpha, beta, gamma } = threeSkills();
+    const shell = shellOf(alpha, beta, gamma);
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    await openReviewAt(user, 0);
+    const review = await reviewShowing("alpha", "alpha-w");
+    expect(within(review).getByText("1 of 3")).toBeTruthy();
+    shell.skills = [alpha, { ...beta, waiting: [] }, gamma];
+
+    refocus();
+
+    expect(await within(review).findByText("1 of 2")).toBeTruthy();
+    await user.click(stepButton(review, "Next change"));
+    const next = await reviewShowing("gamma", "gamma-w");
+    expect(within(next).getByText("2 of 2")).toBeTruthy();
+  });
+
+  it("follows the list as read again: a change that arrives is counted, and Previous goes to it", async () => {
+    const { alpha, beta, gamma } = threeSkills();
+    const zeta = skillWaiting("zeta", [
+      changeOn("zeta", "zeta-w", minutesAgo(120)),
+    ]);
+    const shell = shellOf(alpha, beta, gamma, zeta);
+    shell.skills = [alpha, beta, gamma];
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    await openReviewAt(user, 0);
+    const review = await reviewShowing("alpha", "alpha-w");
+    expect(within(review).getByText("1 of 3")).toBeTruthy();
+    shell.skills = [zeta, alpha, beta, gamma];
+
+    refocus();
+
+    expect(await within(review).findByText("2 of 4")).toBeTruthy();
+    await user.click(stepButton(review, "Previous change"));
+    const previous = await reviewShowing("zeta", "zeta-w");
+    expect(within(previous).getByText("1 of 4")).toBeTruthy();
+  });
+});
+
+describe("a review of a new skill", () => {
+  it("starts each new skill on Frozen, and Accept carries the choice made on that skill", async () => {
+    const shell = shellOf(
+      newSkillWaiting("new-a", 90),
+      newSkillWaiting("new-b", 60),
+    );
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    await openReviewAt(user, 0);
+    let review = await newSkillReviewShowing("new-a");
+    expect(onceAccepted(review)).toBe("frozen");
+    await user.click(
+      within(review).getByRole("button", { name: "Self-evolving" }),
+    );
+    expect(onceAccepted(review)).toBe("self-evolving");
+
+    await decide(user, review, "Accept");
+
+    review = await newSkillReviewShowing("new-b");
+    expect(onceAccepted(review)).toBe("frozen");
+    await decide(user, review, "Accept");
+    await waitFor(() => {
+      expect(shell.writes()).toHaveLength(2);
+    });
+    expect(shell.writes()).toEqual([
+      {
+        kind: "reconcile",
+        skillId: "new-a",
+        base: null,
+        replaced: ["new-a-w"],
+        result: { version: "new-a-w" },
+        reason: "Accepted",
+        frozen: false,
+      },
+      {
+        kind: "reconcile",
+        skillId: "new-b",
+        base: null,
+        replaced: ["new-b-w"],
+        result: { version: "new-b-w" },
+        reason: "Accepted",
+        frozen: true,
+      },
+    ]);
+  });
+
+  it("starts a new skill on Frozen again when the arrows step away from it and back, without deciding", async () => {
+    const shell = shellOf(
+      newSkillWaiting("new-a", 90),
+      newSkillWaiting("new-b", 60),
+    );
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    await openReviewAt(user, 0);
+    let review = await newSkillReviewShowing("new-a");
+    await user.click(
+      within(review).getByRole("button", { name: "Self-evolving" }),
+    );
+    expect(onceAccepted(review)).toBe("self-evolving");
+
+    await user.click(stepButton(review, "Next change"));
+    review = await newSkillReviewShowing("new-b");
+    expect(onceAccepted(review)).toBe("frozen");
+    await user.click(stepButton(review, "Previous change"));
+
+    review = await newSkillReviewShowing("new-a");
+    expect(onceAccepted(review)).toBe("frozen");
+    expect(shell.writes()).toEqual([]);
+  });
+});

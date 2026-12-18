@@ -17,12 +17,21 @@ import {
 export const COURIER_BOT_OUTLINE = "border border-input";
 
 /**
+ * The bot's bubble's corner. The next steps that stand under a bubble, outside
+ * it, take it too, so the bubble and its steps are one family of shapes.
+ */
+export const COURIER_BOT_CORNER = "rounded-4xl";
+
+/**
  * The bot's bubble: its corner, its outline and its inset. A message and a
  * request the agent raises are both drawn in it. Anything with a corner of its
  * own inside one (a control, an option, a command) is `rounded-sm`: the
  * bubble's 4xl less its py-3 inset, so the corners stay concentric.
+ *
+ * A template, not `cn()`: an exported call trips the lint's denied
+ * only-export-components rule, and these parts never conflict.
  */
-export const COURIER_BOT_BUBBLE = "rounded-4xl border border-input px-4 py-3";
+export const COURIER_BOT_BUBBLE = `${COURIER_BOT_CORNER} ${COURIER_BOT_OUTLINE} px-4 py-3`;
 export const COURIER_PERSON_FILL = "bg-foreground/6 dark:bg-foreground/12";
 
 /**

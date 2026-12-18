@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { waitFor } from "@testing-library/react";
 import { persistKey, STORE_KEYS } from "@/lib/persist";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { isThreadUnread, useThreadReadStore } from "../thread-read-store";
+import { useThreadReadStore } from "../thread-read-store";
 
 const STORAGE_KEY = persistKey(STORE_KEYS.taskThreadReads);
 const VIEWER = "user-1";
@@ -116,12 +116,7 @@ describe("thread read marks across two windows", () => {
 
     await otherWindowWrites({ t: 5 }, "only-the-other-window-has-it");
 
-    expect(
-      isThreadUnread(useThreadReadStore.getState(), {
-        id: "t",
-        updatedAt: 10,
-      }),
-    ).toBe(false);
+    expect(useThreadReadStore.getState().byChatId.t.lastSeenAt).toBe(10);
   });
 
   it("writes nothing when meeting threads it already knows", () => {
@@ -157,14 +152,12 @@ describe("an entry an earlier version stored with a follow flag", () => {
     );
   }
 
-  it("still loads, and its lastSeenAt is honoured", async () => {
+  it("loads a legacy entry's lastSeenAt unchanged", async () => {
     storeFollowed("t", 7);
 
     await useThreadReadStore.persist.rehydrate();
 
-    const state = useThreadReadStore.getState();
-    expect(isThreadUnread(state, { id: "t", updatedAt: 7 })).toBe(false);
-    expect(isThreadUnread(state, { id: "t", updatedAt: 8 })).toBe(true);
+    expect(useThreadReadStore.getState().byChatId.t.lastSeenAt).toBe(7);
   });
 
   it("keeps the flag as opaque data when the thread is marked seen again", async () => {
@@ -224,9 +217,7 @@ describe("another window writing an entry with a follow flag", () => {
       ).toBe(true);
     });
 
-    expect(
-      isThreadUnread(useThreadReadStore.getState(), { id: "t", updatedAt: 10 }),
-    ).toBe(false);
+    expect(useThreadReadStore.getState().byChatId.t.lastSeenAt).toBe(10);
     await waitFor(() => {
       expect(storedEntry("t")).toEqual({ following: false, lastSeenAt: 10 });
     });

@@ -395,6 +395,43 @@ describe("what a chosen version shows", () => {
     return shell;
   }
 
+  it("says a move from the whole environment to Everywhere with the page's reach words", async () => {
+    const shell = twoVersions();
+    shell.addVersion("v1", { "SKILL.md": "text\n" }, {});
+    shell.addVersion(
+      "v2",
+      { "SKILL.md": "text\n" },
+      { places: [{ kind: "all_users" }] },
+    );
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+
+    const dialog = await openHistory(user);
+
+    expect(
+      await within(dialog).findByText(
+        "Moves it from All of Acme to Everywhere.",
+      ),
+    ).toBeTruthy();
+  });
+
+  it("leaves the move sentence out when a member's read-back has no place on one side", async () => {
+    const shell = twoVersions();
+    shell.addVersion("v1", { "SKILL.md": "text\n" }, { places: [] });
+    shell.addVersion(
+      "v2",
+      { "SKILL.md": "text\n" },
+      { places: [{ kind: "all_users" }] },
+    );
+    mountSkillsPage(shell, "team", "editor");
+    const user = userEvent.setup();
+
+    const dialog = await openHistory(user);
+
+    expect(await within(dialog).findByText("No file changes.")).toBeTruthy();
+    expect(within(dialog).queryByText(/Moves it/)).toBeNull();
+  });
+
   it("shows the first version as everything added, and a later one against the one before it, listing only the files that changed", async () => {
     const shell = twoVersions();
     shell.addVersion(
@@ -569,12 +606,76 @@ describe("what a chosen version shows", () => {
     ).toBeTruthy();
     await user.click(within(dialog).getByRole("button", { name: /Moved/ }));
     expect(
-      await within(dialog).findByText("Moves it from Team to Scribe."),
+      await within(dialog).findByText(
+        "Moves it from All of Acme to Only Scribe.",
+      ),
     ).toBeTruthy();
     await user.click(
       within(dialog).getByRole("button", { name: /Saved again/ }),
     );
     expect(await within(dialog).findByText("No changes.")).toBeTruthy();
+  });
+});
+
+describe("what History says of a built-in's own copy that moved", () => {
+  it("says no move for an entry that changed the text with the places, as a Reset back to Traycer's does, and still says it for places alone", async () => {
+    const shell = new SkillStoreShell();
+    const bot: Place = { kind: "bot", chatId: "chat-scribe", name: "Scribe" };
+    shell.histories.set("notes", [
+      historyVersion({ version: "v1", reason: "Traycer's version" }),
+      historyVersion({ version: "v2", reason: "Changed for Scribe" }),
+      historyVersion({ version: "v3", reason: "Reset to Traycer's version" }),
+      historyVersion({ version: "v4", reason: "Narrowed to Scribe" }),
+    ]);
+    shell.skills = [
+      skillInUse("v4", {
+        shared: "v4",
+        builtIn: { name: "notes", settled: "v1" },
+      }),
+    ];
+    shell.addVersion(
+      "v1",
+      { "SKILL.md": "Traycer's text\n" },
+      { name: "notes" },
+    );
+    shell.addVersion(
+      "v2",
+      { "SKILL.md": "our change\n" },
+      { name: "notes", places: [bot] },
+    );
+    shell.addVersion(
+      "v3",
+      { "SKILL.md": "Traycer's text\n" },
+      { name: "notes" },
+    );
+    shell.addVersion(
+      "v4",
+      { "SKILL.md": "Traycer's text\n" },
+      { name: "notes", places: [bot] },
+    );
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+
+    const dialog = await openHistory(user);
+
+    await user.click(
+      await within(dialog).findByRole("button", { name: /Reset to Traycer/ }),
+    );
+    await waitFor(() => {
+      expect(diffLines()).toEqual({
+        removed: ["our change"],
+        added: ["Traycer's text"],
+      });
+    });
+    expect(within(dialog).queryByText(/Moves it from/)).toBeNull();
+    await user.click(
+      within(dialog).getByRole("button", { name: /Narrowed to Scribe/ }),
+    );
+    expect(
+      await within(dialog).findByText(
+        "Moves it from All of Acme to Only Scribe.",
+      ),
+    ).toBeTruthy();
   });
 });
 

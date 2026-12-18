@@ -27,6 +27,8 @@ import {
   type MessengerFactory,
 } from "@/lib/host";
 import { AccountPreferencesGate } from "@/providers/account-preferences-gate";
+import { landingDraftKey } from "@/lib/persist";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { ThemeProvider } from "@/providers/theme-provider";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -37,7 +39,6 @@ import { PendingSandboxSendsDriver } from "@/components/sandboxes/pending-sandbo
 import {
   useLandingDraftStore,
   emptyLandingDraftWorkspaceSnapshot,
-  LANDING_DRAFT_PERSIST_KEY,
 } from "@/stores/home/landing-draft-store";
 import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
 import { landingDraftOwnSurfaceKey } from "@/stores/host/surface-host-selection-store";
@@ -120,13 +121,24 @@ const mode =
   new URLSearchParams(window.location.search).get("mode") === "resubmit"
     ? "resubmit"
     : "handoff";
+const fixtureName = "Fixture User";
 const baseUser = createAuthenticatedUserFixture(undefined);
 const user = createAuthenticatedUserFixture({
-  user: { ...baseUser.user, id: "landing-start-user", name: "Fixture User" },
+  user: { ...baseUser.user, id: "landing-start-user", name: fixtureName },
   userSubscription: {
     ...baseUser.userSubscription,
     totalPlanCredits: 100,
   },
+});
+const landingDraftPersistKey = landingDraftKey(user.user.id);
+useAuthStore.setState({
+  status: "signed-in",
+  profile: {
+    userId: user.user.id,
+    userName: fixtureName,
+    email: "",
+  },
+  contextMetadata: { userId: user.user.id, username: fixtureName },
 });
 const fileBytes = new TextEncoder().encode(
   `${JSON.stringify({ versionId: VERSION_ID, buildId: BUILD_ID, log: "end" })}\n\n${LOG_TEXT}`,
@@ -375,7 +387,7 @@ async function installAndRehydrateDraft(): Promise<void> {
   });
   if (!installed) throw new Error("Fixture landing draft did not install");
   useLandingDraftStore.getState().setActiveDraft(DRAFT_ID);
-  const savedDraft = window.localStorage.getItem(LANDING_DRAFT_PERSIST_KEY);
+  const savedDraft = window.localStorage.getItem(landingDraftPersistKey);
   if (savedDraft === null)
     throw new Error("Fixture landing draft was not persisted");
   useLandingDraftStore.setState({
@@ -383,7 +395,7 @@ async function installAndRehydrateDraft(): Promise<void> {
     activeDraftId: null,
     resumeDraftId: null,
   });
-  window.localStorage.setItem(LANDING_DRAFT_PERSIST_KEY, savedDraft);
+  window.localStorage.setItem(landingDraftPersistKey, savedDraft);
   await useLandingDraftStore.persist.rehydrate();
   const restored = useLandingDraftStore
     .getState()

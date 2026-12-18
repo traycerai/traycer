@@ -10,18 +10,6 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 // `thread-tab-mark-mobile`, with `?form=row` for the real `MobileCurrentTileBar`
 // and the header form otherwise.
 
-declare global {
-  interface Window {
-    __threadMarkProbe?: {
-      readonly ready: true;
-      readonly openTileIds: () => ReadonlyArray<string>;
-      readonly createChatCount: () => number;
-      readonly createFailureHandled: () => boolean;
-      readonly showFront: (tileId: string) => void;
-    };
-  }
-}
-
 const SHOTS_DIR = process.env.MOBILE_S1_SHOTS_DIR;
 const SIDE = process.env.MOBILE_S1_SIDE ?? "after";
 const THREADS = [

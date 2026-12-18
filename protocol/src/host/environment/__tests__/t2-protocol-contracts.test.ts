@@ -388,7 +388,6 @@ describe("environment.move.execute@1.0 and legacy move RPCs", () => {
     expect(hostRpcRegistry["environment.move.accept"][1].latestMinor).toBe(0);
     expect(hostRpcRegistry["environment.move.stage"][1].latestMinor).toBe(0);
     expect(hostRpcRegistry["environment.move.start"][1].latestMinor).toBe(0);
-    expect(hostRpcRegistry["environment.move.outcome"][1].latestMinor).toBe(0);
     expect(hostRpcRegistry["environment.move.stopPreview"][1].latestMinor).toBe(
       3,
     );

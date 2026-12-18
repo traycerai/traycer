@@ -674,7 +674,6 @@ export const HOST_UNARY_RPC_ROUTES = {
   "chat.feedbackDraft.preview": "target-host",
   "chat.locateRow": "target-host-live-pool-at-rest",
   "chat.mcpApp.callTool": "target-host",
-  "chat.mcpApp.describeTool": "target-host",
   "chat.mcpApp.readResource": "target-host",
   "chat.mcpApp.updateModelContext": "target-host",
   "chat.readAccumulatedFileChange": "target-host",
@@ -748,7 +747,6 @@ export const HOST_UNARY_RPC_ROUTES = {
   "environment.configuration.a2aScreeningPolicy.put": "account-wide",
   "environment.configuration.skills.upload": "account-wide",
   "environment.history": "account-wide",
-  "environment.host.bind": "target-host",
   "environment.host.list": "account-wide",
   // Host-local for good: its request names no host, and it answers "the
   // environment THIS host is bound to". The pool-served form is a separate
@@ -768,7 +766,6 @@ export const HOST_UNARY_RPC_ROUTES = {
   "environment.members.setRole": "account-wide",
   "environment.move.accept": "target-host",
   "environment.move.execute": "target-host",
-  "environment.move.outcome": "target-host",
   "environment.move.plan": "target-host",
   "environment.move.stage": "target-host",
   "environment.move.start": "target-host",
@@ -855,6 +852,10 @@ export const HOST_UNARY_RPC_ROUTES = {
   // local-homed rows, preserved orphans and tombstones - comes from that
   // host's own `epic.localHistory.read`, and the app composes the two.
   "epic.listTasks": "account-wide",
+  // Pinned tasks and their saved order: account-wide so the serving computer
+  // appends its local-homed pins and the pool covers hosts without the method.
+  "epic.listPinned": "account-wide",
+  "epic.reorderPinned": "account-wide",
   // The host's local History contribution, from the host that holds it.
   "epic.localHistory.read": "target-host",
   "epic.mentionArtifacts": "target-host",
@@ -1002,7 +1003,6 @@ export const HOST_UNARY_RPC_ROUTES = {
   "providers.awaitModelProviderAuth": "target-host",
   "providers.beginApiKeyChange": "target-host",
   "providers.cancelLogin": "target-host",
-  "providers.cancelMcpAuth": "target-host",
   "providers.cancelModelProviderAuth": "target-host",
   "providers.clearApiKey": "target-host",
   "providers.clearProfileApiKey": "target-host",
@@ -1134,6 +1134,7 @@ export const HOST_STREAM_RPC_ROUTES = {
   "cloud.recovered.subscribe": "target-host",
   "drafts.subscribe": "target-host",
   "epic.communicationGraph.subscribe": "target-host",
+  "epic.create.subscribe": "target-host",
   "epic.state.subscribe": "addressed-peer",
   "epic.status.subscribe": "addressed-peer",
   "epic.subscribe": "target-host",

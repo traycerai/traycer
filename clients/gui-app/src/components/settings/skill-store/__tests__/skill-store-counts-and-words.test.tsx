@@ -143,6 +143,16 @@ describe("every word on the page", () => {
     return [document.body.textContent, ...names].join("\n");
   }
 
+  /** The Review button on the first line of Needs approval that names `name`. */
+  async function reviewButtonOf(name: string): Promise<HTMLElement> {
+    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    const [skill] = within(strip).getAllByRole("button", { name });
+    const line = skill.parentElement?.parentElement;
+    if (!(line instanceof HTMLElement))
+      throw new Error(`No Needs approval line for ${name}`);
+    return within(line).getByRole("button", { name: "Review" });
+  }
+
   it("never says environment, binding or placeholder, in the list, a skill, its history, a review, Deleted or a failure", async () => {
     const shell = new SkillStoreShell();
     shell.skills = [
@@ -181,14 +191,17 @@ describe("every word on the page", () => {
     await within(dialog).findByText("Current");
     seen.push(wordsOnScreen());
     await user.click(within(dialog).getByRole("button", { name: "Close" }));
-    await user.click(
-      (await screen.findAllByRole("button", { name: "Review" }))[0],
-    );
+    await user.click(await reviewButtonOf("notes"));
     dialog = await screen.findByRole("dialog");
     await within(dialog).findByText("Proposed");
     seen.push(wordsOnScreen());
     await user.click(within(dialog).getByRole("button", { name: "Accept" }));
     await screen.findByText("Couldn't accept the change.");
+    seen.push(wordsOnScreen());
+    await user.click(within(dialog).getByRole("button", { name: "Close" }));
+    await user.click(await reviewButtonOf("fresh"));
+    dialog = await screen.findByRole("dialog");
+    await within(dialog).findByText("Once accepted");
     seen.push(wordsOnScreen());
     await user.click(within(dialog).getByRole("button", { name: "Close" }));
     await user.click(screen.getByRole("tab", { name: /^Deleted/ }));

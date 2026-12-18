@@ -6,6 +6,7 @@ import type {
   SandboxHistoryEntry,
   SandboxListResponse,
 } from "@traycer/protocol/host/sandbox-control";
+import { SANDBOX_CAPACITY_WAIT_CANCELLED } from "@traycer/protocol/host/sandbox-control";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import { sandboxQueryKeys } from "@/lib/query-keys";
 import { frozenDestroyAt } from "@/lib/sandboxes/sandbox-balance";
@@ -947,6 +948,91 @@ describe("sandboxDetailsEntry History from the server's operations", () => {
       ).map((e) => e.label),
     ).toEqual(["Suspended", "Kept", "Resumed"]);
   });
+
+  it.each([
+    {
+      fromState: "suspended",
+      pending: "resuming",
+      prior: "Suspended",
+      landed: "Resumed",
+    },
+    {
+      fromState: "stopped",
+      pending: "starting",
+      prior: "Stopped",
+      landed: "Started",
+    },
+  ] as const)(
+    "waits for the $pending outcome in Details and Export",
+    ({ fromState, pending, prior, landed }) => {
+      const previous = entryOperation({ state: fromState });
+      const priorLine = {
+        label: prior,
+        value: "by you until Oct 25 at 09:55 · under $0.01",
+      };
+      const wake = entryOperation({
+        at: at(9, 55),
+        fromState,
+        state: pending,
+        cause: "wake",
+        outcomeCause: "wake",
+        untilAt: null,
+        millicredits: 0,
+      });
+      const cancelled = {
+        state: fromState,
+        failureCode: SANDBOX_CAPACITY_WAIT_CANCELLED,
+      };
+      function readers(
+        current: SandboxHistoryEntry,
+        summary: Parameters<typeof sandboxSummaryFixture>[0],
+      ) {
+        const entry = sandboxDetailsEntry({
+          summary: sandboxSummaryFixture(summary),
+          cost: { ...costOf([previous, current]), state: current.state },
+          wakeString: null,
+          viewerUserId: ME.userId,
+          personal: true,
+          now: at(12, 0),
+        });
+        return {
+          timeline: entry.history.map(({ label, value }) => ({ label, value })),
+          exported: entry.export().history.map(({ event, detail }) => ({
+            label: event,
+            value: detail,
+          })),
+        };
+      }
+
+      const pendingLines = { timeline: [priorLine], exported: [priorLine] };
+      expect(readers(wake, { state: pending })).toEqual(pendingLines);
+      // The list can return the cancellation before the cost query sees it.
+      expect(readers(wake, cancelled)).toEqual(pendingLines);
+      const settled = {
+        ...wake,
+        state: fromState,
+        outcomeCause: "failure",
+        outcomeDetail: SANDBOX_CAPACITY_WAIT_CANCELLED,
+      };
+      const cancelledLines = [
+        priorLine,
+        { label: "Wake cancelled", value: "by you · resting from then" },
+      ];
+      expect(readers(settled, cancelled)).toEqual({
+        timeline: cancelledLines,
+        exported: cancelledLines,
+      });
+
+      const awakeLines = [
+        priorLine,
+        { label: landed, value: "by you · awake from then" },
+      ];
+      expect(readers({ ...wake, state: "awake" }, { state: "awake" })).toEqual({
+        timeline: awakeLines,
+        exported: awakeLines,
+      });
+    },
+  );
 
   it("falls back to the ledger's segments when the server sends no operations", () => {
     const entry = sandboxDetailsEntry({

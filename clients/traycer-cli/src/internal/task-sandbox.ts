@@ -14,7 +14,7 @@ import {
   createAnswerNeedsFreshKey,
   createSandboxViaHttp,
   ensureSandboxAwake,
-  sandboxWakeCapacityRefusalMessage,
+  sandboxWakeRefusalMessage,
   sandboxCapacityWait,
   fetchSandboxCatalogueViaHttp,
   fetchTraycerModelsViaHttp,
@@ -509,7 +509,7 @@ export async function readyTaskSandbox(
         );
       }
       throw sandboxError(
-        sandboxWakeCapacityRefusalMessage(answer.failureCode) ??
+        sandboxWakeRefusalMessage(answer.failureCode) ??
           (answer.failureCode === undefined
             ? "couldn't wake the sandbox."
             : `couldn't wake the sandbox (${answer.failureCode}).`),

@@ -1,6 +1,10 @@
 import { z } from "zod";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import { MARKED_COMPOSITION_WATCH_POLICY_SOURCE } from "./cdp-dispatch";
+import {
+  BROWSER_FIELD_HINTS_SOURCE,
+  browserFieldHintsSchema,
+} from "./field-reader";
 
 export const BROWSER_DOCUMENT_OBSERVER_WORLD = "traycerMarkedComposition";
 export const BROWSER_DOCUMENT_SCOPE_BINDING = "traycerMarkedCompositionScope";
@@ -9,11 +13,49 @@ export const BROWSER_DOCUMENT_MARKED_END_BINDING =
 export const READ_DOCUMENT_TEXT_FOCUS =
   "globalThis.traycerReadDocumentTextFocus?.()";
 /**
- * One frame's step of a tap's read, evaluated in that frame's isolated world
- * without `returnByValue`: the frame element focus continues into, or whether
- * the focused element takes text.
+ * A tap's whole read in the top document's observer world
+ * (`browserTapTextFocusSchema`): the observer's focus, and in the same
+ * evaluate the hints of the element focus stops at. Focus stops at a frame
+ * this world cannot read, which asks for no hints, as the reader judges it.
  */
-export const READ_FOCUS_STEP = `(${MARKED_COMPOSITION_WATCH_POLICY_SOURCE}).focusStep()`;
+export const READ_TAP_TEXT_FOCUS = `(() => {
+  const state = globalThis.traycerReadDocumentTextFocus?.();
+  if (!state?.editable) return state && { ...state, field: null };
+  let active = document.activeElement;
+  for (;;) {
+    while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
+    if (active?.localName !== "iframe" && active?.localName !== "frame") break;
+    let child = null;
+    try { child = active.contentDocument; } catch {}
+    if (!child?.activeElement) break;
+    active = child.activeElement;
+  }
+  return { ...state, field: (${BROWSER_FIELD_HINTS_SOURCE}).hintsFor(active) };
+})()`;
+/**
+ * One frame's step of a tap's read, evaluated in that frame's isolated world
+ * without `returnByValue`: the frame element focus continues into, `false`
+ * when the focused element takes no text, or, when it does, its hints as JSON
+ * (`browserFieldHintsSchema`, or `null`).
+ */
+export const READ_FOCUS_STEP = `(() => {
+  const step = (${MARKED_COMPOSITION_WATCH_POLICY_SOURCE}).focusStep();
+  if (step !== true) return step;
+  let active = document.activeElement;
+  while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
+  return JSON.stringify((${BROWSER_FIELD_HINTS_SOURCE}).hintsFor(active));
+})()`;
+/**
+ * Called on a frame element a step returned, in that step's world, with
+ * `returnByValue`: `null` when this world can read the frame's document, or
+ * the frame's own hints (none asked for) when it cannot, which is where the
+ * reader stops.
+ */
+export const READ_OPAQUE_FRAME_HINTS = `function () {
+  let child = null;
+  try { child = this.contentDocument; } catch {}
+  return child ? null : (${BROWSER_FIELD_HINTS_SOURCE}).hintsFor(this);
+}`;
 
 export const browserDocumentTextFocusSchema = lazySchema(() =>
   z
@@ -29,6 +71,15 @@ export const browserDocumentTextFocusSchema = lazySchema(() =>
 export type BrowserDocumentTextFocus = z.infer<
   typeof browserDocumentTextFocusSchema
 >;
+
+/** A tap's answer: its focus read, and the hints of the field it found, if any. */
+export const browserTapTextFocusSchema = lazySchema(() =>
+  browserDocumentTextFocusSchema
+    .extend({ field: browserFieldHintsSchema.nullable() })
+    .strict(),
+);
+
+export type BrowserTapTextFocus = z.infer<typeof browserTapTextFocusSchema>;
 
 export const browserDocumentScopeSchema = lazySchema(() =>
   browserDocumentTextFocusSchema

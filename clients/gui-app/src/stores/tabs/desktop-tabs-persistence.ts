@@ -5,6 +5,7 @@ import {
   currentDesktopClearRevision,
   desktopWriteAdmission,
   installedAccountPreferences,
+  subscribeAccountPreferences,
   type PreferenceAdmission,
 } from "@/lib/persist/preference-storage";
 import { admitsLocalPlane, useAuthStore } from "@/stores/auth/auth-store";
@@ -76,6 +77,7 @@ interface DesktopTabsPersistenceController {
   canApplySnapshot(snapshot: DesktopPerWindowSnapshot): boolean;
   commitAppliedSnapshot(snapshot: DesktopPerWindowSnapshot): void;
   hasPending(): boolean;
+  offerDeclinedWrite(): void;
   dispose(): void;
 }
 
@@ -109,6 +111,7 @@ let admittedLandingRoute: string | null = null;
 let admittedLandingAdmission: number | null = null;
 let admittedLandingClearRevision = 0;
 let appliedLandingAdmission: number | null = null;
+let accountScopedLanding = false;
 interface AppliedPendingLandingDraft {
   readonly id: string;
   readonly admission: number;
@@ -223,8 +226,11 @@ export function observeDesktopLandingRoute(
   snapshot: DesktopPerWindowSnapshot,
 ): void {
   const applied = snapshot.landingAdmissionId ?? null;
+  if (snapshot.landingRoutePending === true || applied !== null)
+    accountScopedLanding = true;
   let changed = appliedLandingAdmission !== applied;
   appliedLandingAdmission = applied;
+  if (changed) activeController?.offerDeclinedWrite();
   appliedPendingLandingDraft = pendingLandingDraftOf(snapshot);
   if (landingRouteState === "ready" && admittedLandingRoute !== null) {
     if (!admittedLandingRouteHolds(snapshot, admittedLandingRoute)) {
@@ -818,6 +824,7 @@ export function clearDesktopTabsPersistence(): void {
   admittedLandingAdmission = null;
   admittedLandingClearRevision = 0;
   appliedLandingAdmission = null;
+  accountScopedLanding = false;
   appliedPendingLandingDraft = null;
   startupNavigation = false;
   startupNavigationId = 0;
@@ -914,8 +921,22 @@ function createDesktopTabsPersistenceController(
     clearTimer();
   };
 
+  let declined = false;
   const schedule = (): void => {
     if (disposed || failed) return;
+    const landingAdmission = agreedDesktopLandingAdmission(
+      appliedLandingAdmission,
+    );
+    // A new account can already be installed while the strip still shows the old one.
+    if (
+      (accountScopedLanding || desktopWriteAdmission() !== null) &&
+      (landingAdmission === null ||
+        landingAdmission !== appliedLandingAdmission)
+    ) {
+      declined = true;
+      return;
+    }
+    declined = false;
     if (!isProjectionCoherent(activeRoute, currentLayout())) {
       supersede();
       return;
@@ -941,7 +962,7 @@ function createDesktopTabsPersistenceController(
       sequence: latestSequence,
       projection: desktopLayoutJson(layout),
       route,
-      landingAdmission: agreedDesktopLandingAdmission(appliedLandingAdmission),
+      landingAdmission,
     };
     clearTimer();
     timer = setTimeout(() => {
@@ -977,9 +998,13 @@ function createDesktopTabsPersistenceController(
     }
     pending = null;
     const { sequence, projection, route, landingAdmission } = offer;
+    let rejectedByAdmission = false;
     const write = writeChain
       .catch(() => null)
       .then(async () => {
+        // Capture the floor before awaiting the write so a newer snapshot
+        // applied while main waits on its write batch does not look stale.
+        const floor = revisionFloor;
         const acknowledgement = await bridge.perWindowState.update({
           tabStripLayout: projection,
           activeRoute: route,
@@ -987,38 +1012,50 @@ function createDesktopTabsPersistenceController(
             ? {}
             : { landingAdmissionId: landingAdmission }),
         });
+        if (acknowledgement?.landingRejected === true) {
+          rejectedByAdmission = true;
+        }
         if (!isAcknowledgement(acknowledgement)) {
           throw new Error(
             "Desktop did not acknowledge a durable tab projection",
           );
         }
         // Main can durably acknowledge an unchanged projection at the same revision.
-        if (acknowledgement.revision < revisionFloor) {
+        if (acknowledgement.revision < floor) {
           throw new Error(
             "Desktop acknowledged a stale tab projection revision",
           );
         }
-        revisionFloor = acknowledgement.revision;
+        revisionFloor = Math.max(revisionFloor, acknowledgement.revision);
         acknowledgedSequence = Math.max(acknowledgedSequence, sequence);
         return acknowledgement;
       });
     writeChain = write;
     return write.catch((error: unknown) => {
-      if (
+      const admissionStillActive =
         landingAdmission ===
-        agreedDesktopLandingAdmission(appliedLandingAdmission)
-      ) {
+          agreedDesktopLandingAdmission(appliedLandingAdmission) &&
+        (landingAdmission === null ||
+          landingAdmission === appliedLandingAdmission);
+      if (!rejectedByAdmission && admissionStillActive) {
         failed = true;
         clearTimer();
         configureDesktopTabsAuthority(false);
-      } else if (pending === null) {
-        // Main refused an older admission: offer the layout again under this one.
-        schedule();
+      } else {
+        acknowledgedSequence = Math.max(acknowledgedSequence, sequence);
+        if (pending === null) {
+          if (rejectedByAdmission && admissionStillActive) declined = true;
+          else schedule();
+        }
       }
       throw error;
     });
   };
 
+  const offerDeclinedWrite = (): void => {
+    if (declined) schedule();
+  };
+  const unsubscribeInstall = subscribeAccountPreferences(offerDeclinedWrite);
   const unsubscribe = useTabsStore.subscribe((state, previous) => {
     if (
       state.items !== previous.items ||
@@ -1046,10 +1083,12 @@ function createDesktopTabsPersistenceController(
       revisionFloor = revision;
     },
     hasPending: () => pending !== null || superseded,
+    offerDeclinedWrite,
     dispose: () => {
       disposed = true;
       clearTimer();
       unsubscribe();
+      unsubscribeInstall();
     },
   };
 }

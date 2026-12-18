@@ -3,15 +3,23 @@ import { act, screen, waitFor } from "@testing-library/react";
 import { expect } from "vitest";
 import type {
   ChatKind,
-  ChatRecordSummaryV17,
-  ChatRecordSummaryV110,
+  CompatibleChatRecordSummary,
 } from "@traycer/protocol/host/epic/chat-records";
 import {
   __getOpenEpicRegistryForTests,
   getEpicSessionHandleHostId,
 } from "@/lib/registries/epic-session-registry";
+import type {
+  ChatAccessVerdict,
+  ChatPublicationFact,
+  ChatRoleFact,
+} from "@traycer/protocol/host/agent/gui/chat-subscribe-access-publication";
 import type { ChatMigrationResult } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
-import { CHAT_ARTIFACT, EPIC_ID } from "./chat-tile-queue-edit-harness";
+import {
+  CHAT_ARTIFACT,
+  chatHarness,
+  EPIC_ID,
+} from "./chat-tile-queue-edit-harness";
 
 // What the chat tile's migration-reason tests share: the words a chat's notice
 // says, the lane's result, and the steps that put a tile in a state: its
@@ -42,7 +50,7 @@ const DONE: ChatMigrationResult = {
   outcome: "done",
   reason: null,
   kindlessAreUpdating: false,
-  exemptChatIds: [],
+  chatCreateReadiness: "ready",
   uncheckedChatIds: [],
   setAsideChatIds: [],
   counts: { labelled: 0, unchecked: 0, setAside: 0, waiting: 0 },
@@ -82,28 +90,28 @@ export function publishRecordOn(
   originHostId: string,
 ): void {
   const handle = liveHandle();
-  const record: ChatRecordSummaryV17 & Pick<ChatRecordSummaryV110, "chatKind"> =
-    {
-      chatId: CHAT_ARTIFACT.id,
-      ownerUserId: "owner-1",
-      originHostId,
-      title: CHAT_ARTIFACT.name,
-      isTitleEditedByUser: false,
-      parentChatId: null,
-      createdAt: 0,
-      updatedAt: 0,
-      archived: false,
-      archivedAt: null,
-      runSettingsSummary: null,
-      revision: 2,
-      visibility: "private",
-      origin: "own",
-      docResident: false,
-      head: null,
-      evicted: false,
-      pendingMove: false,
-      ...(chatKind === null ? {} : { chatKind }),
-    };
+  const record: CompatibleChatRecordSummary = {
+    chatId: CHAT_ARTIFACT.id,
+    ownerUserId: "owner-1",
+    originHostId,
+    title: CHAT_ARTIFACT.name,
+    isTitleEditedByUser: false,
+    parentChatId: null,
+    createdAt: 0,
+    updatedAt: 0,
+    archived: false,
+    archivedAt: null,
+    runSettingsSummary: null,
+    revision: 2,
+    visibility: "private",
+    origin: "own",
+    docResident: false,
+    head: null,
+    evicted: false,
+    pendingMove: false,
+    ownerEpoch: 0,
+    ...(chatKind === null ? {} : { chatKind }),
+  };
   act(() => {
     handle.store.getState().applyChatRecords([record], null);
   });
@@ -123,4 +131,31 @@ export function setResult(result: Partial<ChatMigrationResult>): void {
       },
     });
   });
+}
+
+/** Delivers an `accessPublicationChanged` verdict frame on the tile's active stream. */
+export function emitAccessPublication(
+  chatRole: ChatRoleFact,
+  accessVerdict: ChatAccessVerdict,
+  publication: ChatPublicationFact,
+): void {
+  act(() => {
+    chatHarness.callbacks().onAccessPublicationChanged({
+      kind: "accessPublicationChanged",
+      hasBinaryPayload: false,
+      epicId: EPIC_ID,
+      chatId: CHAT_ARTIFACT.id,
+      chatRole,
+      accessVerdict,
+      publication,
+    });
+  });
+}
+
+/** Delivers a published host verdict frame for the tile's chat. */
+export function emitHostVerdict(
+  chatRole: ChatRoleFact,
+  accessVerdict: ChatAccessVerdict,
+): void {
+  emitAccessPublication(chatRole, accessVerdict, { kind: "published" });
 }

@@ -98,7 +98,7 @@ function show(state: ShownState): Promise<void> {
     runId: seq,
     quiet: false,
     kindlessAreUpdating: false,
-    exemptChatIds: [],
+    chatCreateReadiness: "ready",
     uncheckedChatIds: [],
     setAsideChatIds: [],
     hasBinaryPayload: false,

@@ -146,6 +146,11 @@ export interface PendingSandboxSend {
   readonly epicId: string;
   readonly request: PendingSandboxSendRequest;
   readonly content: JsonContent;
+  /**
+   * An annotated task composer's document before command conversion and
+   * crop insertion. Its editable cards supply the crops again on resubmit.
+   */
+  readonly restoreContent?: JsonContent;
   /** The original desktop landing source; it is not permission to issue or remove. */
   readonly landingSource?: PendingLandingSourceRef;
   /**
@@ -438,6 +443,9 @@ export function pendingSandboxSendStorageRecord(send: PendingSandboxSend) {
     ...send,
     createdSandbox: sandboxPresenceForWrite(send),
     content: stripBase64ImageNodes(send.content),
+    ...(send.restoreContent === undefined
+      ? {}
+      : { restoreContent: stripBase64ImageNodes(send.restoreContent) }),
   };
 }
 
@@ -1181,6 +1189,7 @@ export const usePendingSandboxSendStore =
                 [id]: {
                   ...send,
                   request: receiptRequest,
+                  restoreContent: undefined,
                   dispatch: null,
                   delivery,
                 },
@@ -1361,6 +1370,9 @@ registerExtraImageRootSource({
         send.delivery === null
           ? [
               ...blobHashesFromContent(send.content),
+              ...(send.restoreContent === undefined
+                ? []
+                : blobHashesFromContent(send.restoreContent)),
               ...(send.request.kind === "message" ||
               send.request.kind === "chat"
                 ? collectAnnotationImageHashes(

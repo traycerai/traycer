@@ -23,7 +23,6 @@ import {
   type PanelRowRef,
 } from "@/components/task-bots/chat-rows";
 import { ChatRoutingTabMenu } from "@/components/epic-canvas/canvas/chat-routing-menu";
-import { ContinueOnOpencodeTwoTabMenu } from "@/components/epic-canvas/canvas/continue-on-opencode-two-menu";
 
 export interface TabStripContextMenuProps {
   readonly groupId: string;
@@ -67,7 +66,7 @@ export interface TabStripContextMenuProps {
   readonly onOpenUsage: (() => void) | null;
   /**
    * The chat this tab shows, for the per-agent "On a usage limit or error"
-   * setting and "Continue on OpenCode 2". `null` for every non-chat tab.
+   * setting. `null` for every non-chat tab.
    */
   readonly chatRouting: {
     readonly epicId: string;
@@ -203,7 +202,6 @@ export function TabStripContextMenu(props: TabStripContextMenuProps) {
         <>
           <ContextMenuSeparator />
           <ChatRoutingTabMenu {...chatRouting} />
-          <ContinueOnOpencodeTwoTabMenu {...chatRouting} tabId={tabId} />
         </>
       )}
       {onOpenUsage === null ? null : (

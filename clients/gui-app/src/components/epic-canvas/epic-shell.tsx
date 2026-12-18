@@ -281,7 +281,7 @@ function EpicShellServices(props: EpicShellProps) {
           opens one only to feed an old host's global fallback while a global
           monitor is up. */}
       <EpicResourcesFallbackMount epicId={props.epicId} />
-      <ChatGreetingWatcher epicId={props.epicId} tabId={props.tabId} />
+      <ChatGreetingWatcher epicId={props.epicId} />
     </>
   );
 }

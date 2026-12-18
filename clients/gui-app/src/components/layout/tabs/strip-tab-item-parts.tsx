@@ -6,7 +6,10 @@ import {
   type SyntheticEvent,
 } from "react";
 import { ContextMenu, ContextMenuTrigger } from "@/components/ui/context-menu";
-import { TabContextMenuContent } from "@/components/layout/tabs/tab-strip-context-menu";
+import {
+  TabContextMenuContent,
+  type TaskListPinOverride,
+} from "@/components/layout/tabs/tab-strip-context-menu";
 import type { HeaderTab } from "@/stores/tabs/types";
 import type { StripTabItem, StripTabItemInput } from "./use-strip-tab-item";
 
@@ -23,6 +26,8 @@ export function StripTabContextMenu(props: {
     | "setTaskPinned"
   >;
   readonly input: StripTabItemInput;
+  /** Resolved pin state from the task list's Pinned block, when inside it. */
+  readonly taskListPin?: TaskListPinOverride | null;
   readonly children: ReactElement;
 }): ReactNode {
   const { item, input } = props;
@@ -70,6 +75,7 @@ export function StripTabContextMenu(props: {
         canOpenInNewWindow={input.canOpenInNewWindow}
         canEditTitle={item.canEditTitle}
         taskPinnedState={input.taskPinnedState}
+        taskListPin={props.taskListPin}
         isTaskPinPending={input.isTaskPinPending}
         onClose={item.close}
         onCloseOtherTabs={input.onCloseOtherTabs}

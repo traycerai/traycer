@@ -15,7 +15,10 @@ import { RollingNumber } from "@/components/ui/rolling-number";
 import { useMotionEnabled } from "@/lib/animation/use-motion-enabled";
 import { useNotificationCenter } from "@/hooks/notifications/use-notification-center";
 import type { NotificationBellState } from "@/stores/notifications/merged-notifications";
-import { useNotificationsNeedsYouCount } from "@/stores/notifications/needs-you-task-count-store";
+import {
+  useChangedWithoutApprovalCount,
+  useNotificationsNeedsYouCount,
+} from "@/stores/notifications/needs-you-task-count-store";
 import { formatChordForDisplay } from "@/lib/keybindings/chord";
 import { bellAccessibleLabel, bellMarkOf } from "@/lib/notifications/bell-mark";
 import { formatUnreadCount } from "@/lib/notifications/unread-count";
@@ -68,13 +71,18 @@ export function NotificationsBell() {
   const badgeInitial = motionEnabled ? BADGE_HIDDEN : false;
   const badgeExit = motionEnabled ? BADGE_HIDDEN : undefined;
 
-  // Amber is the sidebar's Needs you task count, so that number means one
-  // thing wherever it is drawn. With no task waiting, what still needs
-  // attention (a failure, an app-local transport error) keeps its red count,
-  // so no failure goes unshown.
+  // Amber is the sidebar's Needs you task count, with the changed-without-
+  // approval lines, so that number means one thing wherever it is drawn. With
+  // neither, the red count is what the feed counts as needing attention, with
+  // the skill decisions among it while the feed's state is known.
   const needsYouCount = useNotificationsNeedsYouCount();
+  const changedWithoutApproval = useChangedWithoutApprovalCount();
   const mark = bellMarkOf(bellState, needsYouCount);
-  const ariaLabel = bellAccessibleLabel(bellState, needsYouCount);
+  const ariaLabel = bellAccessibleLabel(
+    bellState,
+    needsYouCount,
+    changedWithoutApproval,
+  );
   const bellTooltip = (state: NotificationBellState): string => {
     // The path forward the hollow `unknown` dot needs. Without it this is the
     // bare gray dot with no explanation that got `unknown` suppressed into

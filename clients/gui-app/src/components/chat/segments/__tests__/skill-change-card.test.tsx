@@ -7,6 +7,8 @@ import type { SkillsRequestResult } from "@traycer-clients/shared/host-client/sk
 import type { EnvironmentDescriptorV11 } from "@traycer/protocol/host/environment/contracts";
 import type { ToolCallSkillChange } from "@traycer/protocol/persistence/epic/content-blocks";
 import { ToolSegment } from "@/components/chat/segments/tool-segment";
+import { CourierLine } from "@/components/courier/courier-line";
+import { markCourierSkillChange } from "@/components/courier/courier-skills";
 import {
   mountTeamPage,
   poolSource,
@@ -147,6 +149,17 @@ function card(label: string, skillChange: ToolCallSkillChange): ReactNode {
         skillChange={skillChange}
         variant="card"
         headerFindUnitId={null}
+      />
+    </section>
+  );
+}
+
+/** The bot view's line for `skillChange`, in a region named `label`. */
+function line(label: string, skillChange: ToolCallSkillChange): ReactNode {
+  return (
+    <section aria-label={label}>
+      <CourierLine
+        item={markCourierSkillChange({ id: `line-${label}` }, skillChange)}
       />
     </section>
   );
@@ -384,6 +397,47 @@ describe("the card of a skill an agent changed", () => {
     ).toBeNull();
   });
 
+  it("shows no operation badge on a waiting card once the store has answered, and draws its Review as the quiet outline button", async () => {
+    const shell = new SkillStoreShell();
+    shell.skills = [
+      listedSkill({
+        skillId: "admin-skill",
+        reviewer: true,
+        waiting: [waitingChange({ version: "w1" })],
+      }),
+      listedSkill({
+        skillId: "member-skill",
+        reviewer: false,
+        waiting: [waitingChange({ version: "w1" })],
+      }),
+    ];
+    mountCards(
+      shell,
+      <>
+        {card(
+          "admin",
+          change({ skillId: "admin-skill", version: "w1", waiting: true }),
+        )}
+        {card(
+          "member",
+          change({ skillId: "member-skill", version: "w1", waiting: true }),
+        )}
+      </>,
+    );
+
+    const review = await within(region("admin")).findByRole("button", {
+      name: "Review",
+    });
+
+    expect(review.getAttribute("data-variant")).toBe("outline");
+    for (const label of ["admin", "member"]) {
+      expect(
+        within(region(label)).getByText("Skill · Waiting for approval"),
+      ).toBeTruthy();
+      expect(within(region(label)).queryByText("Updated")).toBeNull();
+    }
+  });
+
   it("opens the review of its change from a waiting card's name, a member's card too", async () => {
     const user = userEvent.setup();
     const shell = new SkillStoreShell();
@@ -574,6 +628,39 @@ describe("the card of a skill an agent changed", () => {
       expect(within(region(label)).getByText("Skill")).toBeTruthy();
     }
     expect(screen.getAllByText(/Declined/)).toHaveLength(1);
+  });
+
+  it("shows no operation badge on a declined change's card, which never took effect, while the card of an accepted one keeps it", async () => {
+    const shell = new SkillStoreShell();
+    shell.skills = [
+      listedSkill({ skillId: "accepted-skill" }),
+      listedSkill({ skillId: "declined-skill" }),
+    ];
+    shell.histories.set("accepted-skill", [
+      historyVersion({ version: "a1", decided: "accepted" }),
+    ]);
+    shell.histories.set("declined-skill", [
+      historyVersion({ version: "d1", decided: "declined" }),
+    ]);
+    const harness = mountCards(
+      shell,
+      <>
+        {card(
+          "accepted",
+          change({ skillId: "accepted-skill", version: "a1", waiting: true }),
+        )}
+        {card(
+          "declined",
+          change({ skillId: "declined-skill", version: "d1", waiting: true }),
+        )}
+      </>,
+    );
+
+    await within(region("declined")).findByText("Skill · Declined");
+    await settled(harness);
+
+    expect(within(region("declined")).queryByText("Updated")).toBeNull();
+    expect(within(region("accepted")).getByText("Updated")).toBeTruthy();
   });
 
   it("shows a name changed in the store, not the name it was stamped with", async () => {
@@ -1678,5 +1765,58 @@ describe("a card opens the change it stands for on the Skills page", () => {
       ).toBeTruthy();
       await waitFor(() => expect(chosenEntry(dialog)).toContain("First draft"));
     });
+  });
+});
+
+describe("the bot view's line of a skill an agent changed", () => {
+  it("reads an applied change as Created skill and opens what the card's name opens", async () => {
+    const user = userEvent.setup();
+    const shell = new SkillStoreShell();
+    shell.skills = [listedSkill({ skillId: "team-skill" })];
+    mountCards(
+      shell,
+      line("team", change({ skillId: "team-skill", operation: "create" })),
+    );
+
+    const open = await screen.findByRole("button", {
+      name: "Open team-skill",
+    });
+    expect(within(region("team")).getByText("Created skill")).toBeTruthy();
+    expect(within(region("team")).getByText("team-skill")).toBeTruthy();
+    expect(within(region("team")).queryByText("Skill")).toBeNull();
+
+    await user.click(open);
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
+      kind: "team",
+      environmentId: TEAM_ENVIRONMENT,
+    });
+    expectAsked(TEAM_ENVIRONMENT, "team-skill", {
+      kind: "history",
+      version: "team-skill-v2",
+    });
+  });
+
+  it("says a change still waiting is proposed and opens its review from Review", async () => {
+    const user = userEvent.setup();
+    const shell = new SkillStoreShell();
+    shell.skills = [
+      listedSkill({
+        skillId: "notes",
+        reviewer: true,
+        waiting: [waitingChange({ version: "w7" })],
+      }),
+    ];
+    mountCards(
+      shell,
+      line("notes", change({ skillId: "notes", version: "w7", waiting: true })),
+    );
+
+    const review = await screen.findByRole("button", { name: "Review" });
+    expect(
+      within(region("notes")).getByText("Proposed a change to skill"),
+    ).toBeTruthy();
+
+    await user.click(review);
+    expectAsked(TEAM_ENVIRONMENT, "notes", { kind: "review", version: "w7" });
   });
 });

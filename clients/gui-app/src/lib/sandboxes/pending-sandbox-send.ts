@@ -330,6 +330,8 @@ export interface PendingSandboxSendInput {
   readonly epicId: string;
   readonly request: PendingSandboxSendRequest;
   readonly content: JsonContent;
+  /** As {@link PendingSandboxSend.restoreContent}. */
+  readonly restoreContent?: JsonContent;
   readonly landingSource?: PendingLandingSourceRef;
   readonly taskHostId?: PendingSandboxSend["taskHostId"];
   readonly sourceMirrorHostId?: PendingSandboxSend["sourceMirrorHostId"];
@@ -713,6 +715,9 @@ function handedSendRecord(context: HandContext): PendingSandboxSend {
     epicId: input.epicId,
     request: input.request,
     content: input.content,
+    ...(input.restoreContent === undefined
+      ? {}
+      : { restoreContent: input.restoreContent }),
     ...context.draftSource,
     text: input.text,
     settings: input.settings,
@@ -3032,10 +3037,11 @@ function planBoundComposerReturn(
 ) {
   const drafts = useComposerDraftStore.getState();
   const address = { epicId: send.epicId, chatId: request.chatId };
+  const content = send.restoreContent ?? send.content;
   const qualified =
     reason === "Your message wasn't sent."
-      ? send.content
-      : appendPromptQualification(send.content, `Unsent — ${reason}`);
+      ? content
+      : appendPromptQualification(content, `Unsent — ${reason}`);
   const annotations = request.browserAnnotations ?? [];
   const current = selectComposerDraft(drafts.drafts, address);
   // The composer may have reached disk before the take could retire.
@@ -3456,7 +3462,7 @@ function restorePendingModal(
 ): void {
   const modal = useNewConversationModalStore.getState();
   if (restoreContent || request.browserAnnotations?.length)
-    modal.setContent(send.epicId, send.content);
+    modal.setContent(send.epicId, send.restoreContent ?? send.content);
   if (send.userId !== null && request.browserAnnotations?.length)
     setNewConversationAnnotations(
       send.epicId,

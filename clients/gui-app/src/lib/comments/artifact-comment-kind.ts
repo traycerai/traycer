@@ -33,11 +33,10 @@ export function supportsArtifactComments(
   artifact: ArtifactProjection,
 ): boolean {
   if (artifact.kind !== "file") return isCommentArtifactKind(artifact.kind);
-  return (
-    artifact.object !== undefined &&
-    artifactFileViewer(
-      artifactFileName(artifact),
-      artifact.object.mediaType,
-    ) === "pptx"
+  if (artifact.object === undefined) return false;
+  const viewer = artifactFileViewer(
+    artifactFileName(artifact),
+    artifact.object.mediaType,
   );
+  return viewer === "pptx" || viewer === "pdf";
 }

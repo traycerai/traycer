@@ -19,10 +19,11 @@ import { useStore } from "zustand";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { useShallow } from "zustand/react/shallow";
 import type { JsonContent } from "@traycer/protocol/common/registry";
-import type {
-  ChatSessionState,
-  ChatSessionStoreHandle,
-  FailedSendRestorationState,
+import {
+  effectiveChatAccessVerdict,
+  type ChatSessionState,
+  type ChatSessionStoreHandle,
+  type FailedSendRestorationState,
 } from "@/stores/chats/chat-session-store";
 import {
   releaseRestoredFollowUps,
@@ -149,7 +150,7 @@ export function useInitialChatHandoffDriver(
     useShallow((s) => ({
       connectionStatus: s.connectionStatus,
       snapshotLoaded: s.snapshotLoaded,
-      canAct: s.access?.canAct === true,
+      canAct: effectiveChatAccessVerdict(s).kind === "allowed",
       acceptedActions: s.acceptedActions,
       messages: s.messages,
       failedSendRestoration: s.failedSendRestoration,
@@ -458,7 +459,7 @@ function settleFollowUps(
     scope.hostId !== handoff.hostId ||
     !state.snapshotLoaded ||
     state.connectionStatus !== "open" ||
-    state.access?.canAct !== true ||
+    effectiveChatAccessVerdict(state).kind !== "allowed" ||
     selectInitialChatHandoff(useInitialChatHandoffStore.getState(), scope) !==
       handoff
   )

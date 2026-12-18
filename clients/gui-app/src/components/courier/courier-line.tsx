@@ -3,6 +3,8 @@ import { CourierBotExchangeLine } from "@/components/courier/courier-bot-exchang
 import { courierExchangeOf } from "@/components/courier/courier-bot-exchanges";
 import { CourierDocumentsLine } from "@/components/courier/courier-documents-line";
 import { courierDocumentsOf } from "@/components/courier/courier-documents";
+import { courierSkillChangeOf } from "@/components/courier/courier-skills";
+import { SkillChangeCard } from "@/components/chat/segments/skill-change-card";
 
 /**
  * The line a projected segment or row stands for, or `null` for one that is
@@ -14,7 +16,12 @@ export function CourierLine(props: {
   const exchange = courierExchangeOf(props.item);
   if (exchange !== null) return <CourierBotExchangeLine exchange={exchange} />;
   const documents = courierDocumentsOf(props.item);
-  return documents === null ? null : (
-    <CourierDocumentsLine lineId={props.item.id} documents={documents} />
+  if (documents !== null)
+    return (
+      <CourierDocumentsLine lineId={props.item.id} documents={documents} />
+    );
+  const skillChange = courierSkillChangeOf(props.item);
+  return skillChange === null ? null : (
+    <SkillChangeCard change={skillChange} findUnitId={null} look="line" />
   );
 }

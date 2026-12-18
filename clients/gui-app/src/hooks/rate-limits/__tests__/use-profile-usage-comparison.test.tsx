@@ -388,13 +388,20 @@ describe("useProfileUsageComparison", () => {
   it("ensureFresh fetches once for a cold profile, then no-ops on still-fresh cache while a forced refresh still fires and refetches the list", async () => {
     const queryClient = new QueryClient();
     const invalidate = vi.spyOn(queryClient, "invalidateQueries");
-    const listKey = hashKey(providersListQueryKey("default-host"));
+    const listKey = providersListQueryKey("default-host");
+    queryClient.setQueryData(listKey, { providers: [], native: null });
+    // The click's refetch names the list's method and picks the list out of
+    // that method's entries; counted by the filters that do and take the list.
+    const listMethod = hashKey(listKey.slice(0, 3));
     const listRefetches = (): number =>
       invalidate.mock.calls.filter(
         ([filters]) =>
           filters?.queryKey !== undefined &&
-          hashKey(filters.queryKey) === listKey &&
-          filters.exact === true,
+          hashKey(filters.queryKey) === listMethod &&
+          queryClient
+            .getQueryCache()
+            .findAll(filters)
+            .some((query) => query.queryHash === hashKey(listKey)),
       ).length;
     const calls: Array<unknown> = [];
     const { scope } = buildHostScope("default-host", queryClient, (params) => {

@@ -28,7 +28,13 @@ afterEach(() => {
 });
 
 function renderMenuItem(): void {
-  warmEpic(EPIC, [chatProjection(BOT, { chatKind: "bot", hostId: HOST })]);
+  warmEpic(EPIC, [
+    chatProjection(BOT, {
+      chatKind: "bot",
+      hostId: HOST,
+      oldHistory: { version: 1, state: "new" },
+    }),
+  ]);
   const handle = __getOpenEpicRegistryForTests().peek(EPIC);
   if (handle === null) throw new Error("task was not warmed");
   function Wrapper(props: { readonly children: ReactNode }): ReactNode {

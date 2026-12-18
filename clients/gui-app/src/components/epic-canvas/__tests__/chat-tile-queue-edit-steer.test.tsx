@@ -44,6 +44,10 @@ import {
   renderChatTile,
   waitForChatTileLoaded,
 } from "./chat-tile-queue-edit-harness";
+import {
+  negotiateCreateChat,
+  projectTileChatAs,
+} from "./chat-tile-side-chat-support";
 
 function unrelatedCreateChatError(): HostRpcError {
   return new HostRpcError({
@@ -328,6 +332,8 @@ describe("chat-tile queue-edit /btw side chat cancellation (decision 14 refineme
 
     renderChatTile();
     await waitForChatTileLoaded();
+    negotiateCreateChat(6);
+    projectTileChatAs("bot");
 
     fireEvent.click(
       screen.getByRole("button", { name: "Edit queued message" }),
@@ -386,6 +392,8 @@ describe("chat-tile queue-edit /btw side chat cancellation (decision 14 refineme
 
     renderChatTile();
     await waitForChatTileLoaded();
+    negotiateCreateChat(6);
+    projectTileChatAs("bot");
 
     await waitFor(() => {
       expect(submitCapture.onSideChat).not.toBeNull();
@@ -429,6 +437,8 @@ describe("chat-tile queue-edit /btw side chat cancellation (decision 14 refineme
 
     renderChatTile();
     await waitForChatTileLoaded();
+    negotiateCreateChat(6);
+    projectTileChatAs("bot");
 
     fireEvent.click(
       screen.getByRole("button", { name: "Edit queued message" }),
@@ -485,6 +495,8 @@ describe("chat-tile queue-edit /btw side chat cancellation (decision 14 refineme
 
     renderChatTile();
     await waitForChatTileLoaded();
+    negotiateCreateChat(6);
+    projectTileChatAs("bot");
 
     const editButtons = (): HTMLElement[] =>
       screen.getAllByRole("button", { name: "Edit queued message" });
@@ -699,6 +711,8 @@ describe("chat-tile composer folders while a queued message is edited", () => {
 
   it("starts a /btw side chat from the edit in the edited message's folders", async () => {
     await renderEditingLocalMessage();
+    negotiateCreateChat(6);
+    projectTileChatAs("bot");
     const onSideChat = submitCapture.onSideChat;
     if (onSideChat === null) {
       throw new Error("expected ChatTile to wire onSideChat");

@@ -94,7 +94,6 @@ export const DESKTOP_STATE_ROUTES: readonly DesktopStateRoute[] = [
     null,
   ),
   device("traycer-gui-app:command-palette", "command-palette", null),
-  device("traycer-gui-app:history-search", "history-search", null),
   device("traycer-gui-app:rate-limit-popover", "rate-limit-popover", null),
   device("traycer-gui-app:notifications-filter", "notifications-filter", null),
   device(
@@ -159,6 +158,7 @@ export const DESKTOP_STATE_ROUTES: readonly DesktopStateRoute[] = [
     kind: "local-snapshot-clears",
   }),
   ...DRAFT_ROUTES,
+  account("traycer-gui-app:history-search", "history-search", null),
   account(
     "traycer-gui-app:composer-run-settings",
     "composer-run-settings",

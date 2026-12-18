@@ -92,6 +92,7 @@ import {
 import { isRenderableSubAgentBlock } from "@/lib/chat/subagent-blocks";
 import { isDrainingQueueItem } from "@/lib/chat/draining-queue-item";
 import { isSkillChangeToolName } from "@/lib/chat/skill-change-tools";
+import { skillCallDisplayInput } from "@/lib/chat/skill-tool-call";
 import { groupArtifactFolderChanges } from "@/lib/chat/artifact-folder-bundles";
 import {
   isTransientLiveAssistantMessageId,
@@ -258,6 +259,14 @@ export interface RenderedMessagesInput {
    * can trail the view by a round trip.
    */
   readonly withdrawnMessageId: string | null;
+  /**
+   * The opening the host's delivery view reports as `"started"`
+   * (`startedMessageDeliveryId`), or `null`. Once started, the host owns the
+   * row's lifecycle (including removal on edit or scrolling out of a windowed
+   * transcript), so an unconsumed handoff must not resurrect `opening.message`.
+   * Queued follow-ups remain unaffected.
+   */
+  readonly startedMessageId?: string | null;
   /**
    * A new task's first message while it is on its way (`selectOpeningHandoff`),
    * and the messages queued behind it, or `null`. Each is drawn until a copy
@@ -1324,6 +1333,7 @@ export function useRenderedMessages(
   const waitingPersonSends = input.waitingPersonSends ?? NO_WAITING_SENDS;
   const unansweredSendIds = input.unansweredSendIds ?? NO_UNANSWERED_SEND_IDS;
   const withdrawnMessageId = input.withdrawnMessageId;
+  const startedMessageId = input.startedMessageId;
   const turnPauseAccounting = useMemo(
     () =>
       buildTurnPauseAccounting({
@@ -1741,6 +1751,11 @@ export function useRenderedMessages(
     const dedupedPending = shownPending.filter(
       (message) =>
         !persistedIds.has(message.id) &&
+        !(
+          openingId !== null &&
+          message.id === openingId &&
+          message.id === startedMessageId
+        ) &&
         (!queuedPromptMessageIds.has(message.id) ||
           (message.id === openingId && openingQueuedUndrawn)),
     );
@@ -1863,6 +1878,7 @@ export function useRenderedMessages(
     opening,
     openingId,
     withdrawnMessageId,
+    startedMessageId,
     activeRunState,
     activeTurnId,
     activeRunMeta,
@@ -5969,8 +5985,10 @@ function toolCallSegment(
   return {
     kind: "tool",
     toolName: block.toolName,
-    inputSummary: block.inputSummary,
-    inputDetail: block.inputDetail,
+    ...skillCallDisplayInput(block.toolName, {
+      inputSummary: block.inputSummary,
+      inputDetail: block.inputDetail,
+    }),
     taskTodoItems: block.taskTodoItems,
     error: block.error,
     agentMessageSend: absentAsNull(block.agentMessageSend),

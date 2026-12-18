@@ -33,9 +33,8 @@ import { useStageFallbackHostLine } from "@/hooks/sandboxes/use-stage-fallback-h
 import { useSandboxSettingsStatus } from "@/hooks/sandboxes/use-sandbox-settings-status";
 import {
   sandboxSettingsFailureLine,
-  sandboxSettingsFailed,
-  sandboxSettingsEvidence,
   sandboxSettingsStepsLine,
+  type SandboxSettingsSteps,
 } from "@traycer/protocol/host/sandbox-settings";
 import {
   use,
@@ -68,9 +67,10 @@ import { desktopUndeliveredSends } from "@/lib/persist/undelivered-sends-port";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { OpencodeLine } from "@traycer/protocol/common/opencode-line";
 import { useChatSessionHandleForContainer } from "@/lib/registries/chat-session-registry";
-import type {
-  ChatSessionState,
-  ChatSessionStoreHandle,
+import {
+  effectiveChatAccessVerdict,
+  type ChatSessionState,
+  type ChatSessionStoreHandle,
 } from "@/stores/chats/chat-session-store";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import type { HostSandboxState } from "@traycer/protocol/host/host-status";
@@ -264,9 +264,16 @@ import {
 } from "@/lib/reportable-error-toast";
 import {
   chatPowersNotice,
+  conflictChatNotice,
+  conflictReportContext,
+  unavailableAccessNotice,
+  unavailableAccessReportContext,
   uncheckedReportContext,
 } from "@/lib/bots-in-tasks/chat-powers";
-import { CHAT_NOT_CHECKED_CODE } from "@traycer/protocol/host/agent/gui/subscribe";
+import {
+  CHAT_KIND_CONFLICT_CODE,
+  CHAT_NOT_CHECKED_CODE,
+} from "@traycer/protocol/host/agent/gui/subscribe";
 import { AGENT_CHAT_NOTICE } from "@/components/epic-canvas/renderers/chat-tile-lower-surfaces";
 import {
   hostRunsOlderTraycer,
@@ -1052,6 +1059,14 @@ function PendingSendDelivery(
     sandbox.environment,
     props.chatLineReady,
   );
+  // Preparation can outlive the settings read, the connection or this row.
+  const liveSettings = useRef<(() => boolean) | null>(null);
+  useLayoutEffect(() => {
+    liveSettings.current = client === null ? null : sandbox.settingsCurrent;
+    return () => {
+      liveSettings.current = null;
+    };
+  }, [client, sandbox.settingsCurrent]);
   const event = sandboxObservation(stageBlocker(stage), environment);
   const plan = transitionPendingSend(
     pendingSendState(send, stageBlocker(stage)),
@@ -1082,7 +1097,15 @@ function PendingSendDelivery(
     );
     if (resolved === null || executePendingStageDecision(resolved, runner))
       return;
+    function settingsCurrent(latest: StagedSandbox): boolean {
+      return (
+        latest.clientRequestId === stage.clientRequestId &&
+        latest.createdSandboxId === stage.createdSandboxId &&
+        liveSettings.current?.() === true
+      );
+    }
     executePendingReadiness({
+      settingsCurrent,
       decision: resolved.decision,
       send: resolved.send,
       stage: resolved.stage,
@@ -1233,6 +1256,7 @@ function executePendingStageDecision(
 /** Executes the query and preparation effects after the owner checked identity and mailbox. */
 function executePendingReadiness(input: {
   readonly decision: PendingSendTransition;
+  readonly settingsCurrent: (latest: StagedSandbox) => boolean;
   readonly send: PendingSandboxSend;
   readonly stage: StagedSandbox;
   readonly client: HostClient<HostRpcRegistry> | null;
@@ -1262,6 +1286,7 @@ function executePendingReadiness(input: {
   clearPendingSandboxFailure(surfaceKey);
   preparePendingReadySend({
     send,
+    settingsCurrent: input.settingsCurrent,
     stage: current,
     client,
     prepareFixFile: input.prepareFixFile,
@@ -1275,6 +1300,7 @@ function executePendingReadiness(input: {
 /** Executes preparation against the same destination observation the kernel authorized. */
 function preparePendingReadySend(input: {
   readonly send: PendingSandboxSend;
+  readonly settingsCurrent: (latest: StagedSandbox) => boolean;
   readonly stage: StagedSandbox;
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly prepareFixFile: PrepareSetupFixFile;
@@ -1301,6 +1327,7 @@ function preparePendingReadySend(input: {
   if (hostId === null) return;
   if (send.request.kind === "fork")
     deliverPendingFork({
+      settingsCurrent: input.settingsCurrent,
       send,
       request: send.request,
       stage,
@@ -1311,6 +1338,7 @@ function preparePendingReadySend(input: {
   else if (client !== null)
     prepareAndDeliverSend({
       send,
+      settingsCurrent: input.settingsCurrent,
       hostId,
       client,
       settings,
@@ -1630,6 +1658,7 @@ function useWatchedSandboxRow(
   readonly ready: boolean;
   readonly refetch: () => Promise<unknown>;
   readonly environment: PendingSendFacts;
+  readonly settingsCurrent: () => boolean;
   readonly rowState: HostSandboxState | null;
 } {
   const stage = readStagedSandbox(surfaceKey) ?? send?.stopStage ?? null;
@@ -1696,6 +1725,11 @@ function useWatchedSandboxRow(
     ready: row.ready,
     refetch: row.refetch,
     environment,
+    settingsCurrent: () =>
+      environment.host === "awake" &&
+      !environment.frozen &&
+      environment.settingsReady &&
+      settings.readyNow(),
     rowState,
   };
 }
@@ -1914,6 +1948,7 @@ function isAgentReadinessFailure(failure: StagedSandbox["failure"]): boolean {
  */
 function prepareAndDeliverSend(input: {
   readonly send: PendingSandboxSend;
+  readonly settingsCurrent: (latest: StagedSandbox) => boolean;
   readonly hostId: string;
   readonly client: HostClient<HostRpcRegistry>;
   readonly prepareFixFile: PrepareSetupFixFile;
@@ -1999,6 +2034,7 @@ function prepareAndDeliverSend(input: {
       if (!decision.effects.includes("persist-claim") || latest === null)
         return;
       return deliverPendingSend({
+        settingsCurrent: input.settingsCurrent,
         send,
         stage: latest,
         hostId,
@@ -2195,6 +2231,7 @@ type CreateChatAsync = (
 
 /** Records the exact chat payload durably before any host request can begin. */
 function deliverPendingSend(input: {
+  readonly settingsCurrent: (latest: StagedSandbox) => boolean;
   readonly send: PendingSandboxSend;
   readonly stage: StagedSandbox;
   readonly hostId: string;
@@ -2205,6 +2242,8 @@ function deliverPendingSend(input: {
 }): void {
   const { send, hostId, settings } = input;
   if (send.request.kind !== "chat" && send.request.kind !== "message") return;
+  // Both the local claim and the desktop proof write synchronously from here.
+  if (!input.settingsCurrent(input.stage)) return;
   claimPendingDispatch(send, input.stage, {
     epicId: send.epicId,
     hostId,
@@ -2247,6 +2286,7 @@ function deliverPendingSend(input: {
 
 /** Fork boundary and destination are fixed in the same durable dispatch claim. */
 function deliverPendingFork(input: {
+  readonly settingsCurrent: (latest: StagedSandbox) => boolean;
   readonly send: PendingSandboxSend;
   readonly request: Extract<PendingSandboxSendRequest, { kind: "fork" }>;
   readonly stage: StagedSandbox;
@@ -2278,6 +2318,7 @@ function deliverPendingFork(input: {
     );
     return;
   }
+  if (!input.settingsCurrent(stage)) return;
   claimPendingDispatch(send, stage, {
     epicId: send.epicId,
     hostId,
@@ -2842,7 +2883,7 @@ function PendingMessageDispatchSession(props: {
       epoch: state.connectionEpoch,
       status: state.connectionStatus,
       loaded: state.snapshotLoaded,
-      canAct: state.access?.canAct === true,
+      canAct: effectiveChatAccessVerdict(state).kind === "allowed",
       accepted: state.acceptedActions,
       pending: state.pendingActions,
       messages: state.messages,
@@ -3004,6 +3045,20 @@ function sayChatRefusal(
  */
 function sayChatClosed(code: string, chatKind: ChatTitleKind): void {
   switch (code) {
+    case CHAT_KIND_CONFLICT_CODE:
+      reportableWarningToast(
+        conflictChatNotice(chatKind),
+        undefined,
+        conflictReportContext(chatKind),
+      );
+      return;
+    case "CHAT_ACCESS_UNAVAILABLE":
+      reportableWarningToast(
+        unavailableAccessNotice(chatKind),
+        undefined,
+        unavailableAccessReportContext(chatKind),
+      );
+      return;
     case CHAT_NOT_CHECKED_CODE:
       reportableWarningToast(
         chatPowersNotice("unchecked", chatKind),
@@ -3039,7 +3094,7 @@ function pendingMessageCanDispatch(input: {
   }
   if (
     !state.snapshotLoaded ||
-    state.access?.canAct !== true ||
+    effectiveChatAccessVerdict(state).kind !== "allowed" ||
     send.userId === null ||
     pending
   )
@@ -3337,6 +3392,8 @@ const CHAT_CLOSED_CODES: ReadonlySet<string> = new Set([
   "AGENT_CHAT_READ_ONLY",
   "CHAT_BEING_UPDATED",
   CHAT_NOT_CHECKED_CODE,
+  CHAT_KIND_CONFLICT_CODE,
+  "CHAT_ACCESS_UNAVAILABLE",
 ]);
 
 /** A refusal is definite; every other failed response may have accepted the create. */
@@ -3362,6 +3419,9 @@ function pendingDispatchRefusal(error: unknown): boolean {
     error instanceof HostRpcError &&
     (CHAT_CLOSED_CODES.has(error.code) ||
       error.code === "E_FORK_BOUNDARY_NOT_PUBLISHED" ||
+      error.code === "E_CHAT_KIND_UNSTATED" ||
+      error.code === "E_CHAT_HISTORY_PENDING" ||
+      error.code === "E_CHAT_HISTORY_UNAVAILABLE" ||
       error.code === "removed-by-person")
   );
 }
@@ -3374,6 +3434,13 @@ function sayPendingDispatchRefusal(
   if (error instanceof OlderComputerError) toast.error(error.message);
   else if (error instanceof HostRpcError && CHAT_CLOSED_CODES.has(error.code))
     sayChatClosed(error.code, pendingSendChatKind(send));
+  else if (
+    error instanceof HostRpcError &&
+    (error.code === "E_CHAT_KIND_UNSTATED" ||
+      error.code === "E_CHAT_HISTORY_PENDING" ||
+      error.code === "E_CHAT_HISTORY_UNAVAILABLE")
+  )
+    toastFromHostError(error, "Couldn't fork the conversation.");
   else if (error instanceof HostRpcError && error.code === "removed-by-person")
     toastFromHostError(error, REMOVED_PROFILE_PIN_TEXT);
 }
@@ -3608,7 +3675,7 @@ function PendingDispatchItem(props: {
   let title: ReactNode;
   if (captureNeedsUpdate) title = CAPTURE_HOST_UPDATE_LINE;
   else if (line === "settings")
-    title = pendingSettingsTitle(row.row, settings.data);
+    title = pendingSettingsTitle(row.row, settings.data, settings.failure);
   else
     title = (
       <PendingDispatchLine
@@ -3638,8 +3705,8 @@ function PendingDispatchItem(props: {
           />
         )}
         <span>{title}</span>
-        {line === "settings" ? (
-          <PendingDispatchSettingsDetail row={row.row} status={settings.data} />
+        {line === "settings" && settings.failure ? (
+          <PendingDispatchSettingsDetail steps={settings.failure} />
         ) : null}
         {line === "credits" || line === "settings" ? (
           <PendingDispatchRemedy
@@ -3702,13 +3769,9 @@ function usePendingCaptureNeedsHostUpdate(input: {
 function pendingSettingsTitle(
   row: SandboxSummary | null,
   status: EnvironmentStatusResponseV11 | undefined,
+  failedSteps: SandboxSettingsSteps | null,
 ): string {
-  if (row === null) return "Applying settings…";
-  if (
-    !sandboxSettingsFailed(status?.items ?? []) &&
-    row.guestConfigured !== false
-  )
-    return "Applying settings…";
+  if (row === null || !failedSteps) return "Applying settings…";
   return sandboxSettingsFailureLine(
     row.displayName,
     status?.principal?.kind === "team" ? status.principal.teamName : "Personal",
@@ -3717,25 +3780,12 @@ function pendingSettingsTitle(
 }
 
 function PendingDispatchSettingsDetail(props: {
-  readonly row: SandboxSummary | null;
-  readonly status: EnvironmentStatusResponseV11 | undefined;
+  readonly steps: SandboxSettingsSteps;
 }): ReactNode {
-  if (
-    !sandboxSettingsFailed(props.status?.items ?? []) &&
-    props.row?.guestConfigured !== false
-  )
-    return null;
   return (
     <div className="flex w-full flex-col gap-1">
       <p>Compute is charged while it is awake.</p>
-      <p>
-        {sandboxSettingsStepsLine(
-          sandboxSettingsEvidence(
-            props.status?.items ?? [],
-            props.row?.guestConfigured ?? null,
-          ),
-        )}
-      </p>
+      <p>{sandboxSettingsStepsLine(props.steps)}</p>
       <p>Your message waits until they apply.</p>
     </div>
   );

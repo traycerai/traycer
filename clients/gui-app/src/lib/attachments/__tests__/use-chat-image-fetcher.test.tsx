@@ -32,6 +32,7 @@ import {
   readTranscriptImageBytes,
 } from "@/lib/attachments/transcript-image-bytes-store";
 import {
+  LANDING_FALLBACK_TIMEOUT_MS,
   READ_CHAT_ATTACHMENT_LOCAL_ONLY_MINOR,
   resetChatAttachmentHostSupport,
   useChatAttachmentByteReader,
@@ -82,6 +83,19 @@ vi.mock("@/providers/use-open-epic-handle", () => ({
           },
         }
       : null,
+}));
+
+const landingMocks = vi.hoisted(() => ({
+  getImageBytes: vi.fn((_hash: string): Promise<Uint8Array | undefined> =>
+    Promise.resolve(undefined),
+  ),
+}));
+
+vi.mock("@/lib/composer/landing-image-store", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/lib/composer/landing-image-store")
+  >()),
+  getImageBytes: landingMocks.getImageBytes,
 }));
 
 const HASH = "a".repeat(64);
@@ -226,6 +240,8 @@ beforeEach(() => {
   docMocks.hasAttachmentBytes.mockReturnValue(false);
   docMocks.readAttachmentBytes.mockReset();
   docMocks.readAttachmentBytes.mockResolvedValue(null);
+  landingMocks.getImageBytes.mockReset();
+  landingMocks.getImageBytes.mockResolvedValue(undefined);
 });
 
 afterEach(() => {
@@ -340,6 +356,61 @@ describe("useChatImageFetcher", () => {
     // A dropped socket is not "these bytes moved to the doc" - the fallback
     // must not silently absorb it into a legacy read.
     expect(docMocks.readAttachmentBytes).not.toHaveBeenCalled();
+  });
+
+  it("serves a transient RPC failure from the local landing store without the doc replica", async () => {
+    request.mockRejectedValue(rpcError("RPC_ERROR"));
+    docMocks.hasAttachmentBytes.mockReturnValue(true);
+    docMocks.readAttachmentBytes.mockResolvedValue(DOC_BYTES);
+    landingMocks.getImageBytes.mockResolvedValue(CHAT_PLANE_BYTES);
+
+    await expect(bytesOnce(scopeValue("host-1", true))).resolves.toEqual(
+      CHAT_PLANE_BYTES,
+    );
+
+    expect(landingMocks.getImageBytes).toHaveBeenCalledWith(HASH);
+    expect(docMocks.readAttachmentBytes).not.toHaveBeenCalled();
+  });
+
+  it("bounds a stalled landing lookup after an RPC error and rethrows the original error", async () => {
+    vi.useFakeTimers();
+    try {
+      const failure = rpcError("RPC_ERROR");
+      request.mockRejectedValue(failure);
+      landingMocks.getImageBytes.mockReturnValue(new Promise(() => undefined));
+
+      const pending = fetchOnce(scopeValue("host-1", true), true);
+      const settled = expect(pending).rejects.toBe(failure);
+
+      await vi.advanceTimersByTimeAsync(LANDING_FALLBACK_TIMEOUT_MS);
+      await settled;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("rejects immediately when aborted during a stalled landing lookup after an RPC error", async () => {
+    const failure = rpcError("RPC_ERROR");
+    request.mockRejectedValue(failure);
+    let markLandingStarted: (() => void) | null = null;
+    const landingStarted = new Promise<void>((resolve) => {
+      markLandingStarted = resolve;
+    });
+    landingMocks.getImageBytes.mockImplementation(() => {
+      markLandingStarted?.();
+      return new Promise(() => undefined);
+    });
+
+    const controller = new AbortController();
+    const { result } = renderHook(() => useChatImageFetcher(true), {
+      wrapper: wrapperFor(scopeValue("host-1", true)),
+    });
+    const pending = result.current.fetch(HASH, controller.signal);
+    const settled = expect(pending).rejects.toBe(failure);
+
+    await landingStarted;
+    controller.abort();
+    await settled;
   });
 
   it("skips the RPC leg permanently for a host that answers E_HOST_UNSUPPORTED", async () => {
@@ -649,6 +720,7 @@ describe("useChatImageFetcher", () => {
     // will not serve it below the pinned minor.
     await expect(bytesOnce(scopeValue("host-1", true))).rejects.toBe(refusal);
     expect(requestFloor).toHaveBeenCalledTimes(2);
+    expect(landingMocks.getImageBytes).not.toHaveBeenCalled();
   });
 });
 

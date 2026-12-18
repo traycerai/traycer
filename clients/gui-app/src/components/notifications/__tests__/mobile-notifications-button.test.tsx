@@ -23,14 +23,34 @@ vi.mock("@/stores/notifications/merged-notifications", async () => {
 
 vi.mock("@/lib/analytics", () => ({
   AnalyticsEvent: { NotificationCenterOpened: "NotificationCenterOpened" },
-  Analytics: { getInstance: () => ({ track: () => undefined }) },
+  // `identify` and `reset` are what the auth store calls on signing in and out.
+  Analytics: {
+    getInstance: () => ({
+      track: () => undefined,
+      identify: () => true,
+      reset: () => undefined,
+    }),
+  },
   analyticsCountBucket: () => "none",
 }));
 
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MobileNotificationsButton } from "@/components/notifications/mobile-notifications-button";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { useNotificationsPopoverStore } from "@/stores/notifications/notifications-popover-store";
+import {
+  resetSkillBell,
+  seedSkillBell,
+  signInAsSkillBellUser,
+  SKILL_BELL_USER_ID,
+} from "./skill-bell-fixtures";
 
 describe("MobileNotificationsButton", () => {
   beforeEach(() => {
@@ -114,5 +134,83 @@ describe("MobileNotificationsButton", () => {
         "aria-label",
       ),
     ).toBe("Notifications, 1 notification needs attention");
+  });
+
+  describe("over skill decisions and changed-without-approval notices", () => {
+    beforeEach(() => {
+      signInAsSkillBellUser();
+    });
+    afterEach(() => {
+      resetSkillBell();
+      useAuthStore.getState().setSignedOut();
+    });
+
+    it.each([
+      {
+        mix: "decisions only",
+        decisions: 1,
+        notices: 0,
+        failures: 0,
+        label: "Notifications, 1 notification needs attention",
+        amber: null,
+        red: "1",
+      },
+      {
+        mix: "decisions and failures",
+        decisions: 1,
+        notices: 0,
+        failures: 2,
+        label: "Notifications, 3 notifications need attention",
+        amber: null,
+        red: "3",
+      },
+      {
+        mix: "notices only",
+        decisions: 0,
+        notices: 2,
+        failures: 0,
+        label: "Notifications, 2 changed without approval",
+        amber: "2",
+        red: null,
+      },
+      {
+        mix: "decisions, notices and a failure",
+        decisions: 1,
+        notices: 2,
+        failures: 1,
+        label: "Notifications, 2 changed without approval",
+        amber: "2",
+        red: null,
+      },
+      {
+        mix: "none",
+        decisions: 0,
+        notices: 0,
+        failures: 0,
+        label: "Notifications",
+        amber: null,
+        red: null,
+      },
+    ])(
+      "$mix: says $label, amber $amber and red $red",
+      async ({ decisions, notices, failures, label, amber, red }) => {
+        seedSkillBell(SKILL_BELL_USER_ID, { decisions, notices });
+        testState.bellState =
+          failures === 0
+            ? { kind: "clear" }
+            : { kind: "attention", count: failures };
+        render(<MobileNotificationsButton />);
+
+        const button = await screen.findByRole("button", { name: label });
+        const amberBadge = within(button).queryByTestId(
+          "mobile-notifications-needs-you-badge",
+        );
+        const redBadge = within(button).queryByTestId(
+          "mobile-notifications-attention-badge",
+        );
+        expect(amberBadge?.textContent ?? null).toBe(amber);
+        expect(redBadge?.textContent ?? null).toBe(red);
+      },
+    );
   });
 });

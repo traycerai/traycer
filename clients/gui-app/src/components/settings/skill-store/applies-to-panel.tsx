@@ -22,6 +22,7 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover";
 import { Separator } from "@/components/ui/separator";
+import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useSkillPlacesQuery } from "@/hooks/skill-store/use-skill-places-query";
 import { useDebouncedValue } from "@/hooks/ui/use-debounced-value";
 import {
@@ -42,6 +43,7 @@ import {
 } from "@/lib/skill-store/skills-pick";
 import { InfoTip } from "./info-tip";
 import { LoadFailed, Loading, PickIcon } from "./skills-picker";
+import { unavailableAria } from "./unavailable-aria";
 
 /** Each search goes to the server, so typing sends one once the person pauses. */
 const SEARCH_DEBOUNCE_MS = 200;
@@ -55,8 +57,13 @@ const NEXT_PAGE_MARGIN_PX = 36;
  * a field of Add skill, named by the field's label. The caller holds whether
  * it is open. The panel starts from `appliesTo`. `appliesNow` is where the
  * skill applies now, from which the panel says who loses it; null for a
- * skill not added yet, which nobody has. `trigger` names the button, where a
- * question asked after the panel closes returns the keyboard.
+ * skill not added yet, which nobody has. `othersKeepTraycers` is true for a
+ * built-in changed by its owner: the agents a narrowing leaves out keep
+ * Traycer's own, so no line says they lose it. `trigger` names the button,
+ * where a question asked after the panel closes returns the keyboard.
+ * `unavailable`, in place of `disabled`, draws the button off and says why
+ * (`unavailableAria`): it stays focusable so the tooltip shows, and opens
+ * nothing.
  */
 export function AppliesToPopover({
   trigger,
@@ -65,11 +72,13 @@ export function AppliesToPopover({
   readonly environment: SkillsPickEnvironment;
   readonly appliesTo: AppliesTo;
   readonly appliesNow: AppliesTo | null;
+  readonly othersKeepTraycers: boolean;
   readonly place: "header" | { readonly labelledBy: string };
   readonly trigger: RefObject<HTMLButtonElement | null> | null;
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
   readonly disabled: boolean;
+  readonly unavailable: string | null;
   readonly pending: boolean;
   readonly onApply: (appliesTo: AppliesTo) => void;
 }): ReactNode {
@@ -78,34 +87,49 @@ export function AppliesToPopover({
   const words = reachWords(placesOf(props.appliesTo), props.environment.name);
   return (
     <span className="flex max-w-full min-w-0 items-center gap-1.5">
-      <Popover open={props.open} onOpenChange={props.onOpenChange}>
-        <PopoverTrigger asChild>
-          <Button
-            ref={trigger}
-            type="button"
-            variant="outline"
-            size={place === "header" ? "xs" : "sm"}
-            disabled={props.disabled}
-            aria-labelledby={
-              place === "header" ? undefined : `${place.labelledBy} ${wordsId}`
-            }
-            className="max-w-full min-w-0 shrink"
-          >
-            {place === "header" ? (
-              <span className="font-normal text-muted-foreground">
-                Applies to
+      <Popover
+        open={props.unavailable === null && props.open}
+        onOpenChange={(open) => {
+          if (!open || props.unavailable === null) props.onOpenChange(open);
+        }}
+      >
+        <TooltipWrapper
+          label={props.unavailable}
+          side="bottom"
+          sideOffset={undefined}
+          align="start"
+        >
+          <PopoverTrigger asChild>
+            <Button
+              ref={trigger}
+              type="button"
+              variant="outline"
+              size={place === "header" ? "xs" : "sm"}
+              disabled={props.unavailable === null && props.disabled}
+              {...unavailableAria(props.unavailable)}
+              aria-labelledby={
+                place === "header"
+                  ? undefined
+                  : `${place.labelledBy} ${wordsId}`
+              }
+              className="max-w-full min-w-0 shrink aria-disabled:opacity-50"
+            >
+              {place === "header" ? (
+                <span className="font-normal text-muted-foreground">
+                  Applies to
+                </span>
+              ) : null}
+              <span id={wordsId} className="min-w-0 truncate">
+                {words.text}
               </span>
-            ) : null}
-            <span id={wordsId} className="min-w-0 truncate">
-              {words.text}
-            </span>
-            <ChevronDown
-              aria-hidden
-              data-icon="inline-end"
-              className="text-muted-foreground"
-            />
-          </Button>
-        </PopoverTrigger>
+              <ChevronDown
+                aria-hidden
+                data-icon="inline-end"
+                className="text-muted-foreground"
+              />
+            </Button>
+          </PopoverTrigger>
+        </TooltipWrapper>
         <PopoverContent
           align="start"
           aria-label="Applies to"
@@ -115,7 +139,8 @@ export function AppliesToPopover({
             environment={props.environment}
             start={props.appliesTo}
             appliesNow={props.appliesNow}
-            disabled={props.disabled}
+            othersKeepTraycers={props.othersKeepTraycers}
+            disabled={props.disabled || props.unavailable !== null}
             onCancel={() => props.onOpenChange(false)}
             onApply={props.onApply}
           />
@@ -136,6 +161,7 @@ function AppliesToPanel(props: {
   readonly environment: SkillsPickEnvironment;
   readonly start: AppliesTo;
   readonly appliesNow: AppliesTo | null;
+  readonly othersKeepTraycers: boolean;
   readonly disabled: boolean;
   readonly onCancel: () => void;
   readonly onApply: (appliesTo: AppliesTo) => void;
@@ -147,7 +173,7 @@ function AppliesToPanel(props: {
   const [search, setSearch] = useState("");
   const query = useDebouncedValue(search.trim(), SEARCH_DEBOUNCE_MS);
   const line =
-    selection === null || props.appliesNow === null
+    selection === null || props.appliesNow === null || props.othersKeepTraycers
       ? null
       : consequenceLine(props.appliesNow, selection, environment.name);
   const onTick = (box: AppliesToBox, ticked: boolean): void =>

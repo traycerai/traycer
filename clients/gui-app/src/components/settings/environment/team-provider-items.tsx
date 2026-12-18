@@ -1,14 +1,22 @@
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
+import { ChevronDown } from "lucide-react";
+import { z } from "zod";
 import { SettingsGroup } from "@/components/settings/settings-group";
 import { SettingsRow } from "@/components/settings/settings-row";
 import { PROVIDERS } from "@/components/settings/panels/providers-settings.definitions";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Switch } from "@/components/ui/switch";
+import { ProviderPackVersionManagerPanel } from "@/components/settings/panels/provider-pack-version-manager-panel";
+import { useProviderPackVersionManagerSupport } from "@/components/settings/panels/provider-pack-version-manager-capability";
+import { managedVersionsUnavailableMessage } from "@/components/settings/panels/provider-pack-version-manager-model";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@/components/ui/popover";
+import { Switch } from "@/components/ui/switch";
 import type { EnvironmentConfigurationItemWriteResponse } from "@traycer/protocol/host/environment/configuration-contracts";
+import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
 import { useConfigurationItemMutations } from "@/hooks/environment/team/use-configuration-item-mutations";
-import { configurationPackValueSchema } from "@/hooks/environment/team/configuration-item-values";
 import type { ConfigurationItem } from "@/hooks/environment/team/use-configuration-items-query";
 import { useWriteSlot } from "@/hooks/use-write-slot";
 import {
@@ -16,6 +24,15 @@ import {
   useCanEditConfigurationNow,
   useConfigurationSource,
 } from "./configuration-source";
+
+/**
+ * The pack value main stopped exporting from configuration-item-values.
+ * Kept local so this row still parses the environment item.
+ */
+const configurationPackValueSchema = z.object({
+  pinnedVersion: z.string().nullable(),
+  autoDownload: z.boolean(),
+});
 
 interface PackPolicyValue {
   readonly pinnedVersion: string | null;
@@ -28,10 +45,85 @@ const DEFAULT_PACK_POLICY: PackPolicyValue = {
 };
 
 /**
+ * The viewed computer's pack facts for the version menu. Null when no
+ * computer is being viewed, or its list cannot be trusted (offline or error).
+ */
+export interface EnvironmentPackHostMenu {
+  readonly hostId: string;
+  readonly packId: ProviderCliState["packId"];
+  readonly managedVersions: ProviderCliState["managedVersions"];
+  readonly managedVersionsUnavailable: ProviderCliState["managedVersionsUnavailable"];
+  readonly macosRequirement: ProviderCliState["macosRequirement"];
+}
+
+type VersionMenuData =
+  | {
+      readonly kind: "panel";
+      readonly packId: string;
+      readonly packDisplayName: string;
+      readonly managedVersions: NonNullable<ProviderCliState["managedVersions"]>;
+      readonly refusedVersions: NonNullable<
+        ProviderCliState["macosRequirement"]
+      >["refusedVersions"];
+      readonly runningMacos: string | null;
+    }
+  | {
+      readonly kind: "unavailable";
+      readonly packId: string;
+      readonly packDisplayName: string;
+      readonly message: string;
+    };
+
+/**
+ * Same hide rule as the host candidate table: no host, or a provider with no
+ * managed pack, hides the chevron. Every other failure is a sentence inside
+ * the menu. Mounting the panel with a null host would spin forever on
+ * "Checking host support…", which that table refuses to do.
+ */
+function environmentVersionMenuData(args: {
+  readonly hostId: string | null;
+  readonly supportsVersionManager: boolean | null;
+  readonly packId: ProviderCliState["packId"];
+  readonly managedVersions: ProviderCliState["managedVersions"];
+  readonly managedVersionsUnavailable: ProviderCliState["managedVersionsUnavailable"];
+  readonly macosRequirement: ProviderCliState["macosRequirement"];
+}): VersionMenuData | null {
+  if (args.hostId === null) return null;
+  if (args.packId === null || args.packId === undefined) return null;
+  const packDisplayName = `${args.packId} CLI`;
+  if (args.supportsVersionManager === false) {
+    return {
+      kind: "unavailable",
+      packId: args.packId,
+      packDisplayName,
+      message: managedVersionsUnavailableMessage("host-unsupported"),
+    };
+  }
+  if (args.managedVersions === null || args.managedVersions === undefined) {
+    const unavailable = args.managedVersionsUnavailable;
+    if (unavailable === null || unavailable === undefined) return null;
+    return {
+      kind: "unavailable",
+      packId: args.packId,
+      packDisplayName,
+      message: managedVersionsUnavailableMessage(unavailable.reason),
+    };
+  }
+  return {
+    kind: "panel",
+    packId: args.packId,
+    packDisplayName,
+    managedVersions: args.managedVersions,
+    refusedVersions: args.macosRequirement?.refusedVersions ?? [],
+    runningMacos: args.macosRequirement?.runningMacos ?? null,
+  };
+}
+
+/**
  * Environment CLI is one selected row: Managed, plus the pack version.
  * A path belongs to one computer, so this table has no path field and no
- * PATH or custom-binary candidates. Automatic updates are the Updates group
- * under the table, not a second column.
+ * PATH or custom-binary candidates. The version cell is the Managed version
+ * menu. Automatic updates stay the Updates group under the table.
  */
 function ManagedCliRow(props: {
   readonly providerName: string;
@@ -82,38 +174,98 @@ function revisionIsNewer(
   return next > known;
 }
 
-function ManagedVersionEditor(props: {
-  readonly providerName: string;
-  readonly packId: string;
-  readonly initialVersion: string;
-  readonly busy: boolean;
-  readonly saving: boolean;
-  readonly onSave: (pinnedVersion: string | null) => void;
+function VersionMenuTrigger(props: {
+  readonly data: VersionMenuData;
+  readonly hostId: string;
 }): ReactNode {
-  const [version, setVersion] = useState(props.initialVersion);
-  const changed = version !== props.initialVersion;
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const [dialogContainer, setDialogContainer] = useState<HTMLElement | null>(
+    null,
+  );
+  return (
+    <Popover
+      onOpenChange={(next) => {
+        if (!next) return;
+        setDialogContainer(
+          triggerRef.current?.closest<HTMLElement>(
+            '[data-slot="dialog-content"]',
+          ) ?? null,
+        );
+      }}
+    >
+      <PopoverTrigger asChild>
+        <button
+          ref={triggerRef}
+          type="button"
+          aria-label={`${props.data.packDisplayName} version`}
+          className="flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
+        >
+          <ChevronDown className="size-3.5" aria-hidden="true" />
+        </button>
+      </PopoverTrigger>
+      <PopoverContent
+        layout="bare"
+        align="end"
+        container={dialogContainer ?? undefined}
+        collisionBoundary={dialogContainer ?? undefined}
+        collisionPadding={8}
+        className="flex max-h-[min(var(--radix-popover-content-available-height,70vh),70vh,32rem)] w-[min(90vw,26rem)] flex-col overflow-hidden"
+      >
+        {props.data.kind === "unavailable" ? (
+          <div className="px-4 py-3" data-testid="version-manager-unavailable">
+            <p className="text-ui-sm font-medium text-foreground">
+              {props.data.packDisplayName} versions are unavailable
+            </p>
+            <p className="mt-1 text-ui-xs text-muted-foreground">
+              {props.data.message}
+            </p>
+          </div>
+        ) : (
+          <ProviderPackVersionManagerPanel
+            packId={props.data.packId}
+            packDisplayName={props.data.packDisplayName}
+            managedVersions={props.data.managedVersions}
+            refusedVersions={props.data.refusedVersions}
+            runningMacos={props.data.runningMacos}
+            hostId={props.hostId}
+          />
+        )}
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+function ManagedVersionMenu(props: {
+  readonly providerName: string;
+  readonly pinnedVersion: string | null;
+  readonly host: EnvironmentPackHostMenu | null;
+  readonly radioDisabled: boolean;
+}): ReactNode {
+  const hostId = props.host?.hostId ?? null;
+  const supportsVersionManager = useProviderPackVersionManagerSupport(hostId);
+  const data = environmentVersionMenuData({
+    hostId,
+    supportsVersionManager,
+    packId: props.host?.packId,
+    managedVersions: props.host?.managedVersions,
+    managedVersionsUnavailable: props.host?.managedVersionsUnavailable,
+    macosRequirement: props.host?.macosRequirement,
+  });
   return (
     <ManagedCliRow
       providerName={props.providerName}
-      radioDisabled={props.busy}
+      radioDisabled={props.radioDisabled}
       version={
-        <Input
-          aria-label={`${props.packId} pinned version`}
-          placeholder="Latest"
-          value={version}
-          onChange={(event) => setVersion(event.target.value)}
-          disabled={props.busy}
-        />
+        <span className="text-right font-mono text-ui-xs text-muted-foreground">
+          {props.pinnedVersion ?? "Latest"}
+        </span>
       }
       trailing={
-        <Button
-          type="button"
-          size="sm"
-          disabled={!changed || props.busy}
-          onClick={() => props.onSave(version.trim() || null)}
-        >
-          Save{props.saving ? <MutedAgentSpinner /> : null}
-        </Button>
+        data === null || hostId === null ? (
+          <span />
+        ) : (
+          <VersionMenuTrigger data={data} hostId={hostId} />
+        )
       }
     />
   );
@@ -157,6 +309,7 @@ export function TeamPackItem(props: {
   readonly providerName: string;
   readonly packId: string;
   readonly item: ConfigurationItem | null;
+  readonly host: EnvironmentPackHostMenu | null;
   readonly onOutcome: (
     result: EnvironmentConfigurationItemWriteResponse,
   ) => void;
@@ -165,7 +318,7 @@ export function TeamPackItem(props: {
   const canEdit = useCanEditConfiguration();
   const mayWrite = useCanEditConfigurationNow();
   const { put } = useConfigurationItemMutations();
-  const slot = useWriteSlot<"version" | "updates">();
+  const slot = useWriteSlot<"updates">();
   const saved = readPackPolicy(props.item);
   const [accepted, setAccepted] = useState(() => ({
     value: saved,
@@ -177,16 +330,21 @@ export function TeamPackItem(props: {
   const revision = propsAreNewer ? itemRevision : accepted.revision;
   const pending = slot.holder !== null;
 
-  // Save sends the stored autoDownload; the switch sends the stored pin.
-  // Each press therefore leaves the other control's unsaved draft unsent.
-  const write = (kind: "version" | "updates", sent: PackPolicyValue): void => {
-    const release = slot.take(kind);
+  // The switch sends the environment item's stored pin with the new
+  // autoDownload. The version menu sends the viewed computer's stored
+  // autoDownload with the new pin, through the menu's own host write.
+  const writeUpdates = (autoDownload: boolean): void => {
+    const release = slot.take("updates");
     if (release === null) return;
     if (!mayWrite() || source.kind !== "pool") {
       release();
       return;
     }
     const environmentId = source.environmentId;
+    const sent: PackPolicyValue = {
+      pinnedVersion: stored.pinnedVersion,
+      autoDownload,
+    };
     void (async () => {
       try {
         if (!mayWrite()) return;
@@ -219,56 +377,18 @@ export function TeamPackItem(props: {
 
   return (
     <>
-      {canEdit ? (
-        <ManagedVersionEditor
-          key={stored.pinnedVersion}
-          providerName={props.providerName}
-          packId={props.packId}
-          initialVersion={stored.pinnedVersion ?? ""}
-          busy={pending}
-          saving={slot.holder === "version"}
-          onSave={(pinnedVersion) => {
-            write("version", {
-              pinnedVersion,
-              autoDownload: stored.autoDownload,
-            });
-          }}
-        />
-      ) : (
-        <PackPolicyReadout
-          providerName={props.providerName}
-          pinnedVersion={stored.pinnedVersion}
-        />
-      )}
+      <ManagedVersionMenu
+        providerName={props.providerName}
+        pinnedVersion={stored.pinnedVersion}
+        host={props.host}
+        radioDisabled={!canEdit || pending}
+      />
       <PackUpdatesGroup
         checked={stored.autoDownload}
         disabled={!canEdit || pending}
         pending={slot.holder === "updates"}
-        onCheckedChange={(checked) => {
-          write("updates", {
-            pinnedVersion: stored.pinnedVersion,
-            autoDownload: checked,
-          });
-        }}
+        onCheckedChange={writeUpdates}
       />
     </>
-  );
-}
-
-export function PackPolicyReadout(props: {
-  readonly providerName: string;
-  readonly pinnedVersion: string | null;
-}): ReactNode {
-  return (
-    <ManagedCliRow
-      providerName={props.providerName}
-      radioDisabled
-      version={
-        <span className="text-right font-mono text-ui-xs text-muted-foreground">
-          {props.pinnedVersion ?? "Latest"}
-        </span>
-      }
-      trailing={<span />}
-    />
   );
 }

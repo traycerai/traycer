@@ -4,10 +4,13 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { reachableHost } from "@/components/settings/environment/__tests__/mcp-skills-test-support";
 import { requireViewingHostClient } from "@/components/settings/environment/__tests__/team-configuration-test-support";
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { useSkillsPickStore } from "@/stores/settings/skills-pick-store";
 import {
   DOCS_BOT,
   EVERYWHERE,
+  PERSONAL_OWNER,
+  PERSONAL_PICK,
   RELEASE_BOT,
   RELEASE_BOT_PICK,
   RELEASE_TASK,
@@ -25,6 +28,7 @@ import {
   SkillStoreShell,
   byPerson,
   deletedSkill,
+  findListRow,
   listedSkill,
   minutesAgo,
   mountSkillsPageForPick,
@@ -47,6 +51,10 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
 }));
 
 afterEach(unmountSkillsPage);
+
+/** What the built-in group says, in place of built-ins, while no computer can be read from. */
+const BUILT_INS_SHOW_WHEN_ONLINE =
+  "Built-in skills show when a computer in traycerai is online.";
 
 function shellWith(skills: SkillStoreShell["skills"]): SkillStoreShell {
   const shell = new SkillStoreShell();
@@ -362,16 +370,14 @@ describe("the search", () => {
     expect(within(panel).queryByText("No skills match.")).toBeNull();
   });
 
-  it("reads the built-ins as loading while the environment's computers are still being read, then says they need a computer once none answers", async () => {
+  it("reads the built-ins as loading while the environment's computers are still being read, then says when they show once none answers", async () => {
     const computers = Promise.withResolvers<{ readonly hosts: [] }>();
     mountSkillsPageForPick(shellWith([]), TEAM_PICK, "admin", {
       "environment.host.list": () => computers.promise,
     });
     await screen.findByRole("searchbox", { name: "Search skills" });
 
-    expect(
-      screen.queryByText("Skills need a host running traycerai."),
-    ).toBeNull();
+    expect(screen.queryByText(BUILT_INS_SHOW_WHEN_ONLINE)).toBeNull();
     expect(
       screen
         .getByRole("tabpanel", { name: /^Skills/ })
@@ -380,12 +386,10 @@ describe("the search", () => {
 
     computers.resolve({ hosts: [] });
 
-    expect(
-      await screen.findByText("Skills need a host running traycerai."),
-    ).toBeTruthy();
+    expect(await screen.findByText(BUILT_INS_SHOW_WHEN_ONLINE)).toBeTruthy();
   });
 
-  it("keeps showing that built-ins need a computer while searching", async () => {
+  it("keeps saying when built-ins show while searching", async () => {
     mountSkillsPageForPick(shellWith([]), TEAM_PICK, "admin", {
       "environment.host.list": () => ({ hosts: [] }),
     });
@@ -398,9 +402,89 @@ describe("the search", () => {
 
     const panel = screen.getByRole("tabpanel", { name: /^Skills/ });
     expect(within(panel).getByText("No skills match.")).toBeTruthy();
-    expect(within(panel).getByRole("status").textContent).toContain(
-      "Skills need a host running traycerai.",
+    expect(within(panel).getByRole("status").textContent).toBe(
+      BUILT_INS_SHOW_WHEN_ONLINE,
     );
+  });
+
+  it("says only when built-ins show where the environment's one listed computer cannot be reached, with no retry or sandbox, and keeps its own skills listed", async () => {
+    mountSkillsPageForPick(
+      shellWith([skillOn(TEAM_OWNER, "style-guide", [WHOLE_ENVIRONMENT])]),
+      TEAM_PICK,
+      "admin",
+      {
+        "environment.host.list": () => ({
+          hosts: [
+            {
+              ...reachableHost,
+              hostId: "offline-computer",
+              hostLabel: "Offline computer",
+              reachable: false,
+            },
+          ],
+        }),
+      },
+    );
+
+    expect(await findListRow("style-guide")).toBeTruthy();
+    expect(await screen.findByText(BUILT_INS_SHOW_WHEN_ONLINE)).toBeTruthy();
+    const panel = screen.getByRole("tabpanel", { name: /^Skills/ });
+    expect(within(panel).queryByText(/can be reached/)).toBeNull();
+    expect(within(panel).queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(within(panel).queryByText(/sandbox/i)).toBeNull();
+  });
+
+  it("says only when built-ins show on Personal served by Traycer cloud with no computer or sandbox, offers nobody one, and keeps its own skills listed", async () => {
+    mountTestSelectionAuthority({ hosts: [] });
+    mountSkillsPageForPick(
+      shellWith([skillOn(PERSONAL_OWNER, "my-notes", [WHOLE_ENVIRONMENT])]),
+      PERSONAL_PICK,
+      "owner",
+      { "environment.host.list": () => ({ hosts: [] }) },
+    );
+
+    expect(await findListRow("my-notes")).toBeTruthy();
+    expect(
+      await screen.findByText(
+        "Built-in skills show when a computer in Personal is online.",
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByText(/sandbox/i)).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: /sandbox|Connect a computer/i }),
+    ).toBeNull();
+  });
+
+  it("says the built-ins could not be read, not that they show when a computer is online, while the environment's computer list fails, and reads the list again on Retry", async () => {
+    let listFails = true;
+    mountSkillsPageForPick(
+      shellWith([skillOn(TEAM_OWNER, "style-guide", [WHOLE_ENVIRONMENT])]),
+      TEAM_PICK,
+      "admin",
+      {
+        "environment.host.list": () => {
+          if (listFails) throw new Error("computer list down");
+          return { hosts: [] };
+        },
+      },
+    );
+    const user = userEvent.setup();
+
+    expect(await findListRow("style-guide")).toBeTruthy();
+    const panel = screen.getByRole("tabpanel", { name: /^Skills/ });
+    expect(
+      await within(panel).findByText("Couldn't read traycerai's skills."),
+    ).toBeTruthy();
+    expect(screen.queryByText(BUILT_INS_SHOW_WHEN_ONLINE)).toBeNull();
+
+    listFails = false;
+    await user.click(within(panel).getByRole("button", { name: "Retry" }));
+
+    expect(await screen.findByText(BUILT_INS_SHOW_WHEN_ONLINE)).toBeTruthy();
+    expect(
+      within(panel).queryByText("Couldn't read traycerai's skills."),
+    ).toBeNull();
+    expect(within(panel).queryByRole("button", { name: "Retry" })).toBeNull();
   });
 
   it("keeps showing built-ins' read failure and Retry while searching, and lists a matching one after Retry", async () => {

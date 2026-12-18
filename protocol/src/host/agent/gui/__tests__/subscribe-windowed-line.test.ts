@@ -361,6 +361,10 @@ describe("chatSubscribeWindowedServerFrameSchema's frame kinds", () => {
     "blockDelta",
     // `1.50`: the chat's kind and its answer to a person's write, restated.
     "personWriteChanged",
+    // `1.63`: per-subscriber chat role, access verdict and publication fact, restated.
+    "accessPublicationChanged",
+    // `1.64`: the chat's revisioned history fact, restated.
+    "chatHistoryChanged",
     // `1.53`: requests an agent raises to a person.
     "requestOpened",
     "requestChanged",

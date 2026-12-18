@@ -312,7 +312,8 @@ const ROW_HEIGHTS: Record<
 > = {
   desktop: {
     "message-0": 100,
-    "message-1": 118,
+    "message-1": 68,
+    "message-1#answered-question": 50,
     "message-2": 118,
     "message-3": 82,
     "message-3#pair-second": 82,
@@ -341,7 +342,8 @@ const ROW_HEIGHTS: Record<
   },
   group: {
     "message-0": 100,
-    "message-1": 118,
+    "message-1": 68,
+    "message-1#answered-question": 50,
     "message-2": 118,
     "message-3": 82,
     "message-3#pair-second": 82,
@@ -372,7 +374,8 @@ const ROW_HEIGHTS: Record<
   },
   phone: {
     "message-0": 124,
-    "message-1": 115,
+    "message-1": 65,
+    "message-1#answered-question": 50,
     "message-2": 166,
     "message-3": 106,
     "message-3#pair-second": 130,
@@ -780,11 +783,13 @@ test.describe("desktop 1000x900", () => {
     page,
   }) => {
     await openFixture(page);
+    // Walk bottom-to-top so each `subjectOf` call matches its upward scan from
+    // the list's end instead of leaving later rows below the mounted window.
     for (const [from, to, expected] of [
-      ["Pair first:", "Pair second:", 8],
-      ["Last bot:", "Person short:", 18],
-      ["Person short:", "Line 0 of a long message", 8],
       ["Person wrapped:", "End:", 18],
+      ["Person short:", "Line 0 of a long message", 8],
+      ["Last bot:", "Person short:", 18],
+      ["Pair first:", "Pair second:", 8],
     ] as const) {
       const subject = await subjectOf(page, caseNamed(from));
       const upper = await subject.bubble.boundingBox();

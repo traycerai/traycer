@@ -123,18 +123,14 @@ export function useListedTaskFactoryBadgeColor(
  * and runs nothing until the person's first message. Works wherever the task
  * is open, with or without the task list; a task that is not open is opened
  * through the list.
- * Returns whether an open, unused new bot was focused at once
- * ({@link createTaskBot}); `false` while a create or the task is on its way.
  */
-export function startNewBot(taskId: string): boolean {
+export function startNewBot(taskId: string): void {
   currentActions()?.openTask(taskId);
-  let focusedOpenBot = false;
   whenTaskTab(taskId, () => {
     whenTaskSession(taskId, () => {
-      focusedOpenBot = createTaskBot(taskId);
+      createTaskBot(taskId);
     });
   });
-  return focusedOpenBot;
 }
 
 /** How long a task may take to get its tab, or its session, before the gesture is dropped. */

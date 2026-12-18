@@ -10,6 +10,7 @@ import {
   isManagedCliAuth,
   isManagedSignIn,
   managedSignInRefusal,
+  managedAnswerLate,
   managedHostStopped,
   managedWaiting,
   managedUnavailable,
@@ -70,7 +71,10 @@ import {
   NO_RETRY_TRANSPORT_POLICY,
   type TransportRetryPolicy,
 } from "../../../shared/host-transport/retrying-messenger";
-import { DEFAULT_DIAL_TIMEOUT_MS } from "../../../shared/host-transport/transport-config";
+import {
+  DEFAULT_DIAL_TIMEOUT_MS,
+  isResponseTimeoutMessage,
+} from "../../../shared/host-transport/transport-config";
 import {
   HostCapabilityMissingError,
   HostRpcError,
@@ -1059,6 +1063,14 @@ async function requestWithManagedHostAuth<
       if (refusal.fatalDetails?.retryable === true)
         throw managedUnavailable(true);
     }
+    // The door answered the open, so the account was confirmed; only the
+    // answer to the request itself is late.
+    if (
+      refusal instanceof HostTransportFailureError &&
+      mayHaveReachedHost(refusal) &&
+      isResponseTimeoutMessage(refusal.message)
+    )
+      throw managedAnswerLate(method);
     if (refusal instanceof HostTransportFailureError)
       throw managedUnavailable(true);
     if (refusal instanceof HostRpcError && refusal.code === "UNAUTHORIZED")
@@ -1784,12 +1796,15 @@ function mapHostRpcError(err: HostRpcError): CliError {
     });
   }
   // A person's message refused by the chat it was sent to: an agent's chat,
-  // or one its host is still updating or could not check. The host's
-  // sentence says which; it is the person's answer, not a CLI defect.
+  // one its host is still updating, could not check, has a kind conflict on, or
+  // could not load access facts for. The host's sentence says which; it is the
+  // person's answer, not a CLI defect.
   if (
     err.code === "AGENT_CHAT_READ_ONLY" ||
     err.code === "CHAT_BEING_UPDATED" ||
-    err.code === "CHAT_NOT_CHECKED"
+    err.code === "CHAT_NOT_CHECKED" ||
+    err.code === "CHAT_KIND_CONFLICT" ||
+    err.code === "CHAT_ACCESS_UNAVAILABLE"
   ) {
     return cliError({
       code: CLI_ERROR_CODES.CHAT_READ_ONLY,

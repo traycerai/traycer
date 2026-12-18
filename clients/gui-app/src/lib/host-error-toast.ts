@@ -43,6 +43,7 @@ import { HOST_UNKNOWN_OUTCOME_NOTICE } from "@/lib/host/host-write-outcome";
 export { HOST_UNKNOWN_OUTCOME_NOTICE } from "@/lib/host/host-write-outcome";
 export { toastHostUnknownOutcome } from "@/lib/host/host-write-notice";
 import { REMOVED_PROFILE_PIN_TEXT } from "@/components/providers/profile-sync-copy";
+import { TASK_UPDATING_MESSAGE } from "@/lib/chats/task-updating-copy";
 import {
   ConfigurationNotReadError,
   SettingsSaveSignInEndedError,
@@ -383,6 +384,14 @@ export function toastFromHostError(
     transportNoticeToast(error, fallback);
     return;
   }
+  if (error.code === "E_CHAT_KIND_UNSTATED") {
+    toast(CHAT_KIND_UNSTATED_FORK_MESSAGE);
+    return;
+  }
+  if (error.code === "E_CHAT_HISTORY_PENDING") {
+    toast(CHAT_HISTORY_PENDING_FORK_MESSAGE);
+    return;
+  }
   if (toastedProfileRefusal(error)) return;
   // Failed installs and hub failures carry diagnostic text and stay
   // reportable. Only the actionable states carry guidance for the person.
@@ -680,6 +689,14 @@ export function toastFromHostErrorWithDetail(
     transportNoticeToast(error, fallback);
     return;
   }
+  if (error.code === "E_CHAT_KIND_UNSTATED") {
+    toast(CHAT_KIND_UNSTATED_FORK_MESSAGE);
+    return;
+  }
+  if (error.code === "E_CHAT_HISTORY_PENDING") {
+    toast(CHAT_HISTORY_PENDING_FORK_MESSAGE);
+    return;
+  }
   if (toastedProfileRefusal(error)) return;
   const message = hostErrorToastMessageWithDetail(error, fallback);
   emitHostFatalErrorNotification(error, message);
@@ -874,6 +891,8 @@ function hostErrorToastMessage(error: HostRpcError, fallback: string) {
   }
   // The computer's text carries the profile id; the pin's words replace it.
   if (error.code === "removed-by-person") return REMOVED_PROFILE_PIN_TEXT;
+  // A create refused while the task's chat file is still in its old format.
+  if (error.code === "TASK_UPDATING") return TASK_UPDATING_MESSAGE;
   // The host refused an account its environment holds, in its own words.
   if (error.code === "environment-managed") return error.message;
   // A save whose computer left the environment its page read: nothing was saved.
@@ -965,6 +984,13 @@ function codeKeyedMessage(error: HostRpcError, fallback: string): string {
   return hostErrorToastForSimpleCode(error.code) ?? fallback;
 }
 
+const CHAT_KIND_UNSTATED_FORK_MESSAGE =
+  "This conversation is still being checked — try again in a moment.";
+const CHAT_HISTORY_PENDING_FORK_MESSAGE =
+  "This conversation's earlier history is still loading — try again in a moment.";
+const CHAT_HISTORY_UNAVAILABLE_FORK_MESSAGE =
+  "This conversation's earlier history couldn't be verified, so it can't be forked or cloned.";
+
 function hostErrorToastForSimpleCode(
   code: HostRpcError["code"],
 ): string | null {
@@ -976,6 +1002,15 @@ function hostErrorToastForSimpleCode(
   }
   if (code === "E_HOST_STORAGE_FULL") {
     return "The host computer is out of disk space. Free some space on it, then try again.";
+  }
+  if (code === "E_CHAT_KIND_UNSTATED") {
+    return CHAT_KIND_UNSTATED_FORK_MESSAGE;
+  }
+  if (code === "E_CHAT_HISTORY_PENDING") {
+    return CHAT_HISTORY_PENDING_FORK_MESSAGE;
+  }
+  if (code === "E_CHAT_HISTORY_UNAVAILABLE") {
+    return CHAT_HISTORY_UNAVAILABLE_FORK_MESSAGE;
   }
   return null;
 }

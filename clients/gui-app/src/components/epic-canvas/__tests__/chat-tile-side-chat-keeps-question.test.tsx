@@ -80,12 +80,12 @@ function taskUpdatingError(): HostRpcError {
 
 describe("/btw whose create is out", () => {
   it.each([
-    ["a thread of the bot", 6],
-    ["a fork of the chat", 5],
+    ["a thread of the bot", "bot", 6],
+    ["a fork of a worker", "agent", 5],
   ] as const)(
     "%s that the host refuses leaves the question in the box",
-    async (_what, createChatMinor) => {
-      await mountSideChatTile("bot", createChatMinor, true);
+    async (_what, kind, createChatMinor) => {
+      await mountSideChatTile(kind, createChatMinor, true);
       const composer = mountComposer(ASKED);
 
       composer.submit();
@@ -205,12 +205,12 @@ describe("/btw asked while a queued message is edited", () => {
 
 describe("a bare /btw asked while a queued message is edited", () => {
   it.each([
-    ["a thread of the bot", 6],
-    ["a fork of the chat", 5],
+    ["a thread of the bot", "bot"],
+    ["a sibling thread", "thread"],
   ] as const)(
     "makes %s, ends the edit and leaves the queued message queued",
-    async (_what, createChatMinor) => {
-      await mountSideChatTile("bot", createChatMinor, true);
+    async (_what, kind) => {
+      await mountSideChatTile(kind, 6, true);
       fireEvent.click(
         screen.getByRole("button", { name: "Edit queued message" }),
       );

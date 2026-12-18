@@ -1,4 +1,5 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, redirect } from "@tanstack/react-router";
+import { isStaleHistory } from "@/lib/history-search-admission";
 import { getNegotiatedHostMethodVersion } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import {
   LIST_CLOUD_TASKS_REQUEST,
@@ -13,6 +14,7 @@ import {
   registerHistoryPrefetchPeer,
 } from "@/lib/cloud-epic-tasks-query/query";
 import {
+  clearHistorySearchParams,
   historySearchParamsSchema,
   parseHistorySearch,
 } from "@/lib/history-search";
@@ -38,13 +40,24 @@ export const Route = createFileRoute("/epics/")({
   loaderDeps: ({ search }) => ({
     historySearch: parseHistorySearch(search),
   }),
-  beforeLoad: ({ context }) => {
+  beforeLoad: ({ context, location, search }) => {
     requireSignedIn(context);
+    const owner = context.getAuthSnapshot().contextMetadata?.userId ?? null;
+    if (isStaleHistory(location, owner))
+      redirect({
+        to: "/epics",
+        search: clearHistorySearchParams(search),
+        replace: true,
+        hash: true,
+        throw: true,
+      });
   },
-  loader: ({ context, deps }) => {
+  loader: ({ context, deps, location }) => {
     const historyNowMs = Date.now();
     const client = context.getHostClient();
     const auth = context.getAuthSnapshot();
+    if (isStaleHistory(location, auth.contextMetadata?.userId ?? null))
+      return { historyNowMs };
     if (client === null) return { historyNowMs };
     const listPeerId = readHistoryPagePeerId(
       client,
@@ -61,12 +74,9 @@ export const Route = createFileRoute("/epics/")({
     // component would not spend a moment later.
     if (!admitsLocalPlane(auth.status)) return { historyNowMs };
     // ...but only if the host will actually serve it locally. The hook applies
-    // this same version gate before ITS leg, and the prefetch is that leg
-    // issued earlier: a pre-`@1.6` host strips `localFirstPhase` and runs the
-    // released cloud-backed list on the retained credential, so without the
-    // gate a route navigation spent cloud capability the verdict withheld. A
-    // manifest that has not arrived yet answers `null` and skips - the
-    // component fetches the moment the host says `1.6`.
+    // this same gate before ITS leg, and the prefetch is that leg issued
+    // earlier. A manifest that has not arrived yet answers `null` and skips -
+    // the component fetches the moment it arrives.
     const listTasksVersion = getNegotiatedHostMethodVersion(
       listPeerId,
       "epic.listTasks",

@@ -424,7 +424,7 @@ describe("startSideChat", () => {
   describe("in a bot's chat (thread set)", () => {
     const BOT_CHAT_ID = "bot-chat-1";
 
-    it("forks the bot into a thread: thread and forkSource, parent the bot, untitled, the source's workspace", () => {
+    it("forks the bot into a thread: thread and forkSource, parent the bot, prefixed title, the source's workspace", () => {
       const recorder = createChatRecorder();
       const open = vi.fn();
       startSideChat(
@@ -448,7 +448,7 @@ describe("startSideChat", () => {
         epicId: EPIC_ID,
         hostId: HOST_ID,
         parentId: BOT_CHAT_ID,
-        title: "",
+        title: "Side - why is it slow?",
         chatId: request.chatId,
         settings: SETTINGS,
         workspaceMode: "inherit",
@@ -554,7 +554,28 @@ describe("startSideChat", () => {
       );
 
       expect(open).toHaveBeenCalledTimes(1);
-      expect(open).toHaveBeenCalledWith(recorder.calls[0].request.chatId);
+      expect(open).toHaveBeenCalledWith(
+        recorder.calls[0].request.chatId,
+        "Side - why is it slow?",
+      );
+    });
+
+    it("uses the BTW - prefix for /btw in a bot's chat", () => {
+      const recorder = createChatRecorder();
+      const open = vi.fn();
+      startSideChat(
+        baseArgs({
+          createChat: recorder.createChat,
+          command: "btw",
+          thread: { botChatId: BOT_CHAT_ID, open, openCreated: vi.fn() },
+        }),
+      );
+
+      expect(recorder.calls[0].request.title).toBe("BTW - why is it slow?");
+      expect(open).toHaveBeenCalledExactlyOnceWith(
+        recorder.calls[0].request.chatId,
+        "BTW - why is it slow?",
+      );
     });
 
     it("retries a recoverable fork refusal once without forkSource, still as a thread", () => {
@@ -639,8 +660,29 @@ describe("startSideChat", () => {
 
       recorder.calls[0].onSuccess({ chatId: "made-thread" });
 
-      expect(openCreated).toHaveBeenCalledExactlyOnceWith("made-thread");
+      expect(openCreated).toHaveBeenCalledExactlyOnceWith("made-thread", "");
       expect(open).not.toHaveBeenCalled();
+    });
+
+    it("a bare /btw on a titled source carries the prefixed source title to create and openCreated", () => {
+      const recorder = createChatRecorder();
+      const openCreated = vi.fn();
+      startSideChat(
+        baseArgs({
+          createChat: recorder.createChat,
+          command: "btw",
+          content: EMPTY_CONTENT,
+          sourceChatTitle: "Auth refactor",
+          thread: { botChatId: BOT_CHAT_ID, open: vi.fn(), openCreated },
+        }),
+      );
+
+      expect(recorder.calls[0].request.title).toBe("BTW - Auth refactor");
+      recorder.calls[0].onSuccess({ chatId: "made-thread" });
+      expect(openCreated).toHaveBeenCalledExactlyOnceWith(
+        "made-thread",
+        "BTW - Auth refactor",
+      );
     });
   });
 

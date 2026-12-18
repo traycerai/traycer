@@ -8,6 +8,12 @@ import {
 import { createRecordMapStorage } from "@/lib/persist/record-map-storage";
 import { createDesktopRecordMapStorage } from "@/lib/persist/desktop-record-map-storage";
 import {
+  parseReturnedSandbox,
+  returnedSandboxToJson,
+  sameStoredReturnedSandbox,
+  type StoredReturnedSandbox,
+} from "@/lib/sandboxes/returned-sandbox";
+import {
   desktopUndeliveredSends,
   readUndeliveredSend,
   readUndeliveredSendAt,
@@ -16,6 +22,7 @@ import {
 import {
   dispatchRetryHolds,
   stageRetryHolds,
+  UNDELIVERED_SEND_TOMBSTONE,
   type UndeliveredSendStoreName,
   type UndeliveredSendWrite,
 } from "@traycer-clients/shared/undelivered-sends-operations";
@@ -37,6 +44,7 @@ export interface PendingDispatchRetryRequest {
 }
 
 const RETRY_REGISTER_PREFIX = "retry-request:";
+const TERMINAL_REQUEST_PREFIX = "terminal-request:";
 
 function record(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -71,12 +79,13 @@ function createPendingRetryStorage(
   extraWrites: (
     name: UndeliveredSendStoreName,
   ) => readonly UndeliveredSendWrite[],
+  owns: (id: string) => boolean,
 ): StateStorage<void> {
   // The desktop keeps these records in main, where each is a compare-and-set.
   const desktop = desktopUndeliveredSends();
   const storage = desktop
-    ? createDesktopRecordMapStorage(field, extraWrites)
-    : createRecordMapStorage(field);
+    ? createDesktopRecordMapStorage(field, extraWrites, owns)
+    : createRecordMapStorage(field, owns);
   const read = (key: string): string | null =>
     desktop ? readUndeliveredSend(key) : localStorage.getItem(key);
   return {
@@ -141,7 +150,12 @@ function createPendingRetryStorage(
 }
 
 export function createPendingStageStorage(): StateStorage<void> {
-  return createPendingRetryStorage("bySurface", retryFor, () => []);
+  return createPendingRetryStorage(
+    "bySurface",
+    retryFor,
+    () => [],
+    (id) => !id.startsWith(TERMINAL_REQUEST_PREFIX),
+  );
 }
 
 /**
@@ -152,9 +166,12 @@ export function createPendingStageStorage(): StateStorage<void> {
 export function createPendingSendStorage(
   deliveredKept: number,
 ): StateStorage<void> {
-  return createPendingRetryStorage("sends", dispatchRetryHolds, (name) => [
-    { kind: "cap-delivered", name, keep: deliveredKept },
-  ]);
+  return createPendingRetryStorage(
+    "sends",
+    dispatchRetryHolds,
+    (name) => [{ kind: "cap-delivered", name, keep: deliveredKept }],
+    () => true,
+  );
 }
 
 /** No writer of a Retry request can replace an immutable claim or resurrect a receipt. */
@@ -283,4 +300,266 @@ function writeRetryRequest(
   } catch {
     return null;
   }
+}
+
+/**
+ * One account's saved terminal request on one draft or task tab (`anchor`: a
+ * draft's id, or the tab's surface key). It sits in the staged map's
+ * namespace, but the map never holds it: only these functions write it, one
+ * record at a time, against the value they read.
+ */
+function terminalRequestKey(userId: string, anchor: string): string {
+  return recordMapStorageKey(
+    persistKey(STORE_KEYS.stagedSandboxSend),
+    `${TERMINAL_REQUEST_PREFIX}${userId}:${anchor}`,
+  );
+}
+
+/** The create a repeated Open terminal on `anchor` sends again, if `userId` saved one. */
+export function readTerminalRequest(
+  userId: string | null,
+  anchor: string,
+): StoredReturnedSandbox | null {
+  if (userId === null) return null;
+  try {
+    const key = terminalRequestKey(userId, anchor);
+    const saved = parseReturnedSandbox(
+      parse(
+        desktopUndeliveredSends()
+          ? readUndeliveredSend(key)
+          : localStorage.getItem(key),
+      ),
+    );
+    return saved?.userId === userId &&
+      saved.clientRequestId !== null &&
+      saved.target.kind === "new"
+      ? saved
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Replaces `userId`'s saved request on `anchor` with `next` (`null` removes
+ * it) only while it still holds `expected`: main's compare-and-set on the
+ * desktop, under a lock no other window holds at once on the web. Resolves
+ * whether storage now holds `next`. Without Web Locks nothing is saved. A
+ * request another window's run holds live (`holdTerminalRequestLive`) is
+ * never removed.
+ */
+export async function swapTerminalRequest(
+  userId: string,
+  anchor: string,
+  expected: StoredReturnedSandbox | null,
+  next: StoredReturnedSandbox | null,
+): Promise<boolean> {
+  const key = terminalRequestKey(userId, anchor);
+  if (next !== null)
+    return writeTerminalRequest({
+      key,
+      expected,
+      value: JSON.stringify(returnedSandboxToJson(next)),
+      allow: null,
+    });
+  const release = await takeLiveLock(liveLockName(key));
+  if (release === null) return false;
+  try {
+    return await writeTerminalRequest({
+      key,
+      expected,
+      value: UNDELIVERED_SEND_TOMBSTONE,
+      allow: null,
+    });
+  } finally {
+    await release();
+  }
+}
+
+/**
+ * Like {@link swapTerminalRequest} for a write (`next !== null`), but re-checks
+ * `allow()` inside the write lock (or just before main's write on the desktop)
+ * so a cancelled or replaced press never writes a stale request.
+ */
+export async function swapTerminalRequestIf(input: {
+  readonly userId: string;
+  readonly anchor: string;
+  readonly expected: StoredReturnedSandbox | null;
+  readonly next: StoredReturnedSandbox;
+  readonly allow: () => boolean;
+}): Promise<boolean> {
+  return writeTerminalRequest({
+    key: terminalRequestKey(input.userId, input.anchor),
+    expected: input.expected,
+    value: JSON.stringify(returnedSandboxToJson(input.next)),
+    allow: input.allow,
+  });
+}
+
+async function writeTerminalRequest(input: {
+  readonly key: string;
+  readonly expected: StoredReturnedSandbox | null;
+  readonly value: string;
+  readonly allow: (() => boolean) | null;
+}): Promise<boolean> {
+  const { key, expected, value, allow } = input;
+  const holdsExpected = (raw: string | null): boolean =>
+    sameStoredReturnedSandbox(parseReturnedSandbox(parse(raw)), expected);
+  try {
+    if (desktopUndeliveredSends()) {
+      if (allow !== null && !allow()) return false;
+      const saved = readUndeliveredSendAt(key);
+      if (!holdsExpected(saved.value)) return false;
+      if (allow !== null && !allow()) return false;
+      const result = writeUndeliveredSends(
+        [{ kind: "put", key, value, expected: saved.value }],
+        saved.revision,
+      );
+      return (
+        result.kind === "written" &&
+        (result.outcomes[0] === "written" || result.outcomes[0] === "unchanged")
+      );
+    }
+    const locks = webLocks();
+    if (locks === undefined) return false;
+    return await locks.request(`traycer:${key}`, () => {
+      if (allow !== null && !allow()) return false;
+      if (!holdsExpected(localStorage.getItem(key))) return false;
+      localStorage.setItem(key, value);
+      return localStorage.getItem(key) === value;
+    });
+  } catch {
+    return false;
+  }
+}
+
+function webLocks(): LockManager | undefined {
+  const navigatorWithLocks: { readonly locks?: LockManager } = navigator;
+  return navigatorWithLocks.locks;
+}
+
+/**
+ * A run that may send a saved request's create holds it live, in one window
+ * at a time, from before it saves the request until the run ends: no other
+ * window adopts or removes the request meanwhile. Taken before the record's
+ * write lock, never while holding it.
+ */
+interface LiveHold {
+  readonly name: string;
+  owner: string;
+  lease: object;
+  readonly release: () => Promise<void>;
+}
+
+/** This window's live holds, by the surface whose run holds each. */
+const liveHolds = new Map<string, LiveHold>();
+/** A released hold's lock until the lock manager has let it go. */
+const liveReleases = new Map<string, Promise<void>>();
+/** A desktop window without Web Locks keeps its own runs apart; main's compare-and-set guards every write. */
+const localLiveNames = new Set<string>();
+
+function liveLockName(key: string): string {
+  return `traycer:terminal-live:${key}`;
+}
+
+async function takeLiveLock(
+  name: string,
+): Promise<(() => Promise<void>) | null> {
+  await liveReleases.get(name);
+  const locks = webLocks();
+  if (locks === undefined) {
+    if (!desktopUndeliveredSends() || localLiveNames.has(name)) return null;
+    localLiveNames.add(name);
+    return () => {
+      localLiveNames.delete(name);
+      return Promise.resolve();
+    };
+  }
+  const granted = Promise.withResolvers<boolean>();
+  const held = Promise.withResolvers<void>();
+  const done = locks
+    .request(name, { mode: "exclusive", ifAvailable: true }, async (lock) => {
+      granted.resolve(lock !== null);
+      if (lock !== null) await held.promise;
+    })
+    .then(
+      () => undefined,
+      () => granted.resolve(false),
+    );
+  if (!(await granted.promise)) return null;
+  return () => {
+    held.resolve();
+    liveReleases.set(name, done);
+    void done.then(() => {
+      if (liveReleases.get(name) === done) liveReleases.delete(name);
+    });
+    return done;
+  };
+}
+
+function releaseIfLease(
+  surfaceKey: string,
+  entry: LiveHold,
+  lease: object,
+): () => Promise<void> {
+  return () => {
+    if (liveHolds.get(surfaceKey) !== entry || entry.lease !== lease)
+      return Promise.resolve();
+    liveHolds.delete(surfaceKey);
+    return entry.release();
+  };
+}
+
+/**
+ * Takes, or adopts, the live hold on `userId`'s request on `anchor` for the
+ * run keyed `owner` on `surfaceKey`. Returns a lease-gated release callback
+ * for this call's hold (no-op if superseded or adopted by a newer call), or
+ * `null` while another window holds it or `isCurrent()` turns false.
+ */
+export async function holdTerminalRequestLive(input: {
+  readonly surfaceKey: string;
+  readonly userId: string;
+  readonly anchor: string;
+  readonly owner: string;
+  readonly isCurrent: () => boolean;
+}): Promise<(() => Promise<void>) | null> {
+  const { surfaceKey, userId, anchor, owner, isCurrent } = input;
+  if (!isCurrent()) return null;
+  const name = liveLockName(terminalRequestKey(userId, anchor));
+  const held = liveHolds.get(surfaceKey);
+  if (held?.name === name) {
+    const lease = {};
+    held.owner = owner;
+    held.lease = lease;
+    return releaseIfLease(surfaceKey, held, lease);
+  }
+  await releaseTerminalRequestLive(surfaceKey, null);
+  if (!isCurrent()) return null;
+  const release = await takeLiveLock(name);
+  if (release === null) return null;
+  if (!isCurrent()) {
+    await release();
+    return null;
+  }
+  const previous = liveHolds.get(surfaceKey);
+  const lease = {};
+  const entry: LiveHold = { name, owner, lease, release };
+  liveHolds.set(surfaceKey, entry);
+  if (previous !== undefined) void previous.release();
+  return releaseIfLease(surfaceKey, entry, lease);
+}
+
+/**
+ * Ends `surfaceKey`'s live hold: the run keyed `owner` as it ends, or
+ * (`null`) whatever the surface holds, before it retires its own request.
+ */
+export function releaseTerminalRequestLive(
+  surfaceKey: string,
+  owner: string | null,
+): Promise<void> {
+  const held = liveHolds.get(surfaceKey);
+  if (held === undefined || (owner !== null && held.owner !== owner))
+    return Promise.resolve();
+  liveHolds.delete(surfaceKey);
+  return held.release();
 }

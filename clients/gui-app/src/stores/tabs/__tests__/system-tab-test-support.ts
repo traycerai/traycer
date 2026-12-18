@@ -23,3 +23,25 @@ export function openHeldHistoryTab(): void {
     },
   }));
 }
+
+/** Adds a held Settings tab and selects it. */
+export function openHeldSettingsTab(): void {
+  useTabsStore.getState().openSystemTab({
+    kind: "settings",
+    name: "Settings",
+    lastPath: "/settings/general",
+  });
+  useTabsStore.setState((state) => ({
+    ...state,
+    systemTabs: {
+      ...state.systemTabs,
+      settings: {
+        id: "settings",
+        kind: "settings",
+        name: "Settings",
+        lastPath: "/settings/general",
+        openedAsTab: true,
+      },
+    },
+  }));
+}

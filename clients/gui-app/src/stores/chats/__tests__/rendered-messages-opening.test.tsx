@@ -458,4 +458,63 @@ describe("a new task's opening rows", () => {
       expect(rows[0]?.statusLabel).toBe("Sent");
     });
   });
+
+  describe("when the host's delivery view reports the first message started", () => {
+    const userIds = (rows: ReadonlyArray<{ role: string; id: string }>) =>
+      rows.filter((row) => row.role === "user").map((row) => row.id);
+
+    it("does not redraw the first message once its stored row is gone, and keeps the follow-ups", () => {
+      const { result } = render(
+        inputWith({ startedMessageId: "message-first" }),
+      );
+
+      expect(userIds(result.current)).toEqual([
+        "message-follow-1",
+        "message-follow-2",
+      ]);
+    });
+
+    it("keeps a stored row while present and does not resurrect the opening copy once removed", () => {
+      const { result, rerender } = render(
+        inputWith({
+          startedMessageId: "message-first",
+          messages: [storedMessage("message-first", "Stored server text")],
+        }),
+      );
+
+      expect(userIds(result.current)).toEqual([
+        "message-first",
+        "message-follow-1",
+        "message-follow-2",
+      ]);
+      expect(
+        result.current.find((row) => row.id === "message-first")?.content,
+      ).toBe("Stored server text");
+
+      rerender({
+        current: inputWith({
+          startedMessageId: "message-first",
+          messages: [],
+        }),
+      });
+
+      expect(userIds(result.current)).toEqual([
+        "message-follow-1",
+        "message-follow-2",
+      ]);
+    });
+
+    it.each<[string, string | null]>([
+      ["nothing started", null],
+      ["another message started", "message-other"],
+    ])("still draws the first message when %s", (_name, startedMessageId) => {
+      const { result } = render(inputWith({ startedMessageId }));
+
+      expect(userIds(result.current)).toEqual([
+        "message-first",
+        "message-follow-1",
+        "message-follow-2",
+      ]);
+    });
+  });
 });

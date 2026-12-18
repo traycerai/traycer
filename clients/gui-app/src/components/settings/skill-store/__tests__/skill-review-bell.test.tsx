@@ -44,7 +44,15 @@ import {
   useSkillReviewRequests,
   useSkillReviewRequestsStore,
 } from "@/stores/notifications/skill-review-requests-store";
-import { byBot, listedSkill, waitingChange } from "./skill-store-test-support";
+import { HOTFIX_TASK, RELEASE_TASK } from "./skill-list-world";
+import {
+  byBot,
+  listedSkill,
+  waitingChange,
+  type ListedSkill as WireSkill,
+  type Place,
+  type WaitingChange as WireChange,
+} from "./skill-store-test-support";
 
 // The directory hook, the reader and the page list stay real. The cloud viewer
 // id is the account the directory refuses to read without.
@@ -212,7 +220,7 @@ function listResult(answer: ListAnswer): SkillsRequestResult {
   return {
     kind: "answered",
     status: 200,
-    text: JSON.stringify({ skills: answer.skills }),
+    text: JSON.stringify({ newSkillsFrozen: false, skills: answer.skills }),
   };
 }
 
@@ -375,7 +383,7 @@ function AcceptChange(props: {
       type="button"
       onClick={() => {
         const change = props.skill.waiting[0];
-        settle.mutate({ choice: "accept", change });
+        settle.mutate({ choice: "accept", change, frozen: null });
       }}
     >
       Accept
@@ -883,6 +891,181 @@ describe("the bell's skill requests", () => {
     expect(
       listCalls.filter((call) => call.environmentId === TEAM),
     ).toHaveLength(1);
+  });
+});
+
+describe("the bell row's line for a waiting change", () => {
+  /** What a plain edit changes of the shared version, as the server says it. */
+  const CHANGES_ITS_TEXT = { text: true, places: false };
+
+  /** A skill in use on the team's whole environment, with one change waiting on it from the bot Scribe. */
+  function waitingFromScribe(
+    name: string,
+    change: Partial<WireChange>,
+    skill: Partial<WireSkill>,
+  ): ListedSkill {
+    return listedSkill({
+      skillId: name,
+      shared: "v1",
+      inUse: {
+        version: "v1",
+        name,
+        description: null,
+        places: [{ kind: "environment" }],
+        changedAt: 1_000,
+      },
+      waiting: [
+        waitingChange({
+          version: `w-${name}`,
+          name,
+          at: 2_000,
+          by: byBot("Scribe"),
+          ...change,
+        }),
+      ],
+      ...skill,
+    }) as ListedSkill;
+  }
+
+  /** The bell's rows once the real reader has read the team's list. */
+  async function rowsFor(
+    skills: readonly ListedSkill[],
+  ): Promise<readonly HTMLElement[]> {
+    lists.set(TEAM, { kind: "skills", skills });
+    signIn(USER_A);
+    mountBell(personalAndTeam(), LIST_ONLY);
+    await waitFor(() => expect(needsYouItems()).toHaveLength(skills.length));
+    return needsYouItems();
+  }
+
+  it.each([
+    {
+      what: "a change of its text",
+      change: { changes: { text: true, places: false } },
+      skill: {},
+      line: "Change · Scribe",
+    },
+    {
+      what: "a change of where it applies alone",
+      change: { changes: { text: false, places: true } },
+      skill: {},
+      line: "Where it applies · Scribe",
+    },
+    {
+      what: "a change of its text and where it applies",
+      change: { changes: { text: true, places: true } },
+      skill: {},
+      line: "Change · Scribe",
+    },
+    {
+      what: "a change of neither",
+      change: { changes: { text: false, places: false } },
+      skill: {},
+      line: "Change · Scribe",
+    },
+    {
+      what: "a skill nobody has shared",
+      change: { changes: { text: true, places: true } },
+      skill: { shared: null, inUse: null, builtIn: null },
+      line: "New skill · Scribe",
+    },
+    {
+      what: "a removal that reads as a change of where it applies",
+      change: { gone: true, changes: { text: false, places: true } },
+      skill: {},
+      line: "Removal · Scribe",
+    },
+    {
+      what: "Traycer's update on a built-in's copy",
+      change: {
+        by: { person: null, bot: null, traycer: true },
+        changes: { text: true, places: false },
+      },
+      skill: {
+        builtIn: { name: "traycer-update", settled: "s1" },
+        inUse: null,
+      },
+      line: "Update · Traycer",
+    },
+  ])("says $line for $what", async ({ change, skill, line }) => {
+    const [row] = await rowsFor([waitingFromScribe("notes", change, skill)]);
+
+    expect(within(row).getByText(line)).toBeTruthy();
+  });
+
+  it("says Change · Scribe for an answer that does not say what the change changes", async () => {
+    const [row] = await rowsFor([waitingFromScribe("notes", {}, {})]);
+
+    expect(within(row).getByText("Change · Scribe")).toBeTruthy();
+  });
+
+  it.each([
+    {
+      what: "named task",
+      place: { kind: "factory", taskId: "task-1", name: "Release 2.1" },
+      line: "Change · Scribe · in Release 2.1",
+    },
+    {
+      what: "task its name is not given for",
+      place: { kind: "factory", taskId: "task-1", name: null },
+      line: "Change · Scribe · in a task",
+    },
+    {
+      what: "named bot",
+      place: {
+        kind: "bot",
+        chatId: "chat-1",
+        taskId: "task-1",
+        name: "Docs bot",
+      },
+      line: "Change · Scribe · for Docs bot",
+    },
+    {
+      what: "bot its name is not given for",
+      place: { kind: "bot", chatId: "chat-1", taskId: "task-1", name: null },
+      line: "Change · Scribe · for a bot",
+    },
+  ] satisfies readonly {
+    readonly what: string;
+    readonly place: Place;
+    readonly line: string;
+  }[])(
+    "says $line when the change applies only to one $what",
+    async ({ place, line }) => {
+      const [row] = await rowsFor([
+        waitingFromScribe(
+          "notes",
+          { places: [place], changes: CHANGES_ITS_TEXT },
+          {},
+        ),
+      ]);
+
+      expect(within(row).getByText(line)).toBeTruthy();
+    },
+  );
+
+  it("adds no place when the change applies to the environment, to Everywhere or to several places", async () => {
+    const rows = await rowsFor([
+      waitingFromScribe(
+        "environment-wide",
+        { places: [{ kind: "environment" }], changes: CHANGES_ITS_TEXT },
+        {},
+      ),
+      waitingFromScribe(
+        "everywhere",
+        { places: [{ kind: "all_users" }], changes: CHANGES_ITS_TEXT },
+        {},
+      ),
+      waitingFromScribe(
+        "several",
+        { places: [RELEASE_TASK, HOTFIX_TASK], changes: CHANGES_ITS_TEXT },
+        {},
+      ),
+    ]);
+
+    for (const row of rows) {
+      expect(within(row).getByText("Change · Scribe")).toBeTruthy();
+    }
   });
 });
 

@@ -127,7 +127,7 @@ export const RPC_ERROR_CODES = [
   // be read safely. Distinct from FORBIDDEN: the caller may hold editor access
   // while the document itself is intentionally read-only.
   "E_EPIC_READ_ONLY",
-  // `environment.host.bind` refused: a live bot of the host's current
+  // Host binding refused: a live bot of the host's current
   // environment is bound to it, and a host belongs to exactly one
   // environment. Same additive degrade story as E_INVALID_ARGUMENT.
   "E_HOST_HAS_BOTS_OF_ANOTHER_ENVIRONMENT",
@@ -241,6 +241,19 @@ export const RPC_ERROR_CODES = [
   // gets one pending state from all of them. Same additive degrade story as
   // E_INVALID_ARGUMENT.
   "E_CHAT_PENDING_MOVE",
+  // A fork or clone named a source chat whose kind has not been committed yet.
+  // Retryable once the source chat's kind commits (409): nothing is created or
+  // altered on the source.
+  "E_CHAT_KIND_UNSTATED",
+  // A fork or clone named a source chat whose history fact has not settled yet
+  // (`pending`). Retryable (409): nothing is created or altered on the source,
+  // and the same call succeeds once the source chat's history backfill settles.
+  "E_CHAT_HISTORY_PENDING",
+  // A fork or clone named a source chat whose history fact is `unavailable`
+  // (`no-evidence`). Terminal (409): nothing is created or altered on the
+  // source, and the app offers Report rather than falling back to an empty
+  // destination.
+  "E_CHAT_HISTORY_UNAVAILABLE",
   // `worktree.setAutoCleanupPolicy` was called with an `expectedRevision` the
   // host no longer holds - another surface changed this host's automatic
   // cleanup policy first. A precondition failure on the CALLER's stale read,
@@ -426,6 +439,8 @@ export const RPC_ERROR_CODES = [
   "AGENT_CHAT_READ_ONLY",
   "CHAT_BEING_UPDATED",
   "CHAT_NOT_CHECKED",
+  "CHAT_KIND_CONFLICT",
+  "CHAT_ACCESS_UNAVAILABLE",
   // ─── A whole draft saved or deleted through the pool ───────────────────
   //
   // `drafts.mutateWhole`: the person's drafts scope moved on before the

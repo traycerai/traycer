@@ -108,6 +108,39 @@ describe("organization history filters", () => {
     expect(screen.queryByRole("checkbox", { name: "No group" })).toBeNull();
   });
 
+  it("offers names that differ only by accents as one option, checked by the saved filter, and names that differ only by an emoji as two", async () => {
+    const user = userEvent.setup();
+    const onSearchChange = vi.fn<(patch: HistorySearchPatch) => void>();
+    const facetLabelNames = state.facets.organizationFacets.labelNames;
+    state.facets.organizationFacets.labelNames = ["ìnfra", "🦋", "🐼"];
+    try {
+      renderFilters(
+        { ...DEFAULT_HISTORY_SEARCH, labelNames: ["Infra"] },
+        onSearchChange,
+      );
+
+      const options = screen.getAllByRole("checkbox");
+      expect(options).toHaveLength(3);
+      const checked = options.filter(
+        (option) => option.getAttribute("aria-checked") === "true",
+      );
+      expect(checked).toHaveLength(1);
+      for (const name of ["🦋", "🐼"])
+        expect(
+          screen.getByRole("checkbox", { name }).getAttribute("aria-checked"),
+        ).toBe("false");
+
+      await user.click(screen.getByRole("checkbox", { name: "🦋" }));
+      expect(onSearchChange).toHaveBeenLastCalledWith({
+        labelNames: ["Infra", "🦋"],
+      });
+      await user.click(checked[0]);
+      expect(onSearchChange).toHaveBeenLastCalledWith({ labelNames: [] });
+    } finally {
+      state.facets.organizationFacets.labelNames = facetLabelNames;
+    }
+  });
+
   it("sends the label match mode as a patch of its own", async () => {
     const user = userEvent.setup();
     const onSearchChange = vi.fn<(patch: HistorySearchPatch) => void>();

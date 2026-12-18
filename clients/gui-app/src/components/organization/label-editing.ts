@@ -1,3 +1,4 @@
+import { labelNameKey } from "@traycer/protocol/host/organization/label-name";
 import type { LabelDefinition } from "@traycer/protocol/host/organization/schemas";
 import type {
   OrganizationCommandAction,
@@ -32,11 +33,10 @@ export function refusesSystemLabelName(
   name: string,
   currentName: string | null,
 ): boolean {
-  // Not locale-aware: in Turkish, "IMPORTED" would lower to "ımported".
-  const normalized = name.trim().toLowerCase();
+  const key = labelNameKey(name.trim());
   return (
-    SYSTEM_LABEL_NAMES.has(normalized) &&
-    normalized !== currentName?.trim().toLowerCase()
+    SYSTEM_LABEL_NAMES.has(key) &&
+    (currentName === null || key !== labelNameKey(currentName))
   );
 }
 

@@ -7,6 +7,7 @@ import {
   browserScreencastV23,
   browserScreencastV24,
   browserScreencastV25,
+  browserScreencastV26,
   browserSessionsServerFrameSchema,
   browserSessionsV20,
   browserSessionsV21,
@@ -88,7 +89,7 @@ describe("browser.sessions@2.1 burst and caption frames", () => {
     ).toBe(false);
   });
 
-  it("advertises screencast 2.6 and sessions 2.9 while keeping earlier contracts", () => {
+  it("advertises screencast 2.7 and sessions 2.9 while keeping earlier contracts", () => {
     const sessions = hostStreamRpcRegistry["browser.sessions"][2];
     const screencast = hostStreamRpcRegistry["browser.screencast"][2];
     expect(sessions.latestMinor).toBe(9);
@@ -101,13 +102,14 @@ describe("browser.sessions@2.1 burst and caption frames", () => {
     expect(sessions.versions[6]?.contract).toBe(browserSessionsV26);
     expect(sessions.versions[7]?.contract).toBe(browserSessionsV27);
     expect(sessions.versions[8]?.contract).toBe(browserSessionsV28);
-    expect(screencast.latestMinor).toBe(6);
+    expect(screencast.latestMinor).toBe(7);
     expect(screencast.versions[0]?.contract).toBe(browserScreencastV20);
     expect(screencast.versions[1]?.contract).toBe(browserScreencastV21);
     expect(screencast.versions[2]?.contract).toBe(browserScreencastV22);
     expect(screencast.versions[3]?.contract).toBe(browserScreencastV23);
     expect(screencast.versions[4]?.contract).toBe(browserScreencastV24);
     expect(screencast.versions[5]?.contract).toBe(browserScreencastV25);
+    expect(screencast.versions[6]?.contract).toBe(browserScreencastV26);
   });
 });
 

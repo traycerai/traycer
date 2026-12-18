@@ -9,6 +9,7 @@ import type {
   ProvidersRefreshPackDiscoveryResult,
 } from "@traycer/protocol/host/provider-schemas";
 import { ProviderPackVersionManagerPanel } from "@/components/settings/panels/provider-pack-version-manager-panel";
+import { ConfigurationSourceContext } from "@/components/settings/environment/configuration-source";
 import { PROVIDER_PACK_VERSION_MANAGER_CAPABILITY_METHODS } from "@/components/settings/panels/provider-pack-version-manager-capability";
 import { tooltipTextNear } from "@/components/ui/__tests__/tooltip-probe";
 
@@ -2033,6 +2034,100 @@ describe("<ProviderPackVersionManagerPanel /> macOS-ineligible versions", () => 
         packId: "antigravity",
         version: "2.0.0",
       });
+    });
+  });
+
+  describe("read-only viewer on a team environment", () => {
+    it("shows versions and active pin while disabling all write controls", async () => {
+      const user = userEvent.setup();
+      render(
+        <ConfigurationSourceContext.Provider
+          value={{
+            kind: "pool",
+            configuration: "team",
+            environmentId: "env-team",
+            roomId: "room-team",
+            providerHandle: null,
+            effectiveRole: "viewer",
+          }}
+        >
+          <ProviderPackVersionManagerPanel
+            hostId="host-a"
+            packId="claude"
+            packDisplayName="claude CLI"
+            managedVersions={managed(
+              [
+                version({
+                  version: "2.1.0",
+                  current: true,
+                  installState: { status: "installed" },
+                }),
+                version({
+                  version: "2.0.0",
+                  current: false,
+                  installState: { status: "installed" },
+                }),
+                version({
+                  version: "2.2.0",
+                  current: false,
+                  installState: { status: "absent" },
+                }),
+              ],
+              {
+                pinnedVersion: "2.1.0",
+                autoDownload: true,
+                updateAvailable: { version: "2.2.0" },
+              },
+            )}
+            refusedVersions={[]}
+            runningMacos={null}
+          />
+        </ConfigurationSourceContext.Provider>,
+      );
+
+      expect(screen.getByTestId("provider-pack-pinned-banner")).toBeTruthy();
+      const clearPin = screen.getByTestId("provider-pack-clear-pin");
+      const bannerDownload = screen.getByTestId(
+        "provider-pack-update-download",
+      );
+      const useBtn = screen.getByRole("button", {
+        name: rowActionName("Use", "2.0.0"),
+      });
+      const deleteBtn = screen.getByRole("button", {
+        name: rowActionName("Delete", "2.0.0"),
+      });
+      const downloadBtn = screen.getByRole("button", {
+        name: rowActionName("Download", "2.2.0"),
+      });
+      const checkBtn = screen.getByTestId("provider-pack-discovery-check");
+      const autoDownloadSwitch = screen.getByRole("switch", {
+        name: "Auto-download updates",
+      });
+
+      for (const control of [
+        clearPin,
+        bannerDownload,
+        useBtn,
+        deleteBtn,
+        downloadBtn,
+        checkBtn,
+        autoDownloadSwitch,
+      ]) {
+        expect(control.hasAttribute("disabled")).toBe(true);
+      }
+
+      await user.click(clearPin);
+      await user.click(bannerDownload);
+      await user.click(useBtn);
+      await user.click(deleteBtn);
+      await user.click(downloadBtn);
+      await user.click(checkBtn);
+      await user.click(autoDownloadSwitch);
+      expect(mocks.useMutate).not.toHaveBeenCalled();
+      expect(mocks.installMutate).not.toHaveBeenCalled();
+      expect(mocks.removeMutate).not.toHaveBeenCalled();
+      expect(mocks.setPolicyMutate).not.toHaveBeenCalled();
+      expect(mocks.checkMutate).not.toHaveBeenCalled();
     });
   });
 });

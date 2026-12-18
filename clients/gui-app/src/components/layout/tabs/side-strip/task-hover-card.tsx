@@ -45,6 +45,7 @@ import { TaskChatIndicatorScope } from "@/components/task-bots/task-panel/task-c
 import {
   useMeetThreads,
   useTaskChatFailures,
+  useTaskChatUnreadReplies,
 } from "@/components/task-bots/task-panel/use-task-bots";
 import { whenTaskChatReady } from "@/components/task-bots/task-panel/when-task-chat-ready";
 import {
@@ -81,10 +82,8 @@ import {
 } from "@/stores/epics/open-epic/projection-helpers";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { useNeedsYouPrompts } from "@/stores/task-bots/needs-you-prompts";
-import {
-  isThreadUnread,
-  useThreadReadStore,
-} from "@/stores/task-bots/thread-read-store";
+import { chatFailureKey } from "@/stores/notifications/notification-indicator-state";
+import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
 import { uncheckedTaskChatIds } from "@/lib/bots-in-tasks/task-chat-census";
 
 /** The most bots the card lists before "N more bots". */
@@ -112,8 +111,8 @@ interface TaskCardTask {
    * card reads from; `null` for the one the app is on.
    */
   readonly servingHostId: string | null;
-  /** The open tab the card is for, whose session its status foot reads. */
-  readonly tabId: string;
+  /** The open tab the card is for, whose session its status foot reads; `null` for a row with no tab. */
+  readonly tabId: string | null;
   /** A factory's badge, beside its name; `null` for a task. */
   readonly factoryBadge: { readonly color: TaskListBadgeColor | null } | null;
   /**
@@ -122,8 +121,8 @@ interface TaskCardTask {
    * already names it, or the task is shared with them.
    */
   readonly environmentName: string | null;
-  /** The row's close, which the card draws where the row does not. */
-  readonly close: SideTabRowClose;
+  /** The row's close, which the card draws where the row does not; `null` when the row cannot be closed here. */
+  readonly close: SideTabRowClose | null;
 }
 
 /**
@@ -394,6 +393,7 @@ function TaskCardViewBody(props: TaskCardViewProps): ReactNode {
   const activity = useEpicAgentActivity(task.id);
   const needsYouPrompts = useNeedsYouPrompts(task.id);
   const failures = useTaskChatFailures(task.id, props.chats);
+  const unreadReplies = useTaskChatUnreadReplies(task.id, props.chats);
   const byChatId = useThreadReadStore((state) => state.byChatId);
   const viewerId = useThreadReadStore((state) => state.viewerId);
   const readState = { byChatId };
@@ -424,7 +424,9 @@ function TaskCardViewBody(props: TaskCardViewProps): ReactNode {
   const unread = threadsOf(bots).filter(
     (thread) =>
       startedByViewer(thread.chat, viewerId) &&
-      isThreadUnread(readState, thread.chat),
+      thread.chat.hostId !== null &&
+      unreadReplies.get(chatFailureKey(thread.chat.hostId, thread.chat.id)) ===
+        true,
   ).length;
   const addBot = addBotAction;
   const botsReachable = useTaskPanelViewReachable("bots");
@@ -609,13 +611,14 @@ function CardNoBots(props: {
 function CardCloseButton(props: { readonly task: TaskCardTask }): ReactNode {
   const { task } = props;
   const inDrawer = useTaskListInDrawer();
-  if (!inDrawer || task.close.disabled) return null;
+  if (!inDrawer || task.close === null || task.close.disabled) return null;
+  const close = task.close;
   return (
     <PanelIconButton
       label={
         task.factoryBadge === null ? "Close this task" : "Close this factory"
       }
-      onClick={task.close.onClose}
+      onClick={close.onClose}
     >
       <X />
     </PanelIconButton>

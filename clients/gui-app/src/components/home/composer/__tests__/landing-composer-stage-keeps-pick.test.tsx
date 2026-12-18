@@ -741,12 +741,17 @@ const TRAYCER_PICK: ChatRunSettings = {
   reasoningEffort: null,
 };
 
-/** The draft's give-back record, as a reload finds it. */
-function signInAndReturnSandbox(draftId: string): void {
+/** Drafts are kept only under a signed-in account, so sign in before creating one. */
+function signInUserA(): void {
   useAuthStore.setState({
     status: "signed-in",
     contextMetadata: { userId: "user-a", username: "user-a" },
   });
+}
+
+/** The draft's give-back record, as a reload finds it. */
+function signInAndReturnSandbox(draftId: string): void {
+  signInUserA();
   useLandingDraftStore.getState().setDraftReturnedSandbox(draftId, {
     target: NEW_STAGE,
     clientRequestId: null,
@@ -924,6 +929,7 @@ afterEach(() => {
 
 describe("a landing composer with a sandbox staged", () => {
   it("writes the kept pick to its draft and not to the host's last-run settings, and shows it after a reload", async () => {
+    signInUserA();
     const draftId = useLandingDraftStore.getState().createDraft(PICK);
     const lastRun = lastRunSettings();
     const first = mount(draftId, draftSettings(draftId));
@@ -996,6 +1002,7 @@ describe("a landing composer with a sandbox staged", () => {
 
   it("leaves a restored stage's draft on its own pick", async () => {
     host.renderPicker = true;
+    signInUserA();
     const draftId = useLandingDraftStore.getState().createDraft(TRAYCER_PICK);
     signInAndReturnSandbox(draftId);
     const before = draftSettings(draftId);
@@ -2664,7 +2671,7 @@ describe("a staged Send Again uses the press deadline", () => {
     host.placementClient = account.client;
     recordNegotiatedHostManifest(account.hostId, {
       "epic.create": { major: 1, minor: 2 },
-      "epic.getTaskContexts": { major: 1, minor: 4 },
+      "epic.getTaskContexts": { major: 1, minor: 5 },
     });
 
     const ownerResult = Promise.withResolvers<HostOwnershipResult>();
@@ -2960,7 +2967,7 @@ describe("a real composer Send deadline during by-hash image preparation", () =>
     });
     recordNegotiatedHostManifest(account.hostId, {
       "epic.create": { major: 1, minor: 2 },
-      "epic.getTaskContexts": { major: 1, minor: 4 },
+      "epic.getTaskContexts": { major: 1, minor: 5 },
     });
 
     // A desktop Send is confirmed under main's preference admission for the

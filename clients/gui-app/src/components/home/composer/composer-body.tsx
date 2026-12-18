@@ -38,6 +38,7 @@ export interface ComposerBodyProps {
   } | null;
   readonly canSubmit: boolean;
   readonly isSubmitting: boolean;
+  readonly settingsPending?: boolean;
   readonly editorReadOnly: boolean;
   readonly attachmentPending: boolean;
   readonly workspaceDisabledHint: string | null;
@@ -114,6 +115,7 @@ export function ComposerBody({
   initialSelection,
   canSubmit,
   isSubmitting,
+  settingsPending,
   editorReadOnly,
   attachmentPending,
   workspaceDisabledHint,
@@ -157,7 +159,7 @@ export function ComposerBody({
     dictation: dictationControl,
     dictationPreparing,
     settingsLocked: isSubmitting,
-    settingsPending: false,
+    settingsPending: settingsPending === true,
     createProfileHostId: hostId,
     runTargetHostId: hostId,
     terminalLoginSurface,

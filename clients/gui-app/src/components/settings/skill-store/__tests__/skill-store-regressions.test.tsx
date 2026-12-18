@@ -507,9 +507,10 @@ describe("Accepting restores this skill", () => {
     );
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Review" }));
+    const review = await screen.findByRole("dialog");
 
-    const review = await openDecision(user, "Review");
-
+    expect(await within(review).findByText("brought back")).toBeTruthy();
     expect(within(review).queryByText(RESTORES)).toBeNull();
   });
 

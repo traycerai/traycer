@@ -10,7 +10,6 @@ import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-flo
 import {
   decodeResponsePayload,
   decodeResponsePayloadWithContext,
-  prepareRequestPayload,
 } from "@traycer/protocol/host-transport/remote/rpc-codec";
 import {
   environmentConfigurationA2aScreeningPolicyGetV10,
@@ -52,8 +51,6 @@ import {
   ENVIRONMENT_SKILL_ARCHIVE_MAX_BYTES,
 } from "@traycer/protocol/host/environment/configuration-contracts";
 import {
-  environmentHostBindV10,
-  environmentHostBindV11,
   environmentHostListV10,
   environmentHostListV11,
   environmentHostReadV10,
@@ -88,7 +85,6 @@ import {
   environmentMovePlanV12,
   environmentMoveStageV10,
   environmentMoveStartV10,
-  environmentMoveOutcomeV10,
   environmentMoveStopPreviewUpgradeV10ToV11,
   environmentMoveStopPreviewV10,
   environmentMoveStopPreviewV11,
@@ -164,7 +160,7 @@ describe("retired team provider profile methods", () => {
   });
 });
 
-describe("environment.host.read / .bind / .list protocol contracts", () => {
+describe("environment.host.read / .list protocol contracts", () => {
   it("answer the host id, its environment and whether the binding is explicit", () => {
     const unbound = {
       hostId: "host-1",
@@ -184,22 +180,10 @@ describe("environment.host.read / .bind / .list protocol contracts", () => {
     expect(environmentHostReadV10.responseSchema.parse(unbound)).toEqual(
       unbound,
     );
-    expect(
-      environmentHostBindV10.requestSchema.parse({
-        environmentId: TEAM.environmentId,
-      }),
-    ).toEqual({ environmentId: TEAM.environmentId });
-    expect(environmentHostBindV10.responseSchema.parse(bound)).toEqual(bound);
+    expect(environmentHostReadV10.responseSchema.parse(bound)).toEqual(bound);
   });
 
-  it("rejects a bind without an environment and a binding missing a field", () => {
-    expect(environmentHostBindV10.requestSchema.safeParse({}).success).toBe(
-      false,
-    );
-    expect(
-      environmentHostBindV10.requestSchema.safeParse({ environmentId: "" })
-        .success,
-    ).toBe(false);
+  it("rejects a binding missing a field", () => {
     const full = {
       hostId: "host-1",
       environment: PERSONAL,
@@ -289,55 +273,9 @@ describe("environment.host.read / .bind / .list protocol contracts", () => {
     });
   });
 
-  it("keeps both bind minors wire compatible while advertising team transfer on 1.1", () => {
-    const method = "environment.host.bind";
-    const registry = hostRpcRegistry[method];
-    validateVersionedRpcRegistry({ [method]: registry });
-    const params = { environmentId: TEAM.environmentId };
-    const binding = {
-      hostId: "host-1",
-      environment: TEAM,
-      explicit: true,
-      enrolledByUserId: null,
-      canUnbind: true,
-    };
-    for (const minor of [0, 1]) {
-      const version = { major: 1, minor };
-      const prepared = prepareRequestPayload(
-        registry,
-        { major: 1, minor: 1 },
-        version,
-        params,
-        "bind-request",
-        method,
-      );
-      expect(prepared).toEqual({
-        onWireVersion: version,
-        onWirePayload: params,
-      });
-      expect(
-        decodeResponsePayload(
-          registry,
-          { major: 1, minor: 1 },
-          version,
-          binding,
-          "bind-request",
-          method,
-        ),
-      ).toEqual(binding);
-    }
-    expect(environmentHostBindV11.requestSchema).toBe(
-      environmentHostBindV10.requestSchema,
-    );
-    expect(environmentHostBindV11.responseSchema).toBe(
-      environmentHostBindV10.responseSchema,
-    );
-  });
-
   it("register off the released floor with unsupported degrade", () => {
     for (const [method, contract] of [
       ["environment.host.read", environmentHostReadV10],
-      ["environment.host.bind", environmentHostBindV10],
       ["environment.host.list", environmentHostListV10],
       ["environment.members", environmentMembersV10],
     ] as const) {
@@ -347,7 +285,6 @@ describe("environment.host.read / .bind / .list protocol contracts", () => {
       expect(entry[1].versions[0].contract).toBe(contract);
     }
     expect(hostRpcRegistry["environment.host.read"][1].latestMinor).toBe(1);
-    expect(hostRpcRegistry["environment.host.bind"][1].latestMinor).toBe(1);
     expect(hostRpcRegistry["environment.host.list"][1].latestMinor).toBe(3);
     expect(hostRpcRegistry["environment.members"][1].latestMinor).toBe(2);
   });
@@ -936,14 +873,6 @@ const REDESIGN_WIRE_CASES: readonly RedesignWireCase[] = [
       attemptId: STAGED_MOVE.evidence.attemptId,
       acceptanceId: MOVE_ACCEPTANCE_ID,
     },
-  },
-  {
-    method: "environment.move.outcome",
-    contract: environmentMoveOutcomeV10,
-    request: { attemptId: "ended-attempt" },
-    badRequest: { attemptId: "" },
-    response: { state: "not_found", attemptId: "ended-attempt" },
-    badResponse: { state: "not_found", attemptId: "" },
   },
   {
     method: "environment.move.stopPreview",

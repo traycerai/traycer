@@ -47,7 +47,11 @@ describe("an edit's revert question when the chat goes back to the conversation 
   it.each([
     ["an old message", FOLDED_AT_NEW_MESSAGE, "message-1"],
     ["a new message", FOLDED_AT_NEW_MESSAGE, NEW_MESSAGE_ID],
-    ["a message in a chat with no old conversation", undefined, "message-1"],
+    [
+      "a message in a chat with no old conversation",
+      { version: 1, state: "new" } as const,
+      "message-1",
+    ],
   ] as const)("stays asked for %s", async (_name, fold, messageId) => {
     await openTile(fold, { newMessage: true, render: renderChatTile });
     await settleLegendList();

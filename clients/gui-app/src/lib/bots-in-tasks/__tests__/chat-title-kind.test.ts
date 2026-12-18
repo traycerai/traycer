@@ -218,7 +218,7 @@ describe("taskChatCensus", () => {
         outcome: "done",
         reason: null,
         kindlessAreUpdating: false,
-        exemptChatIds: [],
+        chatCreateReadiness: "ready",
         uncheckedChatIds: [
           { chatId: "a", ownerUserId: "user-1", reason: "no-evidence" },
         ],

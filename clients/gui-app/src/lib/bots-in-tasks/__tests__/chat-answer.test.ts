@@ -8,10 +8,7 @@ import {
   type ChatPowers,
   type ChatPowersFacts,
 } from "@/lib/bots-in-tasks/chat-powers";
-import {
-  EMPTY_CHAT_MIGRATION_SLICE,
-  type ChatMigrationResult,
-} from "@/stores/epics/open-epic/runtime/chat-migration-slice";
+import type { ChatMigrationResult } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 
 /**
@@ -37,7 +34,7 @@ const DONE: ChatMigrationResult = {
   outcome: "done",
   reason: null,
   kindlessAreUpdating: false,
-  exemptChatIds: [],
+  chatCreateReadiness: "ready",
   uncheckedChatIds: [],
   setAsideChatIds: [],
   counts: { labelled: 0, unchecked: 0, setAside: 0, waiting: 0 },
@@ -124,12 +121,6 @@ describe("the rows that open a chat at once", () => {
       }),
     ).toBe("full");
   });
-
-  it("row 8a: a new bot on a held file is open from the exempt list, with no stated kind", () => {
-    expect(
-      answer({ result: { kindlessAreUpdating: true, exemptChatIds: NAMED } }),
-    ).toBe("full");
-  });
 });
 
 describe("a kind-less chat of the lane's host", () => {
@@ -180,10 +171,10 @@ describe("a kind-less chat the lane does not speak for", () => {
     ).toBe("full");
   });
 
-  it("row 12: a row with no host keeps a stated kind, and a kind-less one is neutral", () => {
+  it("row 12: a hostless chat or row carries no host identity and is neutral", () => {
     expect(
       answer({ hostId: null, row: { hostId: null, chatKind: "bot" } }),
-    ).toBe("full");
+    ).toBe("unknown");
     expect(answer({ hostId: null, row: { hostId: null } })).toBe("unknown");
   });
 
@@ -267,7 +258,6 @@ describe("what a row's position alone decides", () => {
         },
         allIds: [CHAT],
       },
-      chatMigration: EMPTY_CHAT_MIGRATION_SLICE,
     };
 
     expect(statedKindOn(state, { chatId: CHAT, hostId: ELSEWHERE }, LANE)).toBe(

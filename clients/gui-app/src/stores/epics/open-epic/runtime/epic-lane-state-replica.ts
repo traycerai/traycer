@@ -456,12 +456,11 @@ export function createEpicLaneStateReplica(
     createRecordTable(
       {
         rowKey: (row) => row.rowId,
-        /**
-         * The same key the row is held by. A lane `remove` names one `rowId`
-         * exactly, so the shared algorithm's coarser-removal arm has nothing to
-         * hit here - unlike the chat plane, whose removal frame carries no owner.
-         */
+        /** The same key the row is held by: a lane `remove` names one `rowId`. */
         retractionIdOf: (row) => row.rowId,
+        /** A lane row never moves to another authority, so one rank holds every copy. */
+        watermarkOf: () => 0,
+        nodeIdOf: (row) => row.rowId,
         /**
          * Every row on this lane is visible to whoever can see the epic.
          */
@@ -504,7 +503,6 @@ export function createEpicLaneStateReplica(
         onBeforePublish: () => {},
         onRowServed: () => {},
         onUpsertAdmitted: () => {},
-        onRemoval: () => false,
       },
     );
 
@@ -541,15 +539,21 @@ export function createEpicLaneStateReplica(
 
   function applyChange(change: RecordChange<EpicStateRow>): boolean {
     if (change.kind === "remove") {
-      // The shared table types its removal reason as `ChatRecordRemovalReason`
-      // - a chat-plane enum on the one algorithm every plane shares, which is a
-      // seam wart rather than a statement about this lane. It is carried into a
-      // retraction map that THIS plane never publishes (only the chat and
-      // terminal planes surface `chatRetractions`), so the mapping is lossless
-      // in effect; the adapter's own closed constant
-      // (`ARTIFACT_TOMBSTONE_REMOVE_REASON` / `COMMENT_THREAD_REMOVE_REASON`)
-      // stays the diagnostic, and both of them ARE deletions.
-      return table.applyRemoval(change.rowId, "deleted") !== null;
+      // The shared table types its removal reason as a chat-plane enum on the
+      // one algorithm every plane shares, which is a seam wart rather than a
+      // statement about this lane. It is carried into a retraction map that
+      // THIS plane never publishes (only the chat plane surfaces
+      // `chatRetractions`), so the mapping is lossless in effect; the
+      // adapter's own closed constant (`ARTIFACT_TOMBSTONE_REMOVE_REASON` /
+      // `COMMENT_THREAD_REMOVE_REASON`) stays the diagnostic, and both of them
+      // ARE deletions.
+      return (
+        table.applyRemoval(
+          change.rowId,
+          { reason: "deleted", watermark: 0 },
+          () => false,
+        ) !== null
+      );
     }
     const held = heldRowFor(change.row);
     if (held === null) return false;

@@ -36,7 +36,7 @@ export type ChatMigrationRowState =
     };
 
 const WAITING_COPY =
-  "Some older chats are read-only for now. They update the next time Traycer restarts on its computer.";
+  "Some older chats are read-only until the update finishes.";
 
 /**
  * The row's own words for a task that stays usable; its progress window says

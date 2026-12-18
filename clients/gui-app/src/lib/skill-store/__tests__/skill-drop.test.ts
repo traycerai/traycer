@@ -154,6 +154,159 @@ describe("accepted skill drops", () => {
   });
 });
 
+describe("a SKILL.md whose plain name or description YAML cannot read", () => {
+  const decoder = new TextDecoder();
+
+  it("quotes the name and description lines, leaves every other byte as given, and reads the stored file strictly", () => {
+    const original =
+      "---\nname: deploy-steps\ndescription: Use when: shipping a release\nlicense: MIT\n---\nNote: keep this line as is.\n";
+    const guide = bytes("Guide: untouched\n");
+    const result = expectSkill(
+      readSkillDrop([
+        folder("deploy-steps", [
+          { path: "SKILL.md", bytes: bytes(original) },
+          { path: "references/guide.md", bytes: guide },
+        ]),
+      ]),
+    );
+
+    expect(result.name).toBe("deploy-steps");
+    expect(result.description).toBe("Use when: shipping a release");
+    expect(filePaths(result.files)).toEqual([
+      "SKILL.md",
+      "references/guide.md",
+    ]);
+    const stored = result.files[0].bytes;
+    expect(decoder.decode(stored)).toBe(
+      '---\nname: "deploy-steps"\ndescription: "Use when: shipping a release"\nlicense: MIT\n---\nNote: keep this line as is.\n',
+    );
+    expect(result.files[1].bytes).toEqual(guide);
+
+    const reread = expectSkill(
+      readSkillDrop([folder("deploy-steps", [...result.files])]),
+    );
+    expect(reread.name).toBe("deploy-steps");
+    expect(reread.description).toBe("Use when: shipping a release");
+    expect(reread.files[0].bytes).toEqual(stored);
+  });
+
+  it("keeps the carriage return of each quoted line", () => {
+    const result = expectSkill(
+      readSkillDrop([
+        {
+          kind: "file",
+          name: "SKILL.md",
+          bytes: bytes(
+            "---\r\nname: deploy-steps\r\ndescription: Use when: shipping\r\n---\r\nBody\r\n",
+          ),
+        },
+      ]),
+    );
+
+    expect(result.description).toBe("Use when: shipping");
+    expect(decoder.decode(result.files[0].bytes)).toBe(
+      '---\r\nname: "deploy-steps"\r\ndescription: "Use when: shipping"\r\n---\r\nBody\r\n',
+    );
+  });
+
+  it("refuses a name holding a colon and a space, which no skill name can hold", () => {
+    expect(
+      readSkillDrop([
+        {
+          kind: "file",
+          name: "SKILL.md",
+          bytes: bytes(
+            "---\nname: deploy: steps\ndescription: Ships a release.\n---\nBody\n",
+          ),
+        },
+      ]),
+    ).toEqual({ kind: "not-a-skill", label: "SKILL.md" });
+  });
+
+  it("refuses front matter that quoting the name and description cannot fix", () => {
+    const unclosedList = bytes(
+      "---\nname: deploy-steps\ndescription: Use when: shipping\ntags: [a, b\n---\nBody\n",
+    );
+    const badIndentation = bytes(
+      "---\nname: deploy-steps\ndescription: Use when: shipping\nmetadata:\n  owner: me\n stray: line\n---\nBody\n",
+    );
+
+    expect(
+      readSkillDrop([{ kind: "file", name: "SKILL.md", bytes: unclosedList }]),
+    ).toEqual({ kind: "not-a-skill", label: "SKILL.md" });
+    expect(
+      readSkillDrop([
+        { kind: "file", name: "SKILL.md", bytes: badIndentation },
+      ]),
+    ).toEqual({ kind: "not-a-skill", label: "SKILL.md" });
+  });
+
+  it.each([
+    ["description: ~", "name: deploy-steps\ndescription: ~"],
+    ["description: null", "name: deploy-steps\ndescription: null"],
+    ["description: true", "name: deploy-steps\ndescription: true"],
+    [
+      "a description that is only a comment",
+      "name: deploy-steps\ndescription: # TODO fill in",
+    ],
+    ["name: 123", "name: 123\ndescription: Ships a release."],
+  ])(
+    "refuses front matter YAML reads but the store refuses, rather than quoting it into a string: %s",
+    (_label, frontMatterLines) => {
+      expect(
+        readSkillDrop([
+          {
+            kind: "file",
+            name: "SKILL.md",
+            bytes: bytes(`---\n${frontMatterLines}\n---\nBody\n`),
+          },
+        ]),
+      ).toEqual({ kind: "not-a-skill", label: "SKILL.md" });
+    },
+  );
+
+  it("refuses a description line followed by a comment, and a name key with no space after the colon", () => {
+    const descriptionWithComment = bytes(
+      "---\nname: deploy-steps\ndescription: Use when: shipping # internal note\n---\nBody\n",
+    );
+    const nameWithoutSpace = bytes(
+      "---\nname:deploy-steps\ndescription: Use when: shipping\n---\nBody\n",
+    );
+
+    expect(
+      readSkillDrop([
+        { kind: "file", name: "SKILL.md", bytes: descriptionWithComment },
+      ]),
+    ).toEqual({ kind: "not-a-skill", label: "SKILL.md" });
+    expect(
+      readSkillDrop([
+        { kind: "file", name: "SKILL.md", bytes: nameWithoutSpace },
+      ]),
+    ).toEqual({ kind: "not-a-skill", label: "SKILL.md" });
+  });
+
+  it("keeps a leading byte-order mark in the stored file", () => {
+    const result = expectSkill(
+      readSkillDrop([
+        {
+          kind: "file",
+          name: "SKILL.md",
+          bytes: bytes(
+            "\uFEFF---\nname: deploy-steps\ndescription: Use when: shipping\n---\nBody\n",
+          ),
+        },
+      ]),
+    );
+
+    expect(result.description).toBe("Use when: shipping");
+    expect(result.files[0].bytes).toEqual(
+      bytes(
+        '\uFEFF---\nname: "deploy-steps"\ndescription: "Use when: shipping"\n---\nBody\n',
+      ),
+    );
+  });
+});
+
 describe("refused drops", () => {
   const skillMd = validSkillMarkdown(
     "deploy-notes",

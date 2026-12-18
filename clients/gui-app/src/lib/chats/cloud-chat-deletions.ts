@@ -81,10 +81,10 @@ export function confirmCloudChatDeletion(
   });
 }
 
-export function filterDeletedCloudChats(
-  chats: readonly CloudChatSummary[],
+export function filterDeletedCloudChats<T extends CloudChatSummary>(
+  chats: readonly T[],
   deletions: CloudChatDeletions,
-): readonly CloudChatSummary[] {
+): readonly T[] {
   if (deletions.pending.size === 0 && deletions.confirmed.size === 0)
     return chats;
   const hidden = new Set([

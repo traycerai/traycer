@@ -41,10 +41,6 @@ import { useReactiveOwnerIdentityKey } from "@/hooks/host/use-reactive-owner-ide
 import { useStreamWakeReconnect } from "@/lib/host/stream-wake-reconnect";
 import { processReconnectEngine } from "@traycer-clients/shared/host-client/host-connection-reconnect-engine";
 import { useRunnerHost } from "@/providers/use-runner-host";
-import {
-  AVAILABILITY_RECOVERY_COOLDOWN_MS,
-  wireAvailabilityRecovery,
-} from "@/lib/host/availability-recovery";
 import { appLogger } from "@/lib/logger";
 import {
   currentViewerGeneration,
@@ -116,10 +112,8 @@ export function HostStreamProvider(props: HostStreamProviderProps): ReactNode {
   // `useSurfaceReadiness("default-host")`, which made the app-wide stream
   // client exist only while the default-host surface reported ready - and
   // that inverted the dependency it was supposed to protect. The stream's
-  // ready boundary drives `notifyRecoveredForNamedHost()`, the ONLY designed
-  // signal that un-strands host-scoped queries left in a terminal error state
-  // (`availability-recovery.ts`); withholding the client until readiness is
-  // `ready` means the one mechanism that can RESTORE readiness is disabled
+  // ready boundary lets HostClient retry failed reads. Waiting for a ready
+  // surface would disable the mechanism that can restore readiness
   // for exactly as long as readiness is broken. A host that restarts, or a
   // compat probe that failed mid-dial, then needs a manual Retry to come
   // back. The client is built from the identity the client is bound to; the
@@ -426,31 +420,8 @@ export function HostStreamProvider(props: HostStreamProviderProps): ReactNode {
     });
   }, [wsStreamClient, hostClient]);
 
-  // The app-wide stream heartbeats against the effective host continuously, so
-  // its recovery evidence (session re-open after a drop, pong after a
-  // stall-length gap) un-strands every host-scoped query left in a terminal
-  // error state while that host was stalled or restarting. This is the
-  // production caller the mechanism was designed for.
-  //
-  // The recovery NAMES ITS HOST. It used to call the client's no-argument
-  // `notifyAvailabilityRecovered()`, which read the active slot to decide
-  // whose queries to un-strand - so with the slot deleted (P4.2) that call
-  // would have become a permanent no-op, silently: every stranded query on a
-  // stalled host would stay errored with no path back, and nothing would
-  // fail. `notifyHostAvailabilityRecovered(hostId)` says the same thing about
-  // a host the caller can actually name, which here is the host this stream
-  // is heartbeating against. The target member below carries no host argument
-  // for the same reason it is now spelled `notifyRecoveredForNamedHost`: the
-  // host is captured in this closure, not read from anywhere. The kind it does
-  // carry is the transport's, passed through untouched.
-  //
-  // Taken from the same `StreamRuntimeBinding` as `wsStreamClient`, and NOT
-  // from `readiness.hostId`, for the reason the build effect states at
-  // `target.hostId` above: the render's answer and the host this client
-  // actually dialed are the same only while no swap is in flight. Reading the
-  // render's would let this stream's recovery un-strand the OTHER host's
-  // queries and leave its own stranded - the id and the client it describes
-  // have to come from one object or the pair means nothing.
+  // During a host swap the rendered readiness can already name the new
+  // host. Only the stream's own binding identifies the host that recovered.
   const recoveredHostId = value?.hostId ?? null;
   useEffect(() => {
     if (
@@ -460,15 +431,10 @@ export function HostStreamProvider(props: HostStreamProviderProps): ReactNode {
     ) {
       return;
     }
-    return wireAvailabilityRecovery({
-      wsStreamClient,
-      target: {
-        notifyRecoveredForNamedHost: (kind) => {
-          hostClient.notifyHostAvailabilityRecovered(recoveredHostId, kind);
-        },
-      },
-      cooldownMs: AVAILABILITY_RECOVERY_COOLDOWN_MS,
-      now: () => Date.now(),
+    // HostClient coalesces all streams for this host. A second timer here
+    // would report the same burst as a new outage after the host window.
+    return wsStreamClient.subscribeAvailabilityRecovered((kind) => {
+      hostClient.notifyHostAvailabilityRecovered(recoveredHostId, kind);
     });
   }, [wsStreamClient, hostClient, recoveredHostId]);
 

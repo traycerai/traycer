@@ -513,6 +513,7 @@ function sampleLiveAgent(
     status,
     kind,
     since: SAMPLE_EPOCH - agent.idleMinutes * MINUTE_MS,
+    unread: false,
   };
 }
 

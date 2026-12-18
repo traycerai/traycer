@@ -25,9 +25,9 @@ import { watchLandingDraftOpen } from "@/stores/home/landing-draft-owner-watch";
 import {
   applyLandingHostDocuments,
   applyLandingHostDocument,
-  LANDING_DRAFT_PERSIST_KEY,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
+import { browserLandingDraftKey } from "@/stores/home/__tests__/browser-draft-storage.fixture";
 
 const HOST_ID = "host-held-batch";
 const DRAFT_ID = "draft-held-batch";
@@ -141,10 +141,10 @@ function signInAs(userId: string): void {
 
 beforeEach(() => {
   installFreshIndexedDb();
-  useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
   resetLandingDraftRetirementsForTests();
   resetDraftMirrorCoordinatorForTests();
   signInAs("account-a");
+  useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
 });
 
 afterEach(() => {
@@ -389,12 +389,13 @@ it("rejects a failed dirty merge without rejecting or skipping its neighbours", 
   const failure = new DOMException("Quota exceeded", "QuotaExceededError");
   const setItem = Storage.prototype.setItem.bind(window.localStorage);
   let failed = false;
+  const draftStorageKey = browserLandingDraftKey();
   const storage = vi
     .spyOn(Storage.prototype, "setItem")
     .mockImplementation((key, value) => {
       if (
         !failed &&
-        key === LANDING_DRAFT_PERSIST_KEY &&
+        key === draftStorageKey &&
         value.includes("quota-test-host")
       ) {
         failed = true;

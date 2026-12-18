@@ -173,6 +173,8 @@ function surfaceProps(
       canAct: true,
       readOnlyNotice: null,
       messageInput: false,
+      accessPending: false,
+      onRetryAccess: undefined,
     },
     turn: {
       activeTurnStatus: "running",

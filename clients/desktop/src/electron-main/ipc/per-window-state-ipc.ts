@@ -117,13 +117,11 @@ export function registerPerWindowStateIpc(bridge: RunnerIpcBridge): void {
       log.warn("[runner-ipc] perWindowState.clear from unknown window", {});
       return;
     }
+    // The accepted Clear emptied the pressing window and every window's drafts.
+    // Replaying this delayed renderer call could erase a later account's work.
+    if (bridge.perWindowState.requiresLandingAdmission()) return;
     const current = bridge.perWindowState.get(windowId);
     const { revision: _revision, ...empty } = createEmptyPerWindowSnapshot();
-    const {
-      landingDrafts: _drafts,
-      activeLandingDraftId: _activeDraft,
-      ...neutral
-    } = empty;
     const canvasByTabId = Object.fromEntries(
       Object.keys(current.canvasByTabId).map((key) => [key, null]),
     );
@@ -132,9 +130,7 @@ export function registerPerWindowStateIpc(bridge: RunnerIpcBridge): void {
     try {
       const answer = await answerUnwritten(
         bridge.perWindowState.update(windowId, {
-          ...(bridge.perWindowState.requiresLandingAdmission()
-            ? neutral
-            : empty),
+          ...empty,
           canvasByTabId,
         }),
       );

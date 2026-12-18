@@ -744,6 +744,7 @@ describe("<TabStrip />", () => {
             chatId: node.id,
             ownerUserId: "other-owner",
             originHostId: node.hostId,
+            ownerEpoch: 0,
             title,
             pendingMove: false,
             runSettingsSummary: null,

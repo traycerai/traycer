@@ -1,4 +1,4 @@
-import { useEffect, type ReactElement, type ReactNode } from "react";
+import type { ReactElement } from "react";
 import { createRoot } from "react-dom/client";
 import { DndContext } from "@dnd-kit/core";
 import {
@@ -113,28 +113,6 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
     },
   });
 
-export function SignedInFixture(props: {
-  readonly children: ReactNode;
-}): ReactElement {
-  const authStatus = useAuthStore((state) => state.status);
-  useEffect(() => {
-    if (authStatus === "signed-in") return;
-    useAuthStore.getState().setSignedIn(
-      {
-        userId: "landing-panel-row-scroll-user",
-        userName: "Row Scroll User",
-        email: "row-scroll@example.invalid",
-      },
-      {
-        userId: "landing-panel-row-scroll-user",
-        username: "Row Scroll User",
-      },
-      [],
-    );
-  }, [authStatus]);
-  return <>{props.children}</>;
-}
-
 /** The device's one Start Page in the strip, active, as `tab-recovery.tsx` seeds one. */
 function seedStartPage(): string {
   const draftIds = [useLandingDraftStore.getState().createDraft(null)];
@@ -162,6 +140,20 @@ function seedCollapsedPanelWithActiveTab(): void {
   useLandingPanelStore.getState().openPlaceholder(PLACEHOLDER_INSTANCE_ID, 0);
 }
 
+// Signed in before any draft is made: landing drafts are per account, and a
+// sign-in after the seeding below would reset them as an account change.
+useAuthStore.getState().setSignedIn(
+  {
+    userId: "landing-panel-row-scroll-user",
+    userName: "Row Scroll User",
+    email: "row-scroll@example.invalid",
+  },
+  {
+    userId: "landing-panel-row-scroll-user",
+    username: "Row Scroll User",
+  },
+  [],
+);
 seedStartPage();
 seedCollapsedPanelWithActiveTab();
 // 16px keeps 12.5rem at 200px and 15rem at 240px.
@@ -215,9 +207,7 @@ function buildRouter() {
             <WindowsBridgeContext.Provider value={windowsBridgeValue}>
               <ThemeProvider>
                 <TooltipProvider>
-                  <SignedInFixture>
-                    <AppSurface />
-                  </SignedInFixture>
+                  <AppSurface />
                 </TooltipProvider>
               </ThemeProvider>
             </WindowsBridgeContext.Provider>

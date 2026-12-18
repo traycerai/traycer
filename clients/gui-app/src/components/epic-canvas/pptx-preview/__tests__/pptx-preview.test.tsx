@@ -73,7 +73,7 @@ vi.mock("@/lib/links/open-link", () => ({
 }));
 
 import PptxPreview from "../pptx-preview";
-import { PresentationCommentContext } from "../pptx-comment-context";
+import { FileCommentContext } from "../../document-preview/file-comment-context";
 import { useAnchoredDraftStore } from "@/stores/comments/anchored-draft-store";
 import { revealCommentThreadAnchor } from "@/lib/comments/comment-editor-registry";
 
@@ -415,9 +415,9 @@ describe("<PptxPreview />", () => {
     render(
       <QueryClientProvider client={queryClient}>
         <EpicSessionContext value={session}>
-          <PresentationCommentContext value={scope}>
+          <FileCommentContext value={scope}>
             <PptxPreview {...baseProps({})} />
-          </PresentationCommentContext>
+          </FileCommentContext>
         </EpicSessionContext>
       </QueryClientProvider>,
     );

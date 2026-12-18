@@ -12,7 +12,7 @@ import { createElement, type ReactNode } from "react";
 import { cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
-import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
+import type { CompatibleChatRecordSummary } from "@traycer/protocol/host/epic/chat-records";
 import type { RemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import {
   installHostConnectionRegistrySource,
@@ -372,7 +372,7 @@ describe("route sync and the environment arm's copy of a just-created chat", () 
       },
       leases: null,
     });
-    const environmentRow: ChatRecordSummaryV17 = {
+    const environmentRow: CompatibleChatRecordSummary = {
       chatId: CHAT_ID,
       ownerUserId: ENV,
       originHostId: TEAM_HOST,
@@ -390,6 +390,7 @@ describe("route sync and the environment arm's copy of a just-created chat", () 
       docResident: false,
       evicted: false,
       pendingMove: false,
+      ownerEpoch: 0,
     };
     handle.store.getState().applyChatRecords([environmentRow], null);
 

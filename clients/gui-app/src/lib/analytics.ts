@@ -85,6 +85,9 @@ export type AnalyticsBlocker =
    */
   | "refused:missing-attachment-bytes"
   | "refused:mismatch"
+  | "refused:task-refused"
+  | "abandoned:epoch-replaced"
+  | "abandoned:create-failed"
   | "unknown";
 
 export type AnalyticsCommand =

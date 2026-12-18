@@ -17,6 +17,7 @@ import { applyEntryZoom } from "./browser-view-entry-factory";
 interface ViewportEntry {
   latest: BrowserViewElectronViewport;
   confirmed: BrowserViewElectronViewport | null;
+  unconfirmedAfterFailure: boolean;
   confirmedZoom: number | null;
   work: Promise<void>;
 }
@@ -57,6 +58,7 @@ export class BrowserViewViewport {
     const state = this.states.get(entry) ?? {
       latest: input,
       confirmed: null,
+      unconfirmedAfterFailure: false,
       confirmedZoom: null,
       work: Promise.resolve(),
     };
@@ -72,7 +74,13 @@ export class BrowserViewViewport {
     this.states.set(entry, state);
     const applied = state.work.then(async () => {
       this.requireCurrent(entry, state, input);
-      await this.annotations.preserveBeforeViewportChange(entry);
+      if (
+        isLocalFitResize(state.confirmed, state.unconfirmedAfterFailure, input)
+      ) {
+        await this.annotations.awaitInFlightCapture(entry);
+      } else {
+        await this.annotations.preserveBeforeViewportChange(entry);
+      }
       this.requireCurrent(entry, state, input);
       const before = state.confirmed ?? {
         ...input,
@@ -88,6 +96,7 @@ export class BrowserViewViewport {
           await entry.debugSession?.setTouchEmulation(input.touch === true);
         this.requireCurrent(entry, state, input);
         state.confirmed = { ...input, geometry };
+        state.unconfirmedAfterFailure = false;
         state.confirmedZoom = entry.webContents.getZoomFactor();
         return geometry;
       } catch (error) {
@@ -102,6 +111,7 @@ export class BrowserViewViewport {
           error instanceof ViewportNotDrawnError
         ) {
           state.confirmed = null;
+          state.unconfirmedAfterFailure = true;
           throw error;
         }
         if (this.entries.isCurrent(entry)) {
@@ -111,6 +121,7 @@ export class BrowserViewViewport {
               await entry.debugSession?.setTouchEmulation(before.touch);
           } catch (rollbackError) {
             state.confirmed = null;
+            state.unconfirmedAfterFailure = true;
             // The guest holds the rollback request and lays it out once the
             // window draws, so the reason worth reporting is the first one.
             if (rollbackError instanceof ViewportNotDrawnError) throw error;
@@ -127,14 +138,6 @@ export class BrowserViewViewport {
       () => undefined,
     );
     return applied;
-  }
-
-  holdZoomForNavigation(entry: BrowserViewEntry): void {
-    const state = this.states.get(entry);
-    if (state?.confirmed?.remoteHolder !== true || state.confirmedZoom === null)
-      return;
-    if (entry.webContents.getZoomFactor() !== state.confirmedZoom)
-      entry.webContents.setZoomFactor(state.confirmedZoom);
   }
 
   setZoom(entry: BrowserViewEntry, factor: number): Promise<void> {
@@ -167,15 +170,6 @@ export class BrowserViewViewport {
     if (state === undefined) return Promise.resolve(false);
     const work = state.work.then(async () => {
       const previousZoom = state.confirmedZoom;
-      if (
-        state.confirmed?.remoteHolder === true &&
-        previousZoom !== null &&
-        entry.webContents.getZoomFactor() !== previousZoom
-      ) {
-        entry.webContents.setZoomFactor(previousZoom);
-        await this.refreshConfirmed(entry, state);
-        return true;
-      }
       try {
         await this.refreshConfirmed(entry, state);
         return false;
@@ -212,20 +206,25 @@ export class BrowserViewViewport {
       this.states.get(entry) !== state
     )
       return;
-    const current = confirmed.remoteHolder
-      ? await this.readGeometry(entry)
-      : null;
-    const geometry =
-      current !== null &&
-      current.width === confirmed.geometry.width &&
-      current.height === confirmed.geometry.height
-        ? current
-        : confirmed.intent.mode === "fixed" || confirmed.remoteHolder
-          ? await this.land(entry, {
-              ...confirmed,
-              revision: state.latest.revision,
-            })
-          : await this.readGeometry(entry);
+    const current = await this.readGeometry(entry);
+    // Local Fit follows the pane. A remote holder keeps its CSS layout
+    // even when a site's saved zoom changes the required guest size.
+    const needsResize =
+      confirmed.intent.mode === "fixed"
+        ? current.width !== confirmed.intent.width ||
+          current.height !== confirmed.intent.height
+        : confirmed.remoteHolder &&
+          !withinNativePixel(
+            current,
+            confirmed.geometry,
+            entry.webContents.getZoomFactor(),
+          );
+    const geometry = needsResize
+      ? await this.land(entry, {
+          ...confirmed,
+          revision: state.latest.revision,
+        })
+      : current;
     state.confirmed = { ...confirmed, geometry };
     state.confirmedZoom = entry.webContents.getZoomFactor();
   }
@@ -296,8 +295,10 @@ export class BrowserViewViewport {
     signal: AbortSignal,
   ): Promise<BrowserViewportGeometry> {
     const zoom = entry.webContents.getZoomFactor();
-    let width = Math.max(1, Math.round(input.geometry.width * zoom));
-    let height = Math.max(1, Math.round(input.geometry.height * zoom));
+    const target =
+      input.intent.mode === "fixed" ? input.intent : input.geometry;
+    let width = Math.max(1, Math.round(target.width * zoom));
+    let height = Math.max(1, Math.round(target.height * zoom));
     // The guest's intrinsic CSS size is the native viewport authority. Clear
     // stale agent/device metrics before changing that size, so Chromium never
     // paints an old emulated layout into a differently scaled new surface.
@@ -323,47 +324,39 @@ export class BrowserViewViewport {
         remoteHolder: input.remoteHolder,
       });
       signal.throwIfAborted();
-      const applied = input.remoteHolder
-        ? await this.readRemoteGeometry(entry, input, zoom, signal)
-        : await this.readGeometry(entry);
+      const applied = await this.readLaidOutGeometry(
+        entry,
+        target,
+        zoom,
+        signal,
+      );
       signal.throwIfAborted();
-      if (input.intent.mode === "fit" && !input.remoteHolder) return applied;
-      const target = input.remoteHolder ? input.geometry : input.intent;
+      if (input.intent.mode === "fit") return applied;
       if (
-        "width" in target &&
-        applied.width === target.width &&
-        applied.height === target.height
-      ) {
+        applied.width === input.intent.width &&
+        applied.height === input.intent.height
+      )
         return applied;
-      }
-      if ("width" in target) {
-        width += Math.sign(target.width - applied.width);
-        height += Math.sign(target.height - applied.height);
-      }
+      width += Math.sign(input.intent.width - applied.width);
+      height += Math.sign(input.intent.height - applied.height);
     }
     throw new UnrepresentableViewportError(
       "This viewport cannot be represented exactly at the current page zoom. Change page zoom and try again.",
     );
   }
 
-  private async readRemoteGeometry(
+  private async readLaidOutGeometry(
     entry: BrowserViewEntry,
-    input: BrowserViewElectronViewport,
+    target: Pick<BrowserViewportGeometry, "width" | "height">,
     zoom: number,
     signal: AbortSignal,
   ): Promise<BrowserViewportGeometry> {
     for (;;) {
       const geometry = await this.readGeometry(entry);
       signal.throwIfAborted();
-      // Once the guest is within a native pixel of the request, the caller
-      // can try its adjacent-pixel correction. A larger difference can be a
-      // stale guest read while its renderer is still processing the resize.
-      const tolerance = Math.ceil(1 / zoom);
-      if (
-        Math.abs(geometry.width - input.geometry.width) <= tolerance &&
-        Math.abs(geometry.height - input.geometry.height) <= tolerance
-      )
-        return geometry;
+      // The renderer acknowledges the outer size before the guest lays it
+      // out. Within one native pixel Fit is done and fixed can correct it.
+      if (withinNativePixel(geometry, target, zoom)) return geometry;
       await new Promise<void>((resolve) => setTimeout(resolve, 25));
       signal.throwIfAborted();
     }
@@ -448,6 +441,38 @@ export class BrowserViewViewport {
     });
     return acknowledged.finally(() => drawing?.release());
   }
+}
+
+/**
+ * A local pane resize while staying in Fit mode: the guest reflows in place
+ * without switching viewport presets, so an open annotation session stays
+ * active instead of auto-attaching and closing.
+ */
+function isLocalFitResize(
+  confirmed: BrowserViewElectronViewport | null,
+  unconfirmedAfterFailure: boolean,
+  next: BrowserViewElectronViewport,
+): boolean {
+  if (next.intent.mode !== "fit" || next.remoteHolder) return false;
+  if (unconfirmedAfterFailure) return false;
+  if (confirmed === null) return !next.touch;
+  return (
+    confirmed.intent.mode === "fit" &&
+    !confirmed.remoteHolder &&
+    confirmed.touch === next.touch
+  );
+}
+
+function withinNativePixel(
+  geometry: BrowserViewportGeometry,
+  target: Pick<BrowserViewportGeometry, "width" | "height">,
+  zoom: number,
+): boolean {
+  const tolerance = Math.ceil(1 / zoom);
+  return (
+    Math.abs(geometry.width - target.width) <= tolerance &&
+    Math.abs(geometry.height - target.height) <= tolerance
+  );
 }
 
 function withinViewportDeadline<T>(

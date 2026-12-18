@@ -17,6 +17,12 @@ export interface SkillChangeLine {
   readonly environmentName: string;
   /** One skill's change by name, or how many skills changed. */
   readonly text: string;
+  /**
+   * The newest change the line counts: where it sorts among Recent
+   * activity's rows, and how far reading it moves the person's seen moment,
+   * so a change that arrives after the line was drawn stays unread.
+   */
+  readonly at: number;
 }
 
 const NO_LINES: readonly SkillChangeLine[] = [];

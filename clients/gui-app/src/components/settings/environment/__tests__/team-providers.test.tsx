@@ -21,7 +21,12 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
 import type { ConfigurationSource } from "@/components/settings/environment/configuration-source";
-import { providerState, reachableHost } from "./mcp-skills-test-support";
+import {
+  negotiateMethods,
+  negotiateMethodsOn,
+  providerState,
+  reachableHost,
+} from "./mcp-skills-test-support";
 import type { SettingsSectionId } from "@/lib/settings-sections";
 import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
 import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
@@ -356,35 +361,93 @@ describe("Provider settings for an environment", () => {
     expect(railButton("Claude Code").getAttribute("aria-current")).toBe("true");
   });
 
-  it("orders Profiles & Limits as Profiles, then rate limits", async () => {
+  it("orders Profiles & Limits as Profiles, then the selected profile's rate limits inside the same card", async () => {
+    apiKeyPageHost.viewerId = "team-test-user";
+    const source = poolSource("editor");
     const harness = mountVerifiedTeamProvidersPage(
-      poolSource("editor"),
+      source,
       {
-        ...handlers(() => [cursorProfile("Cursor Work", 1)]),
+        ...handlers(() => [profile(true, 1)]),
+        "environment.host.list": () => ({ hosts: [reachableHost] }),
         "environment.secrets.list": () => ({
           secrets: [cursorKey],
           removed: [],
         }),
         "providers.list": () => ({
-          providers: [cursorProviderListRow()],
+          providers: [
+            {
+              ...providerState("claude-code", null),
+              enabled: true,
+              profiles: [
+                {
+                  profileId: "prof-1",
+                  kind: "managed",
+                  label: "Work",
+                  accentColor: null,
+                  enabled: true,
+                  authType: "oauth",
+                  auth: {
+                    status: "authenticated",
+                    badgeText: null,
+                    label: null,
+                    detail: null,
+                  },
+                  identity: null,
+                  usageUpdatedAt: null,
+                  rateLimitStatus: "unknown",
+                  rateLimitLimitedScopes: null,
+                  duplicateOfProfileId: null,
+                  ambientDriftNotice: null,
+                },
+              ],
+            },
+            cursorProviderListRow(),
+          ],
           native: null,
         }),
+        "host.getRateLimitUsage": () => ({
+          totalTokens: 0,
+          remainingTokens: 0,
+          providerRateLimits: {
+            provider: "claude-code" as const,
+            available: false as const,
+            reason: "not_signed_in" as const,
+          },
+        }),
       },
-      null,
+      {
+        "providers.list": { major: 10, minor: 20 },
+        "host.getRateLimitUsage": { major: 6, minor: 1 },
+      },
     );
+    negotiateMethods({
+      "providers.list": { major: 10, minor: 20 },
+      "host.getRateLimitUsage": { major: 6, minor: 1 },
+    });
+    negotiateMethodsOn(reachableHost.hostId, {
+      "providers.list": { major: 10, minor: 20 },
+      "host.getRateLimitUsage": { major: 6, minor: 1 },
+    });
+    seedLegacyProviderRecords(harness, source);
     render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
     await waitFor(() => {
-      expect(railButton("Cursor").getAttribute("aria-current")).toBe("true");
+      expect(railButton("Claude Code").getAttribute("aria-current")).toBe(
+        "true",
+      );
     });
     expect(screen.queryByRole("heading", { name: "Key" })).toBeNull();
     expect(screen.queryByText("CURSOR_API_KEY")).toBeNull();
     const panel = screen.getByRole("tabpanel");
-    const labels = ["Profiles", "Rate limits"].map((name) =>
-      within(panel).getByRole("heading", { name }),
+    const profilesHeading = await within(panel).findByRole("heading", {
+      name: "Profiles",
+    });
+    const rateLimitsLabel = await within(panel).findByText("Rate limits");
+    expect(profilesHeading.closest("section")).toBe(
+      rateLimitsLabel.closest("section"),
     );
     expect(
-      labels[0]?.compareDocumentPosition(labels[1] ?? labels[0]) &
+      profilesHeading.compareDocumentPosition(rateLimitsLabel) &
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
     expect(within(panel).queryByRole("region", { name: "Key" })).toBeNull();
@@ -521,8 +584,33 @@ describe("Provider settings for an environment", () => {
     expect(subtitle.textContent).toBe("Variables for the selected provider.");
   });
 
-  it("edits a pack policy against its revision for an editor and shows a viewer the text", async () => {
+  it("shows the Managed CLI table without a separate pack-policy input box, and locks viewer enablement", async () => {
     apiKeyPageHost.viewerId = "team-test-user";
+    const claudeWithCli = {
+      ...providerState("claude-code", null),
+      packId: "claude-pack",
+      candidates: [
+        {
+          kind: "bundled" as const,
+          path: "",
+          version: "1.2.0",
+          available: true,
+          versionPending: false,
+        },
+      ],
+      managedVersions: {
+        autoDownload: true,
+        pinnedVersion: null,
+        updateAvailable: null,
+        sharedWithProviders: [],
+        totalSizeBytes: null,
+        available: [],
+      },
+      nativeCapabilities: {
+        ...providerState("claude-code", null).nativeCapabilities,
+        supportedTabs: ["general" as const],
+      },
+    };
     const providerHandlers = {
       ...handlers(() => [
         pack("1.2.0", 3),
@@ -530,23 +618,23 @@ describe("Provider settings for an environment", () => {
       ]),
       "environment.host.list": () => ({ hosts: [reachableHost] }),
       "providers.list": () => ({
-        providers: [
-          { ...providerState("claude-code", null), packId: "claude" },
-        ],
+        providers: [claudeWithCli],
         native: null,
       }),
     };
+    const negotiated = {
+      "providers.list": { major: 10, minor: 20 },
+      "providers.installPackVersion": { major: 1, minor: 0 },
+      "providers.removePackVersion": { major: 1, minor: 0 },
+      "providers.usePackVersion": { major: 1, minor: 2 },
+      "providers.setPackPolicy": { major: 1, minor: 1 },
+    };
     const editor = mountVerifiedTeamProvidersPage(
       poolSource("editor"),
-      {
-        ...providerHandlers,
-        "environment.configuration.items.put": () => ({
-          outcome: "saved",
-          revision: 4,
-        }),
-      },
-      { "providers.list": { major: 10, minor: 20 } },
+      providerHandlers,
+      negotiated,
     );
+    negotiateMethodsOn(reachableHost.hostId, negotiated);
     const { unmount } = render(<EnvironmentProviderSource />, {
       wrapper: editor.Wrapper,
     });
@@ -554,21 +642,25 @@ describe("Provider settings for an environment", () => {
     await userEvent.click(
       await screen.findByRole("tab", { name: "CLI & Args" }),
     );
-    const field = await screen.findByLabelText("claude pinned version");
-    expect(screen.queryByText(/unreported-pack/)).toBeNull();
+    await userEvent.click(
+      await screen.findByRole("button", { name: "claude-pack CLI version" }),
+    );
     expect(
-      screen.queryByLabelText("unreported-pack pinned version"),
-    ).toBeNull();
-    await userEvent.clear(field);
-    await userEvent.type(field, "1.3.0");
-    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+      await screen.findByRole("switch", { name: "Auto-download updates" }),
+    ).toBeTruthy();
+    expect(screen.queryByLabelText("claude-pack pinned version")).toBeNull();
+    expect(screen.queryByText(/unreported-pack/)).toBeNull();
+    await userEvent.keyboard("{Escape}");
+    await userEvent.click(
+      screen.getByRole("switch", { name: "Download updates automatically" }),
+    );
     expect(editor.paramsOf("environment.configuration.items.put")).toEqual([
       {
         environmentId: "env-a",
         kind: "pack_policy",
         key: "claude",
         os: null,
-        value: { pinnedVersion: "1.3.0", autoDownload: true },
+        value: { pinnedVersion: "1.2.0", autoDownload: false },
         revision: 3,
         from: null,
       },
@@ -580,8 +672,9 @@ describe("Provider settings for an environment", () => {
     const viewer = mountVerifiedTeamProvidersPage(
       poolSource("viewer"),
       providerHandlers,
-      { "providers.list": { major: 10, minor: 20 } },
+      negotiated,
     );
+    negotiateMethodsOn(reachableHost.hostId, negotiated);
     render(<EnvironmentProviderSource />, { wrapper: viewer.Wrapper });
     await userEvent.click(
       await screen.findByRole("tab", { name: "CLI & Args" }),
@@ -596,6 +689,19 @@ describe("Provider settings for an environment", () => {
     expect(updates.getAttribute("aria-checked")).toBe("true");
     expect(screen.queryByText(/unreported-pack/)).toBeNull();
     expect(screen.queryByLabelText("claude pinned version")).toBeNull();
+    expect(screen.queryByLabelText("claude-pack pinned version")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: /Add custom path/i }),
+    ).toBeNull();
+    await userEvent.click(
+      await screen.findByRole("button", { name: "claude-pack CLI version" }),
+    );
+    const autoDownload = await screen.findByRole("switch", {
+      name: "Auto-download updates",
+    });
+    expect(autoDownload.hasAttribute("disabled")).toBe(true);
+    await userEvent.keyboard("{Escape}");
     const enable = screen.getByRole("switch", {
       name: "Claude Code enabled",
     });

@@ -10,6 +10,7 @@ import {
 } from "@/lib/auth/auth-service";
 import {
   skillSeenSchema,
+  newSkillsSettingSchema,
   skillStaleSchema,
   skillWrittenSchema,
   type SkillWritten,
@@ -196,6 +197,20 @@ export async function writeSkillsSeen(
     requestInEnvironment(caller, { upTo }),
   );
   answerAs(answer, skillSeenSchema);
+}
+
+/** Sets how new skills start in the caller's environment, and answers whether they now start Frozen. Only the environment's reviewer is let. */
+export async function writeNewSkillsSetting(
+  caller: SkillStoreCaller,
+  frozen: boolean,
+): Promise<boolean> {
+  const answer = await callSkillStore(
+    caller.auth,
+    caller.userId,
+    "new-skills",
+    requestInEnvironment(caller, { frozen }),
+  );
+  return answerAs(answer, newSkillsSettingSchema).frozen;
 }
 
 export type SkillStoreWriteAnswer =

@@ -1081,9 +1081,8 @@ export interface IRemoteSession<
    * doubling backoff happened to re-fire) when the session had been ready
    * since second two. For a local transport "first open" happens once per
    * app run before anything could have errored, so never-on-first-open costs
-   * nothing there; for the remote session it is precisely the gap. Consumers
-   * already cooldown-coalesce (`wireAvailabilityRecovery`), so the extra
-   * emission is at most one host-scope invalidation per session build.
+   * nothing there. For the remote session it is precisely the gap. HostClient
+   * combines recovery reports from streams on the same host.
    */
   subscribeAvailabilityRecovered(listener: () => void): () => void;
   /**

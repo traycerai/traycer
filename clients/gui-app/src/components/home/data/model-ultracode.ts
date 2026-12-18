@@ -2,15 +2,11 @@ import type { ModelOption } from "@/components/home/data/landing-options";
 import { useHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-method";
 import { guiAgentModelUltracodeSchema } from "@traycer/protocol/host/agent/gui/unary-schemas";
 
-type UltracodeCarrierMethod =
-  | "epic.create"
-  | "epic.createChat"
-  | "epic.updateChatRunSettings";
+type UltracodeCarrierMethod = "epic.create" | "epic.createChat";
 
 const ULTRACODE_CARRIER_MINORS: Record<UltracodeCarrierMethod, number> = {
   "epic.create": 4,
   "epic.createChat": 4,
-  "epic.updateChatRunSettings": 2,
 };
 
 export function useUltracodeCarrierSupported(

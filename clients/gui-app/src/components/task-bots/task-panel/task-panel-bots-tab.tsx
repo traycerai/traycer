@@ -18,6 +18,8 @@ import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat
 import { useMutationStateOf } from "@/hooks/use-mutation-state-of";
 import { Lock, Plus } from "lucide-react";
 import { WorkingDots } from "@/components/layout/tabs/side-strip/task-list-row";
+import { UnreadWord } from "@/components/layout/tabs/side-strip/unread-word";
+import { useUnreadReply } from "@/components/notifications/notification-indicator-context";
 import {
   rowControlSize,
   SIDEBAR_REVEAL_HIGHLIGHT_CLASS,
@@ -67,6 +69,7 @@ import {
 import { epicMutationKeys } from "@/lib/query-keys";
 import { useSampledNow } from "@/lib/relative-time";
 import { useExistingChatSessionHandle } from "@/lib/registries/chat-session-registry";
+import { sessionDrawsOpening } from "@/components/epic-canvas/renderers/chat-tile-opening";
 import { chatActivityIndicator } from "@/stores/chats/chat-run-activity";
 import { useNewTaskHandoff } from "@/stores/epics/use-new-task-handoff";
 import { Button } from "@/components/ui/button";
@@ -111,7 +114,6 @@ import {
   botActivityParts,
   needsYouAsk,
   inMyThreads,
-  threadUnread,
   newestStartedFirst,
 } from "./task-thread-state";
 import {
@@ -729,8 +731,8 @@ function TaskBotsHeading(props: {
             <PanelIconButton
               label="Add a bot"
               onClick={() => {
-                const focused = addBot(props.epicId);
-                if (focused && closeDrawer !== null) closeDrawer();
+                addBot(props.epicId);
+                closeDrawer?.();
               }}
             >
               <Plus />
@@ -930,10 +932,14 @@ function TaskBotFlatRow(props: {
 }): ReactNode {
   const { bot, thread } = props;
   const front = use(FrontBotContext) === bot.chat.id;
-  const unread = useThreadReadStore(
-    (state) =>
-      thread !== null && threadUnread({ byChatId: state.byChatId }, thread),
-  );
+  // The row's own chat's unread reply, a bot's or a thread's alike: read under
+  // the chat's host, as its Failed is; a chat with none is not unread.
+  const rowChat = thread?.chat ?? bot.chat;
+  const unread =
+    useUnreadReply(
+      { epicId: props.epicId, chatId: rowChat.id },
+      rowChat.hostId,
+    ) && rowChat.hostId !== null;
   const threadInFront = useChatInFrontOnCanvas(props.threads);
   // Of a bot and its threads, only the row the person selected is lit: the
   // one in the active pane, else the threads in front over their bot. The
@@ -954,6 +960,7 @@ function TaskBotFlatRow(props: {
           tabId={props.tabId}
           sessionHostId={props.sessionHostId}
           bot={bot}
+          unread={unread}
           filled={botLit}
           startsThreads={botStartsThreads(bot.chat.hostId, props.sessionHostId)}
           revealed={revealed}
@@ -1006,6 +1013,8 @@ function TaskBotRow(props: {
   readonly tabId: string;
   readonly sessionHostId: string;
   readonly bot: TaskBotSummary;
+  /** The bot sent the person a message they have not read: its name is bold. */
+  readonly unread: boolean;
   /** Whether the row is the selected one, lit as a selected thread row is. */
   readonly filled: boolean;
   readonly startsThreads: boolean;
@@ -1101,8 +1110,14 @@ function TaskBotRow(props: {
         >
           <div className="flex min-w-0 items-center gap-1.5">
             {powers === "set-aside" ? (
-              <span className="min-w-0 truncate text-ui-sm text-foreground">
+              <span
+                className={cn(
+                  "min-w-0 truncate text-ui-sm text-foreground",
+                  props.unread && "font-semibold",
+                )}
+              >
                 {title}
+                {props.unread ? <UnreadWord /> : null}
               </span>
             ) : (
               <NeedsYouRowTooltip label={needsYouLabel(bot.state, powers)}>
@@ -1110,6 +1125,7 @@ function TaskBotRow(props: {
                   type="button"
                   className={cn(
                     "min-w-0 truncate text-start text-ui-sm text-foreground outline-none before:absolute before:inset-0 before:rounded-lg before:content-[''] focus-visible:before:ring-3 focus-visible:before:ring-ring/50",
+                    props.unread && "font-semibold",
                     cursorClass,
                   )}
                   onClick={() => {
@@ -1117,6 +1133,7 @@ function TaskBotRow(props: {
                   }}
                 >
                   {title}
+                  {props.unread ? <UnreadWord /> : null}
                 </button>
               </NeedsYouRowTooltip>
             )}
@@ -1229,6 +1246,11 @@ function ArchivedThreadsRow(props: {
   );
 }
 
+/** A thread row's tone: bold at full strength for an unread reply, else muted. */
+function threadToneClass(unread: boolean): string {
+  return unread ? "font-semibold text-foreground" : "text-foreground/75";
+}
+
 function TaskThreadRow(props: {
   readonly epicId: string;
   readonly tabId: string;
@@ -1241,12 +1263,7 @@ function TaskThreadRow(props: {
   readonly outranked: boolean;
 }): ReactNode {
   const { thread } = props;
-  const title = useThreadDisplayTitle({
-    epicId: props.epicId,
-    thread: thread.chat,
-    bot: props.bot,
-    sessionHostId: props.sessionHostId,
-  });
+  const title = useThreadDisplayTitle(thread.chat);
   const inFront = useChatInFrontOnCanvas([
     taskChatIdentity(thread.chat, props.sessionHostId),
   ]);
@@ -1290,7 +1307,7 @@ function TaskThreadRow(props: {
           THREAD_ROW_ELBOW_CLASS,
           props.first && THREAD_FIRST_CLASS,
           THREAD_ROW_BODY_CLASS,
-          "text-foreground/75",
+          threadToneClass(props.unread),
           cursorClass,
           isDragging && "opacity-60",
         )}
@@ -1299,6 +1316,7 @@ function TaskThreadRow(props: {
         <Lock className="size-3 shrink-0" aria-hidden />
         {externalMark}
         <ThreadRowTitle title={title} powers={powers} shown={inDrawer} />
+        {props.unread ? <UnreadWord /> : null}
         <span className="contents" onPointerDown={stopRowDrag}>
           <ReportIssueAction
             context={setAsideReportContext("thread")}
@@ -1332,7 +1350,7 @@ function TaskThreadRow(props: {
           inDrawer && "pe-10",
           "hover:bg-foreground/6 focus-visible:ring-3 focus-visible:ring-ring/50",
           SIDEBAR_REVEAL_HIGHLIGHT_CLASS,
-          props.unread ? "font-semibold text-foreground" : "text-foreground/75",
+          threadToneClass(props.unread),
           inFront && !props.outranked && "bg-foreground/6",
           cursorClass,
           isDragging && "opacity-60",
@@ -1347,6 +1365,7 @@ function TaskThreadRow(props: {
         )}
         {externalMark}
         <ThreadRowTitle title={title} powers={powers} shown={inDrawer} />
+        {props.unread ? <UnreadWord /> : null}
         {thread.working ? <WorkingDots /> : null}
         {thread.needsYou ? <PanelNeedsYouDot /> : null}
       </button>
@@ -1370,7 +1389,7 @@ function TeammateBotThreadRow(props: {
   ) => void;
 }): ReactNode {
   const { chat } = props;
-  const title = chat.title ?? "";
+  const title = displayTitle(chat.title ?? "", "thread");
   const line = useTeammateChatLine(props.epicId, chat);
   const inFront = useChatInFrontOnCanvas([
     {
@@ -1429,12 +1448,7 @@ function ArchivedThreadRow(props: {
   readonly first: boolean;
 }): ReactNode {
   const { thread } = props;
-  const title = useThreadDisplayTitle({
-    epicId: props.epicId,
-    thread,
-    bot: props.bot,
-    sessionHostId: props.sessionHostId,
-  });
+  const title = useThreadDisplayTitle(thread);
   const inDrawer = useTaskPanelDrawerClose() !== null;
   const powers = useChatRowPowers(thread.id, thread.hostId);
   // Set aside: Report is all it offers, archived or not, as a live row.
@@ -1546,20 +1560,26 @@ function useBotRowState(epicId: string, bot: TaskBotSummary): TaskBotState {
   const { chat, state } = bot;
   const opening = useNewTaskHandoff(epicId);
   const handle = useExistingChatSessionHandle(epicId, chat.id, chat.hostId);
-  const inTurn = useSyncExternalStore(
-    handle?.store.subscribe ?? subscribeToNothing,
-    () =>
-      handle !== null &&
-      chatActivityIndicator(handle.store.getState()) === "turn",
-  );
-  const firstMessage =
+  const matchesOpening =
     opening?.chatId === chat.id && opening.hostId === chat.hostId;
+  const awaitingDispatch = matchesOpening && opening.status !== "sending";
+  const inOpeningOrTurn = useSyncExternalStore(
+    handle?.store.subscribe ?? subscribeToNothing,
+    () => {
+      if (handle === null) return matchesOpening;
+      const session = handle.store.getState();
+      return (
+        chatActivityIndicator(session) === "turn" ||
+        (matchesOpening && sessionDrawsOpening(session, awaitingDispatch))
+      );
+    },
+  );
   if (
     state.activity !== "idle" ||
     state.needsYou !== null ||
     state.failed ||
     !chat.ownedByViewer ||
-    !(firstMessage || inTurn)
+    !inOpeningOrTurn
   )
     return state;
   return { ...state, activity: "working" };

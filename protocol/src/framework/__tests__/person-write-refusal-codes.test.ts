@@ -5,7 +5,7 @@ import { unaryResponsePayloadSchema } from "@traycer/protocol/host-transport/mux
 import { HostRpcError } from "@traycer/protocol/host-transport/remote/rpc-types";
 
 /**
- * The three codes a person's own sign-in message gets when the chat it was sent
+ * The codes a person's own sign-in message gets when the chat it was sent
  * to is closed to people: they travel the wire as their own codes, and a client
  * that predates them reads each as RPC_ERROR with the sentence kept.
  */
@@ -19,6 +19,14 @@ const REFUSALS = [
   [
     "CHAT_NOT_CHECKED",
     "We couldn't finish checking this chat. It's read-only for now.",
+  ],
+  [
+    "CHAT_KIND_CONFLICT",
+    "This chat is read-only because this computer and your account disagree on what kind of chat it is. Report it so we can fix it.",
+  ],
+  [
+    "CHAT_ACCESS_UNAVAILABLE",
+    "We couldn't load access details for this chat. It's read-only for now.",
   ],
 ] as const;
 

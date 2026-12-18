@@ -46,7 +46,7 @@ import { useHostLocalTasksStore } from "@/stores/layout/host-local-tasks-store";
 import { isRealEpicTitle } from "@/lib/display-title";
 import {
   cloudEpicTasksQueryKeyMatchesScope,
-  currentTasksPinTailQueryKeyMatchesScope,
+  epicListPinnedQueryKeyMatchesScope,
   epicTaskContextsQueryKeyMatchesScope,
   epicPinReadingQueryKeyMatchesScope,
   setEpicLocalHomeInCloudTaskCaches,
@@ -217,9 +217,9 @@ function attachTitleCacheSync(
     if (!Array.isArray(queryKey)) return;
     if (
       !cloudEpicTasksQueryKeyMatchesScope(queryKey, scope) &&
+      !epicListPinnedQueryKeyMatchesScope(queryKey, scope) &&
       !epicTaskContextsQueryKeyMatchesScope(queryKey, scope) &&
-      !epicPinReadingQueryKeyMatchesScope(queryKey, scope) &&
-      !currentTasksPinTailQueryKeyMatchesScope(queryKey, scope)
+      !epicPinReadingQueryKeyMatchesScope(queryKey, scope)
     ) {
       return;
     }

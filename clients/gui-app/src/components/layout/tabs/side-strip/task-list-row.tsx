@@ -54,6 +54,7 @@ import {
   type SideRowFrame,
   type SideTabRowClose,
 } from "./side-tab-row";
+import { UnreadWord } from "./unread-word";
 
 /**
  * One open tab in the task list, as paint only: one line, the same height
@@ -79,6 +80,8 @@ export function TaskListRow(props: {
   readonly selected: boolean;
   /** The row is a draft not yet sent, which says so in place of a time. */
   readonly draft: boolean;
+  /** A bot in the task sent the person a message they have not read: the name is bold. */
+  readonly unread: boolean;
   /**
    * Draws the people icon after the name: a team's task or one shared with
    * the person, where no environment heading says so.
@@ -174,6 +177,7 @@ export function TaskListRow(props: {
           <>
             <RowTitle
               draft={props.draft}
+              unread={props.unread}
               row={props.row}
               title={props.title}
               peopleMark={props.peopleMark}
@@ -239,6 +243,7 @@ export function TaskListRow(props: {
  */
 function RowTitle(props: {
   readonly draft: boolean;
+  readonly unread: boolean;
   readonly row: TaskListGroupInput;
   readonly title: ReactNode;
   readonly peopleMark: boolean;
@@ -280,6 +285,7 @@ function RowTitle(props: {
           SIDE_TAB_TITLE_CLASS,
           "flex min-w-0 flex-1 items-center truncate",
           (draft || kept) && NAME_FLOOR_CLASS,
+          props.unread && "font-semibold",
           props.className,
         )}
       >
@@ -290,6 +296,7 @@ function RowTitle(props: {
             <span ref={ref} data-task-row-name-text className="inline-block">
               {props.title}
             </span>
+            {props.unread ? <UnreadWord /> : null}
           </span>
         ) : (
           props.title
@@ -893,10 +900,11 @@ function LabelsMeasure(props: {
 }
 
 /**
- * Shows or hides what is in the selected task, beside its tab element: dim
- * while the panel is shut, lit on its own fill while it is open. In the phone's
- * drawer it is 30px, so it stays inside the row's 34px line, at the row's own
- * edge.
+ * Shows or hides what is in the selected task, beside its tab element, where
+ * the task draws no column of its own (a narrow window and the phone's
+ * drawer): dim while the panel is shut, lit on its own fill while it is open.
+ * In the phone's drawer it is 30px, so it stays inside the row's 34px line, at
+ * the row's own edge.
  */
 function PanelToggle(props: {
   readonly expanded: boolean;

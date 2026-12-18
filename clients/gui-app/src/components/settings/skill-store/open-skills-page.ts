@@ -12,7 +12,7 @@ import {
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { useSkillsPickStore } from "@/stores/settings/skills-pick-store";
 import {
-  armSkillActivityOpenIntent,
+  armSkillPageOpenIntent,
   armSkillReviewOpenIntent,
   type SkillOpened,
 } from "@/stores/tabs/settings-open-intent-store";
@@ -104,5 +104,23 @@ export function openSkill(
  */
 export function openSkillActivity(environment: SkillsPickEnvironment): void {
   openSkillsPage(environmentPick(environment));
-  armSkillActivityOpenIntent({ environmentId: environment.environmentId });
+  armSkillPageOpenIntent({
+    environmentId: environment.environmentId,
+    opens: "activity",
+  });
+}
+
+/**
+ * Opens an environment's Skills page on its Skills tab with nothing open over
+ * it, where Needs approval leads, as the bell's row for several skills waiting
+ * there does.
+ */
+export function openSkillsNeedsApproval(
+  environment: SkillsPickEnvironment,
+): void {
+  openSkillsPage(environmentPick(environment));
+  armSkillPageOpenIntent({
+    environmentId: environment.environmentId,
+    opens: "needs approval",
+  });
 }

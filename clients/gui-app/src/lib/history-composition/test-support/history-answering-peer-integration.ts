@@ -351,7 +351,7 @@ function historyRenameMessenger(
 function stageHistoryRenameMethods(hostIds: ReadonlyArray<string>): void {
   for (const hostId of hostIds) {
     recordNegotiatedHostManifest(hostId, {
-      "epic.listTasks": { major: 1, minor: 6 },
+      "epic.listTasks": { major: 1, minor: 11 },
       "epic.localHistory.read": { major: 1, minor: 0 },
       "epic.updateTitle": { major: 1, minor: 0 },
     });

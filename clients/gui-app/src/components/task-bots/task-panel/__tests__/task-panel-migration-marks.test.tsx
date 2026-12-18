@@ -28,11 +28,17 @@ import {
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
+  NotificationIndicatorsContext,
+  createNotificationIndicatorsStore,
+} from "@/components/notifications/notification-indicator-context";
+import { EMPTY_NOTIFICATION_INDICATOR_STATE } from "@/stores/notifications/notification-indicator-state";
+import {
   __getOpenEpicRegistryForTests,
   EpicSessionContext,
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
+import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
 import type { ChatMigrationResult } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 import { TaskPanelBotsTab } from "../task-panel-bots-tab";
 import { useOpenTaskBots } from "../use-task-bots";
@@ -67,6 +73,7 @@ vi.mock("@tanstack/react-router", async (importOriginal) => ({
 const EPIC_ID = "epic-migration-marks";
 const HOST = "host-a";
 const OWNER = "owner-1";
+const indicators = createNotificationIndicatorsStore({ epics: {}, chats: {} });
 
 const DONE: ChatMigrationResult = {
   runId: 1,
@@ -74,7 +81,7 @@ const DONE: ChatMigrationResult = {
   outcome: "done",
   reason: null,
   kindlessAreUpdating: false,
-  exemptChatIds: [],
+  chatCreateReadiness: "ready",
   uncheckedChatIds: [],
   setAsideChatIds: [],
   counts: { labelled: 0, unchecked: 0, setAside: 0, waiting: 0 },
@@ -101,7 +108,6 @@ function warmTask(): void {
   warmEpic(EPIC_ID, [
     kindless("unchecked", {}),
     kindless("updating", {}),
-    kindless("exempt", {}),
     kindless("elsewhere", { hostId: "host-b" }),
     kindless("set-aside", {}),
     kindless("nested", { parentId: "unchecked" }),
@@ -154,7 +160,6 @@ function stateEveryKind(): void {
 
 const HELD: Partial<ChatMigrationResult> = {
   kindlessAreUpdating: true,
-  exemptChatIds: [named("exempt")],
   uncheckedChatIds: [named("unchecked"), named("nested")].map((chat) => ({
     ...chat,
     reason: "no-evidence" as const,
@@ -182,11 +187,13 @@ function renderBotsTab(): void {
   render(
     <QueryClientProvider client={queryClient}>
       <TooltipProvider>
-        <EpicSessionContext
-          value={__getOpenEpicRegistryForTests().peek(EPIC_ID)}
-        >
-          <BotsTab />
-        </EpicSessionContext>
+        <NotificationIndicatorsContext.Provider value={indicators}>
+          <EpicSessionContext
+            value={__getOpenEpicRegistryForTests().peek(EPIC_ID)}
+          >
+            <BotsTab />
+          </EpicSessionContext>
+        </NotificationIndicatorsContext.Provider>
       </TooltipProvider>
     </QueryClientProvider>,
   );
@@ -224,24 +231,27 @@ async function offersNewThread(chatId: string): Promise<boolean> {
 
 beforeEach(() => {
   taskPanelLayout.reset();
+  indicators.setState({ epics: {}, chats: {} }, true);
+  useTaskPanelStore.setState(useTaskPanelStore.getInitialState(), true);
   warmTask();
 });
 
 afterEach(() => {
   cleanup();
   coolAllEpics();
+  indicators.setState({ epics: {}, chats: {} }, true);
+  useTaskPanelStore.setState(useTaskPanelStore.getInitialState(), true);
   useDesktopDialogStore.setState(useDesktopDialogStore.getInitialState(), true);
 });
 
 describe("the task panel's Bots list while chats carry a reason", () => {
-  it("marks each top-level kind-less chat where it already lists it: with its reason, or not ready on another computer, and open only when exempt", () => {
+  it("marks each top-level kind-less chat where it already lists it: with its reason, or not ready on another computer", () => {
     renderBotsTab();
     setResult(HELD);
 
     expect(marks()).toEqual({
       unchecked: "unchecked",
       updating: "updating",
-      exempt: "full",
       elsewhere: "unknown",
       "set-aside": "set-aside",
     });
@@ -266,13 +276,7 @@ describe("the task panel's Bots list while chats carry a reason", () => {
     stateEveryKind();
     setResult({});
 
-    expect(Object.values(marks())).toEqual([
-      "full",
-      "full",
-      "full",
-      "full",
-      "full",
-    ]);
+    expect(Object.values(marks())).toEqual(["full", "full", "full", "full"]);
     expect(screen.queryByText("Read-only until updated")).toBeNull();
     expect(await offersNewThread("set-aside")).toBe(true);
   });
@@ -309,6 +313,85 @@ describe("the task panel's Bots list while chats carry a reason", () => {
     expect(useDesktopDialogStore.getState().reportIssueContext?.title).toBe(
       "This bot couldn't be updated",
     );
+  });
+});
+
+describe("unread replies on set-aside rows", () => {
+  it("marks a set-aside bot and thread unread without adding open controls", () => {
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (handle === null) throw new Error("task is not warm");
+    const state = handle.store.getState();
+    const setAsideThread = chatProjection("set-aside-thread", {
+      title: "Read only thread",
+      userId: OWNER,
+      hostId: HOST,
+      chatKind: "thread",
+      threadOf: "set-aside",
+      parentId: "set-aside",
+      updatedAt: 3,
+    });
+    handle.store.setState({
+      chats: {
+        ...state.chats,
+        allIds: [...state.chats.allIds, setAsideThread.id],
+        byId: { ...state.chats.byId, [setAsideThread.id]: setAsideThread },
+      },
+    });
+    indicators.setState({
+      epics: {},
+      chats: {},
+      byOriginHostId: {
+        [HOST]: {
+          epics: {},
+          chats: {
+            "set-aside": {
+              ...EMPTY_NOTIFICATION_INDICATOR_STATE,
+              unreadDone: true,
+              unreadCount: 0,
+            },
+            "set-aside-thread": {
+              ...EMPTY_NOTIFICATION_INDICATOR_STATE,
+              unreadDone: true,
+              unreadCount: 0,
+            },
+          },
+        },
+      },
+    });
+    useDesktopDialogStore.setState({ reportIssueAvailable: true });
+    useTaskPanelStore.getState().setThreadFilter("tab-1", "all");
+    renderBotsTab();
+    setResult({
+      ...HELD,
+      setAsideChatIds: [
+        ...(HELD.setAsideChatIds ?? []),
+        named("set-aside-thread"),
+      ],
+    });
+
+    const bot = rowOf("set-aside");
+    expect(bot.textContent).toContain(", unread");
+    expect(bot.querySelector(".font-semibold")).not.toBeNull();
+    expect(
+      within(bot)
+        .getAllByRole("button")
+        .map((button) => button.textContent),
+    ).toEqual([""]);
+    expect(
+      within(bot).getByRole("button", { name: "Report issue" }),
+    ).toBeTruthy();
+
+    const thread = screen
+      .getAllByTestId("task-panel-thread-row")
+      .find((row) => row.dataset.chatPowers === "set-aside");
+    if (thread === undefined)
+      throw new Error("set-aside thread row is missing");
+    expect(thread.textContent).toContain(", unread");
+    expect(thread.className).toContain("font-semibold");
+    expect(
+      within(thread).getByRole("button", { name: "Report issue" }),
+    ).toBeTruthy();
+    expect(within(thread).getAllByRole("button")).toHaveLength(1);
   });
 });
 

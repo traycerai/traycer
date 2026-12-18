@@ -263,6 +263,27 @@ describe("browserViewIpcPayload.agentFocusReport", () => {
       }).success,
     ).toBe(false);
   });
+
+  it("keeps a finite bracketOpened guestScale, leaves it absent, and reads a non-finite one as 1", () => {
+    const parse = (extra: object): unknown =>
+      browserViewIpcPayload.agentFocusReport.parse({
+        kind: "bracketOpened",
+        bracketId: "b1",
+        ...extra,
+      });
+    expect(parse({ guestScale: 217 / 402 })).toEqual({
+      kind: "bracketOpened",
+      bracketId: "b1",
+      guestScale: 217 / 402,
+    });
+    expect(parse({})).toEqual({ kind: "bracketOpened", bracketId: "b1" });
+    for (const guestScale of [Number.NaN, Infinity, -Infinity]) {
+      expect(parse({ guestScale })).toMatchObject({ guestScale: 1 });
+    }
+    // The sender treats non-positive values as unit scale.
+    expect(parse({ guestScale: 0 })).toMatchObject({ guestScale: 0 });
+    expect(parse({ guestScale: -0.5 })).toMatchObject({ guestScale: -0.5 });
+  });
 });
 
 describe("browserViewIpcPayload.annotationTargetChatLabel", () => {

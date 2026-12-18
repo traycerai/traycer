@@ -385,7 +385,7 @@ function openEpicSessionWithPublishedHead(): OpenedStoreForTest {
   };
   session.store.setState({
     chatRecordHeads: {
-      [chatRecordKey(OWNER_USER_ID, "chat-1")]: head,
+      [chatRecordKey(OWNER_USER_ID, OWNER_HOST_ID, "chat-1")]: head,
     },
   });
   activeEpicSession.current = session;

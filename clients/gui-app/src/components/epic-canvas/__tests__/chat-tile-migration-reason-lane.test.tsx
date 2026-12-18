@@ -20,15 +20,14 @@ import {
   AGENT_NOTICE,
   SET_ASIDE_NOTICE,
   NAMED,
+  emitHostVerdict,
   waitForOpenConversation,
   publishKindlessRecord,
-  publishRecord,
   setResult,
 } from "./chat-tile-migration-reason-harness";
 
-// A chat the lane names (made on a held file, exempt from the update), a
-// pending question drawn in full, and a chat set aside: the notice or the card
-// each shows, and what each lets the person do.
+// A pending question drawn in full, and a chat set aside: the notice or the
+// card each shows, and what each lets the person do.
 
 beforeEach(() => {
   resetQueueEditTileTest();
@@ -36,61 +35,50 @@ beforeEach(() => {
 });
 afterEach(cleanUpQueueEditTileTest);
 
-describe("a chat made on a held file, which the lane names exempt", () => {
-  it("made as an agent's agent takes no person's message, as a stated agent", async () => {
+describe("access verdicts reflected on composer and interview card", () => {
+  it("keeps an agent chat closed while bot stays open", async () => {
     renderChatTile();
     await waitForOpenConversation();
-    publishKindlessRecord();
 
-    setResult({
-      exemptChatIds: [
-        { ownerUserId: "owner-1", chatId: CHAT_ARTIFACT.id, kind: "agent" },
-      ],
-    });
+    emitHostVerdict({ kind: "agent" }, { kind: "refused", code: "agent" });
 
     expect(screen.getByText(AGENT_NOTICE)).not.toBeNull();
     expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
+
+    emitHostVerdict({ kind: "bot" }, { kind: "allowed" });
+
+    expect(screen.queryByText(AGENT_NOTICE)).toBeNull();
+    expect(screen.getByRole("button", { name: "Send" })).not.toBeNull();
   });
-
-  it.each([["bot"], [null]] as const)(
-    "made as %s, or with no kind said, is open",
-    async (kind) => {
-      renderChatTile();
-      await waitForOpenConversation();
-      publishKindlessRecord();
-
-      setResult({
-        exemptChatIds: [
-          { ownerUserId: "owner-1", chatId: CHAT_ARTIFACT.id, kind },
-        ],
-      });
-
-      expect(screen.queryByText(AGENT_NOTICE)).toBeNull();
-      expect(screen.getByRole("button", { name: "Send" })).not.toBeNull();
-    },
-  );
 });
-
 describe("a pending question drawn in full", () => {
   afterEach(() => {
     setCourierDetailedView(CHAT_ARTIFACT.id, false);
   });
 
   it.each([
-    ["being updated", null, { kindlessAreUpdating: true }, UPDATING_NOTICE],
-    ["whose stated kind is agent", "agent", {}, AGENT_NOTICE],
-  ] as const)(
+    [
+      "being updated",
+      { kind: "historical", historical: { state: "updating" } } as const,
+      "updating" as const,
+      UPDATING_NOTICE,
+    ],
+    [
+      "whose stated kind is agent",
+      { kind: "agent" } as const,
+      "agent" as const,
+      AGENT_NOTICE,
+    ],
+  ])(
     "a chat %s says why above the card, and the card's Answer and Skip are closed",
-    async (_what, chatKind, result, notice) => {
+    async (_what, chatRole, code, notice) => {
       setCourierDetailedView(CHAT_ARTIFACT.id, true);
       // A question waits on the person only while its turn runs.
       hostState.turnRunning = true;
       renderChatTile();
       await screen.findByText("Host chat content");
-      publishRecord(chatKind);
-      setResult(result);
-
       emitPendingQuestion("Which path should we take?");
+      emitHostVerdict(chatRole, { kind: "refused", code });
 
       const card = await screen.findByTestId("interview-card");
       expect(screen.getByText(notice)).not.toBeNull();
@@ -116,12 +104,13 @@ describe("a pending question drawn in full", () => {
     hostState.turnRunning = true;
     renderChatTile();
     await screen.findByText("Host chat content");
-    publishRecord(null);
-    setResult({ kindlessAreUpdating: true });
+    emitHostVerdict(
+      { kind: "historical", historical: { state: "updating" } },
+      { kind: "refused", code: "updating" },
+    );
     expect(screen.getByText(UPDATING_NOTICE)).not.toBeNull();
 
-    publishRecord("bot");
-    setResult({});
+    emitHostVerdict({ kind: "bot" }, { kind: "allowed" });
     await waitFor(() => {
       expect(screen.queryByText(UPDATING_NOTICE)).toBeNull();
     });
@@ -159,6 +148,7 @@ describe("a chat set aside", () => {
           sendAction: () => undefined,
           sameTurnSteeringProtocolSupported: () => true,
           queuedWorktreeIntentProtocolSupported: () => true,
+          accessPublicationProtocolSupported: () => true,
           draftBlobBridgeSupported: () => true,
           requestTranscriptRange: () => undefined,
           requestResnapshot: () => undefined,

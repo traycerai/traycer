@@ -20,7 +20,7 @@ import {
 import { describe, expect, it } from "vitest";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { SANDBOX_START_SLOT_UNAVAILABLE } from "@traycer/protocol/host/sandbox-control";
-import { sandboxWakeCapacityRefusalMessage } from "@traycer-clients/shared/host-client/sandbox-control";
+import { sandboxWakeRefusalMessage } from "@traycer-clients/shared/host-client/sandbox-control";
 
 describe("a marked claim whose sandbox rests, woken by the person's Retry", () => {
   it("records the rest as uncertain once, then wakes, sends once and records the receipt", async () => {
@@ -102,8 +102,7 @@ describe("a marked claim whose sandbox rests, woken by the person's Retry", () =
     await waitFor(() => {
       expect(
         within(line).getByText(
-          sandboxWakeCapacityRefusalMessage(SANDBOX_START_SLOT_UNAVAILABLE) ??
-            "",
+          sandboxWakeRefusalMessage(SANDBOX_START_SLOT_UNAVAILABLE) ?? "",
         ),
       ).toBeDefined();
     });

@@ -7,7 +7,7 @@ import {
   useRouterState,
 } from "@tanstack/react-router";
 import { useState } from "react";
-import { act, render, renderHook } from "@testing-library/react";
+import { act, cleanup, render, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   useAmbientHistorySearchState,
@@ -26,6 +26,20 @@ import {
   type HistorySearchPatch,
 } from "@/lib/history-search";
 import { useHistorySearchStore } from "@/stores/home/history-search-store";
+import {
+  applyDesktopClear,
+  bindAccountPreferences,
+  installedAccountPreferences,
+  openDesktopPreferences,
+  requestDesktopClear,
+  subscribeAccountPreferences,
+} from "@/lib/persist/preference-storage";
+import {
+  DesktopStateTestMain,
+  freshAccountRecords,
+} from "@/lib/persist/__tests__/desktop-state-test-bridge";
+import { startAccountPreferenceEdge } from "@/providers/account-preference-edge";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   PHONE_WIDTH,
   restoreWindowWidth,
@@ -222,6 +236,7 @@ describe("history search state hooks", () => {
       vi.useFakeTimers();
     });
     afterEach(() => {
+      act(() => bindAccountPreferences(null));
       vi.useRealTimers();
       restoreWindowWidth();
     });
@@ -277,6 +292,67 @@ describe("history search state hooks", () => {
         await router.latestLoadPromise;
       });
       expect(router.state.location.pathname).toBe(PRIOR_ROUTE);
+    });
+
+    it.each([0, HISTORY_SEARCH_DEBOUNCE_MS * 2])(
+      "drops a pending query before the next account filters after %i ms",
+      async (delay) => {
+        bindAccountPreferences({
+          accountId: "history-account-a",
+          legacyEmail: null,
+        });
+        const { router, latest, type, commit, advance } =
+          await mountRouteSearch();
+        type("query-from-account-a");
+        act(() =>
+          bindAccountPreferences({
+            accountId: "history-account-b",
+            legacyEmail: null,
+          }),
+        );
+        expect(latest().search.query).toBe("");
+        await advance(delay);
+        await commit({ ownershipScopes: ["shared"] });
+        await advance(HISTORY_SEARCH_DEBOUNCE_MS * 2);
+        expect(parseHistorySearch(router.state.location.search)).toMatchObject({
+          query: "",
+          ownershipScopes: ["shared"],
+        });
+        expect(useHistorySearchStore.getState().search.query).toBe("");
+      },
+    );
+
+    it("drops account A's query after debounce while its filter navigation is pending", async () => {
+      bindAccountPreferences({
+        accountId: "history-account-a",
+        legacyEmail: null,
+      });
+      const { router, latest, type, settle, holdNextLoader } =
+        await mountRouteSearch();
+
+      type("query-from-account-a");
+      const held = holdNextLoader();
+      await act(async () => {
+        vi.advanceTimersByTime(HISTORY_SEARCH_DEBOUNCE_MS);
+        await held.entered;
+      });
+      act(() =>
+        bindAccountPreferences({
+          accountId: "history-account-b",
+          legacyEmail: null,
+        }),
+      );
+      act(() => latest().update({ ownershipScopes: ["shared"] }));
+      await act(async () => {
+        held.release();
+        await router.latestLoadPromise;
+      });
+      await settle();
+
+      expect(parseHistorySearch(router.state.location.search)).toMatchObject({
+        query: "",
+        ownershipScopes: ["shared"],
+      });
     });
 
     describe("clearing", () => {
@@ -558,6 +634,193 @@ describe("history search state hooks", () => {
 
       expect(renders()).toBe(rendersBeforeAmbientUpdate);
       expect(latest().search).toEqual(DEFAULT_HISTORY_SEARCH);
+    });
+  });
+
+  describe("desktop same-account Local-data Clear and admission lifecycle", () => {
+    const CLEAR_ACCOUNT = "history-clear-account-a";
+    let main: DesktopStateTestMain | null = null;
+    let stopEdge: (() => void) | null = null;
+
+    function nextInstalled(accountId: string): Promise<void> {
+      if (installedAccountPreferences() === accountId) return Promise.resolve();
+      return new Promise((resolve) => {
+        const stop = subscribeAccountPreferences(() => {
+          if (installedAccountPreferences() === accountId) {
+            stop();
+            resolve();
+          }
+        });
+      });
+    }
+
+    beforeEach(async () => {
+      setWindowWidth(PHONE_WIDTH);
+      main = await DesktopStateTestMain.create();
+    });
+
+    afterEach(async () => {
+      stopEdge?.();
+      stopEdge = null;
+      cleanup();
+      bindAccountPreferences(null);
+      useAuthStore.setState({
+        status: "signed-out",
+        profile: null,
+        contextMetadata: null,
+      });
+      restoreWindowWidth();
+      if (main !== null) {
+        await main.close();
+        main = null;
+      }
+    });
+
+    it("clears route search on same-account Local-data Clear and prevents pre-Clear route state from leaking into subsequent sort changes", async () => {
+      if (main === null) throw new Error("expected DesktopStateTestMain");
+      main.setSignedIn(CLEAR_ACCOUNT, "history-clear@example.com");
+      useAuthStore.setState({
+        status: "signed-in",
+        profile: {
+          userId: CLEAR_ACCOUNT,
+          userName: "Alice",
+          email: "history-clear@example.com",
+        },
+        contextMetadata: { userId: CLEAR_ACCOUNT, username: "Alice" },
+      });
+      await openDesktopPreferences(main.bridge);
+      stopEdge = startAccountPreferenceEdge({ onLaterEdge: () => undefined });
+      await act(() => nextInstalled(CLEAR_ACCOUNT));
+
+      const { router, commit } = await mountRouteSearch();
+      await commit({ query: "cleared-secret", ownershipScopes: ["shared"] });
+      await main.flush();
+
+      expect(parseHistorySearch(router.state.location.search)).toMatchObject({
+        query: "cleared-secret",
+        ownershipScopes: ["shared"],
+      });
+      expect(useHistorySearchStore.getState().search.query).toBe(
+        "cleared-secret",
+      );
+
+      await act(async () => {
+        applyDesktopClear(await requestDesktopClear());
+        await router.latestLoadPromise;
+      });
+      expect(parseHistorySearch(router.state.location.search)).toEqual(
+        DEFAULT_HISTORY_SEARCH,
+      );
+      expect(useHistorySearchStore.getState().search).toEqual(
+        DEFAULT_HISTORY_SEARCH,
+      );
+      await act(() => nextInstalled(CLEAR_ACCOUNT));
+
+      await commit({ sort: "title-asc", sortExplicit: true });
+      await main.flush();
+
+      const expectedPostClear = {
+        ...DEFAULT_HISTORY_SEARCH,
+        sort: "title-asc",
+        sortExplicit: true,
+      };
+      expect(parseHistorySearch(router.state.location.search)).toEqual(
+        expectedPostClear,
+      );
+      expect(useHistorySearchStore.getState().search).toEqual(
+        expectedPostClear,
+      );
+      const loaded = await freshAccountRecords(main, CLEAR_ACCOUNT);
+      expect(loaded?.records["traycer-gui-app:history-search"]?.value).toEqual({
+        version: 1,
+        state: { search: { sort: "title-asc", sortExplicit: true } },
+      });
+    });
+
+    it("prevents an in-flight pre-Clear filter navigation from repopulating the store across Local-data Clear", async () => {
+      if (main === null) throw new Error("expected DesktopStateTestMain");
+      main.setSignedIn(CLEAR_ACCOUNT, "history-clear@example.com");
+      useAuthStore.setState({
+        status: "signed-in",
+        profile: {
+          userId: CLEAR_ACCOUNT,
+          userName: "Alice",
+          email: "history-clear@example.com",
+        },
+        contextMetadata: { userId: CLEAR_ACCOUNT, username: "Alice" },
+      });
+      await openDesktopPreferences(main.bridge);
+      stopEdge = startAccountPreferenceEdge({ onLaterEdge: () => undefined });
+      await act(() => nextInstalled(CLEAR_ACCOUNT));
+
+      const { router, latest, commit, settle, holdNextLoader } =
+        await mountRouteSearch();
+      const held = holdNextLoader();
+      act(() => {
+        latest().update({
+          query: "in-flight-secret",
+          ownershipScopes: ["shared"],
+        });
+      });
+      await held.entered;
+
+      await act(async () => {
+        applyDesktopClear(await requestDesktopClear());
+      });
+      await act(async () => {
+        held.release();
+        await settle();
+      });
+      expect(parseHistorySearch(router.state.location.search)).toEqual(
+        DEFAULT_HISTORY_SEARCH,
+      );
+      expect(useHistorySearchStore.getState().search).toEqual(
+        DEFAULT_HISTORY_SEARCH,
+      );
+      await act(() => nextInstalled(CLEAR_ACCOUNT));
+
+      await commit({ sort: "title-asc", sortExplicit: true });
+      await main.flush();
+
+      expect(parseHistorySearch(router.state.location.search)).toEqual({
+        ...DEFAULT_HISTORY_SEARCH,
+        sort: "title-asc",
+        sortExplicit: true,
+      });
+      expect(useHistorySearchStore.getState().search).toEqual({
+        ...DEFAULT_HISTORY_SEARCH,
+        sort: "title-asc",
+        sortExplicit: true,
+      });
+    });
+
+    it("keeps route search intact on non-Clear initial admission for the same account", async () => {
+      if (main === null) throw new Error("expected DesktopStateTestMain");
+      useAuthStore.setState({
+        status: "signed-in",
+        profile: {
+          userId: CLEAR_ACCOUNT,
+          userName: "Alice",
+          email: "history-clear@example.com",
+        },
+        contextMetadata: { userId: CLEAR_ACCOUNT, username: "Alice" },
+      });
+      await openDesktopPreferences(main.bridge);
+      stopEdge = startAccountPreferenceEdge({ onLaterEdge: () => undefined });
+
+      const { router, commit } = await mountRouteSearch();
+      await commit({
+        query: "keep-on-initial-admission",
+        ownershipScopes: ["shared"],
+      });
+
+      main.setSignedIn(CLEAR_ACCOUNT, "history-clear@example.com");
+      await act(() => nextInstalled(CLEAR_ACCOUNT));
+
+      expect(parseHistorySearch(router.state.location.search)).toMatchObject({
+        query: "keep-on-initial-admission",
+        ownershipScopes: ["shared"],
+      });
     });
   });
 });

@@ -88,8 +88,16 @@ import {
   useConfigurationItemWrites,
   type ConfigurationItemWrites,
 } from "./configuration-item-writes";
-import { TeamPackItem } from "./team-provider-items";
-import { TeamProviderLiveFacts } from "./team-provider-live-facts";
+import {
+  TeamPackItem,
+  type EnvironmentPackHostMenu,
+} from "./team-provider-items";
+import { TeamViewingHostBinding } from "./team-viewing-host-binding";
+import { TeamViewingHostPicker } from "./team-viewing-host-picker";
+import {
+  EnvironmentNoProfileRateLimits,
+  EnvironmentSelectedProfileLimits,
+} from "./environment-selected-profile-limits";
 import { ConfigurationProfiles } from "./team-configuration-profiles";
 import {
   TeamProviderRecordsContext,
@@ -111,6 +119,9 @@ import {
 } from "./team-provider-state-word";
 import { ConfigurationReadFailed } from "./team-read-failed";
 import { PROVIDER_ENV_TAB_SUBTITLE } from "@/components/settings/panels/provider-env-subtitle";
+import { EnvironmentProvidersGlobalStatus } from "@/components/settings/panels/providers-global-status";
+import { FallbackCrossLinkRow } from "@/components/settings/panels/fallback/fallback-cross-link-row";
+import { TraycerSubscriptionSection } from "@/components/settings/panels/traycer-subscription-section";
 import {
   canManageTeamProviderAccounts,
   mayChangeConfiguration,
@@ -143,8 +154,10 @@ import {
   type EnvironmentAccountDropdown,
 } from "./environment-local-sign-ins";
 import {
+  computerProviderState,
   environmentLocalSignInStatus,
   environmentProviderAccounts,
+  matchedHostProfileForRow,
 } from "./environment-provider-accounts";
 import {
   OFFLINE_REPORT_CACHE_MS,
@@ -252,6 +265,7 @@ export function EnvironmentProviderSource(): ReactNode {
     setPersonalLogin,
   } = useSignInRequests(source);
   const [personalFocus, setPersonalFocus] = useState<string | null>(null);
+  const [hostPickerOpen, setHostPickerOpen] = useState(false);
   const [os, setOs] = useState<EnvironmentOs>("any");
   const [issue, setIssue] = useState<ConfigurationWriteIssue>(null);
   const writes = useConfigurationItemWrites(query, (result) =>
@@ -314,6 +328,7 @@ export function EnvironmentProviderSource(): ReactNode {
     setSignInRequest(null);
     setPersonalLogin(null);
     setPersonalFocus(null);
+    setHostPickerOpen(false);
   };
   useProvidersDeepLinkSelection({
     providerId,
@@ -371,6 +386,56 @@ export function EnvironmentProviderSource(): ReactNode {
     ) ?? null;
   const onOutcome = (result: EnvironmentConfigurationItemWriteResponse): void =>
     setIssue(configurationWriteIssue(result));
+  const viewingProviderState = liveViewingProviderState(
+    viewingComputer,
+    providerId,
+  );
+  const matchedHostProfile = (rowKey: string): ProviderProfile | null =>
+    matchedHostProfileForRow(viewingProviderState, rowKey, profileRowsById);
+  const onSignInRateLimitProfile = (
+    targetProfileId: string,
+    hostId: string,
+  ): void => {
+    if (personal) {
+      setPersonalLogin({ providerId, profileId: targetProfileId, hostId });
+      return;
+    }
+    setSignInRequest({ providerId, profileId: targetProfileId, hostId });
+  };
+  const renderSelectedProfileLimits = (selectedRowKey: string): ReactNode => (
+    <EnvironmentSelectedProfileLimits
+      providerId={providerId}
+      selectedRowKey={selectedRowKey}
+      profileRowsById={profileRowsById}
+      computer={viewingComputer}
+      onSignInProfile={onSignInRateLimitProfile}
+      onOpenHostPicker={() => setHostPickerOpen(true)}
+    />
+  );
+  const noProfiles = hasNoEnvironmentProfiles({
+    personal,
+    profileRowsCount: profileRows.length,
+    records,
+    providerId,
+  });
+  const hostMenu: EnvironmentPackHostMenu | null =
+    viewingComputer === null || viewingProviderState === undefined
+      ? null
+      : {
+          hostId: viewingComputer.hostId,
+          packId: viewingProviderState.packId,
+          managedVersions: viewingProviderState.managedVersions,
+          managedVersionsUnavailable:
+            viewingProviderState.managedVersionsUnavailable,
+          macosRequirement: viewingProviderState.macosRequirement,
+        };
+  const headerAction = (
+    <EnvironmentHeaderGlobalStatus
+      viewingComputer={viewingComputer}
+      refetchItems={query.refetch}
+      refetchKeys={keyQuery.refetch}
+    />
+  );
 
   const { packId, pack, packHarnessIds, cliPathDiffingIds } =
     resolveEnvironmentPackInfo({
@@ -405,8 +470,11 @@ export function EnvironmentProviderSource(): ReactNode {
         personal,
         canEditSignIns,
         providerId,
+        hostId: scope.viewingHost?.hostId ?? null,
         setPersonalLogin,
       })}
+      matchedHostProfile={matchedHostProfile}
+      renderProfileLimits={renderSelectedProfileLimits}
       onOutcome={onOutcome}
     />
   );
@@ -439,11 +507,13 @@ export function EnvironmentProviderSource(): ReactNode {
       accountDropdown={accountDropdown}
       signInRequest={signInRequest}
       onSignInHandled={() => setSignInRequest(null)}
-      onSignInProfile={(profileId, hostId) =>
-        setSignInRequest({ providerId, profileId, hostId })
-      }
       viewingComputer={viewingComputer}
       onOutcome={onOutcome}
+      matchedHostProfile={matchedHostProfile}
+      renderProfileLimits={renderSelectedProfileLimits}
+      noProfiles={noProfiles}
+      onOpenHostPicker={() => setHostPickerOpen(true)}
+      hostMenu={hostMenu}
     />
   );
 
@@ -451,10 +521,11 @@ export function EnvironmentProviderSource(): ReactNode {
 
   return (
     <TeamProviderRecordsContext.Provider value={records}>
+      <TeamViewingHostBinding unavailable={null}>{null}</TeamViewingHostBinding>
       <ProvidersShell
         title={PROVIDERS_COPY.title}
         description={reachLine ?? PROVIDERS_COPY.description}
-        headerAction={null}
+        headerAction={headerAction}
       >
         <div className="flex flex-col md:h-full md:min-h-0">
           <TeamProviderWriteFeedback issue={issue} />
@@ -491,7 +562,13 @@ export function EnvironmentProviderSource(): ReactNode {
                       />
                     )
                   }
-                  footer={null}
+                  footer={
+                    <TeamViewingHostPicker
+                      open={hostPickerOpen}
+                      onOpenChange={setHostPickerOpen}
+                      configurationName={environmentName}
+                    />
+                  }
                   beforeTabs={null}
                   tabs={tabs}
                   activeTab={activeTab}
@@ -692,6 +769,7 @@ function resolvePersonalProfileSignIn(args: {
   readonly personal: boolean;
   readonly canEditSignIns: boolean;
   readonly providerId: ProviderId;
+  readonly hostId: string | null;
   readonly setPersonalLogin: (
     request: PersonalProfileLoginRequest | null,
   ) => void;
@@ -707,7 +785,7 @@ function resolvePersonalProfileSignIn(args: {
     args.setPersonalLogin({
       providerId: args.providerId,
       profileId,
-      hostId: null,
+      hostId: args.hostId,
     });
 }
 
@@ -725,6 +803,7 @@ function EnvironmentProviderGeneralSection(props: {
   readonly overrideHosts: readonly EnvironmentOverrideHost[];
   readonly overrideSummary: readonly HostOverrideSummaryHostRead[] | undefined;
   readonly returnTo: HostPageReturn;
+  readonly hostMenu: EnvironmentPackHostMenu | null;
   readonly onOutcome: (
     result: EnvironmentConfigurationItemWriteResponse,
   ) => void;
@@ -758,6 +837,7 @@ function EnvironmentProviderGeneralSection(props: {
             providerName={props.providerName}
             packId={props.packId}
             item={props.pack}
+            host={props.hostMenu}
             onOutcome={props.onOutcome}
           />
           {props.cliPathDiffingIds.length > 0 ? (
@@ -910,11 +990,15 @@ function EnvironmentProviderTabSection(props: {
   readonly accountDropdown: EnvironmentAccountDropdown;
   readonly signInRequest: TeamSignInRequest | null;
   readonly onSignInHandled: () => void;
-  readonly onSignInProfile: (profileId: string, hostId: string) => void;
   readonly viewingComputer: EnvironmentProviderComputer | null;
   readonly onOutcome: (
     result: EnvironmentConfigurationItemWriteResponse,
   ) => void;
+  readonly matchedHostProfile: (rowKey: string) => ProviderProfile | null;
+  readonly renderProfileLimits: (rowKey: string) => ReactNode;
+  readonly noProfiles: boolean;
+  readonly onOpenHostPicker: () => void;
+  readonly hostMenu: EnvironmentPackHostMenu | null;
 }): ReactNode {
   switch (props.tab) {
     case "usage":
@@ -933,15 +1017,24 @@ function EnvironmentProviderTabSection(props: {
                   : null
               }
               onSignInHandled={props.onSignInHandled}
+              matchedHostProfile={props.matchedHostProfile}
+              renderProfileLimits={props.renderProfileLimits}
               onOutcome={props.onOutcome}
               fallback={props.profiles}
             />
           )}
-          <TeamProviderLiveFacts
-            providerId={props.providerId}
-            computer={props.viewingComputer}
-            onSignInProfile={props.onSignInProfile}
-          />
+          {props.noProfiles ? (
+            <EnvironmentNoProfileRateLimits
+              providerId={props.providerId}
+              personal={props.personal}
+              computer={props.viewingComputer}
+              onOpenHostPicker={props.onOpenHostPicker}
+            />
+          ) : null}
+          {props.providerId === "traycer" ? (
+            <TraycerSubscriptionSection />
+          ) : null}
+          <FallbackCrossLinkRow />
         </div>
       );
     case "account":
@@ -968,6 +1061,7 @@ function EnvironmentProviderTabSection(props: {
           overrideHosts={props.overrideHosts}
           overrideSummary={props.overrideSummary}
           returnTo={props.returnTo}
+          hostMenu={props.hostMenu}
           onOutcome={props.onOutcome}
         />
       );
@@ -1071,6 +1165,63 @@ function EnvironmentProviderTabSection(props: {
     default:
       return null;
   }
+}
+
+function EnvironmentHeaderGlobalStatus(props: {
+  readonly viewingComputer: EnvironmentProviderComputer | null;
+  readonly refetchItems: () => Promise<unknown>;
+  readonly refetchKeys: () => Promise<unknown>;
+}): ReactNode {
+  const { viewingComputer, refetchItems, refetchKeys } = props;
+  const source = useConfigurationSource();
+  const onAfterRefresh = useCallback(
+    () => Promise.all([refetchItems(), refetchKeys()]),
+    [refetchItems, refetchKeys],
+  );
+  if (
+    source.kind !== "pool" ||
+    viewingComputer === null ||
+    viewingComputer.offline ||
+    viewingComputer.query.isError
+  ) {
+    return null;
+  }
+  return (
+    <TeamViewingHostBinding unavailable={null}>
+      <EnvironmentProvidersGlobalStatus
+        expectedEnvironmentId={source.environmentId}
+        providers={viewingComputer.list?.providers ?? []}
+        isFetching={viewingComputer.query.isFetching}
+        refetchComputer={viewingComputer.query.refetch}
+        onAfterRefresh={onAfterRefresh}
+      />
+    </TeamViewingHostBinding>
+  );
+}
+
+function liveViewingProviderState(
+  computer: EnvironmentProviderComputer | null,
+  providerId: ProviderId,
+) {
+  if (computer?.offline !== false || computer.query.isError) return undefined;
+  return computerProviderState(computer, providerId);
+}
+
+function hasNoEnvironmentProfiles(input: {
+  readonly personal: boolean;
+  readonly profileRowsCount: number;
+  readonly records: TeamProviderRecords | null;
+  readonly providerId: ProviderId;
+}): boolean {
+  if (input.personal || input.records === null) {
+    return input.profileRowsCount === 0;
+  }
+  if (input.records.readPending || input.records.readFailed) return true;
+  const profiles =
+    input.records.providers.find(
+      (provider) => provider.providerId === input.providerId,
+    )?.profiles ?? [];
+  return profiles.length === 0;
 }
 
 interface SignInRequests {

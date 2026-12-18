@@ -7,6 +7,11 @@ import {
   assistantTurnPartCuts,
   assistantTurnPartIndexOfSegment,
 } from "@/stores/chats/assistant-turn-parts";
+import {
+  choiceField,
+  questionInput,
+  stampOf,
+} from "@/stores/chats/__tests__/request-test-support";
 
 function textSegment(id: string): Extract<MessageSegment, { kind: "text" }> {
   return { id, kind: "text", markdown: `body of ${id}`, isStreaming: false };
@@ -168,6 +173,82 @@ describe("assistantTurnPartCuts", () => {
         expect(range.to).toBeGreaterThan(range.from);
       }
     }
+  });
+
+  it("cuts before a question card following a drawn segment, and not when leading", () => {
+    const question: Extract<MessageSegment, { kind: "tool" }> = {
+      ...toolSegment("q-0", "traycer_request_input"),
+      request: stampOf(
+        "req-0",
+        questionInput("Stack", [choiceField("s", {})]),
+        null,
+      ),
+    };
+    expect(assistantTurnPartCuts([question])).toEqual([]);
+    expect(assistantTurnPartCuts([textSegment("t0"), question])).toEqual([
+      "q-0",
+    ]);
+    expect(
+      assistantTurnPartCuts([textSegment("t0"), question, textSegment("t1")]),
+    ).toEqual(["q-0", "t1"]);
+  });
+
+  it("does not cut before a known interview display tool even when it carries a request", () => {
+    const askTool: Extract<MessageSegment, { kind: "tool" }> = {
+      ...toolSegment("ask-0", "AskUserQuestion"),
+      request: stampOf(
+        "req-ask",
+        questionInput("Stack", [choiceField("s", {})]),
+        null,
+      ),
+    };
+    const interview: Extract<MessageSegment, { kind: "interview" }> = {
+      id: "iv-0",
+      kind: "interview",
+      status: "completed",
+      toolName: "AskUserQuestion",
+      questions: [],
+      answers: [],
+      draftAnswers: [],
+      outcome: "answered",
+      settlement: null,
+      error: null,
+      delivery: null,
+      forkedWithoutAnswer: false,
+    };
+    expect(
+      assistantTurnPartCuts([
+        textSegment("t0"),
+        askTool,
+        interview,
+        textSegment("t1"),
+      ]),
+    ).toEqual(["iv-0", "t1"]);
+    expect(assistantTurnPartCuts([askTool, textSegment("t0")])).toEqual([]);
+  });
+
+  it("cuts before a settled interview following text, not while streaming", () => {
+    const base: Extract<MessageSegment, { kind: "interview" }> = {
+      id: "iv-0",
+      kind: "interview",
+      status: "completed",
+      toolName: null,
+      questions: [],
+      answers: [],
+      draftAnswers: [],
+      outcome: "answered",
+      settlement: null,
+      error: null,
+      delivery: null,
+      forkedWithoutAnswer: false,
+    };
+    expect(assistantTurnPartCuts([textSegment("t0"), base])).toEqual(["iv-0"]);
+    expect(
+      assistantTurnPartCuts([
+        textSegment("t0"),
+        { ...base, status: "streaming" },
+      ]),
+    ).toEqual([]);
   });
 
   it("is append-only while a turn streams: growing a turn's segments never changes an earlier cut", () => {

@@ -1052,6 +1052,110 @@ describe("a guest whose input is held", () => {
     }
   });
 
+  describe("bracketOpened guestScale", () => {
+    function placeGuest(scale: number, presented: boolean) {
+      const bridge = new FakeBrowserViewBridge({});
+      startHost(bridge, NOOP_ACTIVATE);
+      bridge.emitGuestMountRequested(mountRequest(REGISTRATION_A, PARTITION_A));
+      const owner = Symbol("tile");
+      const place = (next: number): void => {
+        setOwnedPlacement(owner, {
+          registrationId: REGISTRATION_A,
+          instanceId: INSTANCE_A,
+          viewTabId: "view-1",
+          viewTabKind: "epic",
+          paneId: "pane-1",
+          presented,
+          viewport: {
+            width: 402,
+            height: 600,
+            scale: next,
+            autoFit: true,
+            requestId: null,
+          },
+        });
+      };
+      place(scale);
+      return { bridge, place };
+    }
+    const begin = (bracketId: string) =>
+      ({
+        kind: "begin",
+        bracketId,
+        registrationId: REGISTRATION_A,
+        agentRegistrationIds: [REGISTRATION_A],
+      }) as const;
+
+    it("carries the presented guest's applied scale, as it changes", () => {
+      const { bridge, place } = placeGuest(217 / 402, true);
+      const stopGuard = startAgentFocusGuard(bridge);
+      try {
+        bridge.emitAgentFocusSignal(begin("b1"));
+        place(335 / 402);
+        bridge.emitAgentFocusSignal(begin("b2"));
+
+        expect(bridge.agentFocusReports).toContainEqual({
+          kind: "bracketOpened",
+          bracketId: "b1",
+          guestScale: 217 / 402,
+        });
+        expect(bridge.agentFocusReports).toContainEqual({
+          kind: "bracketOpened",
+          bracketId: "b2",
+          guestScale: 335 / 402,
+        });
+      } finally {
+        stopGuard();
+      }
+    });
+
+    it("omits it for a presented unit scale", () => {
+      const { bridge } = placeGuest(1, true);
+      const stopGuard = startAgentFocusGuard(bridge);
+      try {
+        bridge.emitAgentFocusSignal(begin("b1"));
+
+        expect(bridge.agentFocusReports).toContainEqual({
+          kind: "bracketOpened",
+          bracketId: "b1",
+        });
+      } finally {
+        stopGuard();
+      }
+    });
+
+    it("omits it for a hidden non-unit placement, also after a remote viewport request", () => {
+      const { bridge } = placeGuest(217 / 402, false);
+      const stopGuard = startAgentFocusGuard(bridge);
+      try {
+        bridge.emitAgentFocusSignal(begin("b1"));
+        bridge.emitGuestViewportRequested({
+          requestId: "remote-viewport",
+          registrationId: REGISTRATION_A,
+          revision: 1,
+          width: 402,
+          height: 600,
+          intent: { mode: "fixed", width: 402, height: 600 },
+          zoom: 1,
+          remoteHolder: true,
+        });
+        bridge.emitAgentFocusSignal(begin("b2"));
+
+        expect(guestNodes(REGISTRATION_A).webview.style.transform).toBe(
+          "scale(1)",
+        );
+        for (const bracketId of ["b1", "b2"]) {
+          expect(bridge.agentFocusReports).toContainEqual({
+            kind: "bracketOpened",
+            bracketId,
+          });
+        }
+      } finally {
+        stopGuard();
+      }
+    });
+  });
+
   it("keeps catching across synchronous focus handbacks", () => {
     const { bridge, webview } = mountedGuest();
     webview.focus();

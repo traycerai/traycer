@@ -28,8 +28,6 @@ import { useProvidersAddCustomPath } from "@/hooks/providers/use-providers-add-c
 import { useProvidersRemoveCustomPath } from "@/hooks/providers/use-providers-remove-custom-path-mutation";
 import { useProvidersDetectVersion } from "@/hooks/providers/use-providers-detect-version-query";
 import { useProvidersEnsurePack } from "@/hooks/providers/use-providers-ensure-pack-mutation";
-import { useHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-method";
-import { providersSetSelectionMovesChats } from "@/lib/chat/opencode-line";
 import {
   providerPackBlocksExecution,
   providerPackPreparingForProvider,
@@ -319,7 +317,6 @@ function managedLineRowsFor(args: {
   readonly state: ProviderCliState;
   readonly hostId: string | null;
   readonly supportsVersionManager: boolean | null;
-  readonly packVersionMenu: boolean;
 }): readonly ManagedLineRow[] {
   const lines: readonly ProviderManagedLine[] = args.state.managedLines ?? [];
   return lines
@@ -332,19 +329,16 @@ function managedLineRowsFor(args: {
         ...args.state,
         selected: { kind: "bundled", line: entry.line },
       }),
-      versionMenu: args.packVersionMenu
-        ? versionManagerPanelDataFor({
-            hostId: args.hostId,
-            supportsVersionManager: args.supportsVersionManager,
-            packId: entry.packId,
-            managedVersions: entry.managedVersions,
-            managedVersionsUnavailable: entry.managedVersionsUnavailable,
-            // The provider-level macOS verdict describes the provider's own
-            // pack, which is line 1's.
-            macosRequirement:
-              entry.line === 1 ? args.state.macosRequirement : null,
-          })
-        : null,
+      versionMenu: versionManagerPanelDataFor({
+        hostId: args.hostId,
+        supportsVersionManager: args.supportsVersionManager,
+        packId: entry.packId,
+        managedVersions: entry.managedVersions,
+        managedVersionsUnavailable: entry.managedVersionsUnavailable,
+        // The provider-level macOS verdict describes the provider's own
+        // pack, which is line 1's.
+        macosRequirement: entry.line === 1 ? args.state.macosRequirement : null,
+      }),
     }));
 }
 
@@ -359,9 +353,8 @@ function isManagedLineSelected(
 }
 
 /**
- * How a pick behaves on this provider's rows: `linesMoveChats` where the host's
- * `providers.setSelection` is at 2.3 and the provider shows Managed lines
- * (OpenCode), and the row's `chatsFollow`.
+ * How a pick behaves on this provider's rows: `linesMoveChats` where the
+ * provider shows Managed lines (OpenCode), and the row's `chatsFollow`.
  */
 type ManagedPickMode = {
   readonly linesMoveChats: boolean;
@@ -416,12 +409,9 @@ function isFollowedRow(
 /** The caption under the Managed rows. */
 function managedLinesCaption(
   selection: ProviderSelection,
-  managedPick: ManagedPickMode,
+  chatsFollow: boolean,
 ): string {
-  if (!managedPick.linesMoveChats) {
-    return "New agents use the Managed line you pick; existing agents keep the line they started on.";
-  }
-  if (selectionFollowed(selection, managedPick.chatsFollow)) {
+  if (selectionFollowed(selection, chatsFollow)) {
     return "Your agents use the line you pick, including existing ones from their next message.";
   }
   switch (selection.kind) {
@@ -609,17 +599,10 @@ export function ProviderCliCandidatesSection({
   state,
   providers,
   hostId,
-  packVersionMenu,
 }: {
   readonly state: ProviderCliState;
   readonly providers: readonly ProviderCliState[];
   readonly hostId: string | null;
-  /**
-   * False where an environment holds the pack's version: the computer
-   * refuses a pin or auto-download change there, and the environment's own
-   * pack setting is the control.
-   */
-  readonly packVersionMenu: boolean;
 }): ReactNode {
   const providerId = state.providerId;
   const cliConfig = candidateConfigForProvider(state, providers);
@@ -644,9 +627,6 @@ export function ProviderCliCandidatesSection({
     useAntigravityCliPickerSupport(hostId),
   );
   const effectiveAdding = canEdit && adding && customPathSupported;
-  const setSelectionMovesChats = providersSetSelectionMovesChats(
-    useHostMethodSchemaVersion(hostId, "providers.setSelection"),
-  );
   const focusDraftInput = useCallback((node: HTMLInputElement | null): void => {
     node?.focus();
   }, []);
@@ -700,16 +680,14 @@ export function ProviderCliCandidatesSection({
   // a red row and a blocking "Setup failed" for every pin-carrying provider on
   // the machine, at the moment the user is least able to tell it is wrong.
   const packPreparing = providerPackPreparingForProvider(state);
-  const versionManagerData = packVersionMenu
-    ? versionManagerPanelDataFor({
-        hostId,
-        supportsVersionManager,
-        packId: state.packId,
-        managedVersions: state.managedVersions,
-        managedVersionsUnavailable: state.managedVersionsUnavailable,
-        macosRequirement: state.macosRequirement,
-      })
-    : null;
+  const versionManagerData = versionManagerPanelDataFor({
+    hostId,
+    supportsVersionManager,
+    packId: state.packId,
+    managedVersions: state.managedVersions,
+    managedVersionsUnavailable: state.managedVersionsUnavailable,
+    macosRequirement: state.macosRequirement,
+  });
   // `availabilityPending` means the host's shell/PATH probe is still running,
   // and the protocol is explicit that `candidates` must not be trusted until
   // it settles ("A pending row always carries `available: false` semantically"
@@ -721,10 +699,9 @@ export function ProviderCliCandidatesSection({
     state,
     hostId,
     supportsVersionManager,
-    packVersionMenu,
   });
   const managedPick: ManagedPickMode = {
-    linesMoveChats: setSelectionMovesChats && managedLines.length > 0,
+    linesMoveChats: managedLines.length > 0,
     chatsFollow: state.chatsFollow === true,
   };
   const candidateArea = candidateAreaFor({
@@ -787,7 +764,7 @@ export function ProviderCliCandidatesSection({
       />
       {managedLines.length === 0 ? null : (
         <p className="mt-2 text-ui-xs text-muted-foreground">
-          {managedLinesCaption(cliConfig.selected, managedPick)}
+          {managedLinesCaption(cliConfig.selected, managedPick.chatsFollow)}
         </p>
       )}
       <AddCustomPathButton
@@ -968,15 +945,11 @@ function CandidateTable({
           radioName={radioName}
           selection={selection}
           selected={isManagedLineSelected(selection, row.line)}
-          checked={
-            managedPick.linesMoveChats
-              ? isFollowedRow(
-                  selection,
-                  { kind: "bundled", line: row.line },
-                  managedPick.chatsFollow,
-                )
-              : isManagedLineSelected(selection, row.line)
-          }
+          checked={isFollowedRow(
+            selection,
+            { kind: "bundled", line: row.line },
+            managedPick.chatsFollow,
+          )}
           canEdit={canEdit}
           busy={busy}
           onSelect={onSelect}

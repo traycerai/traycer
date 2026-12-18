@@ -8,14 +8,17 @@ import {
   chatRecordSummaryStreamV19Schema,
   chatRecordSummaryStreamV110Schema,
   chatRecordSummaryStreamV111Schema,
+  chatRecordSummaryStreamV112Schema,
   hostChatRecordsSubscribeServerFrameSchemaV16,
   hostChatRecordsSubscribeServerFrameSchemaV19,
   hostChatRecordsSubscribeServerFrameSchemaV110,
   hostChatRecordsSubscribeServerFrameSchemaV111,
+  hostChatRecordsSubscribeServerFrameSchemaV112,
   hostChatRecordsSubscribeV16,
   hostChatRecordsSubscribeV19,
   hostChatRecordsSubscribeV110,
   hostChatRecordsSubscribeV111,
+  hostChatRecordsSubscribeV112,
 } from "@traycer/protocol/host/epic/chat-records";
 
 const METHOD = "host.chatRecords.subscribe";
@@ -48,13 +51,13 @@ describe("host.chatRecords.subscribe@1.6", () => {
       major: 1,
       minor: 6,
     });
-    // The manifest names the newest installed minor: @1.11, whose chat row
-    // adds the external conversation to @1.10's; @1.6 to @1.10 remain installed.
+    // The manifest names the newest installed minor: @1.12, whose frames state
+    // each row's transfer watermark and end one chat identity per removal.
     expect(
       buildStreamManifest(hostStreamRpcRegistry, SERVES_EVERY_INSTALLED_MAJOR)[
         METHOD
       ],
-    ).toEqual({ major: 1, minor: 11 });
+    ).toEqual({ major: 1, minor: 12 });
   });
 
   it("carries pending chat rows on upsert with the list revision", () => {
@@ -284,7 +287,7 @@ describe("host.chatRecords.subscribe@1.11 external thread metadata", () => {
       major: 1,
       minor: 11,
     });
-    expect(line.latestMinor).toBe(11);
+    expect(line.latestMinor).toBe(12);
     expect(line.versions[10]?.contract).toBe(hostChatRecordsSubscribeV110);
     expect(line.versions[11]?.contract).toBe(hostChatRecordsSubscribeV111);
     expect(chatRecordSummaryStreamV111Schema.parse(threadRow)).toEqual(
@@ -294,5 +297,67 @@ describe("host.chatRecords.subscribe@1.11 external thread metadata", () => {
     expect(chatRecordSummaryStreamV110Schema.parse(threadRow)).toEqual(
       legacyThreadRow,
     );
+  });
+});
+
+describe("host.chatRecords.subscribe@1.12 identity and transfer watermark", () => {
+  const rowV111 = { ...streamRow, publicId: null } as const;
+
+  it("installs @1.12 above @1.11, requires ownerEpoch on rows, and strips it at @1.11", () => {
+    const line = hostStreamRpcRegistry[METHOD][1];
+    expect(hostChatRecordsSubscribeV112.schemaVersion).toEqual({
+      major: 1,
+      minor: 12,
+    });
+    expect(line.versions[12]?.contract).toBe(hostChatRecordsSubscribeV112);
+
+    for (const ownerEpoch of [0, 3, "unstated"] as const) {
+      const watermarked = { ...rowV111, ownerEpoch };
+      expect(chatRecordSummaryStreamV112Schema.parse(watermarked)).toEqual(
+        watermarked,
+      );
+      expect(chatRecordSummaryStreamV111Schema.parse(watermarked)).toEqual(
+        rowV111,
+      );
+    }
+    expect(
+      chatRecordSummaryStreamV112Schema.safeParse({
+        ...rowV111,
+        ownerEpoch: null,
+      }).success,
+    ).toBe(false);
+  });
+
+  it("requires full chat identity and watermark on @1.12 removals and admits moved only at @1.12", () => {
+    const removal = {
+      kind: "remove" as const,
+      hasBinaryPayload: false as const,
+      epicId: "epic-1",
+      chatId: streamRow.chatId,
+      ownerUserId: streamRow.ownerUserId,
+      originHostId: streamRow.originHostId,
+      ownerEpoch: 2,
+      listRevision: stamp,
+      reason: "moved" as const,
+    };
+    expect(
+      hostChatRecordsSubscribeServerFrameSchemaV112.parse(removal),
+    ).toEqual(removal);
+    expect(
+      hostChatRecordsSubscribeServerFrameSchemaV111.safeParse({
+        kind: "remove",
+        hasBinaryPayload: false,
+        epicId: "epic-1",
+        chatId: streamRow.chatId,
+        listRevision: stamp,
+        reason: "moved",
+      }).success,
+    ).toBe(false);
+    expect(
+      hostChatRecordsSubscribeServerFrameSchemaV112.safeParse({
+        ...removal,
+        originHostId: "",
+      }).success,
+    ).toBe(false);
   });
 });

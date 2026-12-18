@@ -58,9 +58,9 @@ export function initialAntigravitySignInMethodFromProfile(
  * Computes the `antigravityMethod` field sent on `providers.startLogin`.
  *
  * When the chooser is active, every explicit choice - including `"Google
- * account"` (`"oauth-personal"`) - is sent verbatim so an Enterprise or Google
- * Cloud profile re-authenticated as a Google account never falls back to its
- * previous stored method. When the chooser is inactive, `null` is sent.
+ * account"` (`"oauth-personal"`) - is sent verbatim so a Google Cloud profile
+ * re-authenticated as a Google account never falls back to its previous stored
+ * method. When the chooser is inactive, `null` is sent.
  */
 export function antigravityMethodForStartRequest(input: {
   readonly chooserSupported: boolean;

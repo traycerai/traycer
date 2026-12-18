@@ -41,7 +41,10 @@ export interface DesktopOwnershipEntry {
 
 export type DesktopOwnershipClaimResult =
   | { readonly ok: true }
-  | { readonly ok: false; readonly currentOwner: string };
+  | { readonly ok: false; readonly currentOwner: string }
+  | { readonly ok: false; readonly unadmitted: true };
+
+export type DesktopOwnershipReleaseResult = { readonly released: boolean };
 
 /**
  * One window's currently VISIBLE Epics. Distinct from
@@ -1083,8 +1086,16 @@ export interface DesktopWindowsBridge {
   ): Promise<boolean>;
   ownership: {
     snapshot(): Promise<readonly DesktopOwnershipEntry[]>;
-    claim(tabId: string, epicId: string): Promise<DesktopOwnershipClaimResult>;
-    release(tabId: string): Promise<void>;
+    claim(
+      tabId: string,
+      epicId: string,
+      admission: number | undefined,
+    ): Promise<DesktopOwnershipClaimResult>;
+    /** An older desktop answers nothing: the release counts as done. */
+    release(
+      tabId: string,
+      admission: number | undefined,
+    ): Promise<DesktopOwnershipReleaseResult | void>;
     onChange(handler: (entries: readonly DesktopOwnershipEntry[]) => void): {
       dispose(): void;
     };

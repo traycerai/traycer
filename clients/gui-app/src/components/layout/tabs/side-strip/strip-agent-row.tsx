@@ -80,7 +80,9 @@ export function StripAgentRow(props: {
 }): ReactNode {
   const { agent, onScreen, onHoverChange } = props;
   const name = displayTitle(agent.title ?? "", agent.titleKind);
-  const label = `${name}, ${labelOf(agent)}`;
+  const label = agent.unread
+    ? `${name}, unread, ${labelOf(agent)}`
+    : `${name}, ${labelOf(agent)}`;
   return (
     <button
       type="button"
@@ -102,7 +104,14 @@ export function StripAgentRow(props: {
       <NestedChatStatusGlyph kind={agent.kind} />
       {props.leadMark ?? null}
       {/* Fades at the edge, as the task's title above does. */}
-      <span className="header-tab-title-text min-w-0 flex-1">{name}</span>
+      <span
+        className={cn(
+          "header-tab-title-text min-w-0 flex-1",
+          agent.unread && "font-semibold",
+        )}
+      >
+        {name}
+      </span>
       <Trailing agent={agent} />
     </button>
   );

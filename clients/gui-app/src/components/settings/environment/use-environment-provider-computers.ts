@@ -206,6 +206,7 @@ export interface EnvironmentProviderComputer {
   readonly list: ProvidersListResponse | undefined;
   readonly query: {
     readonly isError: boolean;
+    readonly isFetching: boolean;
     readonly refetch: (() => Promise<unknown>) | null;
   };
   readonly authorizeWrite: (
@@ -412,6 +413,7 @@ export function useEnvironmentProviderComputers(
       list: refused ? undefined : report,
       query: {
         isError: query.isError || refused,
+        isFetching: query.isFetching,
         refetch: query.isEnabled ? query.refetch : null,
       },
       profilesReader: (providerId) => ({

@@ -1,13 +1,13 @@
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type {
-  UpdateChatRunSettingsRequestV12,
+  UpdateChatRunSettingsRequestV13,
   UpdateChatRunSettingsResponse,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import { appLogger } from "@/lib/logger";
 import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
 
 type UpdateChatRunSettingsMutateAsync = (
-  params: UpdateChatRunSettingsRequestV12,
+  params: UpdateChatRunSettingsRequestV13,
 ) => Promise<UpdateChatRunSettingsResponse>;
 
 // Module-scoped (not per-component) so every writer of a given chat's
@@ -22,7 +22,7 @@ type UpdateChatRunSettingsMutateAsync = (
 // `enqueuePersistChatRunSettings`) - otherwise every chat ever touched over
 // the app's lifetime would accumulate here with no bound.
 const chains = new Map<string, Promise<void>>();
-const pending = new Map<string, UpdateChatRunSettingsRequestV12>();
+const pending = new Map<string, UpdateChatRunSettingsRequestV13>();
 
 /** Test-only: number of chats with a chain currently tracked (idle chats are
  *  removed once their chain settles - see the module comment above). */
@@ -44,7 +44,7 @@ export function __chainCountForTests(): number {
  */
 export function enqueuePersistChatRunSettings(
   mutateAsync: UpdateChatRunSettingsMutateAsync,
-  request: UpdateChatRunSettingsRequestV12,
+  request: UpdateChatRunSettingsRequestV13,
 ): void {
   const { chatId } = request;
   pending.set(chatId, request);

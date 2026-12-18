@@ -8,9 +8,9 @@ import {
 export type BellMark = "needsYou" | "attention" | "unknown" | "quietDot" | null;
 
 /**
- * The amber count of tasks and actionable notices; else the red count
- * of what needs attention, failures among it; else the hollow `unknown` dot;
- * else the quiet dot for anything unread.
+ * The amber count of tasks and changed-without-approval lines; else the red
+ * count of what needs attention, skill decisions and failures among it; else
+ * the hollow `unknown` dot; else the quiet dot for anything unread.
  */
 export function bellMarkOf(
   state: NotificationBellState,
@@ -30,19 +30,28 @@ export function bellMarkOf(
 }
 
 /**
- * The bell's name for a screen reader, on every surface that draws it:
- * the amber count when that is its mark, else what its state says.
+ * The bell's name for a screen reader, on every surface that draws it. When
+ * its mark is the amber `count`, it says that number in its two parts: what
+ * needs the person, and the `changedWithoutApproval` lines among `count`,
+ * which need no decision. Like the mark, it then leaves out the red count:
+ * an unread prompt is in both, as its task in amber and its row in red.
+ * Else it says what the bell's state says.
  */
 export function bellAccessibleLabel(
   state: NotificationBellState,
-  needsYou: number,
+  count: number,
+  changedWithoutApproval: number,
 ): string {
-  if (bellMarkOf(state, needsYou) !== "needsYou")
+  if (bellMarkOf(state, count) !== "needsYou")
     return notificationBellAccessibleLabel(state);
-  const needs = needsYou === 1 ? "1 needs" : `${needsYou} need`;
-  return state.kind === "unknown"
-    ? `Notifications, ${needs} you, status unavailable`
-    : `Notifications, ${needs} you`;
+  const needsYou = count - changedWithoutApproval;
+  const parts: string[] = [];
+  if (needsYou > 0)
+    parts.push(needsYou === 1 ? "1 needs you" : `${needsYou} need you`);
+  if (changedWithoutApproval > 0)
+    parts.push(`${changedWithoutApproval} changed without approval`);
+  if (state.kind === "unknown") parts.push("status unavailable");
+  return `Notifications, ${parts.join(", ")}`;
 }
 
 /**

@@ -99,6 +99,7 @@ export interface BotsListState {
   tabId: string;
   inDrawer: boolean;
   unreadFailures: ReadonlySet<string>;
+  unreadReplies: ReadonlySet<string>;
   closeDrawer: () => void;
   teammates: ReadonlyArray<TeammateTaskBot>;
   /** What the task's records say about who started a chat, by chat id. */
@@ -109,6 +110,7 @@ export const botsListState: BotsListState = {
   tabId: "",
   inDrawer: false,
   unreadFailures: new Set(),
+  unreadReplies: new Set(),
   closeDrawer: vi.fn<() => void>(),
   teammates: [],
   starters: {},
@@ -116,15 +118,20 @@ export const botsListState: BotsListState = {
 
 function indicators() {
   const chats = Object.fromEntries(
-    [...botsListState.unreadFailures].map((id) => [
+    [
+      ...new Set([
+        ...botsListState.unreadFailures,
+        ...botsListState.unreadReplies,
+      ]),
+    ].map((id) => [
       id,
       {
         pendingApproval: false,
         pendingInterview: false,
         pendingFork: false,
-        unreadFailure: true,
-        unreadDone: false,
-        unreadCount: 1,
+        unreadFailure: botsListState.unreadFailures.has(id),
+        unreadDone: botsListState.unreadReplies.has(id),
+        unreadCount: botsListState.unreadFailures.has(id) ? 1 : 0,
       },
     ]),
   );
@@ -189,7 +196,7 @@ export function mountBotsList(chats: ChatProjection[]): MountedPanel {
     permissionRole: "editor",
     chatRecordStarters: Object.fromEntries(
       Object.entries(botsListState.starters).map(([chatId, starter]) => [
-        chatRecordKey(OWNER, chatId),
+        chatRecordKey(OWNER, HOST, chatId),
         starter,
       ]),
     ),
@@ -304,6 +311,7 @@ export function resetBotsListBeforeEach(): void {
   setCloudChats([]);
   botsListState.inDrawer = false;
   botsListState.unreadFailures = new Set();
+  botsListState.unreadReplies = new Set();
   botsListState.closeDrawer = vi.fn<() => void>();
   botsListState.teammates = [];
 }

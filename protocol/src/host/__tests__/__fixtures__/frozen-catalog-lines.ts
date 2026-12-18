@@ -100893,7 +100893,6 @@ export const FROZEN_CATALOG_LINE_SNAPSHOTS = {
                           "type": "string",
                           "enum": [
                             "oauth-personal",
-                            "oauth-business",
                             "agent-platform"
                           ]
                         },
@@ -104505,332 +104504,7 @@ export const FROZEN_CATALOG_LINE_SNAPSHOTS = {
       ],
       "additionalProperties": false
     },
-    "epic.getChatRunSettings@1.0": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "type": "object",
-      "properties": {
-        "settings": {
-          "anyOf": [
-            {
-              "type": "object",
-              "properties": {
-                "harnessId": {
-                  "type": "string",
-                  "enum": [
-                    "claude",
-                    "codex",
-                    "opencode",
-                    "traycer",
-                    "cursor",
-                    "grok",
-                    "qwen",
-                    "kiro",
-                    "droid",
-                    "kimi",
-                    "copilot",
-                    "kilocode",
-                    "openrouter",
-                    "amp",
-                    "devin",
-                    "pi",
-                    "hermes",
-                    "omp",
-                    "huggingface"
-                  ]
-                },
-                "model": {
-                  "type": "string",
-                  "minLength": 1
-                },
-                "permissionMode": {
-                  "type": "string",
-                  "enum": [
-                    "supervised",
-                    "auto_accept_edits",
-                    "full_access"
-                  ]
-                },
-                "reasoningEffort": {
-                  "anyOf": [
-                    {
-                      "type": "string"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
-                "serviceTier": {
-                  "default": null,
-                  "anyOf": [
-                    {
-                      "type": "string"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
-                "agentMode": {
-                  "type": "string",
-                  "enum": [
-                    "regular",
-                    "epic"
-                  ]
-                },
-                "profileId": {
-                  "default": null,
-                  "anyOf": [
-                    {
-                      "type": "string"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                }
-              },
-              "required": [
-                "harnessId",
-                "model",
-                "permissionMode",
-                "reasoningEffort",
-                "serviceTier",
-                "agentMode",
-                "profileId"
-              ],
-              "additionalProperties": false
-            },
-            {
-              "type": "null"
-            }
-          ]
-        }
-      },
-      "required": [
-        "settings"
-      ],
-      "additionalProperties": false
-    },
-    "epic.getChatRunSettings@2.0": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "type": "object",
-      "properties": {
-        "settings": {
-          "anyOf": [
-            {
-              "type": "object",
-              "properties": {
-                "harnessId": {
-                  "type": "string",
-                  "enum": [
-                    "claude",
-                    "codex",
-                    "opencode",
-                    "traycer",
-                    "cursor",
-                    "grok",
-                    "qwen",
-                    "kiro",
-                    "droid",
-                    "kimi",
-                    "copilot",
-                    "kilocode",
-                    "openrouter",
-                    "amp",
-                    "devin",
-                    "pi",
-                    "hermes",
-                    "omp",
-                    "huggingface",
-                    "reasonix"
-                  ]
-                },
-                "model": {
-                  "type": "string",
-                  "minLength": 1
-                },
-                "permissionMode": {
-                  "type": "string",
-                  "enum": [
-                    "supervised",
-                    "auto_accept_edits",
-                    "full_access"
-                  ]
-                },
-                "reasoningEffort": {
-                  "anyOf": [
-                    {
-                      "type": "string"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
-                "serviceTier": {
-                  "default": null,
-                  "anyOf": [
-                    {
-                      "type": "string"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
-                "agentMode": {
-                  "type": "string",
-                  "enum": [
-                    "regular",
-                    "epic"
-                  ]
-                },
-                "profileId": {
-                  "default": null,
-                  "anyOf": [
-                    {
-                      "type": "string"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                }
-              },
-              "required": [
-                "harnessId",
-                "model",
-                "permissionMode",
-                "reasoningEffort",
-                "serviceTier",
-                "agentMode",
-                "profileId"
-              ],
-              "additionalProperties": false
-            },
-            {
-              "type": "null"
-            }
-          ]
-        }
-      },
-      "required": [
-        "settings"
-      ],
-      "additionalProperties": false
-    },
-    "epic.getChatRunSettings@3.0": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "type": "object",
-      "properties": {
-        "settings": {
-          "anyOf": [
-            {
-              "type": "object",
-              "properties": {
-                "harnessId": {
-                  "type": "string",
-                  "enum": [
-                    "claude",
-                    "codex",
-                    "opencode",
-                    "traycer",
-                    "cursor",
-                    "grok",
-                    "qwen",
-                    "kiro",
-                    "droid",
-                    "kimi",
-                    "copilot",
-                    "kilocode",
-                    "openrouter",
-                    "amp",
-                    "devin",
-                    "pi",
-                    "hermes",
-                    "omp",
-                    "huggingface",
-                    "reasonix",
-                    "antigravity"
-                  ]
-                },
-                "model": {
-                  "type": "string",
-                  "minLength": 1
-                },
-                "permissionMode": {
-                  "type": "string",
-                  "enum": [
-                    "supervised",
-                    "auto_accept_edits",
-                    "auto",
-                    "full_access"
-                  ]
-                },
-                "reasoningEffort": {
-                  "anyOf": [
-                    {
-                      "type": "string"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
-                "serviceTier": {
-                  "default": null,
-                  "anyOf": [
-                    {
-                      "type": "string"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
-                "agentMode": {
-                  "type": "string",
-                  "enum": [
-                    "regular",
-                    "epic"
-                  ]
-                },
-                "profileId": {
-                  "default": null,
-                  "anyOf": [
-                    {
-                      "type": "string"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                }
-              },
-              "required": [
-                "harnessId",
-                "model",
-                "permissionMode",
-                "reasoningEffort",
-                "serviceTier",
-                "agentMode",
-                "profileId"
-              ],
-              "additionalProperties": false
-            },
-            {
-              "type": "null"
-            }
-          ]
-        }
-      },
-      "required": [
-        "settings"
-      ],
-      "additionalProperties": false
-    },
-    "epic.getChatRunSettings@4.0": {
+    "epic.getChatRunSettings@4.2": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
       "properties": {
@@ -104917,115 +104591,87 @@ export const FROZEN_CATALOG_LINE_SNAPSHOTS = {
                       "type": "null"
                     }
                   ]
-                }
-              },
-              "required": [
-                "harnessId",
-                "model",
-                "permissionMode",
-                "reasoningEffort",
-                "serviceTier",
-                "agentMode",
-                "profileId"
-              ],
-              "additionalProperties": false
-            },
-            {
-              "type": "null"
-            }
-          ]
-        }
-      },
-      "required": [
-        "settings"
-      ],
-      "additionalProperties": false
-    },
-    "epic.getChatRunSettings@4.1": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "type": "object",
-      "properties": {
-        "settings": {
-          "anyOf": [
-            {
-              "type": "object",
-              "properties": {
-                "harnessId": {
-                  "type": "string",
-                  "enum": [
-                    "claude",
-                    "codex",
-                    "opencode",
-                    "traycer",
-                    "cursor",
-                    "grok",
-                    "qwen",
-                    "kiro",
-                    "droid",
-                    "kimi",
-                    "copilot",
-                    "kilocode",
-                    "openrouter",
-                    "amp",
-                    "devin",
-                    "pi",
-                    "hermes",
-                    "omp",
-                    "huggingface",
-                    "reasonix",
-                    "antigravity",
-                    "commandcode"
-                  ]
                 },
-                "model": {
-                  "type": "string",
-                  "minLength": 1
-                },
-                "permissionMode": {
-                  "type": "string",
-                  "enum": [
-                    "supervised",
-                    "auto_accept_edits",
-                    "auto",
-                    "full_access"
-                  ]
-                },
-                "reasoningEffort": {
-                  "anyOf": [
+                "profileBinding": {
+                  "oneOf": [
                     {
-                      "type": "string"
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "const": "key"
+                        },
+                        "key": {
+                          "anyOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "providerId": {
+                                  "type": "string",
+                                  "minLength": 1
+                                },
+                                "accountId": {
+                                  "type": "string",
+                                  "minLength": 1
+                                },
+                                "organizationId": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string",
+                                      "minLength": 1
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "providerId",
+                                "accountId",
+                                "organizationId"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "providerId": {
+                                  "type": "string",
+                                  "minLength": 1
+                                },
+                                "email": {
+                                  "type": "string",
+                                  "minLength": 1
+                                }
+                              },
+                              "required": [
+                                "providerId",
+                                "email"
+                              ],
+                              "additionalProperties": false
+                            }
+                          ]
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "key"
+                      ],
+                      "additionalProperties": false
                     },
                     {
-                      "type": "null"
-                    }
-                  ]
-                },
-                "serviceTier": {
-                  "default": null,
-                  "anyOf": [
-                    {
-                      "type": "string"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
-                "agentMode": {
-                  "type": "string",
-                  "enum": [
-                    "regular",
-                    "epic"
-                  ]
-                },
-                "profileId": {
-                  "default": null,
-                  "anyOf": [
-                    {
-                      "type": "string"
-                    },
-                    {
-                      "type": "null"
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "const": "source-unidentified"
+                        }
+                      },
+                      "required": [
+                        "kind"
+                      ],
+                      "additionalProperties": false
                     }
                   ]
                 },
@@ -105057,134 +104703,7 @@ export const FROZEN_CATALOG_LINE_SNAPSHOTS = {
       ],
       "additionalProperties": false
     },
-    "epic.getChatRunSettingsBatch@1.0": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "type": "object",
-      "properties": {
-        "entries": {
-          "type": "array",
-          "items": {
-            "type": "object",
-            "properties": {
-              "chatId": {
-                "type": "string",
-                "minLength": 1
-              },
-              "settings": {
-                "anyOf": [
-                  {
-                    "type": "object",
-                    "properties": {
-                      "harnessId": {
-                        "type": "string",
-                        "enum": [
-                          "claude",
-                          "codex",
-                          "opencode",
-                          "traycer",
-                          "cursor",
-                          "grok",
-                          "qwen",
-                          "kiro",
-                          "droid",
-                          "kimi",
-                          "copilot",
-                          "kilocode",
-                          "openrouter",
-                          "amp",
-                          "devin",
-                          "pi",
-                          "hermes",
-                          "omp",
-                          "huggingface",
-                          "reasonix",
-                          "antigravity"
-                        ]
-                      },
-                      "model": {
-                        "type": "string",
-                        "minLength": 1
-                      },
-                      "permissionMode": {
-                        "type": "string",
-                        "enum": [
-                          "supervised",
-                          "auto_accept_edits",
-                          "auto",
-                          "full_access"
-                        ]
-                      },
-                      "reasoningEffort": {
-                        "anyOf": [
-                          {
-                            "type": "string"
-                          },
-                          {
-                            "type": "null"
-                          }
-                        ]
-                      },
-                      "serviceTier": {
-                        "default": null,
-                        "anyOf": [
-                          {
-                            "type": "string"
-                          },
-                          {
-                            "type": "null"
-                          }
-                        ]
-                      },
-                      "agentMode": {
-                        "type": "string",
-                        "enum": [
-                          "regular",
-                          "epic"
-                        ]
-                      },
-                      "profileId": {
-                        "default": null,
-                        "anyOf": [
-                          {
-                            "type": "string"
-                          },
-                          {
-                            "type": "null"
-                          }
-                        ]
-                      }
-                    },
-                    "required": [
-                      "harnessId",
-                      "model",
-                      "permissionMode",
-                      "reasoningEffort",
-                      "serviceTier",
-                      "agentMode",
-                      "profileId"
-                    ],
-                    "additionalProperties": false
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
-              }
-            },
-            "required": [
-              "chatId",
-              "settings"
-            ],
-            "additionalProperties": false
-          }
-        }
-      },
-      "required": [
-        "entries"
-      ],
-      "additionalProperties": false
-    },
-    "epic.getChatRunSettingsBatch@2.0": {
+    "epic.getChatRunSettingsBatch@2.2": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
       "properties": {
@@ -105280,132 +104799,87 @@ export const FROZEN_CATALOG_LINE_SNAPSHOTS = {
                             "type": "null"
                           }
                         ]
-                      }
-                    },
-                    "required": [
-                      "harnessId",
-                      "model",
-                      "permissionMode",
-                      "reasoningEffort",
-                      "serviceTier",
-                      "agentMode",
-                      "profileId"
-                    ],
-                    "additionalProperties": false
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
-              }
-            },
-            "required": [
-              "chatId",
-              "settings"
-            ],
-            "additionalProperties": false
-          }
-        }
-      },
-      "required": [
-        "entries"
-      ],
-      "additionalProperties": false
-    },
-    "epic.getChatRunSettingsBatch@2.1": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "type": "object",
-      "properties": {
-        "entries": {
-          "type": "array",
-          "items": {
-            "type": "object",
-            "properties": {
-              "chatId": {
-                "type": "string",
-                "minLength": 1
-              },
-              "settings": {
-                "anyOf": [
-                  {
-                    "type": "object",
-                    "properties": {
-                      "harnessId": {
-                        "type": "string",
-                        "enum": [
-                          "claude",
-                          "codex",
-                          "opencode",
-                          "traycer",
-                          "cursor",
-                          "grok",
-                          "qwen",
-                          "kiro",
-                          "droid",
-                          "kimi",
-                          "copilot",
-                          "kilocode",
-                          "openrouter",
-                          "amp",
-                          "devin",
-                          "pi",
-                          "hermes",
-                          "omp",
-                          "huggingface",
-                          "reasonix",
-                          "antigravity",
-                          "commandcode"
-                        ]
                       },
-                      "model": {
-                        "type": "string",
-                        "minLength": 1
-                      },
-                      "permissionMode": {
-                        "type": "string",
-                        "enum": [
-                          "supervised",
-                          "auto_accept_edits",
-                          "auto",
-                          "full_access"
-                        ]
-                      },
-                      "reasoningEffort": {
-                        "anyOf": [
+                      "profileBinding": {
+                        "oneOf": [
                           {
-                            "type": "string"
+                            "type": "object",
+                            "properties": {
+                              "kind": {
+                                "type": "string",
+                                "const": "key"
+                              },
+                              "key": {
+                                "anyOf": [
+                                  {
+                                    "type": "object",
+                                    "properties": {
+                                      "providerId": {
+                                        "type": "string",
+                                        "minLength": 1
+                                      },
+                                      "accountId": {
+                                        "type": "string",
+                                        "minLength": 1
+                                      },
+                                      "organizationId": {
+                                        "anyOf": [
+                                          {
+                                            "type": "string",
+                                            "minLength": 1
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ]
+                                      }
+                                    },
+                                    "required": [
+                                      "providerId",
+                                      "accountId",
+                                      "organizationId"
+                                    ],
+                                    "additionalProperties": false
+                                  },
+                                  {
+                                    "type": "object",
+                                    "properties": {
+                                      "providerId": {
+                                        "type": "string",
+                                        "minLength": 1
+                                      },
+                                      "email": {
+                                        "type": "string",
+                                        "minLength": 1
+                                      }
+                                    },
+                                    "required": [
+                                      "providerId",
+                                      "email"
+                                    ],
+                                    "additionalProperties": false
+                                  }
+                                ]
+                              }
+                            },
+                            "required": [
+                              "kind",
+                              "key"
+                            ],
+                            "additionalProperties": false
                           },
                           {
-                            "type": "null"
-                          }
-                        ]
-                      },
-                      "serviceTier": {
-                        "default": null,
-                        "anyOf": [
-                          {
-                            "type": "string"
-                          },
-                          {
-                            "type": "null"
-                          }
-                        ]
-                      },
-                      "agentMode": {
-                        "type": "string",
-                        "enum": [
-                          "regular",
-                          "epic"
-                        ]
-                      },
-                      "profileId": {
-                        "default": null,
-                        "anyOf": [
-                          {
-                            "type": "string"
-                          },
-                          {
-                            "type": "null"
+                            "type": "object",
+                            "properties": {
+                              "kind": {
+                                "type": "string",
+                                "const": "source-unidentified"
+                              }
+                            },
+                            "required": [
+                              "kind"
+                            ],
+                            "additionalProperties": false
                           }
                         ]
                       },

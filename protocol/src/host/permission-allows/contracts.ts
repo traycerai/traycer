@@ -111,9 +111,9 @@ const permissionChatAllowSchemaV11 = lazySchema(() =>
 export type PermissionAllowV10 = z.infer<typeof permissionAllowSchemaV10>;
 
 /**
- * One live allow: a chat pass, or (@1.1) an "Always allow" rule the caller
- * saved on this computer. A rule lets the exact call through without the
- * judge or a card in every chat the caller created that works in `repo`.
+ * An "Always allow" rule the caller saved (@1.1). A rule lets the exact call
+ * through without the judge or a card in every chat the caller created that
+ * works in `repo`.
  *
  * - `ruleId`: the handle `permissionAllows.removeRule` takes.
  * - `repo`: the checkout on this computer the rule holds in, as an absolute
@@ -121,17 +121,40 @@ export type PermissionAllowV10 = z.infer<typeof permissionAllowSchemaV10>;
  * - `allowedAt`: ISO-8601 time the rule was saved.
  * - `place`: where it runs ({@link permissionAllowPlaceSchema}).
  */
+const permissionRuleAllowSchemaV11 = lazySchema(() =>
+  z.object({
+    kind: z.literal("rule"),
+    ruleId: z.string().min(1),
+    repo: z.string().min(1),
+    subject: permissionAllowSubjectSchema,
+    allowedAt: z.string().min(1),
+    place: permissionAllowPlaceSchema.optional(),
+  }),
+);
+
+/** One live allow as `permissionAllows.list@1.1` speaks it. */
+const permissionAllowSchemaV11 = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    permissionChatAllowSchemaV11,
+    permissionRuleAllowSchemaV11,
+  ]),
+);
+
+/**
+ * One live allow: a chat pass or a saved rule. A rule at @1.2 also says
+ * where it applies.
+ *
+ * - `synced`: `true` for a rule on the caller's account, which applies on
+ *   every personal computer they use; its `repo` is then the repository's
+ *   `<host>/<owner>/<name>` (its git remote's site, owner and name, for
+ *   example `github.com/acme/app`), and any checkout of that repository counts as it. `false`
+ *   for a rule on this computer only, whose `repo` is an absolute path as at
+ *   @1.1. Absent from a host that predates synced rules, which cannot say.
+ */
 export const permissionAllowSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     permissionChatAllowSchemaV11,
-    z.object({
-      kind: z.literal("rule"),
-      ruleId: z.string().min(1),
-      repo: z.string().min(1),
-      subject: permissionAllowSubjectSchema,
-      allowedAt: z.string().min(1),
-      place: permissionAllowPlaceSchema.optional(),
-    }),
+    permissionRuleAllowSchemaV11.extend({ synced: z.boolean().optional() }),
   ]),
 );
 export type PermissionAllow = z.infer<typeof permissionAllowSchema>;
@@ -156,6 +179,13 @@ export type PermissionAllowsListResponseV10 = z.infer<
   typeof permissionAllowsListResponseSchemaV10
 >;
 
+const permissionAllowsListResponseSchemaV11 = lazySchema(() =>
+  z.object({
+    allows: z.array(permissionAllowSchemaV11),
+    complete: z.boolean(),
+  }),
+);
+
 export const permissionAllowsListResponseSchema = lazySchema(() =>
   z.object({
     allows: z.array(permissionAllowSchema),
@@ -177,6 +207,13 @@ export const permissionAllowsListV11 = defineRpcContract({
   method: "permissionAllows.list",
   schemaVersion: { major: 1, minor: 1 } as const,
   requestSchema: permissionAllowsListRequestSchema,
+  responseSchema: permissionAllowsListResponseSchemaV11,
+});
+
+export const permissionAllowsListV12 = defineRpcContract({
+  method: "permissionAllows.list",
+  schemaVersion: { major: 1, minor: 2 } as const,
+  requestSchema: permissionAllowsListRequestSchema,
   responseSchema: permissionAllowsListResponseSchema,
 });
 
@@ -187,6 +224,17 @@ export const permissionAllowsListUpgradeV10ToV11 = defineUpgradePath<
 >({
   from: { major: 1, minor: 0 },
   to: { major: 1, minor: 1 },
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
+/** A `1.1` host's answer read as `1.2`: its rules carry no `synced`, so it passes through. */
+export const permissionAllowsListUpgradeV11ToV12 = defineUpgradePath<
+  typeof permissionAllowsListV11,
+  typeof permissionAllowsListV12
+>({
+  from: { major: 1, minor: 1 },
+  to: { major: 1, minor: 2 },
   upgradeRequest: (request) => request,
   upgradeResponse: (response) => response,
 });
