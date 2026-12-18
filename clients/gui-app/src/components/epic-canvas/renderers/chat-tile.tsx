@@ -511,6 +511,7 @@ import {
   openingQueueItems,
   queueOpeningFollowUp,
   queueWithOpeningFollowUps,
+  sessionDrawsOpening,
   useChatTileOpening,
   useKeptOpeningFollowUps,
   useOpeningBinding,
@@ -4297,13 +4298,7 @@ function useChatTileSessionViewModel(
   // A writable chat can arrive before the task projects its first bot.
   // Until dispatch, an empty snapshot cannot take over the opening turn.
   const drawsOpening =
-    opening !== null &&
-    state.fatalClose === null &&
-    (!state.snapshotLoaded ||
-      (opening.awaitingDispatch &&
-        state.queue.status !== "paused" &&
-        state.messageDelivery === null &&
-        effectiveChatAccessVerdict(state).kind === "allowed"));
+    opening !== null && sessionDrawsOpening(state, opening.awaitingDispatch);
   const transcript = useStore(
     surfaceView.store,
     useShallow(selectTranscriptFields),

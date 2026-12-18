@@ -36,21 +36,23 @@ export function pendingApproval(approvalId: string): ChatApprovalState {
 export function holdChatSession(args: {
   readonly epicId: string;
   readonly chatId: string;
+  readonly hostId?: string;
   readonly connectionStatus: StreamConnectionStatus;
   readonly pendingApprovals: ReadonlyArray<ChatApprovalState>;
   readonly accessVerdict?: ChatAccessVerdict;
 }): ChatSessionStoreHandle {
+  const hostId = args.hostId ?? "host-a";
   const handle = __getChatSessionRegistryForTests().acquire(
     {
       epicId: args.epicId,
       chatId: args.chatId,
-      hostId: "host-a",
+      hostId,
       scopeKey: "held-chat-session",
     },
     (epicId, chatId) =>
       createChatSessionStore({
         environment: CHAT_STORE_TEST_ENVIRONMENT,
-        hostId: "host-a",
+        hostId,
         epicId,
         chatId,
         userId: null,

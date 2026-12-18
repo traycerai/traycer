@@ -12,6 +12,7 @@ import type {
 import {
   useEpicChatRecords,
   useEpicConnectionStatus,
+  useEpicHostTransportStatus,
   useEpicPermissionRole,
   useEpicSnapshotLoaded,
 } from "@/lib/epic-selectors";
@@ -106,6 +107,7 @@ export function useInitialChatHandoff(epicId: string, tabId: string): void {
   const handoffTileHostId = handoffTileHost(handoff, canvasHostId);
   const snapshotLoaded = useEpicSnapshotLoaded();
   const connectionStatus = useEpicConnectionStatus();
+  const hostTransportStatus = useEpicHostTransportStatus();
   const permissionRole = useEpicPermissionRole();
   // The authoritative "does this chat really exist yet" source - the projected
   // epic chats. The chat tab is eager-opened (canvas state) + marked
@@ -246,6 +248,7 @@ export function useInitialChatHandoff(epicId: string, tabId: string): void {
       connectionStatus,
       handoffChatId,
       handoffStatus,
+      hostTransportStatus,
       permissionRole,
       projectedChatId,
       scope,
@@ -256,6 +259,7 @@ export function useInitialChatHandoff(epicId: string, tabId: string): void {
     connectionStatus,
     handoffChatId,
     handoffStatus,
+    hostTransportStatus,
     permissionRole,
     projectedChatId,
     scope,
@@ -323,6 +327,7 @@ interface ChatProjectionTransitionInput {
   readonly connectionStatus: StreamConnectionStatus;
   readonly handoffChatId: string | null;
   readonly handoffStatus: InitialChatHandoff["status"] | null;
+  readonly hostTransportStatus: StreamConnectionStatus;
   readonly permissionRole: PermissionRole | null;
   readonly projectedChatId: string | null;
   readonly scope: InitialChatHandoffScope;
@@ -334,21 +339,18 @@ function runChatProjectionTransition(
 ): void {
   if (input.handoffChatId === null) return;
   if (input.handoffStatus !== "pending") return;
-  if (
-    !epicReady(
-      input.snapshotLoaded,
-      input.connectionStatus,
-      input.permissionRole,
-    )
-  ) {
-    return;
-  }
-  if (input.projectedChatId !== null) {
+  if (!input.snapshotLoaded || input.permissionRole === null) return;
+  // Once the host has already projected the exact handoff chat over an open
+  // transport, advance without waiting on the blended cloudSyncStatus leg
+  // (e.g. room-free Records tasks or an offline cloud link). Keep the blended
+  // check for legacy adoptableChatId recovery when the chat has not projected.
+  if (input.projectedChatId !== null && input.hostTransportStatus === "open") {
     useInitialChatHandoffStore
       .getState()
       .markChatCreated(input.scope, input.projectedChatId);
     return;
   }
+  if (input.connectionStatus !== "open") return;
   if (input.adoptableChatId === null) return;
   useInitialChatHandoffStore
     .getState()

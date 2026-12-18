@@ -67,6 +67,7 @@ import {
 import { epicMutationKeys } from "@/lib/query-keys";
 import { useSampledNow } from "@/lib/relative-time";
 import { useExistingChatSessionHandle } from "@/lib/registries/chat-session-registry";
+import { sessionDrawsOpening } from "@/components/epic-canvas/renderers/chat-tile-opening";
 import { chatActivityIndicator } from "@/stores/chats/chat-run-activity";
 import { useNewTaskHandoff } from "@/stores/epics/use-new-task-handoff";
 import { Button } from "@/components/ui/button";
@@ -1536,20 +1537,26 @@ function useBotRowState(epicId: string, bot: TaskBotSummary): TaskBotState {
   const { chat, state } = bot;
   const opening = useNewTaskHandoff(epicId);
   const handle = useExistingChatSessionHandle(epicId, chat.id, chat.hostId);
-  const inTurn = useSyncExternalStore(
-    handle?.store.subscribe ?? subscribeToNothing,
-    () =>
-      handle !== null &&
-      chatActivityIndicator(handle.store.getState()) === "turn",
-  );
-  const firstMessage =
+  const matchesOpening =
     opening?.chatId === chat.id && opening.hostId === chat.hostId;
+  const awaitingDispatch = matchesOpening && opening.status !== "sending";
+  const inOpeningOrTurn = useSyncExternalStore(
+    handle?.store.subscribe ?? subscribeToNothing,
+    () => {
+      if (handle === null) return matchesOpening;
+      const session = handle.store.getState();
+      return (
+        chatActivityIndicator(session) === "turn" ||
+        (matchesOpening && sessionDrawsOpening(session, awaitingDispatch))
+      );
+    },
+  );
   if (
     state.activity !== "idle" ||
     state.needsYou !== null ||
     state.failed ||
     !chat.ownedByViewer ||
-    !(firstMessage || inTurn)
+    !inOpeningOrTurn
   )
     return state;
   return { ...state, activity: "working" };
