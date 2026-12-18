@@ -8,6 +8,7 @@ import {
 import { isSandboxTerminalState } from "@traycer-clients/shared/host-client/sandbox-control";
 import { SandboxDestroyDialog } from "@/components/hosts/sandbox-confirm-dialogs";
 import { SandboxOperationFailure } from "@/components/hosts/sandbox-operation-failure";
+import { useOpenAutomationTerminal } from "@/components/settings/panels/use-open-automation-terminal";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
@@ -25,6 +26,7 @@ import {
   sandboxOperationShown,
   sandboxRetryConfirmation,
   useSandboxOperation,
+  type SandboxRowVerb,
 } from "@/hooks/sandboxes/use-sandbox-operation";
 import {
   sandboxRowActions,
@@ -92,12 +94,102 @@ export function SandboxFailedChatActions(props: {
     ) === true;
   const resolved =
     configuration?.kind === "personal" && !personal ? null : configuration;
+  if (props.summary.kind === "automation") {
+    return (
+      <SandboxFailedPodActions
+        summary={props.summary}
+        configuration={resolved}
+      />
+    );
+  }
   return (
     <SandboxFailedRowActions
       summary={props.summary}
       configuration={resolved}
       credits={resolved}
     />
+  );
+}
+
+/**
+ * A failed pod's chat slot. Its Retry starts the same pod through Automations,
+ * as its Settings row's Retry does; a failed pod is never created again.
+ */
+function SandboxFailedPodActions(props: {
+  readonly summary: SandboxSummary;
+  /** `null` holds Retry back. */
+  readonly configuration: SandboxPageConfiguration | null;
+}): ReactNode {
+  const { summary, configuration } = props;
+  const automation = useOpenAutomationTerminal({
+    existing: { hostId: summary.hostId, sandboxId: summary.id, awake: false },
+    teamEnvironmentId:
+      configuration?.kind === "team" ? summary.environmentId : null,
+  });
+  const operation = useSandboxOperation(summary.id);
+  const pendingVerb = operation?.kind === "pending" ? operation.verb : null;
+  const busy = pendingVerb !== null || automation.starting;
+  return (
+    <div className="flex max-w-full min-w-0 flex-wrap items-center gap-2">
+      {automation.failure === null ? null : (
+        <p role="alert" className="text-ui-xs text-destructive">
+          {automation.failure}
+        </p>
+      )}
+      <FailedRowRetryButton
+        pendingVerb={pendingVerb}
+        busy={busy}
+        disabled={busy || configuration === null}
+        onRetry={automation.retry}
+      />
+      <FailedRowDetailsButton sandboxId={summary.id} />
+    </div>
+  );
+}
+
+function FailedRowRetryButton(props: {
+  readonly pendingVerb: SandboxRowVerb | null;
+  readonly busy: boolean;
+  readonly disabled: boolean;
+  readonly onRetry: () => void;
+}): ReactNode {
+  return (
+    <Button
+      type="button"
+      variant="outline"
+      size="sm"
+      data-testid="sandbox-row-retry"
+      disabled={props.disabled}
+      onClick={props.onRetry}
+    >
+      {props.busy ? (
+        <AgentSpinningDots
+          className={undefined}
+          testId={undefined}
+          variant={undefined}
+        />
+      ) : null}
+      {props.pendingVerb === null ? (
+        "Retry"
+      ) : (
+        <span role="status">{sandboxVerbPendingLine(props.pendingVerb)}</span>
+      )}
+    </Button>
+  );
+}
+
+function FailedRowDetailsButton(props: {
+  readonly sandboxId: string;
+}): ReactNode {
+  return (
+    <Button
+      type="button"
+      variant="outline"
+      size="sm"
+      onClick={() => openSandboxDetails(props.sandboxId)}
+    >
+      Details
+    </Button>
   );
 }
 
@@ -178,36 +270,14 @@ export function SandboxFailedRowActions(props: {
   return (
     <div className="flex max-w-full min-w-0 flex-wrap items-center gap-2">
       {pendingVerb !== null || actions.primary === "retry" ? (
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          data-testid="sandbox-row-retry"
+        <FailedRowRetryButton
+          pendingVerb={pendingVerb}
+          busy={busy}
           disabled={busy || configuration === null}
-          onClick={() => void retry()}
-        >
-          {busy ? (
-            <AgentSpinningDots
-              className={undefined}
-              testId={undefined}
-              variant={undefined}
-            />
-          ) : null}
-          {pendingVerb === null ? (
-            "Retry"
-          ) : (
-            <span role="status">{sandboxVerbPendingLine(pendingVerb)}</span>
-          )}
-        </Button>
+          onRetry={() => void retry()}
+        />
       ) : null}
-      <Button
-        type="button"
-        variant="outline"
-        size="sm"
-        onClick={() => openSandboxDetails(summary.id)}
-      >
-        Details
-      </Button>
+      <FailedRowDetailsButton sandboxId={summary.id} />
       {pendingVerb === null && actions.menu.includes("destroy") ? (
         <Button
           type="button"

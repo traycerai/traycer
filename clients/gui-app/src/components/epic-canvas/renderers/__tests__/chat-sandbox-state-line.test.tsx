@@ -311,6 +311,80 @@ describe("a failed sandbox's chat actions", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
+  it("retries a failed team pod by starting it through Automations, never asking for a new sandbox", async () => {
+    const binding = mocks.binding;
+    if (binding === null) throw new Error("expected the signed-in binding");
+    const pod = sandboxSummaryFixture({
+      id: "sbx-pod",
+      displayName: "Auto",
+      kind: "automation",
+      state: "failed",
+      environmentId: "env-acme",
+    });
+    binding.auth.getSandboxAutomation.mockResolvedValue({
+      kind: "ok",
+      automation: {
+        available: true,
+        sandbox: null,
+        pods: [{ sandbox: pod, ordinal: 1, liveShells: 0, headroom: 1 }],
+      },
+    });
+    binding.auth.openSandboxAutomation.mockResolvedValue({
+      kind: "ok",
+      sandbox: { ...pod, state: "awake" },
+      settled: true,
+    });
+    mount(pod);
+
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() =>
+      expect(binding.auth.openSandboxAutomation).toHaveBeenCalledWith({
+        environmentId: "env-acme",
+        ordinal: 1,
+      }),
+    );
+    expect(binding.auth.createSandbox).not.toHaveBeenCalled();
+  });
+
+  it("retries a failed personal Automations host by starting it, never asking for a new sandbox", async () => {
+    const binding = mocks.binding;
+    if (binding === null) throw new Error("expected the signed-in binding");
+    mocks.environments = {
+      environments: [
+        {
+          environmentId: "env-personal",
+          ownerKind: "user",
+          ownerId: "test-user",
+          roomId: "room-personal",
+          label: "Personal",
+          effectiveRole: "owner",
+          kind: "personal",
+          hostCount: 1,
+          providerHandle: "personal-handle",
+        },
+      ],
+    };
+    const host = sandboxSummaryFixture({
+      id: "sbx-automations",
+      displayName: "Automations",
+      kind: "automation",
+      state: "failed",
+      environmentId: "env-personal",
+    });
+    binding.auth.openSandboxAutomation.mockResolvedValue({
+      kind: "ok",
+      sandbox: { ...host, state: "awake" },
+      settled: true,
+    });
+    mount(host);
+
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() =>
+      expect(binding.auth.openSandboxAutomation).toHaveBeenCalledWith(null),
+    );
+    expect(binding.auth.createSandbox).not.toHaveBeenCalled();
+  });
+
   it("says nothing of a team pod's Destroy that failed on another surface, which this slot does not offer, and gives it no Retry", async () => {
     const pod = sandboxSummaryFixture({
       id: "sbx-pod",
