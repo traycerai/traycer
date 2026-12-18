@@ -99,13 +99,18 @@ export const BUILT_IN_MARK = {
   label: "Built-in",
   tooltip: "Shipped with the app.",
 } as const;
-export function customizedMark(sourceLabel: string): {
+export function customizedMark(
+  sourceLabel: string,
+  updates: boolean,
+): {
   readonly label: string;
   readonly tooltip: string;
 } {
   return {
     label: "Customized",
-    tooltip: `Edited here. Updates from ${sourceLabel} wait for approval.`,
+    tooltip: updates
+      ? `Edited here. Updates from ${sourceLabel} wait for approval.`
+      : "Edited here.",
   };
 }
 export function fromSourceMark(

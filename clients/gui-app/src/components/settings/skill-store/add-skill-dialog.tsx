@@ -20,7 +20,6 @@ import {
   useSkillRepositoryImport,
   useSkillRepositoryScan,
 } from "@/hooks/skill-store/use-skill-store-writes";
-import { resolvePlatformBaseUrl } from "@/lib/auth/platform-base-url";
 import { useOpenLink } from "@/lib/links/open-link";
 import { teamGithubDashboardUrl } from "@/lib/sandboxes/secrets-dashboard";
 import {
@@ -86,11 +85,25 @@ function githubConnectUrl(
   signInUrl: string,
   personal: boolean,
   teamHandle: string | null,
-): string {
+): string | null {
   if (!personal && teamHandle !== null) {
     return teamGithubDashboardUrl(signInUrl, teamHandle);
   }
-  return `${resolvePlatformBaseUrl(signInUrl)}/settings`;
+  return null;
+}
+
+function unreadableRepositoryMessage(
+  canShowConnect: boolean,
+  canConnect: boolean,
+  personal: boolean,
+): string {
+  if (canShowConnect) {
+    return "Traycer can't see this repository. If it is private, connect it.";
+  }
+  if (personal || canConnect) {
+    return "Traycer can't see this repository.";
+  }
+  return "Traycer can't see this repository. If it is private, ask an admin to connect it.";
 }
 
 /**
@@ -170,14 +183,17 @@ export function AddSkillDialog(props: {
     });
   };
 
-  const handleConnectGithub = (): void => {
-    const url = githubConnectUrl(
-      runner?.signInUrl ?? "",
-      environment.personal,
-      props.teamHandle,
-    );
-    void openLink(url, "account", null);
-  };
+  const connectUrl = githubConnectUrl(
+    runner?.signInUrl ?? "",
+    environment.personal,
+    props.teamHandle,
+  );
+  const handleConnectGithub =
+    connectUrl === null
+      ? null
+      : () => {
+          void openLink(connectUrl, "account", null);
+        };
 
   const handleAddSkill = (skill: DroppedSkill): void => {
     add.mutate(
@@ -320,7 +336,7 @@ function AddSkillDialogBody(props: {
   readonly onAddSkill: (skill: DroppedSkill) => void;
   readonly onRepoInputChange: (next: string) => void;
   readonly onFindSkills: () => void;
-  readonly onConnectGithub: () => void;
+  readonly onConnectGithub: (() => void) | null;
   readonly onToggleSkill: (name: string) => void;
   readonly onRepoAppliesTo: (appliesTo: AppliesTo) => void;
   readonly onRepoMode: (mode: SkillMode) => void;
@@ -383,6 +399,7 @@ function AddSkillDialogBody(props: {
         scanning={props.scanning}
         scanResult={props.scanResult}
         scanError={props.scanError}
+        personal={props.environment.personal}
         onChange={props.onRepoInputChange}
         onSubmit={props.onFindSkills}
         onConnectGithub={props.onConnectGithub}
@@ -516,9 +533,10 @@ function RepositoryInputSection(props: {
   readonly scanning: boolean;
   readonly scanResult: SkillRepositoryScanAnswer | null;
   readonly scanError: string | null;
+  readonly personal: boolean;
   readonly onChange: (value: string) => void;
   readonly onSubmit: () => void;
-  readonly onConnectGithub: () => void;
+  readonly onConnectGithub: (() => void) | null;
 }): ReactNode {
   const inputId = useId();
   const hasError =
@@ -560,6 +578,7 @@ function RepositoryInputSection(props: {
       <RepositoryScanFeedback
         scanError={props.scanError}
         scanResult={props.scanResult}
+        personal={props.personal}
         onConnectGithub={props.onConnectGithub}
       />
     </form>
@@ -569,7 +588,8 @@ function RepositoryInputSection(props: {
 function RepositoryScanFeedback(props: {
   readonly scanError: string | null;
   readonly scanResult: SkillRepositoryScanAnswer | null;
-  readonly onConnectGithub: () => void;
+  readonly personal: boolean;
+  readonly onConnectGithub: (() => void) | null;
 }): ReactNode {
   if (props.scanError !== null) {
     return (
@@ -581,17 +601,19 @@ function RepositoryScanFeedback(props: {
   const result = props.scanResult;
   if (result === null || result.outcome === "ok") return null;
   if (result.outcome === "unreadable") {
+    const canShowConnect = result.canConnect && props.onConnectGithub !== null;
+    const message = unreadableRepositoryMessage(
+      canShowConnect,
+      result.canConnect,
+      props.personal,
+    );
     return (
       <div
         role="alert"
         className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-ui-xs text-destructive"
       >
-        <span className="min-w-0 flex-1">
-          {result.canConnect
-            ? "Traycer can't see this repository. If it is private, connect it."
-            : "Traycer can't see this repository. If it is private, ask an admin to connect it."}
-        </span>
-        {result.canConnect ? (
+        <span className="min-w-0 flex-1">{message}</span>
+        {canShowConnect && props.onConnectGithub !== null ? (
           <Button
             type="button"
             size="sm"

@@ -649,7 +649,7 @@ function SkillDialogFrame(props: {
 
 function SkillMarksView(props: { readonly marks: SkillMarks }): ReactNode {
   const { builtIn, source, derivedFrom } = props.marks;
-  const builtInCustomized = customizedMark("Traycer");
+  const builtInCustomized = customizedMark("Traycer", true);
   const sourceMark =
     source === null
       ? null
@@ -660,7 +660,9 @@ function SkillMarksView(props: { readonly marks: SkillMarks }): ReactNode {
           source.commitSha,
         );
   const sourceCustomized =
-    source === null ? null : customizedMark(source.label);
+    source === null
+      ? null
+      : customizedMark(source.label, source.refKind === "branch");
   return (
     <>
       {builtIn === null ? null : <SkillMark {...BUILT_IN_MARK} />}

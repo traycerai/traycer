@@ -138,7 +138,10 @@ export function SkillChangeReviewDialog(props: {
         );
   const customizedChip =
     customized && (props.skill.source !== null || props.skill.builtIn !== null)
-      ? customizedMark(props.skill.source?.label ?? "Traycer")
+      ? customizedMark(
+          props.skill.source?.label ?? "Traycer",
+          props.skill.source === null || props.skill.source.refKind === "branch",
+        )
       : null;
   return (
     <Dialog

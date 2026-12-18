@@ -369,7 +369,7 @@ function Rows(props: {
  */
 function SkillRowMarks(props: { readonly row: ListRow }): ReactNode {
   const { row } = props;
-  const builtInCustomized = customizedMark("Traycer");
+  const builtInCustomized = customizedMark("Traycer", true);
   const sourceMark =
     row.source === null
       ? null
@@ -380,7 +380,9 @@ function SkillRowMarks(props: { readonly row: ListRow }): ReactNode {
           row.source.commitSha,
         );
   const sourceCustomized =
-    row.source === null ? null : customizedMark(row.source.label);
+    row.source === null
+      ? null
+      : customizedMark(row.source.label, row.source.refKind === "branch");
   return (
     <span className="col-span-2 col-start-1 row-start-3 flex min-w-0 items-center gap-1.5 overflow-hidden @min-[28rem]/skills:col-span-1 @min-[28rem]/skills:col-start-3 @min-[28rem]/skills:row-start-1 @min-[28rem]/skills:justify-end">
       {row.notInUse === null ? null : (
