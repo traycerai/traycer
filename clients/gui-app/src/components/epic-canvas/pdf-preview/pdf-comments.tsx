@@ -93,8 +93,8 @@ function watchRegionDrag(
     readonly id: number;
     readonly page: HTMLElement;
     readonly preview: HTMLElement;
-    readonly x: number;
-    readonly y: number;
+    readonly pageX: number;
+    readonly pageY: number;
   } | null = null;
   container.dataset.pdfCommentRegions = "";
   function clear() {
@@ -115,6 +115,8 @@ function watchRegionDrag(
       return;
     const page = event.target.closest<HTMLElement>(".page[data-page-number]");
     if (page === null) return;
+    const bounds = pageBounds(page);
+    if (bounds.width <= 0 || bounds.height <= 0) return;
     event.preventDefault();
     const preview = document.createElement("div");
     preview.className = "pdf-comment-mark";
@@ -123,23 +125,33 @@ function watchRegionDrag(
       id: event.pointerId,
       page,
       preview,
-      x: event.clientX,
-      y: event.clientY,
+      pageX: (event.clientX - bounds.left) / bounds.width,
+      pageY: (event.clientY - bounds.top) / bounds.height,
     };
     container.setPointerCapture(event.pointerId);
   }
+  function regionBounds(
+    origin: { readonly pageX: number; readonly pageY: number },
+    bounds: DOMRect,
+    event: PointerEvent,
+  ): DOMRect {
+    return boxBetween(
+      bounds.left + origin.pageX * bounds.width,
+      bounds.top + origin.pageY * bounds.height,
+      event.clientX,
+      event.clientY,
+    );
+  }
   function move(event: PointerEvent) {
     if (drag === null || drag.id !== event.pointerId) return;
-    const box = pdfCommentBox(
-      boxBetween(drag.x, drag.y, event.clientX, event.clientY),
-      pageBounds(drag.page),
-    );
+    const bounds = pageBounds(drag.page);
+    const box = pdfCommentBox(regionBounds(drag, bounds, event), bounds);
     if (box !== null) placePdfCommentBox(drag.preview, box);
   }
   function up(event: PointerEvent) {
     if (drag === null || drag.id !== event.pointerId) return;
-    const { page, x, y } = drag;
-    const bounds = boxBetween(x, y, event.clientX, event.clientY);
+    const { page } = drag;
+    const bounds = regionBounds(drag, pageBounds(page), event);
     clear();
     if (page.isConnected && bounds.width >= 4 && bounds.height >= 4)
       submit({ page, bounds, quote: "" });
@@ -409,7 +421,7 @@ export function PdfComments({
     const container = containerRef.current;
     if (!commenting || !drawing || container === null) return;
     return watchRegionDrag(container, (pick) => openRegionDraft(pick));
-  }, [commenting, drawing, containerRef]);
+  }, [commenting, drawing, containerRef, rotation]);
 
   if (!available)
     return (

@@ -130,26 +130,32 @@ function pointer(
   fireEvent(target, event);
 }
 
-it("opens a region draft from a drag on the page", () => {
-  const page = openComments();
-  const container = page.parentElement;
-  if (container === null) throw new Error("Missing viewer container");
-  container.setPointerCapture = vi.fn();
-  container.hasPointerCapture = () => true;
-  container.releasePointerCapture = vi.fn();
-  fireEvent.click(screen.getByRole("button", { name: "Draw a comment area" }));
-  pointer(page, "pointerdown", 30, 50);
-  pointer(container, "pointerup", 130, 80);
-  expect(useAnchoredDraftStore.getState().byEpicId[scope.epicId]).toMatchObject(
-    {
+it.each([0, 15])(
+  "opens a region draft after scrolling %ipx during a drag",
+  (scroll) => {
+    const page = openComments();
+    const container = page.parentElement;
+    if (container === null) throw new Error("Missing viewer container");
+    container.setPointerCapture = vi.fn();
+    container.hasPointerCapture = () => true;
+    container.releasePointerCapture = vi.fn();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Draw a comment area" }),
+    );
+    pointer(page, "pointerdown", 30, 50);
+    page.getBoundingClientRect = () => new DOMRect(10, 20 - scroll, 200, 300);
+    pointer(container, "pointerup", 130, 80 - scroll);
+    expect(
+      useAnchoredDraftStore.getState().byEpicId[scope.epicId],
+    ).toMatchObject({
       quotedText: "",
       anchor: {
         artboard: "Page 1",
         elementId: scope.sha256 + ":pdf:1000:1000:6000:2000",
       },
-    },
-  );
-});
+    });
+  },
+);
 
 it("opens a saved pin and reveals it from the sidebar only on its revision", () => {
   feed.threads = [
