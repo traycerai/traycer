@@ -57,6 +57,11 @@ export const WAKE_TIMEOUT_MS = 120_000;
  * request that is pending. A person's wake never joins an automatic tile
  * open's, which did not ask to wait for capacity.
  *
+ * A flight runs under its starter's guards: the sign-in, the press's own
+ * lifetime, a picker's offered terms. When one of those ends the flight, it
+ * ends only the starter's wake: a joiner whose own guard holds wakes for
+ * itself.
+ *
  * Keyed by the account as well as the host: a wake started under another
  * account is fenced (see `readSandboxFacts`), so a caller signed in as someone
  * else never joins it and is never handed its outcome.
@@ -139,6 +144,12 @@ async function readSandboxFacts(
   };
 }
 
+/** A picker's own refusal: the row no longer matches the offer it showed. */
+const WAKE_TERMS_CHANGED: SandboxWakeOutcome = {
+  kind: "failed",
+  detail: "the selected sandbox's wake terms changed",
+};
+
 async function wakeSandboxHost(
   auth: AuthService,
   hostId: string,
@@ -153,12 +164,7 @@ async function wakeSandboxHost(
   if (first.facts === null) {
     return { kind: "not-wakeable", state: null };
   }
-  if (origin.acceptsPick?.(first.facts) === false) {
-    return {
-      kind: "failed",
-      detail: "the selected sandbox's wake terms changed",
-    };
-  }
+  if (origin.acceptsPick?.(first.facts) === false) return WAKE_TERMS_CHANGED;
   const initial = first.facts;
   const supportsCapacityWait =
     !origin.automaticTileOpen &&
@@ -260,7 +266,17 @@ async function runSharedWake(
     running?.current() &&
     (origin.automaticTileOpen || !running.automaticTileOpen)
   ) {
-    return { outcome: await running.answer, joined: true };
+    let outcome: SandboxWakeOutcome;
+    try {
+      outcome = await running.answer;
+    } catch (error) {
+      if (current() && !running.current())
+        return runSharedWake(auth, hostId, gesture, origin);
+      throw error;
+    }
+    if (current() && (!running.current() || outcome === WAKE_TERMS_CHANGED))
+      return runSharedWake(auth, hostId, gesture, origin);
+    return { outcome, joined: true };
   }
   const answer = wakeSandboxHost(auth, hostId, { ...origin, gesture });
   const flight = {

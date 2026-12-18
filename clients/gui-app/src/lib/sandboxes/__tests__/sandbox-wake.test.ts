@@ -752,6 +752,64 @@ describe("wakeSandboxOnPick picker wake terms", () => {
     expectWakeTermsRetry(binding);
   });
 
+  it("wakes a Send that joined a pick the pick's own terms then refused", async () => {
+    const binding = createFakeSandboxBinding();
+    mocks.binding = binding;
+    const entry = sandboxHostEntry(HOST_ID, { id: "team_1", name: "Acme" });
+    const item = sandboxHostListItemFixture(HOST_ID, "suspended", false);
+    binding.directory.findById.mockReturnValue(entry);
+    seedRegisteredHosts(binding, item);
+    const pick = pickerSandboxOption(
+      sandboxSummaryFixture({
+        id: "sbx_1",
+        hostId: HOST_ID,
+        state: "suspended",
+        priceMcPerHour: PRICED_WAKE,
+      }),
+      entry,
+      false,
+    );
+    const repriced = { awakeMc: 150, suspendedMc: 4, stoppedMc: 2 };
+    const firstRead = deferred<SandboxListFetchResult>();
+    binding.auth.listSandboxes
+      .mockImplementationOnce(() => firstRead.promise)
+      .mockImplementation(() =>
+        listOf({
+          state:
+            binding.auth.runSandboxVerb.mock.calls.length > 0
+              ? "awake"
+              : "suspended",
+          priceMcPerHour: repriced,
+        })(),
+      );
+
+    const picked = wakeSandboxOnPickWithOutcome(pick, "open-terminal");
+    await vi.advanceTimersByTimeAsync(0);
+    const send = startSandboxWake(
+      queryClient,
+      getHostBindingSnapshot(),
+      HOST_ID,
+      "send",
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    firstRead.resolve(
+      await listOf({ state: "suspended", priceMcPerHour: repriced })(),
+    );
+    await settleWake();
+
+    expect(await picked).toEqual({
+      kind: "failed",
+      detail: "the selected sandbox's wake terms changed",
+    });
+    expect(await send).toEqual({ kind: "awake" });
+    expect(binding.auth.runSandboxVerb).toHaveBeenCalledExactlyOnceWith(
+      "sbx_1",
+      "resume",
+      "send",
+      WAKE_BUDGET_MS,
+    );
+  });
+
   it("sends the verb when the pick's wake terms still match the live row", async () => {
     const binding = createFakeSandboxBinding();
     mocks.binding = binding;
