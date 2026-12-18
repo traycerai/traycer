@@ -140,6 +140,7 @@ export function SideStripTabRow(props: {
           agents={agents}
           status={status}
           section={section}
+          unread={item.indicatorState.unreadDone}
           disclosure={
             groupDisclosure === null
               ? null

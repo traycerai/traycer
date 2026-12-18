@@ -3478,7 +3478,7 @@ describe("<SideTabStrip />", () => {
           )?.textContent ?? null;
         expect(secondLine("e-gamma")).toBe("Approve · Deploy agent");
         // The header says "to review"; the line says only how it ended.
-        expect(secondLine("e-delta")).toBe("Done");
+        expect(secondLine("e-delta")).toBeNull();
         expect(secondLine("e-epsilon")).toBe("Failed");
         expect(secondLine("e-beta")).toBeNull();
         expect(secondLine("e-alpha")).toBeNull();
@@ -4439,14 +4439,14 @@ describe("<SideTabStrip />", () => {
         ...NONE,
         name: "7 an unread done",
         flags: { unreadDone: true },
-        shows: "done glyph",
+        shows: "nothing",
       },
       {
         ...NONE,
         name: "7 an unread done over a terminal failure",
         flags: { unreadDone: true },
         terminalFailure: true,
-        shows: "done glyph",
+        shows: "failure glyph",
       },
       {
         ...NONE,
@@ -4609,7 +4609,7 @@ describe("<SideTabStrip />", () => {
         const alpha = screen.getByTestId("tab-epic-e-alpha");
         const done = alpha.querySelector('[data-status-glyph="done"]');
         const close = within(alpha).getByTestId("tab-close-epic-e-alpha");
-        expect(done).not.toBeNull();
+        expect(done).toBeNull();
         expect(close.parentElement?.dataset.revealed).toBe("always");
         expect(close.parentElement?.parentElement?.contains(done)).toBe(false);
       });
@@ -4640,7 +4640,6 @@ describe("<SideTabStrip />", () => {
         expect(pipsOf(screen.getByTestId("tab-epic-e-beta"))).toEqual([
           "turn",
           "background",
-          "unread",
         ]);
       });
     });

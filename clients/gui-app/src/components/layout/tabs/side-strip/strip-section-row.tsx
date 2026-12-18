@@ -35,11 +35,12 @@ export function needsYouLineOf(
 }
 
 /**
- * How a section styles a row: a Needs you or To review row is a two-line row
- * with a bold title, a Working row one line of normal weight, an Idle row one
- * line of muted text. An expanded Needs you row whose agents below say every
- * request is one line too. A split pair's half keeps the weight and draws no
- * second line: its pair's row carries that.
+ * How a section styles a row: a Needs you or failed To review row is a
+ * two-line row with a bold title, a Working row one line of normal weight, an
+ * Idle row one line of muted text. An unread reply's To review row is one line
+ * with a bold title, which says it. An expanded Needs you row whose agents
+ * below say every request is one line too. A split pair's half keeps the
+ * weight and draws no second line: its pair's row carries that.
  */
 export function sectionStyleOf(
   row: StripTaskRow,
@@ -57,7 +58,8 @@ export function sectionStyleOf(
     case "to-review":
       return {
         title: "strong",
-        detail: half ? null : <ToReviewDetail row={row} />,
+        detail:
+          half || row.outcome === "done" ? null : <ToReviewDetail row={row} />,
       };
     case "working":
       return { title: "normal", detail: null };
@@ -114,8 +116,9 @@ export function twoLineStatusOf(
  * fork no drawn agent shows, and a title still generating. The Layered view
  * (`row` null) draws the chip, meter or glyph of the flush-title row. A split
  * pair's half has room for its compact glyph alone (the spinner, the needs-you
- * dot, the done check, the failed glyph); a chip's words are its card's and
- * its pair's second line's.
+ * dot, the failed glyph); a chip's words are its card's and its pair's second
+ * line's. No status draws the done mark: the row's bold title says an unread
+ * reply.
  */
 export function taskStatusOf(input: {
   readonly row: StripTaskRow | null;
@@ -128,7 +131,10 @@ export function taskStatusOf(input: {
   readonly group: StripTaskGroup | null;
   readonly half: boolean;
 }): SideTabRowStatus | null {
-  const { row, tabId, indicator } = input;
+  const { row, tabId } = input;
+  const indicator = input.indicator.unreadDone
+    ? { ...input.indicator, unreadDone: false }
+    : input.indicator;
   const glyph = (
     <SideTabStatusGlyph
       tabId={tabId}

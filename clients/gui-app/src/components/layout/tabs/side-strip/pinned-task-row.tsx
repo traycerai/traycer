@@ -169,6 +169,7 @@ export function PinnedTaskRow(props: PinnedTaskRowProps): ReactNode {
               title={row.title}
               selected={false}
               draft={false}
+              unread={false}
               peopleMark={props.peopleMark}
               needsYouCount={0}
               agents={NO_LIVE_AGENTS}

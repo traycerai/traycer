@@ -202,6 +202,47 @@ export function useChatFailuresIn(
   return useStableValue(failures, sameFailures);
 }
 
+/**
+ * Whether each of `entities` holds a message a bot sent the person that they
+ * have not read: the chat's `unreadDone` under its host, the same value
+ * {@link useSurfaceNotificationIndicatorState} reads for it. Keyed by
+ * `chatFailureKey`; an answer equal to the last is the same map.
+ */
+export function useChatUnreadReplies(
+  entities: ReadonlyArray<ChatFailureEntity>,
+): ReadonlyMap<string, boolean> {
+  const held = useStableValue(entities, sameEntities);
+  const select = useCallback(
+    (
+      indicators: SurfaceNotificationIndicators,
+    ): ReadonlyMap<string, boolean> => {
+      if (held.length === 0) return EMPTY_CHAT_FAILURES;
+      const unread = new Map<string, boolean>();
+      for (const entity of held) {
+        const state = notificationIndicatorStateOf(
+          NO_LOCAL_FAILURES,
+          { epicId: entity.epicId, chatId: entity.chatId },
+          entity.originHostId,
+          indicators,
+        );
+        unread.set(
+          chatFailureKey(entity.originHostId, entity.chatId),
+          state.unreadDone,
+        );
+      }
+      return unread;
+    },
+    [held],
+  );
+  return useNotificationIndicatorsSelector(select, sameFailures);
+}
+
+/** No app-local failure: a reply is the host's alone. */
+const NO_LOCAL_FAILURES: UnreadLocalFailures = {
+  terminal: false,
+  nonTerminal: false,
+};
+
 /** Each of `entities`' failure tone, by `chatFailureKey`. */
 function chatFailuresIn(
   entities: ReadonlyArray<ChatFailureEntity>,

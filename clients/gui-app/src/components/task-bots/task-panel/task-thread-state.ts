@@ -18,11 +18,23 @@ import {
 
 type ReadState = Pick<ThreadReadState, "byChatId">;
 
+/**
+ * What makes a thread unread. `"reply"`: its bot sent the person a message
+ * there that they have not read, the synced fact a bot's and a task's names
+ * are bold by. `"seen"`: the thread moved since this device last showed it.
+ */
+export type ThreadUnreadSource = "reply" | "seen";
+export const THREAD_UNREAD_SOURCE: ThreadUnreadSource = "reply";
+
+/** Whether a thread is unread, by {@link THREAD_UNREAD_SOURCE}. */
 export function threadUnread(
   state: ReadState,
   thread: TaskThreadSummary,
+  unreadReply: boolean,
 ): boolean {
-  return isThreadUnread(state, thread.chat);
+  return THREAD_UNREAD_SOURCE === "reply"
+    ? unreadReply
+    : isThreadUnread(state, thread.chat);
 }
 
 /**

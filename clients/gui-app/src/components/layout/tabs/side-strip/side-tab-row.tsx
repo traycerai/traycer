@@ -46,6 +46,7 @@ import {
   SIDE_TAB_TITLE_CLASS,
   SIDE_TAB_TRAILING_CLASS,
 } from "./side-strip-tokens";
+import { UnreadWord } from "./unread-word";
 export type SideTabRowVariant = "expanded" | "collapsed";
 
 /**
@@ -146,6 +147,11 @@ export interface SideTabRowProps {
    * expanded, the row's weight and second line; collapsed, an idle tile's dim.
    */
   readonly section: SideRowSection | null;
+  /**
+   * Expanded: a bot in the task sent the person a message they have not read,
+   * so the title is bold, whatever the section's weight.
+   */
+  readonly unread: boolean;
   /** The chevron of a task with nested agents; `null` on every other row. */
   readonly disclosure: SideTabDisclosure | null;
   /**
@@ -579,7 +585,7 @@ function ExpandedContent(
         SIDE_TAB_TITLE_CLASS,
         "flex min-w-0 items-center",
         detail === null && "flex-1",
-        props.section?.title === "strong" && "font-semibold",
+        (props.section?.title === "strong" || props.unread) && "font-semibold",
       )}
     >
       {typeof props.title === "string" ? (
@@ -601,6 +607,7 @@ function ExpandedContent(
             >
               {props.title}
             </span>
+            {props.unread ? <UnreadWord /> : null}
           </span>
         </>
       ) : (

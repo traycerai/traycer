@@ -38,6 +38,8 @@ import { TaskPanelBotsTab } from "@/components/task-bots/task-panel/task-panel-b
 import { TaskPanelDrawerContext } from "@/components/task-bots/task-panel/task-panel-drawer-context";
 import { TaskPanelScrollerContext } from "@/components/task-bots/task-panel/task-rail-context";
 import { useOpenTaskBots } from "@/components/task-bots/task-panel/use-task-bots";
+import * as taskBotHooks from "@/components/task-bots/task-panel/use-task-bots";
+import { chatFailureKey } from "@/stores/notifications/notification-indicator-state";
 import { TaskHoverCard } from "../task-hover-card";
 import { chatProjection, coolAllEpics, warmEpic } from "./warm-epic-fixture";
 
@@ -56,6 +58,7 @@ const SESSION_HOST = "test-host";
 const OWNER = "owner-1";
 
 const closedTask = vi.hoisted((): { rows: unknown[] } => ({ rows: [] }));
+const unreadChatIds = new Set<string>();
 
 vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
   ...(await importOriginal<
@@ -137,7 +140,31 @@ afterEach(() => {
     mainCollapsedByTabId: {},
   });
   closedTask.rows = [];
+  unreadChatIds.clear();
+  vi.restoreAllMocks();
 });
+
+beforeEach(() => {
+  vi.spyOn(taskBotHooks, "useTaskChatUnreadReplies").mockImplementation(
+    (_taskId, chats) =>
+      new Map(
+        chats.flatMap((chat) =>
+          chat.hostId === null
+            ? []
+            : [
+                [
+                  chatFailureKey(chat.hostId, chat.id),
+                  unreadChatIds.has(chat.id),
+                ],
+              ],
+        ),
+      ),
+  );
+});
+
+function unreadReplies(...chatIds: ReadonlyArray<string>): void {
+  for (const chatId of chatIds) unreadChatIds.add(chatId);
+}
 
 function renderCard(taskId: string): void {
   const queryClient = new QueryClient({
@@ -330,6 +357,7 @@ const TEAMMATE = "teammate-1";
 describe("the hover card's links to the task's column panels", () => {
   /** Five bots, one more than the card lists, and a thread waiting unread. */
   function openTaskWithMoreBotsAndAThread(): void {
+    unreadReplies("thread-1");
     const bots = [1, 2, 3, 4, 5].map((index) =>
       chatProjection(`bot-${String(index)}`, {
         title: `Bot ${String(index)}`,
@@ -516,6 +544,7 @@ describe("the hover card's unread threads", () => {
 
   describe("of an open task", () => {
     it("counts an unread thread the person started and not one a teammate started", () => {
+      unreadReplies("mine");
       sawThreadsEarly("mine", "theirs");
       warmEpic(OPEN_TASK, [
         bot(1),
@@ -531,6 +560,7 @@ describe("the hover card's unread threads", () => {
     });
 
     it("counts across every bot, the ones beyond the four the card lists too", () => {
+      unreadReplies("in-first", "in-fifth");
       sawThreadsEarly("in-first", "in-fifth");
       warmEpic(OPEN_TASK, [
         ...[1, 2, 3, 4, 5].map(bot),
@@ -550,6 +580,16 @@ describe("the hover card's unread threads", () => {
       sawThreadsEarly("theirs");
       warmEpic(OPEN_TASK, [bot(1), thread("theirs", "bot-1")]);
       startedBy("theirs", TEAMMATE);
+
+      renderCard(OPEN_TASK);
+
+      expect(screen.queryByText(/unread/)).toBeNull();
+    });
+
+    it("does not count a thread from this device's read timestamp alone", () => {
+      sawThreadsEarly("mine");
+      warmEpic(OPEN_TASK, [bot(1), thread("mine", "bot-1")]);
+      startedBy("mine", OWNER);
 
       renderCard(OPEN_TASK);
 
@@ -625,6 +665,7 @@ describe("the hover card's unread threads", () => {
     }
 
     it("counts an unread thread its record says the person started and not a teammate's", () => {
+      unreadReplies("mine");
       sawThreadsEarly("mine", "theirs");
       closedTask.rows = [
         closedBot(1),
@@ -638,6 +679,7 @@ describe("the hover card's unread threads", () => {
     });
 
     it("counts across every bot, the ones beyond the four the card lists too", () => {
+      unreadReplies("in-first", "in-fifth");
       sawThreadsEarly("in-first", "in-fifth");
       closedTask.rows = [
         ...[1, 2, 3, 4, 5].map(closedBot),
@@ -651,6 +693,7 @@ describe("the hover card's unread threads", () => {
     });
 
     it("counts a thread whose record names no starter when the person owns it", () => {
+      unreadReplies("older");
       sawThreadsEarly("older");
       closedTask.rows = [
         closedBot(1),

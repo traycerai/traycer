@@ -18,6 +18,8 @@ import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat
 import { useMutationStateOf } from "@/hooks/use-mutation-state-of";
 import { Lock, Plus } from "lucide-react";
 import { WorkingDots } from "@/components/layout/tabs/side-strip/task-list-row";
+import { UnreadWord } from "@/components/layout/tabs/side-strip/unread-word";
+import { useSurfaceNotificationIndicatorState } from "@/components/notifications/notification-indicator-context";
 import {
   rowControlSize,
   SIDEBAR_REVEAL_HIGHLIGHT_CLASS,
@@ -931,9 +933,17 @@ function TaskBotFlatRow(props: {
 }): ReactNode {
   const { bot, thread } = props;
   const front = use(FrontBotContext) === bot.chat.id;
-  const unread = useThreadReadStore(
-    (state) =>
-      thread !== null && threadUnread({ byChatId: state.byChatId }, thread),
+  // Read under the chat's own host, as its Failed is; a chat with none is not.
+  const rowChat = thread?.chat ?? bot.chat;
+  const unreadReply =
+    useSurfaceNotificationIndicatorState(
+      { epicId: props.epicId, chatId: rowChat.id },
+      rowChat.hostId,
+    ).unreadDone && rowChat.hostId !== null;
+  const unread = useThreadReadStore((state) =>
+    thread === null
+      ? unreadReply
+      : threadUnread({ byChatId: state.byChatId }, thread, unreadReply),
   );
   const threadInFront = useChatInFrontOnCanvas(props.threads);
   // Of a bot and its threads, only the row the person selected is lit: the
@@ -955,6 +965,7 @@ function TaskBotFlatRow(props: {
           tabId={props.tabId}
           sessionHostId={props.sessionHostId}
           bot={bot}
+          unread={unread}
           filled={botLit}
           startsThreads={botStartsThreads(bot.chat.hostId, props.sessionHostId)}
           revealed={revealed}
@@ -1007,6 +1018,8 @@ function TaskBotRow(props: {
   readonly tabId: string;
   readonly sessionHostId: string;
   readonly bot: TaskBotSummary;
+  /** The bot sent the person a message they have not read: its name is bold. */
+  readonly unread: boolean;
   /** Whether the row is the selected one, lit as a selected thread row is. */
   readonly filled: boolean;
   readonly startsThreads: boolean;
@@ -1111,6 +1124,7 @@ function TaskBotRow(props: {
                   type="button"
                   className={cn(
                     "min-w-0 truncate text-start text-ui-sm text-foreground outline-none before:absolute before:inset-0 before:rounded-lg before:content-[''] focus-visible:before:ring-3 focus-visible:before:ring-ring/50",
+                    props.unread && "font-semibold",
                     cursorClass,
                   )}
                   onClick={() => {
@@ -1118,6 +1132,7 @@ function TaskBotRow(props: {
                   }}
                 >
                   {title}
+                  {props.unread ? <UnreadWord /> : null}
                 </button>
               </NeedsYouRowTooltip>
             )}
@@ -1343,6 +1358,7 @@ function TaskThreadRow(props: {
         )}
         {externalMark}
         <ThreadRowTitle title={title} powers={powers} shown={inDrawer} />
+        {props.unread ? <UnreadWord /> : null}
         {thread.working ? <WorkingDots /> : null}
         {thread.needsYou ? <PanelNeedsYouDot /> : null}
       </button>

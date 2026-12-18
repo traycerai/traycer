@@ -90,6 +90,7 @@ function baseProps(): SideTabRowProps {
     agents: NO_LIVE_AGENTS,
     status: null,
     section: null,
+    unread: false,
     disclosure: null,
     title: "Fix login",
     hoverCardBody: <div data-testid="hover-card-probe">Fix login</div>,
@@ -265,6 +266,14 @@ describe("SideTabRow expanded paint", () => {
       "side-tab-trailing",
     ]);
     expect(hasClasses(row, SIDE_TAB_ROW_CLASS)).toBe(true);
+  });
+
+  it("bolds an unread title and adds its screen reader word", () => {
+    const row = renderRow({ unread: true });
+    const title = byTestId(row, "side-tab-title");
+    expect(title.classList.contains("font-semibold")).toBe(true);
+    expect(title.textContent).toContain(", unread");
+    expect(title.querySelector(".sr-only")?.textContent).toBe(", unread");
   });
 
   it("fades a string title and keeps a rename input as given", () => {
