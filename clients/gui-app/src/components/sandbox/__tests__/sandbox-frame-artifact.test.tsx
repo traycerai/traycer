@@ -9,9 +9,13 @@ import type {
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import {
   SandboxFrame,
+  type SandboxFrameProps,
   type SandboxSource,
 } from "@/components/sandbox/sandbox-frame";
-import type { SandboxBridgeHost } from "@/lib/sandbox/bridge-host";
+import type {
+  SandboxArtifactLink,
+  SandboxBridgeHost,
+} from "@/lib/sandbox/bridge-host";
 import { artifactContentPolicy } from "@/lib/sandbox/mcp-csp";
 import { sandboxLoaderBaseUrl } from "@/lib/sandbox/sandbox-url";
 import { PAGE_INSET_TOP_VARIABLE } from "@/lib/sandbox/theme-map";
@@ -165,6 +169,8 @@ function artifactFrame(options: {
   readonly title: string;
   readonly onBridge: ((bridge: SandboxBridgeHost | null) => void) | null;
   readonly pageInsetTop?: number;
+  readonly pageNavigation?: SandboxFrameProps["pageNavigation"];
+  readonly onArtifactLink?: SandboxFrameProps["onArtifactLink"];
 }) {
   return (
     <SandboxFrame
@@ -182,7 +188,8 @@ function artifactFrame(options: {
       onStatus={() => undefined}
       onRequestTeardown={() => undefined}
       displayMode="inline"
-      pageNavigation={null}
+      pageNavigation={options.pageNavigation ?? null}
+      onArtifactLink={options.onArtifactLink}
       pageInsetTop={options.pageInsetTop}
       onBridge={options.onBridge}
       ref={null}
@@ -680,5 +687,82 @@ describe("<SandboxFrame /> artifact source, with no artifact-serving capability"
     ).toBeTruthy();
     expect(document.querySelector("iframe")).toBeNull();
     expect(onBridge).not.toHaveBeenCalled();
+  });
+});
+
+describe("<SandboxFrame /> artifact page links, when the same frame moves to another page", () => {
+  const NONCE = "00000000-0000-4000-8000-000000000001";
+
+  it("aborts the old page's link signal as the same iframe is pointed at the replacement, before any load or ready", async () => {
+    // The frame arms its bridge with a fresh nonce; fixing it lets the test
+    // speak as the proven page.
+    const randomUUID = vi.spyOn(crypto, "randomUUID").mockReturnValue(NONCE);
+    try {
+      const host = hostWith(desktopFakeBridge());
+      const onBridge = vi.fn<(bridge: SandboxBridgeHost | null) => void>();
+      const onArtifactLink =
+        vi.fn<
+          (link: SandboxArtifactLink, documentSignal: AbortSignal) => void
+        >();
+      const source = artifactSource("myart", "", "index.html");
+      const pages = (path: string) => (
+        <RunnerHostContext.Provider value={host}>
+          {artifactFrame({
+            source,
+            title: "Artifact page",
+            onBridge,
+            onArtifactLink,
+            pageNavigation: {
+              path,
+              visit: 0,
+              onNavigate: () => undefined,
+              onPageMissing: () => undefined,
+              onPageUnreachable: () => undefined,
+            },
+          })}
+        </RunnerHostContext.Provider>
+      );
+      const view = render(pages("index.html"));
+      await vi.waitFor(() =>
+        expect(onBridge.mock.calls.at(-1)?.[0]).toBeTruthy(),
+      );
+      const hosted = onBridge.mock.calls.at(-1)?.[0];
+      const iframe = document.querySelector("iframe");
+      if (hosted === null || hosted === undefined || iframe === null) {
+        throw new Error("the frame never hosted a bridge");
+      }
+      const firstSrc = iframe.getAttribute("src");
+      if (firstSrc === null) throw new Error("the frame has no address");
+
+      // The first page proves itself and reports a link.
+      hosted.receive({
+        jsonrpc: "2.0",
+        method: "traycer/notifications/document-ready",
+        params: { nonce: NONCE, height: 120 },
+      });
+      hosted.receive({
+        jsonrpc: "2.0",
+        method: "traycer/notifications/artifact-link",
+        params: { nonce: NONCE, href: "second.html", page: firstSrc },
+      });
+      expect(onArtifactLink).toHaveBeenCalledTimes(1);
+      const documentSignal = onArtifactLink.mock.calls[0][1];
+      expect(documentSignal.aborted).toBe(false);
+      const generation = hosted.servedDocumentGeneration();
+
+      view.rerender(pages("second.html"));
+
+      // The same iframe now points at the replacement, and the old page's
+      // signal is already ended: no load or ready of the new page has
+      // reached the bridge, so only the move itself can have ended it.
+      expect(document.querySelector("iframe")).toBe(iframe);
+      const nextSrc = iframe.getAttribute("src");
+      expect(nextSrc).not.toBe(firstSrc);
+      expect(nextSrc).toMatch(/\/second\.html$/u);
+      expect(documentSignal.aborted).toBe(true);
+      expect(hosted.servedDocumentGeneration()).toBe(generation);
+    } finally {
+      randomUUID.mockRestore();
+    }
   });
 });

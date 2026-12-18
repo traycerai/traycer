@@ -223,7 +223,10 @@ export interface SandboxFrameProps {
   readonly onPageError?: (error: CanvasPageError) => void;
   readonly onRelativeLink?: (href: string) => void;
   /** A served html page's link out of its artifact. */
-  readonly onArtifactLink?: (link: SandboxArtifactLink) => void;
+  readonly onArtifactLink?: (
+    link: SandboxArtifactLink,
+    documentSignal: AbortSignal,
+  ) => void;
   readonly source: SandboxSource;
   readonly kind: SandboxKind;
   readonly title: string;
@@ -375,25 +378,30 @@ function replayShortcut(
   );
 }
 
-/**
- * The same iframe moves to the page asked for, under the same mount and
- * bridge: the bridge takes the next load as a page change.
- */
-function useServedPage(
-  frameRef: RefObject<HTMLIFrameElement | null>,
-  showingPageRef: RefObject<string | null>,
-  served: ServedFrame | null,
-  pageNavigation: SandboxPageNavigation | null,
-): void {
+/** The requested page uses the existing iframe and mount. */
+function useServedPage({
+  frameRef,
+  bridgeRef,
+  showingPageRef,
+  served,
+  pageNavigation,
+}: {
+  readonly frameRef: RefObject<HTMLIFrameElement | null>;
+  readonly bridgeRef: RefObject<SandboxBridgeHost | null>;
+  readonly showingPageRef: RefObject<string | null>;
+  readonly served: ServedFrame | null;
+  readonly pageNavigation: SandboxPageNavigation | null;
+}): void {
   const path = pageNavigation?.path ?? null;
   const visit = pageNavigation?.visit ?? 0;
   useLayoutEffect(() => {
     const iframe = frameRef.current;
     if (served === null || path === null || iframe === null) return;
     if (path === showingPageRef.current) return;
+    bridgeRef.current?.cancelArtifactLinkReads();
     showingPageRef.current = path;
     iframe.src = served.pageUrl(path);
-  }, [frameRef, showingPageRef, served, path, visit]);
+  }, [frameRef, bridgeRef, showingPageRef, served, path, visit]);
 }
 
 /**
@@ -512,8 +520,9 @@ export function SandboxFrame(props: SandboxFrameProps) {
   const onRelativeLink = useEffectEvent((href: string) =>
     props.onRelativeLink?.(href),
   );
-  const onArtifactLink = useEffectEvent((link: SandboxArtifactLink) =>
-    props.onArtifactLink?.(link),
+  const onArtifactLink = useEffectEvent(
+    (link: SandboxArtifactLink, documentSignal: AbortSignal) =>
+      props.onArtifactLink?.(link, documentSignal),
   );
   const returnToVideoTile = use(ReturnToVideoTileContext);
   const onPictureInPictureLeft = useEffectEvent(() => returnToVideoTile?.());
@@ -841,7 +850,13 @@ export function SandboxFrame(props: SandboxFrameProps) {
     };
   }, [frameGeneration, served]);
 
-  useServedPage(frameRef, showingPageRef, served, props.pageNavigation);
+  useServedPage({
+    frameRef,
+    bridgeRef,
+    showingPageRef,
+    served,
+    pageNavigation: props.pageNavigation,
+  });
 
   useLayoutEffect(() => {
     bridgeRef.current?.updateHostContext(

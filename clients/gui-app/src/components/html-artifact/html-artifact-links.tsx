@@ -1,11 +1,29 @@
-import { use, useCallback, type ReactNode } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import {
+  use,
+  useCallback,
+  useLayoutEffect,
+  useRef,
+  type ReactNode,
+} from "react";
+import { v4 as uuidv4 } from "uuid";
 import { toast } from "sonner";
 import {
   artifactLinkPathRootAgnostic,
+  deriveArtifactPathLayoutRootAgnostic,
   EPIC_ARTIFACT_INDEX_FILENAME,
 } from "@traycer/protocol/common/artifact-path";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { useArtifactTreeOnlyOpener } from "@/components/epic-canvas/renderers/use-artifact-link-opener";
+import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
+import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
+import { useIndexArtifactPathSource } from "@/hooks/epic/use-index-artifact-path-source";
+import { tileIntent } from "@/lib/canvas/tile-open/intent";
+import { displayTitle } from "@/lib/display-title";
+import {
+  resolveIndexArtifactPath,
+  type IndexArtifactPathSource,
+} from "@/lib/host/resolve-index-artifact-path";
 import { artifactMountPath } from "@/lib/sandbox/artifact-serving/artifact-address";
 import type { SandboxArtifactLink } from "@/lib/sandbox/bridge-host";
 import { classifyHref } from "@/markdown/links/classify-href";
@@ -161,6 +179,7 @@ function treeLinkFor(
 ): {
   readonly path: string;
   readonly folderChain: readonly string[];
+  readonly lookup: string;
 } | null {
   if (
     SEPARATOR_READ_OTHERWISE.test(link.href) ||
@@ -181,7 +200,7 @@ function treeLinkFor(
     lookup !== resolveArtifactRelativeLinkPath(epicId, [], framePath)
   )
     return null;
-  return target;
+  return { ...target, lookup };
 }
 
 /**
@@ -217,11 +236,8 @@ function authoredTreeLinkFor(link: SandboxArtifactLink): {
 }
 
 /**
- * Gives the html artifact frames inside it a way to open what their pages link
- * to elsewhere in the artifacts tree, the way a markdown artifact opens its
- * links. A surface outside an Epic's tab, or one with no task or tile host
- * around it, has no tree to resolve against and nowhere to open a tile, so its
- * frames are left without one.
+ * Gives frames in an open task tab a way to open links within its artifact
+ * tree. Indexed destinations follow the task session's serving peer.
  */
 export function HtmlArtifactLinks(props: {
   readonly epicId: string;
@@ -230,8 +246,20 @@ export function HtmlArtifactLinks(props: {
 }): ReactNode {
   const tileHost = use(TabHostContext);
   const epicHandle = useMaybeOpenEpicHandle();
-  if (props.viewTabId === null || tileHost === null || epicHandle === null)
-    return props.children;
+  const source = useIndexArtifactPathSource();
+  if (props.viewTabId === null || epicHandle === null) return props.children;
+  if (source !== null) {
+    return (
+      <IndexedTreeLinks
+        epicId={props.epicId}
+        viewTabId={props.viewTabId}
+        source={source}
+      >
+        {props.children}
+      </IndexedTreeLinks>
+    );
+  }
+  if (tileHost === null) return props.children;
   return (
     <TreeLinks epicId={props.epicId} viewTabId={props.viewTabId}>
       {props.children}
@@ -265,6 +293,110 @@ function TreeLinks(props: {
   return (
     <HtmlArtifactLinkContext value={openPageLink}>
       {props.children}
+    </HtmlArtifactLinkContext>
+  );
+}
+
+interface IndexedLinkView {
+  readonly epicId: string;
+  readonly viewTabId: string;
+  readonly source: IndexArtifactPathSource;
+  pending: AbortController | null;
+}
+
+function IndexedTreeLinks({
+  epicId,
+  viewTabId,
+  source,
+  children,
+}: {
+  readonly epicId: string;
+  readonly viewTabId: string;
+  readonly source: IndexArtifactPathSource;
+  readonly children: ReactNode;
+}) {
+  const queryClient = useQueryClient();
+  const { openTile } = useEpicTileNavigation();
+  const visible = use(PaneVisibilityContext);
+  const current = useRef<IndexedLinkView | null>(null);
+
+  useLayoutEffect(() => {
+    if (!visible) return;
+    const view: IndexedLinkView = { epicId, viewTabId, source, pending: null };
+    current.current = view;
+    return () => {
+      view.pending?.abort();
+      current.current = null;
+    };
+  }, [epicId, viewTabId, source, visible]);
+
+  const openPageLink = useCallback(
+    (link: SandboxArtifactLink, documentSignal: AbortSignal): void => {
+      const view = current.current;
+      if (
+        documentSignal.aborted ||
+        view === null ||
+        view.epicId !== epicId ||
+        view.viewTabId !== viewTabId ||
+        view.source !== source
+      ) {
+        return;
+      }
+      view.pending?.abort();
+      view.pending = null;
+      const target = treeLinkFor(link, epicId);
+      const layout =
+        target === null
+          ? null
+          : deriveArtifactPathLayoutRootAgnostic(target.lookup, epicId);
+      if (layout === null || source.session.epicId !== epicId) {
+        toast("Couldn't open link");
+        return;
+      }
+
+      const request = new AbortController();
+      view.pending = request;
+      const signal = AbortSignal.any([request.signal, documentSignal]);
+      const path = [...layout.parentSegments, layout.folderName].join("/");
+      void resolveIndexArtifactPath(queryClient, source, path, signal).then(
+        (result) => {
+          if (view.pending === request) view.pending = null;
+          if (signal.aborted) return;
+          if (result.kind === "superseded") return;
+          if (result.kind !== "answer") {
+            toast("Couldn't open link");
+            return;
+          }
+          if (!result.isCurrent()) return;
+          if (result.path.result !== "artifact") {
+            toast("Couldn't open link");
+            return;
+          }
+          const { artifactId, artifactKind, title } = result.path;
+          openTile(
+            tileIntent(
+              {
+                id: artifactId,
+                instanceId: uuidv4(),
+                type: artifactKind,
+                name: displayTitle(title, artifactKind),
+                hostId: result.hostId,
+              },
+              { tabId: viewTabId },
+              "single",
+              "direct_ui",
+            ),
+            "user",
+          );
+        },
+      );
+    },
+    [epicId, viewTabId, source, queryClient, openTile],
+  );
+
+  return (
+    <HtmlArtifactLinkContext value={openPageLink}>
+      {children}
     </HtmlArtifactLinkContext>
   );
 }
