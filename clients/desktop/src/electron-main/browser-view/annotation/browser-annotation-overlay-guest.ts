@@ -136,6 +136,9 @@ function boot(): boolean {
   let hoveredElement: Element | null = null;
   let layoutFrame: number | null = null;
   let rebaseElementsOnFrame = false;
+  // Marks rejected by validation stay un-rebasable even after an unrelated
+  // page click clears their visual `.invalid` styling, until re-validated ok.
+  const rebaseBlocked = new WeakSet<LiveMark>();
 
   function emit(event: unknown): void {
     const fn = W.__traycerAnnotation;
@@ -747,7 +750,7 @@ function boot(): boolean {
   function rebaseElementMarks(): void {
     for (const entry of marks.entries) {
       if (
-        entry.invalid ||
+        rebaseBlocked.has(entry) ||
         entry.model.kind !== "element" ||
         entry.element === null ||
         !entry.element.isConnected
@@ -789,7 +792,12 @@ function boot(): boolean {
         markBox: viewportRect(entry.model.bounds),
       });
       entry.invalid = status !== "ok";
-      if (entry.invalid) ok = false;
+      if (entry.invalid) {
+        rebaseBlocked.add(entry);
+        ok = false;
+      } else {
+        rebaseBlocked.delete(entry);
+      }
       paintLiveMark(entry);
     }
     return ok;

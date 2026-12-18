@@ -50,10 +50,31 @@ interface ResizeOverlay {
   readonly pickerMenu: HTMLElement;
   readonly setViewportSize: (width: number, height: number) => void;
   readonly setTargetRect: (rect: BrowserAnnotationCssRect) => void;
+  readonly addElement: (
+    id: string,
+    initialElementRect: BrowserAnnotationCssRect,
+  ) => { readonly setRect: (rect: BrowserAnnotationCssRect) => void };
+  readonly pointerDown: (x: number, y: number) => void;
+  readonly outlines: () => HTMLElement[];
   readonly pendingAnimationFrames: () => number;
   readonly flushAnimationFrames: () => void;
   readonly pressEnterInComment: () => void;
   readonly attachRequests: () => BrowserAnnotationAttachRequest[];
+}
+
+function pointInRect(
+  rect: BrowserAnnotationCssRect,
+  x: number,
+  y: number,
+): boolean {
+  return (
+    rect.width > 0 &&
+    rect.height > 0 &&
+    x >= rect.x &&
+    x <= rect.x + rect.width &&
+    y >= rect.y &&
+    y <= rect.y + rect.height
+  );
 }
 
 const openWindows: Window[] = [];
@@ -157,7 +178,19 @@ function bootOverlayWithMarkedElement(
     throw new Error("missing target");
   }
   target.getBoundingClientRect = () => window.DOMRect.fromRect(targetRect);
-  document.elementsFromPoint = () => [target];
+  const hitTargets: Array<{
+    readonly element: HTMLElement;
+    readonly getRect: () => BrowserAnnotationCssRect;
+  }> = [{ element: target, getRect: () => targetRect }];
+  document.elementsFromPoint = (x, y) =>
+    hitTargets
+      .filter(
+        ({ element, getRect }) =>
+          element.isConnected &&
+          element.style.display !== "none" &&
+          pointInRect(getRect(), x, y),
+      )
+      .map(({ element }) => element);
 
   const rawEvents: string[] = [];
   Reflect.set(window, "__traycerAnnotation", (event: string) => {
@@ -185,14 +218,20 @@ function bootOverlayWithMarkedElement(
     DEFAULT_TARGET.chatId,
   ]);
 
-  window.dispatchEvent(
-    new window.MouseEvent("pointerdown", {
-      bubbles: true,
-      button: 0,
-      cancelable: true,
-      clientX: initialRect.x + initialRect.width / 2,
-      clientY: initialRect.y + initialRect.height / 2,
-    }),
+  const pointerDown = (x: number, y: number): void => {
+    window.dispatchEvent(
+      new window.MouseEvent("pointerdown", {
+        bubbles: true,
+        button: 0,
+        cancelable: true,
+        clientX: x,
+        clientY: y,
+      }),
+    );
+  };
+  pointerDown(
+    initialRect.x + initialRect.width / 2,
+    initialRect.y + initialRect.height / 2,
   );
 
   const shadow = overlayShadow.root;
@@ -231,6 +270,23 @@ function bootOverlayWithMarkedElement(
     setTargetRect: (rect) => {
       targetRect = { ...rect };
     },
+    addElement: (id, initialElementRect) => {
+      const element = document.createElement("div");
+      element.id = id;
+      element.textContent = id;
+      let rect: BrowserAnnotationCssRect = { ...initialElementRect };
+      element.getBoundingClientRect = () => window.DOMRect.fromRect(rect);
+      document.body.appendChild(element);
+      hitTargets.push({ element, getRect: () => rect });
+      return {
+        setRect: (nextRect) => {
+          rect = { ...nextRect };
+        },
+      };
+    },
+    pointerDown,
+    outlines: () =>
+      Array.from(shadow.querySelectorAll<HTMLElement>(".outline:not(.region)")),
     pendingAnimationFrames: () => pendingFrames.size,
     flushAnimationFrames: () => {
       const callbacks = Array.from(pendingFrames.values());
@@ -441,6 +497,106 @@ describe("annotation overlay resize", () => {
     expect(overlay.attachRequests()).toEqual([]);
     expect(overlay.outline.classList.contains("invalid")).toBe(true);
     expect(overlay.badge.textContent).toBe("re-mark");
+  });
+
+  it("does not forgive a rejected mark on resize after an unrelated page click clears its invalid styling", () => {
+    const overlay = bootOverlayWithMarkedElement(INITIAL_RECT);
+    const otherInitial: BrowserAnnotationCssRect = {
+      x: 20,
+      y: 80,
+      width: 120,
+      height: 40,
+    };
+    const otherAfterRafResize: BrowserAnnotationCssRect = {
+      x: 300,
+      y: 120,
+      width: 140,
+      height: 40,
+    };
+    const otherAfterImmediateResize: BrowserAnnotationCssRect = {
+      x: 360,
+      y: 160,
+      width: 140,
+      height: 40,
+    };
+    const other = overlay.addElement("other", otherInitial);
+    overlay.pointerDown(
+      otherInitial.x + otherInitial.width / 2,
+      otherInitial.y + otherInitial.height / 2,
+    );
+    const otherOutline = overlay.outlines()[1];
+    if (otherOutline === undefined) {
+      throw new Error("expected second mark outline");
+    }
+
+    // Move #target without a resize so Enter rejects it while #other stays valid.
+    overlay.setTargetRect(SHIFTED_RECT);
+    overlay.pressEnterInComment();
+    expect(overlay.attachRequests()).toEqual([]);
+    expect(overlay.outline.classList.contains("invalid")).toBe(true);
+    expect(overlay.badge.classList.contains("invalid")).toBe(true);
+    expect(otherOutline.classList.contains("invalid")).toBe(false);
+
+    // An unrelated click on blank page space clears visual invalid styling only.
+    overlay.pointerDown(900, 100);
+    expect(overlay.outline.classList.contains("invalid")).toBe(false);
+    expect(overlay.badge.classList.contains("invalid")).toBe(false);
+    expect(overlay.badge.textContent).toBe("div");
+
+    // Subsequent resize via rAF rebases #other without forgiving #target.
+    overlay.setViewportSize(760, 900);
+    other.setRect(otherAfterRafResize);
+    overlay.window.dispatchEvent(new overlay.window.Event("resize"));
+    overlay.flushAnimationFrames();
+    overlay.pressEnterInComment();
+
+    expect(overlay.attachRequests()).toEqual([]);
+    expect(overlay.outline.classList.contains("invalid")).toBe(true);
+    expect(overlay.badge.classList.contains("invalid")).toBe(true);
+    expect(overlay.badge.textContent).toBe("re-mark");
+    expect(otherOutline.classList.contains("invalid")).toBe(false);
+    expect(otherOutline.style.left).toBe("300px");
+    expect(otherOutline.style.top).toBe("120px");
+
+    // Clear visual invalid styling again and press Enter immediately before rAF runs.
+    overlay.pointerDown(900, 100);
+    expect(overlay.outline.classList.contains("invalid")).toBe(false);
+    expect(overlay.badge.classList.contains("invalid")).toBe(false);
+
+    overlay.setViewportSize(680, 900);
+    other.setRect(otherAfterImmediateResize);
+    overlay.window.dispatchEvent(new overlay.window.Event("resize"));
+    expect(overlay.pendingAnimationFrames()).toBe(1);
+    overlay.pressEnterInComment();
+
+    expect(overlay.attachRequests()).toEqual([]);
+    expect(overlay.outline.classList.contains("invalid")).toBe(true);
+    expect(overlay.badge.classList.contains("invalid")).toBe(true);
+    expect(overlay.badge.textContent).toBe("re-mark");
+    expect(otherOutline.classList.contains("invalid")).toBe(false);
+    expect(otherOutline.style.left).toBe("360px");
+    expect(otherOutline.style.top).toBe("160px");
+
+    // Toggling #target off leaves only #other, confirming its rebased bounds attach.
+    overlay.pointerDown(
+      SHIFTED_RECT.x + SHIFTED_RECT.width / 2,
+      SHIFTED_RECT.y + SHIFTED_RECT.height / 2,
+    );
+    overlay.pressEnterInComment();
+
+    const requests = overlay.attachRequests();
+    expect(requests).toHaveLength(1);
+    expect(requests[0]).toMatchObject({
+      targetChatId: DEFAULT_TARGET.chatId,
+      unionRect: otherAfterImmediateResize,
+      marks: [
+        {
+          kind: "element",
+          bounds: otherAfterImmediateResize,
+          selector: "#other",
+        },
+      ],
+    });
   });
 
   it("repositions an open target picker menu to follow the moved editor within the narrowed viewport", () => {
