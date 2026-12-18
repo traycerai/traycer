@@ -32,9 +32,11 @@ import {
 // that can't be read as a record (malformed, over the record limit, not a
 // regular file) is `unreadable`. The drainer deletes both, and can count each
 // kind. A read that fails in a way that may pass (too many open files, an I/O
-// or permission error) reports the record as gone, so it stays for the next
-// pass. An allowed address the drainer can't deliver to makes every record for
-// it `refused`: check each with `isUsableReportingAddress` once, at start. The
+// or permission error) reports the record as gone; the drainer counts an
+// attempt on it as on a failed delivery, so one whose read keeps failing goes
+// at the attempt limit. An allowed address the drainer can't deliver to makes
+// every record for it `refused`: check each with `isUsableReportingAddress`
+// once, at start. The
 // spool directory, its records and its temporary files are used only as they
 // are: a symbolic link in their place is refused, never followed.
 
@@ -160,7 +162,7 @@ interface ReportingAddress {
 }
 
 function parseReportingAddress(address: string): ReportingAddress | null {
-  const match = REPORTING_ADDRESS.exec(address.trim());
+  const match = REPORTING_ADDRESS.exec(address);
   if (match === null) return null;
   const [, protocol, publicKey, , host, port, location] = match;
   if (protocol !== "https" || publicKey === undefined || host === undefined) {
@@ -177,6 +179,9 @@ function parseReportingAddress(address: string): ReportingAddress | null {
   } catch {
     return null;
   }
+  // A `?` or `#` in the path would put a query or a fragment in the SDK's own
+  // URL for this address, which no record may carry.
+  if (parsed.search !== "" || parsed.hash !== "") return null;
   return {
     endpoint,
     origin: parsed.origin,
@@ -378,7 +383,9 @@ export async function spoolCrashReport(
  * One record, read for delivery against `allowedReportingAddresses`, the
  * reporting addresses (DSNs) the drainer may post to. See {@link SpooledReport}
  * for the outcomes. `null` when the record is gone, or its read failed in a
- * way that may pass: leave it for the next pass. Post only a `deliver`.
+ * way that may pass: count an attempt with
+ * {@link recordSpooledCrashReportAttempt}, as for a failed delivery (for a
+ * record that is gone it does nothing). Post only a `deliver`.
  */
 export async function readSpooledCrashReport(
   dir: string,
@@ -398,7 +405,7 @@ export async function readSpooledCrashReport(
   } catch (error) {
     // The reader's own error, with no system code, is a record over the limit.
     // A system error (too many open files, an I/O or permission error) may
-    // pass: the record stays for the next pass.
+    // pass: the drainer counts an attempt, and the record is tried again.
     return errorCode(error) === null ? { kind: "unreadable" } : null;
   }
   if (read.kind === "absent") return null;
@@ -439,8 +446,9 @@ export async function deleteSpooledCrashReport(
 }
 
 /**
- * A delivery attempt failed in a way that may pass: count it. The record is
- * removed once {@link CRASH_REPORT_SPOOL_MAX_ATTEMPTS} attempts are spent.
+ * A delivery attempt, or a read, failed in a way that may pass: count it. The
+ * record is removed once {@link CRASH_REPORT_SPOOL_MAX_ATTEMPTS} attempts are
+ * spent. A record that is already gone is left as it is.
  */
 export async function recordSpooledCrashReportAttempt(
   dir: string,

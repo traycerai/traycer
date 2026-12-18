@@ -417,6 +417,13 @@ describe("crash report spool", () => {
     "http://hostkey@o1.ingest.sentry.io/2",
     "not an address",
     "https://k@o1.ingest.sentry.io/abc",
+    ` ${HOST_DSN}`,
+    `\n${HOST_DSN}`,
+    `\uFEFF${HOST_DSN}`,
+    "https://hostkey@o1.ingest.sentry.io/pre?q/2",
+    "https://hostkey@o1.ingest.sentry.io/pre#f/2",
+    "https://hostkey@o1.ingest.sentry.io/2?x=a/3",
+    "https://hostkey@o1.ingest.sentry.io/2#f/3",
   ])("reads %j as an unusable reporting address", (address) => {
     expect(isUsableReportingAddress(address)).toBe(false);
   });
@@ -433,16 +440,25 @@ describe("crash report spool", () => {
     });
   });
 
-  it("leaves a record in place and reads it as gone when the read fails with a system error", async () => {
-    expect(await spoolCrashReport(dir, URL_OK, "x", T0)).toBe(true);
-    const [entry] = await listSpooledCrashReports(dir, T0);
-    if (entry === undefined) throw new Error("expected one record");
+  it("removes a record whose read keeps failing once its attempts are spent, even one dated in the future", async () => {
+    // A record that never ages out: only the attempt count can end it.
+    const name = "9999999999999-aaaaaaaaaaaa-a0.envelope";
+    await placeRecord(name, `${URL_OK}\nx`);
     injected.failBoundedRead = true;
 
-    expect(await readSpooledCrashReport(dir, entry, [DSN_OK])).toBeNull();
+    for (let pass = 0; pass < CRASH_REPORT_SPOOL_MAX_ATTEMPTS; pass += 1) {
+      const [entry, ...others] = await listSpooledCrashReports(dir, T0);
+      if (entry === undefined || others.length > 0) {
+        throw new Error(`expected the one record on pass ${pass}`);
+      }
+      expect(entry.attempts).toBe(pass);
 
-    injected.failBoundedRead = false;
-    expect(await readdir(dir)).toEqual([entry.name]);
+      expect(await readSpooledCrashReport(dir, entry, [DSN_OK])).toBeNull();
+      await recordSpooledCrashReportAttempt(dir, entry);
+    }
+
+    expect(await listSpooledCrashReports(dir, T0)).toEqual([]);
+    expect(await readdir(dir)).toEqual([]);
   });
 
   it("reads a record that grew past the record limit as unreadable", async () => {
