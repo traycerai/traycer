@@ -131,6 +131,7 @@ class SilentDoorSocket extends LocalGrantRpcSocket {
       return;
     }
     if (frame?.kind !== "open") return;
+    noteOpen();
     if (openRefusal !== null && openRefusalsLeft > 0) {
       const details = openRefusal;
       openRefusalsLeft -= 1;
@@ -162,6 +163,28 @@ let answerRequest: ((request: RequestFrame) => HostFrame) | null = null;
 // Counts across sockets, because every retry dials a new one. Infinity means
 // the door refuses every request; null means it never answers.
 let refusalsLeft: number | null = null;
+// Open frames the door has received across sockets, and who waits for a count.
+let opensSeen = 0;
+let openWaiters: ReadonlyArray<{
+  readonly count: number;
+  readonly resolve: () => void;
+}> = [];
+
+/** Records an open frame and wakes whoever waits for that many. */
+function noteOpen(): void {
+  opensSeen += 1;
+  const due = openWaiters.filter((waiter) => waiter.count <= opensSeen);
+  openWaiters = openWaiters.filter((waiter) => waiter.count > opensSeen);
+  for (const waiter of due) waiter.resolve();
+}
+
+/** Resolves once the door has received `count` open frames. */
+function opened(count: number): Promise<void> {
+  if (opensSeen >= count) return Promise.resolve();
+  return new Promise((resolve) => {
+    openWaiters = [...openWaiters, { count, resolve }];
+  });
+}
 
 beforeEach(async () => {
   workHome = mkdtempSync(join(tmpdir(), "traycer-doctor-managed-status-"));
@@ -176,6 +199,8 @@ beforeEach(async () => {
   openRefusalsLeft = 0;
   answerRequest = null;
   refusalsLeft = null;
+  opensSeen = 0;
+  openWaiters = [];
   server = createServer((socket) => {
     listenerSockets.push(socket);
   });
@@ -366,27 +391,28 @@ describe("runDoctor on a managed machine whose host.status connection drops afte
   });
 });
 
-async function runDoctorOnFakeClock(): Promise<DoctorResult> {
+/**
+ * Runs the doctor through `tries` status probes. Once the door has the open
+ * of a try, the fake clock moves past that try's "not ready yet" wait; nothing
+ * after the last try waits on the clock, so the run then ends on the real one.
+ */
+async function runDoctorOnFakeClock(tries: number): Promise<DoctorResult> {
   const { runDoctor } = await import("../engine");
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
-  let settled = false;
   const pending = runDoctor({
     environment: "production",
     portConflictDeps: { platform: "darwin", runCommand: async () => null },
-  }).finally(() => {
-    settled = true;
   });
-  // The cap is real time, under the test's 5 s budget: the run also waits on
-  // real file reads, which a count of steps can outrun.
-  const startedAt = performance.now();
-  while (!settled && performance.now() - startedAt < 4_000) {
+  const ended = pending.then(
+    () => true,
+    () => true,
+  );
+  for (let attempt = 1; attempt <= tries; attempt += 1) {
+    // A run that tries fewer times ends first; its count assertion says so.
+    const done = await Promise.race([opened(attempt).then(() => false), ended]);
+    if (done) break;
     await vi.advanceTimersByTimeAsync(500);
-    await new Promise<void>((resolve) => {
-      setImmediate(resolve);
-    });
   }
-  // A run still unsettled here would hang on the real clock to the test limit.
-  expect(settled).toBe(true);
   vi.useRealTimers();
   return pending;
 }
@@ -396,7 +422,7 @@ describe("runDoctor on a managed machine whose host keeps answering not yet", ()
     stageManagedHost(`ws://127.0.0.1:${port}/rpc`);
     refusalsLeft = Infinity;
 
-    const result = await runDoctorOnFakeClock();
+    const result = await runDoctorOnFakeClock(10);
 
     expect(
       result.issues.find((issue) => issue.code === "HOST_RPC_UNVERIFIED"),
@@ -413,7 +439,7 @@ describe("runDoctor on a managed machine whose host keeps answering not yet", ()
     stageManagedHost(`ws://127.0.0.1:${port}/rpc`);
     refusalsLeft = 1;
 
-    const result = await runDoctorOnFakeClock();
+    const result = await runDoctorOnFakeClock(2);
 
     expect(
       result.issues.some((issue) => issue.code === "HOST_RPC_UNVERIFIED"),
@@ -563,7 +589,7 @@ describe("runDoctor on a managed machine whose host is restarting or stopping", 
         error: { code, message: "Host is restarting", retryable: true },
       });
 
-      const result = await runDoctorOnFakeClock();
+      const result = await runDoctorOnFakeClock(10);
 
       expect(
         result.issues.find((issue) => issue.code === "HOST_RPC_UNVERIFIED"),
@@ -590,7 +616,7 @@ describe("runDoctor on a managed machine whose host is restarting or stopping", 
       };
       openRefusalsLeft = Infinity;
 
-      const result = await runDoctorOnFakeClock();
+      const result = await runDoctorOnFakeClock(10);
 
       expect(
         result.issues.find((issue) => issue.code === "HOST_RPC_UNVERIFIED"),
@@ -624,7 +650,7 @@ describe("runDoctor on a managed machine whose host is restarting or stopping", 
       error: null,
     });
 
-    const result = await runDoctorOnFakeClock();
+    const result = await runDoctorOnFakeClock(2);
 
     expect(
       result.issues.some((issue) => issue.code === "HOST_RPC_UNVERIFIED"),
