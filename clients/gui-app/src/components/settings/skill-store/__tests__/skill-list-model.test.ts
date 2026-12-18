@@ -768,7 +768,7 @@ describe("what Needs approval holds for a pick", () => {
     ]);
 
     expect(rowNew.descriptionLine).toBe("First line second line");
-    expect(rowNew.places).toEqual([RELEASE_BOT]);
+    expect(rowNew.places).toEqual([{ ...RELEASE_BOT, appearance: null }]);
     expect(rowNew.customized).toBe(false);
     expect(rowCompeting.descriptionLine).toBe("The team's text.");
     expect(rowCompeting.customized).toBe(true);

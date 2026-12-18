@@ -95,16 +95,15 @@ function ordinaryChangeSkill(
   });
 }
 
-function customizedBuiltInUpdate(
-  skillId: string,
-  name: string,
-  version: string,
-  at: number,
-  owner: ListedSkill["owner"],
-): ListedSkill {
+function customizedBuiltInUpdate(input: {
+  readonly at: number;
+  readonly owner: ListedSkill["owner"];
+}): ListedSkill {
+  const skillId = "copy-changed";
+  const name = "traycer-changed";
   return listedSkill({
     skillId,
-    owner,
+    owner: input.owner,
     builtIn: { name, settled: `${skillId}-settled` },
     shared: `${skillId}-ours`,
     frozen: true,
@@ -117,28 +116,24 @@ function customizedBuiltInUpdate(
     },
     waiting: [
       waitingChange({
-        version,
+        version: "changed-traycer-v2",
         name,
         by: BY_TRAYCER,
         reason: "",
-        at,
+        at: input.at,
       }),
     ],
   });
 }
 
-function competingBuiltInSkill(
-  skillId: string,
-  name: string,
-  agentVersion: string,
-  traycerVersion: string,
-  agentAt: number,
-  traycerAt: number,
-  reviewer: boolean,
-): ListedSkill {
+function competingBuiltInSkill(input: {
+  readonly reviewer: boolean;
+}): ListedSkill {
+  const skillId = "copy-review";
+  const name = "traycer-review";
   return listedSkill({
     skillId,
-    reviewer,
+    reviewer: input.reviewer,
     builtIn: { name, settled: `${skillId}-settled` },
     shared: `${skillId}-ours`,
     frozen: true,
@@ -151,18 +146,18 @@ function competingBuiltInSkill(
     },
     waiting: [
       waitingChange({
-        version: agentVersion,
+        version: "review-agent-w1",
         name,
         by: byBot("Release bot"),
         reason: "Added release checks.",
-        at: agentAt,
+        at: minutesAgo(25),
       }),
       waitingChange({
-        version: traycerVersion,
+        version: "review-traycer-w2",
         name,
         by: BY_TRAYCER,
         reason: "",
-        at: traycerAt,
+        at: minutesAgo(40),
       }),
     ],
   });
@@ -324,15 +319,7 @@ describe("Needs approval rows and Variation A header", () => {
       removalSkill,
       scopeSkill,
       updateSkill,
-      competingBuiltInSkill(
-        "copy-review",
-        "traycer-review",
-        "review-agent-w1",
-        "review-traycer-w2",
-        minutesAgo(25),
-        minutesAgo(40),
-        true,
-      ),
+      competingBuiltInSkill({ reviewer: true }),
     ]);
     mountSkillsPage(shell, "team", "admin");
 
@@ -580,15 +567,7 @@ describe("Needs approval bulk Accept and Decline", () => {
 
   it("opens the 2 changes review dialog directly when a single competing row is ticked alone", async () => {
     const shell = shellWithSettlement([
-      competingBuiltInSkill(
-        "copy-review",
-        "traycer-review",
-        "review-agent-w1",
-        "review-traycer-w2",
-        minutesAgo(25),
-        minutesAgo(40),
-        true,
-      ),
+      competingBuiltInSkill({ reviewer: true }),
       ordinaryChangeSkill("triage", "triage-w1", "Sort bugs.", minutesAgo(90)),
     ]);
     mountSkillsPage(shell, "team", "admin");
@@ -610,13 +589,10 @@ describe("Needs approval bulk Accept and Decline", () => {
     const shell = shellWithSettlement([
       newSkillProposal("deploy", "deploy-w1", "Ship releases.", minutesAgo(90)),
       ordinaryChangeSkill("triage", "triage-w1", "Sort bugs.", minutesAgo(60)),
-      customizedBuiltInUpdate(
-        "copy-changed",
-        "traycer-changed",
-        "changed-traycer-v2",
-        minutesAgo(30),
-        { kind: "team", name: "Acme" },
-      ),
+      customizedBuiltInUpdate({
+        at: minutesAgo(30),
+        owner: { kind: "team", name: "Acme" },
+      }),
     ]);
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
@@ -668,13 +644,10 @@ describe("Needs approval bulk Accept and Decline", () => {
 
   it("uses personal wording in the customized update confirmation on Personal", async () => {
     const shell = shellWithSettlement([
-      customizedBuiltInUpdate(
-        "copy-changed",
-        "traycer-changed",
-        "changed-traycer-v2",
-        minutesAgo(30),
-        { kind: "user", name: null },
-      ),
+      customizedBuiltInUpdate({
+        at: minutesAgo(30),
+        owner: { kind: "user", name: null },
+      }),
     ]);
     mountSkillsPage(shell, "personal", "owner");
     const user = userEvent.setup();
@@ -700,15 +673,7 @@ describe("Needs approval bulk Accept and Decline", () => {
     const shell = shellWithSettlement([
       newSkillProposal("deploy", "deploy-w1", "Ship releases.", minutesAgo(90)),
       ordinaryChangeSkill("triage", "triage-w1", "Sort bugs.", minutesAgo(60)),
-      competingBuiltInSkill(
-        "copy-review",
-        "traycer-review",
-        "review-agent-w1",
-        "review-traycer-w2",
-        minutesAgo(25),
-        minutesAgo(40),
-        true,
-      ),
+      competingBuiltInSkill({ reviewer: true }),
     ]);
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
@@ -763,22 +728,11 @@ describe("Needs approval bulk Accept and Decline", () => {
   it("shows one combined confirmation covering both Customized and 2 changes warnings, never two sequential dialogs", async () => {
     const shell = shellWithSettlement([
       ordinaryChangeSkill("triage", "triage-w1", "Sort bugs.", minutesAgo(90)),
-      customizedBuiltInUpdate(
-        "copy-changed",
-        "traycer-changed",
-        "changed-traycer-v2",
-        minutesAgo(60),
-        { kind: "team", name: "Acme" },
-      ),
-      competingBuiltInSkill(
-        "copy-review",
-        "traycer-review",
-        "review-agent-w1",
-        "review-traycer-w2",
-        minutesAgo(25),
-        minutesAgo(40),
-        true,
-      ),
+      customizedBuiltInUpdate({
+        at: minutesAgo(60),
+        owner: { kind: "team", name: "Acme" },
+      }),
+      competingBuiltInSkill({ reviewer: true }),
     ]);
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
@@ -824,15 +778,7 @@ describe("Needs approval bulk Accept and Decline", () => {
 
   it("offers only Cancel and Review with an agent (no blind Accept) when multiple 2 changes rows are ticked alone", async () => {
     const shell = shellWithSettlement([
-      competingBuiltInSkill(
-        "copy-review",
-        "traycer-review",
-        "review-agent-w1",
-        "review-traycer-w2",
-        minutesAgo(25),
-        minutesAgo(40),
-        true,
-      ),
+      competingBuiltInSkill({ reviewer: true }),
       competingOrdinarySkill("notes", "notes-w1", "notes-w2", minutesAgo(70)),
     ]);
     mountSkillsPage(shell, "team", "admin");
@@ -860,13 +806,10 @@ describe("Needs approval bulk Accept and Decline", () => {
   it("declines ordinary and customized source updates immediately without confirmation", async () => {
     const shell = shellWithSettlement([
       ordinaryChangeSkill("triage", "triage-w1", "Sort bugs.", minutesAgo(60)),
-      customizedBuiltInUpdate(
-        "copy-changed",
-        "traycer-changed",
-        "changed-traycer-v2",
-        minutesAgo(30),
-        { kind: "team", name: "Acme" },
-      ),
+      customizedBuiltInUpdate({
+        at: minutesAgo(30),
+        owner: { kind: "team", name: "Acme" },
+      }),
     ]);
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
@@ -909,15 +852,7 @@ describe("Needs approval bulk Accept and Decline", () => {
   it("confirms bulk Decline when a 2 changes row is included, offering Decline both alone or Decline all N with other rows", async () => {
     const shell = shellWithSettlement([
       ordinaryChangeSkill("triage", "triage-w1", "Sort bugs.", minutesAgo(90)),
-      competingBuiltInSkill(
-        "copy-review",
-        "traycer-review",
-        "review-agent-w1",
-        "review-traycer-w2",
-        minutesAgo(25),
-        minutesAgo(40),
-        true,
-      ),
+      competingBuiltInSkill({ reviewer: true }),
     ]);
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
@@ -984,15 +919,7 @@ describe("Needs approval bulk Accept and Decline", () => {
 
 describe("2 changes competing review dialog", () => {
   it("switches tabs between competing diffs and settles all waiting versions with the active tab or Decline both", async () => {
-    const competing = competingBuiltInSkill(
-      "copy-review",
-      "traycer-review",
-      "review-agent-w1",
-      "review-traycer-w2",
-      minutesAgo(25),
-      minutesAgo(40),
-      true,
-    );
+    const competing = competingBuiltInSkill({ reviewer: true });
     const shell = shellWithSettlement([competing]);
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
@@ -1046,15 +973,7 @@ describe("2 changes competing review dialog", () => {
 
   it("declines both competing changes while keeping the shared version", async () => {
     const shell = shellWithSettlement([
-      competingBuiltInSkill(
-        "copy-review",
-        "traycer-review",
-        "review-agent-w1",
-        "review-traycer-w2",
-        minutesAgo(25),
-        minutesAgo(40),
-        true,
-      ),
+      competingBuiltInSkill({ reviewer: true }),
     ]);
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
@@ -1085,15 +1004,7 @@ describe("2 changes competing review dialog", () => {
 
   it("lets a member inspect both tabs of a 2 changes dialog with Waiting for an admin and Close", async () => {
     const shell = shellWithSettlement([
-      competingBuiltInSkill(
-        "copy-review",
-        "traycer-review",
-        "review-agent-w1",
-        "review-traycer-w2",
-        minutesAgo(25),
-        minutesAgo(40),
-        false,
-      ),
+      competingBuiltInSkill({ reviewer: false }),
     ]);
     shell.reviewer = false;
     mountSkillsPage(shell, "team", "editor");

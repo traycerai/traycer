@@ -552,7 +552,7 @@ describe("what a waiting change leaves out of a skill because it does not apply"
     const shell = shellWith(botOnlyCopyWithWaitingChange({}));
     mountBuiltInPage(shell, true, "admin");
     const user = userEvent.setup();
-    const dialog = await openShippedSkill(user, "traycer-changed");
+    const dialog = await openPendingBuiltIn(user, "traycer-changed");
     expect(within(dialog).getByRole("button", { name: "Review" })).toBeTruthy();
 
     const menu = await openMoreMenu(user, dialog);
@@ -568,7 +568,7 @@ describe("what a waiting change leaves out of a skill because it does not apply"
     mountBuiltInPage(shell, false, "editor");
     const user = userEvent.setup();
 
-    const dialog = await openShippedSkill(user, "traycer-changed");
+    const dialog = await openPendingBuiltIn(user, "traycer-changed");
 
     expect(within(dialog).getByRole("button", { name: "View" })).toBeTruthy();
     expect(within(dialog).queryByRole("button", { name: "More" })).toBeNull();
