@@ -3978,6 +3978,17 @@ export function withdrawnMessageDeliveryId(
 }
 
 /**
+ * The opening message whose delivery has reached `"started"`, or `null`.
+ * Once started, the host owns the row's lifecycle (including removal on edit),
+ * so an unconsumed handoff must not resurrect it from the client's opening copy.
+ */
+export function startedMessageDeliveryId(
+  delivery: ChatMessageDeliveryV142 | null,
+): string | null {
+  return delivery?.state.phase === "started" ? delivery.messageId : null;
+}
+
+/**
  * Whether the host is still keeping `messageId`'s withdrawn prompt for a
  * composer to claim - the one thing a `messageDeliveryRestored` tells it. Once
  * the view names another message, a later message has released the prompt, or

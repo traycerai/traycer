@@ -260,6 +260,14 @@ export interface RenderedMessagesInput {
    */
   readonly withdrawnMessageId: string | null;
   /**
+   * The opening the host's delivery view reports as `"started"`
+   * (`startedMessageDeliveryId`), or `null`. Once started, the host owns the
+   * row's lifecycle (including removal on edit or scrolling out of a windowed
+   * transcript), so an unconsumed handoff must not resurrect `opening.message`.
+   * Queued follow-ups remain unaffected.
+   */
+  readonly startedMessageId?: string | null;
+  /**
    * A new task's first message while it is on its way (`selectOpeningHandoff`),
    * and the messages queued behind it, or `null`. Each is drawn until a copy
    * of it is here, keyed by its message id. The first message and every copy
@@ -1325,6 +1333,7 @@ export function useRenderedMessages(
   const waitingPersonSends = input.waitingPersonSends ?? NO_WAITING_SENDS;
   const unansweredSendIds = input.unansweredSendIds ?? NO_UNANSWERED_SEND_IDS;
   const withdrawnMessageId = input.withdrawnMessageId;
+  const startedMessageId = input.startedMessageId;
   const turnPauseAccounting = useMemo(
     () =>
       buildTurnPauseAccounting({
@@ -1742,6 +1751,11 @@ export function useRenderedMessages(
     const dedupedPending = shownPending.filter(
       (message) =>
         !persistedIds.has(message.id) &&
+        !(
+          openingId !== null &&
+          message.id === openingId &&
+          message.id === startedMessageId
+        ) &&
         (!queuedPromptMessageIds.has(message.id) ||
           (message.id === openingId && openingQueuedUndrawn)),
     );
@@ -1864,6 +1878,7 @@ export function useRenderedMessages(
     opening,
     openingId,
     withdrawnMessageId,
+    startedMessageId,
     activeRunState,
     activeTurnId,
     activeRunMeta,
