@@ -1,5 +1,11 @@
-import { useState, type ReactNode } from "react";
-import { XIcon } from "lucide-react";
+import {
+  useCallback,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+import { ChevronLeft, ChevronRight, XIcon } from "lucide-react";
 import { usePersonalHostScope } from "@/components/settings/host-scope/use-host-scope";
 import { useHostLeases } from "@/hooks/host/use-host-lease";
 import {
@@ -69,19 +75,47 @@ import {
   type VersionChange,
 } from "./skill-version-change";
 import { SkillVersionComparison } from "./skill-version-comparison";
+import type { OpenOverList, ReviewSteps } from "./skill-open-selection";
 
 /**
  * One waiting change, for its reviewer to end with Decline or Accept; anyone
  * else sees the same change and can only close it. Close leaves it waiting. A
  * change is compared with the skill's shared copy; a new skill is read whole.
+ * With `steps`, it steps through the changes Needs approval lists, and stays
+ * open as it moves from one to another.
  */
 export function SkillChangeReviewDialog(props: {
   readonly environmentId: string;
   readonly skill: ListedSkill;
   readonly change: WaitingChange;
+  readonly steps: ReviewSteps | null;
+  readonly onStep: (selection: OpenOverList) => void;
+  /** The reviewer's Accept or Decline landed. */
+  readonly onDecided: () => void;
   readonly onClose: () => void;
 }): ReactNode {
   const age = useCompactRelativeTime(props.change.at);
+  const closeButton = useRef<HTMLButtonElement>(null);
+  const focusClose = useCallback(() => closeButton.current?.focus(), []);
+  const content = useRef<HTMLDivElement>(null);
+  const changeKey = `${props.skill.skillId}:${props.change.version}`;
+  const focusedChange = useRef(changeKey);
+  useLayoutEffect(() => {
+    if (focusedChange.current === changeKey) return;
+    focusedChange.current = changeKey;
+    // A decision takes its button away with the change it decided, and the
+    // Settings dialog behind this one would catch the focus. A step keeps it
+    // on its arrow.
+    if (!content.current?.contains(document.activeElement))
+      content.current?.focus();
+  }, [changeKey]);
+  const body = {
+    environmentId: props.environmentId,
+    skill: props.skill,
+    change: props.change,
+    onDecided: props.onDecided,
+    onClose: props.onClose,
+  };
   return (
     <Dialog
       open
@@ -90,8 +124,14 @@ export function SkillChangeReviewDialog(props: {
       }}
     >
       {/* As tall as the change, up to most of the window; never so short
-          that it jumps while the change is read and drawn. */}
+          that it jumps while the change is read and drawn. It opens on
+          itself: its first control can be a Previous that leads nowhere. */}
       <DialogContent
+        ref={content}
+        onOpenAutoFocus={(event) => {
+          event.preventDefault();
+          content.current?.focus();
+        }}
         layout="banded"
         showCloseButton={false}
         aria-describedby={undefined}
@@ -124,8 +164,16 @@ export function SkillChangeReviewDialog(props: {
               />
             )}
           </div>
+          {props.steps === null ? null : (
+            <ReviewStepper
+              steps={props.steps}
+              onStep={props.onStep}
+              onWithdrawnWithFocus={focusClose}
+            />
+          )}
           <DialogClose asChild>
             <Button
+              ref={closeButton}
               type="button"
               variant="muted"
               size="icon-sm"
@@ -135,13 +183,83 @@ export function SkillChangeReviewDialog(props: {
             </Button>
           </DialogClose>
         </div>
+        {/* Each change is read and drawn afresh. The header stays, so a step
+            leaves focus on the stepper. */}
         {isNewSkill(props.skill) ? (
-          <NewSkillReview {...props} />
+          <NewSkillReview key={changeKey} {...body} />
         ) : (
-          <ChangeReview {...props} />
+          <ChangeReview key={changeKey} {...body} />
         )}
       </DialogContent>
     </Dialog>
+  );
+}
+
+/**
+ * "2 of 11", with the changes either side of it a press away. It goes when a
+ * re-read leaves one change; if it holds the focus then, the focus moves to
+ * the dialog's Close instead of falling out of the dialog.
+ */
+function ReviewStepper(props: {
+  readonly steps: ReviewSteps;
+  readonly onStep: (selection: OpenOverList) => void;
+  readonly onWithdrawnWithFocus: () => void;
+}): ReactNode {
+  const { position, count, previous, next } = props.steps;
+  const { onWithdrawnWithFocus } = props;
+  const stepper = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const node = stepper.current;
+    // A layout effect's cleanup runs before the stepper leaves the document,
+    // so it can still be asked whether it holds the focus.
+    return () => {
+      if (node?.contains(document.activeElement)) onWithdrawnWithFocus();
+    };
+  }, [onWithdrawnWithFocus]);
+  return (
+    <div
+      ref={stepper}
+      className="flex shrink-0 items-center gap-1 text-ui-xs text-muted-foreground tabular-nums"
+    >
+      <StepButton label="Previous change" to={previous} onStep={props.onStep}>
+        <ChevronLeft />
+      </StepButton>
+      <span>
+        {position} of {count}
+      </span>
+      <StepButton label="Next change" to={next} onStep={props.onStep}>
+        <ChevronRight />
+      </StepButton>
+    </div>
+  );
+}
+
+/**
+ * At the first or the last change it is `aria-disabled`, not `disabled`, and
+ * a press does nothing: Chromium drops the focus of a button that becomes
+ * `disabled`, and a step that reaches an end keeps the focus on this one.
+ */
+function StepButton(props: {
+  readonly label: string;
+  readonly to: OpenOverList | null;
+  readonly onStep: (selection: OpenOverList) => void;
+  readonly children: ReactNode;
+}): ReactNode {
+  const { to } = props;
+  return (
+    <Button
+      type="button"
+      variant="outline"
+      size="icon-xs"
+      aria-label={props.label}
+      aria-disabled={to === null || undefined}
+      className="aria-disabled:cursor-default aria-disabled:opacity-50"
+      onClick={() => {
+        if (to !== null) props.onStep(to);
+      }}
+    >
+      {props.children}
+    </Button>
   );
 }
 
@@ -150,6 +268,7 @@ function ChangeReview(props: {
   readonly environmentId: string;
   readonly skill: ListedSkill;
   readonly change: WaitingChange;
+  readonly onDecided: () => void;
   readonly onClose: () => void;
 }): ReactNode {
   const [traycerChanges, setTraycerChanges] = useState(false);
@@ -223,6 +342,7 @@ function ChangeReview(props: {
           change={props.change}
           shown={shown}
           frozen={null}
+          onDecided={props.onDecided}
           onClose={props.onClose}
         />
       ) : (
@@ -369,6 +489,7 @@ function NewSkillReview(props: {
   readonly environmentId: string;
   readonly skill: ListedSkill;
   readonly change: WaitingChange;
+  readonly onDecided: () => void;
   readonly onClose: () => void;
 }): ReactNode {
   const [frozen, setFrozen] = useState(true);
@@ -462,6 +583,7 @@ function NewSkillReview(props: {
           change={props.change}
           shown={shown}
           frozen={frozen}
+          onDecided={props.onDecided}
           onClose={props.onClose}
         />
       ) : (
@@ -514,8 +636,10 @@ function MemberFooter(): ReactNode {
 /**
  * Decline and Accept, once the change is on screen: nobody settles a change
  * they have not been shown, so a comparison that cannot be drawn leaves both
- * off. Either choice closes the review, and so does one that came too late;
- * while any write on the skill is on its way, neither can be pressed.
+ * off. A choice that lands tells the page, which moves the review on to the
+ * next change waiting or closes it; one that came too late closes it. Both
+ * are known only once the list has been read again after the write. While
+ * any write on the skill is on its way, neither can be pressed.
  */
 function ReviewerFooter(props: {
   readonly environmentId: string;
@@ -525,12 +649,19 @@ function ReviewerFooter(props: {
   readonly shown: boolean;
   /** The lock Accept leaves the skill with; null keeps the one it has. */
   readonly frozen: boolean | null;
+  readonly onDecided: () => void;
   readonly onClose: () => void;
 }): ReactNode {
   const settle = useSkillSettle(props.environmentId, props.skill);
   const writing = useSkillWriteOnItsWay(props.skill.skillId);
+  const unavailable = !props.shown || writing;
   const choose = (settlement: SkillSettlement): void => {
-    settle.mutate(settlement, { onSuccess: props.onClose });
+    settle.mutate(settlement, {
+      onSuccess: (result) => {
+        if (result.kind === "written") props.onDecided();
+        else props.onClose();
+      },
+    });
   };
   const pending = settle.isPending ? settle.variables.choice : null;
   return (
@@ -544,7 +675,7 @@ function ReviewerFooter(props: {
         <Button
           type="button"
           variant="outline"
-          disabled={!props.shown || writing}
+          disabled={unavailable}
           onClick={() => choose({ choice: "decline" })}
         >
           {pending === "decline" ? <MutedAgentSpinner /> : null}
@@ -554,7 +685,7 @@ function ReviewerFooter(props: {
       {props.change.by.traycer ? (
         <MergeWithAgent
           request={mergeRequest(props.skill, props.change)}
-          disabled={!props.shown || writing}
+          disabled={unavailable}
           onClose={props.onClose}
         />
       ) : null}
@@ -568,7 +699,7 @@ function ReviewerFooter(props: {
       >
         <Button
           type="button"
-          disabled={!props.shown || writing}
+          disabled={unavailable}
           onClick={() =>
             choose({
               choice: "accept",

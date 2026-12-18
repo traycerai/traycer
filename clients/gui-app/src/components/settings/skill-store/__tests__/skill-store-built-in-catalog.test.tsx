@@ -21,12 +21,14 @@ import {
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
+import type { TeamPageHarness } from "@/components/settings/environment/__tests__/team-configuration-test-support";
 import { skillStoreQueryKeys } from "@/lib/query-keys";
 import { environmentCloudQuery } from "@/hooks/environment/use-environment-cloud";
 import { RELEASE_BOT } from "./skill-list-world";
 import {
   SkillStoreShell,
   ENVIRONMENT_ID,
+  answered,
   byBot,
   deletedSkill,
   findListRow,
@@ -34,6 +36,7 @@ import {
   listedSkill,
   lockOf,
   minutesAgo,
+  noticeIsShown,
   SIGNED_IN_USER,
   waitingChange,
   whenQueryState,
@@ -44,6 +47,8 @@ import {
 /** What the built-in group says, in place of built-ins, while no computer can be read from. */
 const BUILT_INS_SHOW_WHEN_ONLINE =
   "Built-in skills show when a computer in Acme is online.";
+
+const CHANGED = "This changed while you were looking.";
 
 /** The page reads built-ins from a computer it picks itself, and names none. */
 function expectNoHostChoice(): void {
@@ -281,6 +286,210 @@ describe("built-ins on the Skills tab", () => {
     const review = await screen.findByRole("dialog", { name: "traycer-new" });
     expect(within(review).getByText(/Change from Scribe/)).toBeTruthy();
     expect(within(review).queryByText("Follows Traycer")).toBeNull();
+  });
+
+  describe("accepting its waiting change with no computer to read Traycer's text from", () => {
+    /**
+     * The built-in's change is first on Needs approval and an ordinary skill's
+     * follows it. The built-in's name is pressed while Deleted is being read
+     * again and the page still holds the answer before it, which opens its
+     * review provisionally; Accept is pressed with the write held.
+     */
+    async function acceptWhileDeletedIsRead(): Promise<{
+      readonly shell: SkillStoreShell;
+      readonly harness: TeamPageHarness;
+      readonly releaseDeleted: () => void;
+      readonly releaseWrite: () => void;
+    }> {
+      const builtIn = listedSkill({
+        skillId: "copy-new",
+        builtIn: { name: "traycer-new", settled: "marker-v1" },
+        shared: "marker-v1",
+        frozen: true,
+        inUse: null,
+        waiting: [
+          waitingChange({
+            version: "change-v1",
+            name: "traycer-new",
+            by: byBot("Scribe"),
+            at: minutesAgo(60),
+          }),
+        ],
+      });
+      const ordinary = ordinarySkill([
+        waitingChange({
+          version: "ordinary-w",
+          name: "ordinary-skill",
+          by: byBot("Scribe"),
+          at: minutesAgo(30),
+        }),
+      ]);
+      const shell = shellWith(builtIn, ordinary);
+      shell.addVersion(
+        "marker-v1",
+        { "SKILL.md": "Recorded marker.\n" },
+        { name: "traycer-new" },
+      );
+      shell.addVersion(
+        "ordinary-v1",
+        { "SKILL.md": "Ordinary.\n" },
+        { name: "ordinary-skill" },
+      );
+      shell.onWrite = () => {
+        shell.skills = [
+          { ...builtIn, waiting: [], shared: "change-v1" },
+          ordinary,
+        ];
+        return answered({
+          outcome: "live",
+          skillId: "copy-new",
+          version: "change-v1",
+        });
+      };
+      const harness = mountBuiltInPageWithOptions(shell, true, "admin", {
+        hosts: [],
+      });
+      const user = userEvent.setup();
+      await screen.findByRole("region", { name: "Needs approval" });
+      const deletedKey = skillStoreQueryKeys.deleted(
+        SIGNED_IN_USER,
+        ENVIRONMENT_ID,
+      );
+      const releaseDeleted = shell.hold("deleted");
+      const rereading = whenQueryState(harness, deletedKey, () => {
+        const state = harness.queryClient.getQueryState(deletedKey);
+        return state?.fetchStatus === "fetching" && Array.isArray(state.data);
+      });
+      act(() => {
+        window.dispatchEvent(new Event("focus"));
+      });
+      await rereading;
+      const strip = screen.getByRole("region", { name: "Needs approval" });
+      await user.click(
+        within(strip).getByRole("button", { name: "traycer-new" }),
+      );
+      const review = await screen.findByRole("dialog", { name: "traycer-new" });
+      const accept = await waitFor(() => {
+        const found = within(review).getByRole("button", { name: "Accept" });
+        if (found.hasAttribute("disabled")) throw new Error("Accept is off");
+        return found;
+      });
+      const releaseWrite = shell.hold("write");
+
+      await user.click(accept);
+
+      await waitFor(() => {
+        expect(shell.writes()).toHaveLength(1);
+      });
+      return { shell, harness, releaseDeleted, releaseWrite };
+    }
+
+    it("moves on to the next change once Deleted is read, though the page changed what it called the review meanwhile", async () => {
+      const { harness, releaseDeleted, releaseWrite } =
+        await acceptWhileDeletedIsRead();
+      const deletedKey = skillStoreQueryKeys.deleted(
+        SIGNED_IN_USER,
+        ENVIRONMENT_ID,
+      );
+
+      releaseDeleted();
+      await whenQueryState(
+        harness,
+        deletedKey,
+        () =>
+          harness.queryClient.getQueryState(deletedKey)?.fetchStatus === "idle",
+      );
+      expect(screen.getByRole("dialog", { name: "traycer-new" })).toBeTruthy();
+      releaseWrite();
+
+      expect(
+        await screen.findByRole("dialog", { name: "ordinary-skill" }),
+      ).toBeTruthy();
+    });
+
+    /** The write has taken the change out of the list; Deleted is still being read. */
+    async function afterTheWriteTookItsChange(): Promise<HTMLElement> {
+      await waitFor(() => {
+        const strip = screen.getByRole("region", {
+          name: "Needs approval",
+          hidden: true,
+        });
+        expect(
+          within(strip).queryByRole("button", {
+            name: "traycer-new",
+            hidden: true,
+          }),
+        ).toBeNull();
+      });
+      return screen.getByRole("dialog", { name: "traycer-new" });
+    }
+
+    it("holds the review through the write's re-read, then moves on to the next change once Deleted answers", async () => {
+      const { shell, harness, releaseDeleted, releaseWrite } =
+        await acceptWhileDeletedIsRead();
+
+      releaseWrite();
+
+      const held = await afterTheWriteTookItsChange();
+      for (const choice of ["Accept", "Decline"]) {
+        expect(
+          within(held)
+            .getByRole("button", { name: choice })
+            .hasAttribute("disabled"),
+        ).toBe(true);
+      }
+      releaseDeleted();
+      expect(
+        await screen.findByRole("dialog", { name: "ordinary-skill" }),
+      ).toBeTruthy();
+      await waitFor(() => {
+        expect(harness.queryClient.isMutating()).toBe(0);
+      });
+      expect(
+        screen.getByRole("dialog", { name: "ordinary-skill" }),
+      ).toBeTruthy();
+      expect(noticeIsShown(CHANGED)).toBe(false);
+      expect(shell.writes()).toHaveLength(1);
+    });
+
+    it("closes the review cleanly when Deleted is refused as the decision lands, and says nothing when it recovers", async () => {
+      const { shell, harness, releaseDeleted, releaseWrite } =
+        await acceptWhileDeletedIsRead();
+      releaseWrite();
+      await afterTheWriteTookItsChange();
+      shell.failing.set("deleted", {
+        kind: "answered",
+        status: 403,
+        text: JSON.stringify({ code: "environment_action_forbidden" }),
+      });
+
+      releaseDeleted();
+
+      await waitFor(() => {
+        expect(screen.queryByRole("dialog")).toBeNull();
+      });
+      await waitFor(() => {
+        expect(harness.queryClient.isMutating()).toBe(0);
+      });
+      expect(
+        await screen.findByText("Couldn't read Acme's skills."),
+      ).toBeTruthy();
+      expect(noticeIsShown(CHANGED)).toBe(false);
+
+      shell.failing.delete("deleted");
+      await act(async () => {
+        await harness.queryClient.invalidateQueries({
+          queryKey: skillStoreQueryKeys.deleted(SIGNED_IN_USER, ENVIRONMENT_ID),
+        });
+      });
+
+      await waitFor(() => {
+        expect(screen.queryByText("Couldn't read Acme's skills.")).toBeNull();
+      });
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(noticeIsShown(CHANGED)).toBe(false);
+      expect(shell.writes()).toHaveLength(1);
+    });
   });
 
   it("keeps a customized built-in's detail open after its viewing host disappears", async () => {

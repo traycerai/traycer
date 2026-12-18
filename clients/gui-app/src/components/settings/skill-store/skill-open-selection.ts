@@ -6,7 +6,12 @@ import type {
   WaitingChange,
 } from "@/lib/skill-store/skill-store-answers";
 import type { SkillReviewAsked } from "@/stores/tabs/settings-open-intent-store";
-import { standsInForAppFolder, type DeletedRow } from "./skill-list-model";
+import {
+  standsInForAppFolder,
+  waitingOrder,
+  type DeletedRow,
+  type WaitingLine,
+} from "./skill-list-model";
 
 /**
  * What is open over the list. Only which: the entry is looked up in the list
@@ -116,6 +121,56 @@ function skillShown(
   return skill.builtIn === null
     ? null
     : { kind: "following", name: skill.builtIn.name, historyAt };
+}
+
+/**
+ * The open review's place among the changes Needs approval lists now, and the
+ * reviews either side of it.
+ */
+export interface ReviewSteps {
+  /** Counted from 1. */
+  readonly position: number;
+  readonly count: number;
+  readonly previous: ReviewSelection | null;
+  readonly next: ReviewSelection | null;
+}
+
+/**
+ * Where `review` stands among `lines`, found by Needs approval's order rather
+ * than by looking it up, so a change that has just left the list still has
+ * its place: the change after it is the one that takes that place. Null when
+ * no other change waits.
+ */
+export function reviewSteps(
+  review: Pick<WaitingLine, "skill" | "change">,
+  lines: readonly WaitingLine[],
+): ReviewSteps | null {
+  const before = lines.filter((line) => waitingOrder(line, review) < 0);
+  const after = lines.filter((line) => waitingOrder(line, review) > 0);
+  if (before.length + after.length === 0) return null;
+  return {
+    position: before.length + 1,
+    count: before.length + 1 + after.length,
+    previous: reviewOfLine(before.at(-1)),
+    next: reviewOfLine(after.at(0)),
+  };
+}
+
+export function isListed(
+  review: Pick<WaitingLine, "skill" | "change">,
+  lines: readonly WaitingLine[],
+): boolean {
+  return lines.some((line) => waitingOrder(line, review) === 0);
+}
+
+function reviewOfLine(line: WaitingLine | undefined): ReviewSelection | null {
+  return line === undefined
+    ? null
+    : {
+        kind: "review",
+        skillId: line.skill.skillId,
+        version: line.change.version,
+      };
 }
 
 /** What an ask opens once the list, read again, confirms it. */
