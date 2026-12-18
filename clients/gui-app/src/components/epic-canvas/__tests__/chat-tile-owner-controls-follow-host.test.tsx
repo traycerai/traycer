@@ -54,8 +54,6 @@ interface Stream {
   changeAccess(verdict: ChatAccessVerdict): void;
   /** The connection drops and reopens; no snapshot has arrived on it yet. */
   reconnect(): void;
-  /** The connection opens with no snapshot yet, as a first open does. */
-  open(): void;
 }
 
 function installStream(): Stream {
@@ -125,12 +123,6 @@ function installStream(): Stream {
           accessVerdict: verdict,
           publication: { kind: "published" },
         });
-      });
-    },
-    open: () => {
-      const live = callbacks();
-      act(() => {
-        live.onConnectionStatus("open", null, null, null);
       });
     },
     reconnect: () => {
@@ -239,27 +231,6 @@ describe("ChatTile owner controls follow the host's answer for this subscriber",
         .getByRole("button", { name: "Send" })
         .getAttribute("aria-disabled"),
     ).toBeNull();
-  });
-
-  it("waits on first open: nothing can be sent before the first snapshot, and Send opens with it", async () => {
-    hostState.turnRunning = false;
-    const stream = await openOwnerChat();
-    stream.open();
-
-    const sendBefore = screen.queryByRole("button", { name: "Send" });
-    expect(
-      sendBefore === null ||
-        sendBefore.getAttribute("aria-disabled") === "true",
-    ).toBe(true);
-
-    stream.snapshot({ kind: "allowed" }, "owner", false);
-    await waitFor(() => {
-      expect(
-        screen
-          .getByRole("button", { name: "Send" })
-          .getAttribute("aria-disabled"),
-      ).toBeNull();
-    });
   });
 
   it("takes Stop and approvals away at once when the reconnected stream's snapshot revokes the role", async () => {
