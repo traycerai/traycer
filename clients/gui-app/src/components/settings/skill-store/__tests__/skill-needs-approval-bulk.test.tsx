@@ -8,6 +8,7 @@ import { skillStoreQueryKeys } from "@/lib/query-keys";
 import { environmentPick } from "@/lib/skill-store/skills-pick";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSkillsPickStore } from "@/stores/settings/skills-pick-store";
+import { holdDrawing } from "./diff-drawing-gate";
 import {
   ACME_PLACE,
   BY_TRAYCER,
@@ -1620,4 +1621,176 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
       expect(document.querySelectorAll("[data-sonner-toast]")).toHaveLength(0);
     },
   );
+
+  it("shows the active change's reason in a competing diff tab and keeps Accept and Decline disabled across tab switches until redrawn", async () => {
+    const shell = shellWithSettlement([
+      competingBuiltInSkill({ reviewer: true }),
+    ]);
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const strip = await screen.findByRole("region", { name: "Needs approval" });
+
+    await user.click(needsApprovalRowButton(strip, "traycer-review", false));
+    const dialog = await screen.findByRole("dialog", {
+      name: "traycer-review",
+    });
+    expect(within(dialog).getByText("Added release checks.")).toBeTruthy();
+    await within(dialog).findByTestId("diff-patch");
+    await waitFor(() => {
+      expect(
+        within(dialog)
+          .getByRole("button", { name: "Accept Release bot's" })
+          .hasAttribute("disabled"),
+      ).toBe(false);
+      expect(
+        within(dialog)
+          .getByRole("button", { name: "Decline both" })
+          .hasAttribute("disabled"),
+      ).toBe(false);
+    });
+
+    const releaseDraw = holdDrawing();
+    try {
+      await user.click(within(dialog).getByRole("tab", { name: /Traycer/ }));
+      expect(
+        within(dialog)
+          .getByRole("button", { name: "Accept Traycer's" })
+          .hasAttribute("disabled"),
+      ).toBe(true);
+      expect(
+        within(dialog)
+          .getByRole("button", { name: "Decline both" })
+          .hasAttribute("disabled"),
+      ).toBe(true);
+
+      await user.click(within(dialog).getByRole("tab", { name: /Release bot/ }));
+      expect(within(dialog).getByText("Added release checks.")).toBeTruthy();
+      expect(
+        within(dialog)
+          .getByRole("button", { name: "Accept Release bot's" })
+          .hasAttribute("disabled"),
+      ).toBe(true);
+      expect(
+        within(dialog)
+          .getByRole("button", { name: "Decline both" })
+          .hasAttribute("disabled"),
+      ).toBe(true);
+
+      act(() => releaseDraw());
+      await waitFor(() => {
+        expect(
+          within(dialog)
+            .getByRole("button", { name: "Accept Release bot's" })
+            .hasAttribute("disabled"),
+        ).toBe(false);
+        expect(
+          within(dialog)
+            .getByRole("button", { name: "Decline both" })
+            .hasAttribute("disabled"),
+        ).toBe(false);
+      });
+    } finally {
+      releaseDraw();
+    }
+  });
+
+  it("disables Needs approval controls while a single-skill write is in flight and re-enables them once it finishes", async () => {
+    const shell = shellWithSettlement([
+      ordinaryChangeSkill("alpha", "alpha-w1", "Alpha rules.", minutesAgo(90)),
+      ordinaryChangeSkill("beta", "beta-w1", "Beta rules.", minutesAgo(60)),
+    ]);
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const strip = await screen.findByRole("region", { name: "Needs approval" });
+
+    await user.click(needsApprovalRowButton(strip, "alpha", false));
+    const dialog = await screen.findByRole("dialog", { name: "alpha" });
+    await within(dialog).findByTestId("diff-patch");
+    const accept = within(dialog).getByRole("button", { name: "Accept" });
+    await waitFor(() => expect(accept.hasAttribute("disabled")).toBe(false));
+
+    const releaseWrite = shell.hold("write");
+    try {
+      await user.click(accept);
+      await waitFor(() => expect(shell.callsTo("write")).toHaveLength(1));
+
+      await user.click(within(dialog).getByRole("button", { name: "Close" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+      expect(
+        within(strip)
+          .getByRole("checkbox", { name: "Select all waiting changes" })
+          .hasAttribute("disabled"),
+      ).toBe(true);
+      expect(
+        within(strip)
+          .getByRole("checkbox", { name: "Select alpha" })
+          .hasAttribute("disabled"),
+      ).toBe(true);
+      expect(
+        within(strip)
+          .getByRole("checkbox", { name: "Select beta" })
+          .hasAttribute("disabled"),
+      ).toBe(true);
+      expect(
+        within(strip)
+          .getByRole("button", { name: "Review with an agent" })
+          .hasAttribute("disabled"),
+      ).toBe(true);
+    } finally {
+      releaseWrite();
+    }
+
+    await waitFor(() =>
+      expect(queryNeedsApprovalRowButton(strip, "alpha", false)).toBeNull(),
+    );
+    const selectBeta = within(strip).getByRole("checkbox", {
+      name: "Select beta",
+    });
+    await waitFor(() => expect(selectBeta.hasAttribute("disabled")).toBe(false));
+    expect(
+      within(strip)
+        .getByRole("checkbox", { name: "Select all waiting changes" })
+        .hasAttribute("disabled"),
+    ).toBe(false);
+    expect(
+      within(strip)
+        .getByRole("button", { name: "Review with an agent" })
+        .hasAttribute("disabled"),
+    ).toBe(false);
+
+    await user.click(selectBeta);
+    await user.click(within(strip).getByRole("button", { name: "Accept" }));
+    await waitFor(() => expect(shell.writes()).toHaveLength(2));
+    await waitFor(() =>
+      expect(screen.queryByRole("region", { name: "Needs approval" })).toBeNull(),
+    );
+  });
+
+  it("emits an error notice rather than Accepted 0 of N when every bulk write answers with a non-live outcome", async () => {
+    const shell = shellWithSettlement([
+      newSkillProposal("deploy", "deploy-w1", "Ship releases.", minutesAgo(90)),
+      ordinaryChangeSkill("triage", "triage-w1", "Sort bugs.", minutesAgo(60)),
+    ]);
+    shell.onWrite = (operation) =>
+      answered({ outcome: "waiting", skillId: String(operation.skillId) });
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const strip = await screen.findByRole("region", { name: "Needs approval" });
+
+    await user.click(
+      within(strip).getByRole("checkbox", {
+        name: "Select all waiting changes",
+      }),
+    );
+    await user.click(within(strip).getByRole("button", { name: "Accept" }));
+
+    expect(
+      await findNotice("Couldn't accept the selected changes."),
+    ).toBeTruthy();
+    expect(
+      noticeIsShown("Accepted 0 of 2. The rest changed or couldn't be saved."),
+    ).toBe(false);
+    expect(within(strip).getByText("2 selected")).toBeTruthy();
+  });
 });

@@ -17,6 +17,7 @@ import {
   WHOLE_ENVIRONMENT,
   byBot,
   byPerson,
+  findListRow,
   listedSkill,
   minutesAgo,
   mountSkillsPage,
@@ -790,6 +791,55 @@ describe("Review with an agent and Merge with an agent", () => {
     expectFolderlessDraft(
       "personal-reported",
       "Go through the skill changes waiting in Acme with me. Tell me what each one would change and what you would do with it. Wait for my go-ahead before you settle any of them.",
+    );
+  });
+
+  it("prefills the team's environment name when reviewing a team Everywhere skill from Personal", async () => {
+    seedMixedFleet({
+      activePersonalOnline: true,
+      backupPersonalOnline: false,
+    });
+    const teamEverywhere = listedSkill({
+      skillId: "team-shared",
+      owner: { kind: "team", name: "Acme" },
+      reviewer: true,
+      frozen: true,
+      shared: "team-shared-v1",
+      inUse: {
+        version: "team-shared-v1",
+        name: "team-shared",
+        description: "Team-wide style rules.",
+        places: [{ kind: "all_users" }],
+        changedAt: minutesAgo(180),
+      },
+      waiting: [
+        waitingChange({
+          version: "team-shared-w1",
+          name: "team-shared",
+          by: byPerson("Dana"),
+          at: minutesAgo(20),
+          places: [{ kind: "all_users" }],
+          changes: { text: true, places: false },
+        }),
+      ],
+    });
+    mountSkillsPage(buildShell([teamEverywhere]), "personal", "owner");
+    const user = userEvent.setup();
+
+    await user.click(await findListRow("team-shared"));
+    const detail = await screen.findByRole("dialog", { name: "team-shared" });
+    await user.click(within(detail).getByRole("button", { name: "Review" }));
+
+    const review = await screen.findByRole("dialog", { name: "team-shared" });
+    await within(review).findByTestId("diff-patch");
+    await user.click(
+      within(review).getByRole("button", { name: "Review with an agent" }),
+    );
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expectFolderlessDraft(
+      "personal-active",
+      "Go through these skill changes waiting in Acme with me: team-shared (change). Tell me what each one would change and what you would do with it. Wait for my go-ahead before you settle any of them.",
     );
   });
 });
