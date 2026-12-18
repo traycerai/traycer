@@ -1,8 +1,7 @@
 /**
  * `environment.list` - the personal environment, then every team environment
  * the signed-in user belongs to.
- * `environment.host.read` / `environment.host.bind` - this host's binding
- * and its compatibility acknowledgement.
+ * `environment.host.read` - this host's binding.
  * `environment.host.list` - the hosts of an environment the caller may see.
  * `environment.members` - the people in an environment, by name and avatar,
  * so a client can name the member who wrote a message.
@@ -272,50 +271,6 @@ export const environmentBindingReadV10 = defineRpcContract({
   schemaVersion: { major: 1, minor: 0 } as const,
   requestSchema: environmentBindingReadRequestSchema,
   responseSchema: environmentHostBindingSchema,
-});
-
-/**
- * Compatibility request for the serving host's binding. The response reports
- * the binding recorded by authn, as `environment.host.read` does;
- * acknowledgement alone establishes no binding and changes no enrollment
- * attribution.
- *
- * A Personal binding is reported with `explicit` false, the same answer as
- * an absent environment binding; it does not mean the host runs its own
- * settings. Read `environment.status` for that distinction.
- */
-export const environmentHostBindRequestSchema = lazySchema(() =>
-  z.object({
-    environmentId: z.string().min(1),
-  }),
-);
-export type EnvironmentHostBindRequest = z.infer<
-  typeof environmentHostBindRequestSchema
->;
-
-export const environmentHostBindV10 = defineRpcContract({
-  method: "environment.host.bind",
-  schemaVersion: { major: 1, minor: 0 } as const,
-  requestSchema: environmentHostBindRequestSchema,
-  responseSchema: environmentHostBindingSchema,
-});
-
-/** Advertises team-target transfer; new hosts serve both minors through one handler. */
-export const environmentHostBindV11 = defineRpcContract({
-  method: "environment.host.bind",
-  schemaVersion: { major: 1, minor: 1 } as const,
-  requestSchema: environmentHostBindRequestSchema,
-  responseSchema: environmentHostBindingSchema,
-});
-
-export const environmentHostBindUpgradeV10ToV11 = defineUpgradePath<
-  typeof environmentHostBindV10,
-  typeof environmentHostBindV11
->({
-  from: environmentHostBindV10.schemaVersion,
-  to: environmentHostBindV11.schemaVersion,
-  upgradeRequest: (request) => request,
-  upgradeResponse: (response) => response,
 });
 
 export const environmentHostListRequestSchema = lazySchema(() =>

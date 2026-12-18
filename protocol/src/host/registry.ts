@@ -863,7 +863,6 @@ import { epicListFileArtifactVersionsV10 } from "@traycer/protocol/host/epic/fil
 import { epicReadArtifactObjectV10 } from "@traycer/protocol/host/epic/artifact-objects";
 import {
   chatMcpAppCallToolV10,
-  chatMcpAppDescribeToolV10,
   chatMcpAppReadResourceV10,
   chatMcpAppUpdateModelContextV10,
 } from "@traycer/protocol/host/chat/mcp-app";
@@ -1377,9 +1376,6 @@ import {
 } from "@traycer/protocol/host/sandbox-setup";
 import {
   environmentBindingReadV10,
-  environmentHostBindV10,
-  environmentHostBindV11,
-  environmentHostBindUpgradeV10ToV11,
   environmentHostListUpgradeV10ToV11,
   environmentHostListUpgradeV11ToV12,
   environmentHostListV10,
@@ -1591,8 +1587,6 @@ import {
   providersCancelLoginRequestSchemaV11,
   providersCancelLoginRequestSchemaV12,
   providersCancelLoginResponseSchema,
-  providersCancelMcpAuthRequestSchema,
-  providersCancelMcpAuthResponseSchema,
   providersMcpAuthRequestSchema,
   providersMcpAuthResponseSchema,
   providersNativeMutateRequestSchema,
@@ -5555,8 +5549,7 @@ export const providersCancelLoginV10 = defineRpcContract({
 // v1.1 adds `profileId`, mirroring `providers.startLogin@1.1` - cancel the
 // same profile-scoped login child that was started. Shipped as a minor (not
 // an in-place edit to v1.0): `profileId` defaults to `null`, so a v1.0.0
-// host still negotiates and old clients are unaffected. MCP cancel does NOT
-// ride this carrier - see `providers.cancelMcpAuth@1.0` below.
+// host still negotiates and old clients are unaffected.
 export const providersCancelLoginV11 = defineRpcContract({
   method: "providers.cancelLogin",
   schemaVersion: { major: 1, minor: 1 } as const,
@@ -5597,18 +5590,9 @@ export const providersCancelLoginUpgradeV11ToV12 = defineUpgradePath<
 });
 
 /**
- * Native MCP/plugins/skills surface: four brand-new v1.0 methods, none of them
- * on `RELEASED_FLOOR_METHOD_NAMES`, all registered below with
- * `degrade: { kind: "unsupported" }`.
- *
- * These payloads originally folded onto the released `providers.startLogin@1.1`
- * / `awaitLogin@2.1` / `cancelLogin@1.1` / `setEnabled@2.1` carriers, because a
- * new method NAME used to be handshake-fatal against a released peer. The
- * optional-capability channel removed that constraint, and folding was the
- * worse trade: it grew four already-released wire shapes (and demoted
- * `setEnabled`'s required `enabled` to optional), which the compat gate
- * correctly rejects as breaking against every `cli-v1.1.7+` / `host-v1.1.7+`
- * peer. Released lines are frozen; new capability belongs on new methods.
+ * Native MCP/plugins/skills actions use dedicated optional methods. Adding
+ * these payloads to the released login and enablement methods would change
+ * frozen wire shapes.
  *
  * Missing-peer behavior: a host that predates this surface reports
  * `nativeCapabilities: null` for every provider (the `providers.list` response
@@ -5630,14 +5614,6 @@ export const providersAwaitMcpAuthV10 = defineRpcContract({
   schemaVersion: { major: 1, minor: 0 } as const,
   requestSchema: providersAwaitMcpAuthRequestSchema,
   responseSchema: providersAwaitMcpAuthResponseSchema,
-});
-
-/** Cancels an in-flight MCP auth. */
-export const providersCancelMcpAuthV10 = defineRpcContract({
-  method: "providers.cancelMcpAuth",
-  schemaVersion: { major: 1, minor: 0 } as const,
-  requestSchema: providersCancelMcpAuthRequestSchema,
-  responseSchema: providersCancelMcpAuthResponseSchema,
 });
 
 /** MCP/plugins/skills mutations. */
@@ -10244,23 +10220,6 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
       downgradePathsFromLatest: {},
     },
   },
-  "environment.host.bind": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 1,
-      versions: {
-        0: {
-          contract: environmentHostBindV10,
-          upgradeFromPreviousVersion: null,
-        },
-        1: {
-          contract: environmentHostBindV11,
-          upgradeFromPreviousVersion: environmentHostBindUpgradeV10ToV11,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
   // The hosts of an environment the caller may see. Optional like its
   // siblings.
   "environment.host.list": {
@@ -11445,19 +11404,6 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   // own MCP connection behind the host's gate. Optional and off the released
   // floor: an old host answers `E_HOST_UNSUPPORTED` and the app row renders
   // read-only from its stored result.
-  "chat.mcpApp.describeTool": {
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: chatMcpAppDescribeToolV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-    degrade: { kind: "unsupported" },
-  },
   "chat.mcpApp.callTool": {
     1: {
       latestMinor: 0,
@@ -13629,19 +13575,6 @@ const HOST_RPC_PROVIDERS_REGISTRY_DEFINITION = {
       versions: {
         0: {
           contract: providersAwaitMcpAuthV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "providers.cancelMcpAuth": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: providersCancelMcpAuthV10,
           upgradeFromPreviousVersion: null,
         },
       },

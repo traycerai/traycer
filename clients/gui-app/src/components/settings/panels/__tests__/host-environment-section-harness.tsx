@@ -464,7 +464,6 @@ beforeEach(() => {
     "environment.list": { major: 1, minor: 1 },
     "environment.status": { major: 1, minor: 1 },
     "environment.host.read": { major: 1, minor: 1 },
-    "environment.host.bind": { major: 1, minor: 1 },
     "environment.move.stopPreview": { major: 1, minor: 0 },
     "environment.move.stop": { major: 1, minor: 0 },
   });

@@ -39,7 +39,6 @@ import {
   modelProviderAuthResultSchema,
   modelProvidersListResultSchema,
   nativeAuthActionSchema,
-  nativeAuthCancelContextSchema,
   nativeAuthPollContextSchema,
   nativeAuthResultSchema,
   nativeListQuerySchema,
@@ -70,7 +69,6 @@ import {
   type ModelProviderAuthResult,
   type ModelProvidersListResult,
   type NativeAuthAction,
-  type NativeAuthCancelContext,
   type NativeAuthPollContext,
   type NativeAuthResult,
   type NativeListQuery,
@@ -4399,7 +4397,7 @@ export type ProvidersStartLoginResponseV10 = z.infer<
 >;
 
 /**
- * `providers.startLogin@1.1` request (classic provider login only). MCP auth
+ * `providers.startLogin@1.1` request (classic provider login only). auth
  * does NOT fold onto this released carrier - it rides the dedicated optional
  * `providers.mcpAuth@1.0` method (see `registry.ts`).
  */
@@ -5037,8 +5035,7 @@ export type ProvidersCancelLoginResponseV10 = z.infer<
 >;
 
 /**
- * `providers.cancelLogin@1.1` request (classic provider login only). MCP
- * cancel rides the dedicated optional `providers.cancelMcpAuth@1.0` method.
+ * `providers.cancelLogin@1.1` request (classic provider login only).
  */
 export const providersCancelLoginRequestSchema = lazySchema(() =>
   z.object({
@@ -5145,33 +5142,6 @@ export const providersAwaitMcpAuthResponseSchema = lazySchema(() =>
 );
 export type ProvidersAwaitMcpAuthResponse = z.infer<
   typeof providersAwaitMcpAuthResponseSchema
->;
-
-/** `providers.cancelMcpAuth@1.0` request. */
-export const providersCancelMcpAuthRequestSchema = lazySchema(() =>
-  z.object({
-    providerId: providerIdSchema,
-    context: nativeAuthCancelContextSchema,
-  }),
-);
-export type ProvidersCancelMcpAuthRequest = z.infer<
-  typeof providersCancelMcpAuthRequestSchema
->;
-
-/**
- * `providers.cancelMcpAuth@1.0` response. `cancelled` reports whether a
- * pending auth was actually found and torn down, distinct from `result`, which
- * describes the server's resulting auth state - cancelling something that was
- * never in flight is `cancelled: false` with a perfectly normal result.
- */
-export const providersCancelMcpAuthResponseSchema = lazySchema(() =>
-  z.object({
-    cancelled: z.boolean(),
-    result: nativeAuthResultSchema,
-  }),
-);
-export type ProvidersCancelMcpAuthResponse = z.infer<
-  typeof providersCancelMcpAuthResponseSchema
 >;
 
 /**
@@ -5396,8 +5366,7 @@ export type ProvidersCancelModelProviderAuthRequest = z.infer<
  * whether a pending attempt was actually found and torn down, distinct from
  * `result`, which describes the resulting auth state - cancelling an attempt
  * that already completed, expired or was superseded is `cancelled: false` with
- * a perfectly normal result. Same split as
- * `providersCancelMcpAuthResponseSchema`.
+ * a perfectly normal result.
  *
  * Cancel is best-effort and LOCAL: upstream exposes no OAuth-cancel endpoint,
  * so this discards the pending attempt and releases its server lease. It never
@@ -5420,7 +5389,6 @@ export type {
   ModelProviderAuthResult,
   ModelProvidersListResult,
   NativeAuthAction,
-  NativeAuthCancelContext,
   NativeAuthPollContext,
   NativeAuthResult,
   NativeListQuery,
