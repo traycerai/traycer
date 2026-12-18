@@ -173,12 +173,11 @@ import { SandboxesSettingsPanel } from "@/components/settings/panels/sandboxes-s
 
 const TEAM_ENV = "env-acme";
 const ROWS = 40;
-// A 900 px Settings pane; every row 120 px, the list 400 px below its top.
-// Rows within one pane height of the pane are live: rows 0-11 at first.
+// A 900 px Settings pane; every row 120 px, the list 400 px below its top,
+// so row 39 sits more than five pane heights below the visible part.
 const PANE_PX = 900;
 const ROW_PX = 120;
 const LIST_TOP_PX = 400;
-const FIRST_AT_REST = 12;
 
 function rowId(index: number): string {
   return `sbx_${String(index).padStart(4, "0")}`;
@@ -268,12 +267,6 @@ const ONE_TERMINAL = {
     agents: [],
     terminals: [{ sessionId: "t1", name: "build-shell" }],
   },
-};
-
-const FAILED_SETTING = {
-  items: [{ kind: "setup_script", status: "failed" }],
-  setup: null,
-  move: null,
 };
 
 function world(pods: number): World {
@@ -467,12 +460,6 @@ async function suspendRow(w: World, index: number): Promise<void> {
   );
 }
 
-function controlNames(row: HTMLElement): string[] {
-  return within(row)
-    .getAllByRole("button")
-    .map((button) => button.getAttribute("aria-label") ?? button.textContent);
-}
-
 /**
  * One list read. Its answer reaches React on TanStack's batch timer, after
  * the read itself resolves: flush that timer so the answer has rendered.
@@ -487,10 +474,11 @@ async function readList(w: World): Promise<void> {
   });
 }
 
-async function readsFromRowsInReach(w: World, last: number): Promise<void> {
+/** Every row has asked its host for its settings: the page has settled. */
+async function everyRowRead(w: World): Promise<void> {
   await vi.waitFor(() => {
     const readers = statusReaders(w, "environment.status");
-    for (let index = 0; index <= last; index += 1) {
+    for (let index = 0; index < ROWS; index += 1) {
       expect(readers.has(hostOf(index))).toBe(true);
     }
   });
@@ -509,7 +497,7 @@ describe("Settings › Sandboxes with a long list", () => {
   it("re-renders no row for a list read of the same rows, and only the row that changed", async () => {
     const w = world(0);
     await mountPanel(w);
-    await readsFromRowsInReach(w, FIRST_AT_REST - 1);
+    await everyRowRead(w);
 
     mocks.rowRenders.clear();
     await readList(w);
@@ -526,7 +514,7 @@ describe("Settings › Sandboxes with a long list", () => {
   it("re-renders no team pod row for a list read of the same rows", async () => {
     const w = world(2);
     await mountPanel(w);
-    await readsFromRowsInReach(w, FIRST_AT_REST - 1);
+    await everyRowRead(w);
     await vi.waitFor(() =>
       expect(
         within(rowOf(1)).getByTestId("sandboxes-row-name").textContent,
@@ -541,7 +529,7 @@ describe("Settings › Sandboxes with a long list", () => {
   it("re-renders no row that still matches after a keystroke in search", async () => {
     const w = world(0);
     await mountPanel(w);
-    await readsFromRowsInReach(w, FIRST_AT_REST - 1);
+    await everyRowRead(w);
 
     mocks.rowRenders.clear();
     act(() => {
@@ -553,115 +541,41 @@ describe("Settings › Sandboxes with a long list", () => {
     expect([...mocks.rowRenders.keys()]).toEqual([]);
   });
 
-  it("reads the host only for rows within one pane height of the pane, and starts the reads for rows that scroll into reach", async () => {
+  it("polls the host of a row far below the pane and shows each answer", async () => {
+    // `host.status` polls on an interval: fake only that clock.
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     const w = world(0);
+    const far = ROWS - 1;
+    w.state.hostStatus = () => ONE_TERMINAL;
     await mountPanel(w);
-    await readsFromRowsInReach(w, FIRST_AT_REST - 1);
+    await vi.waitFor(() =>
+      expect(rowOf(far).textContent).toContain("1 session running"),
+    );
 
-    for (const method of ["environment.status", "host.status"]) {
-      const readers = statusReaders(w, method);
-      for (let index = FIRST_AT_REST; index < ROWS; index += 1) {
-        expect(readers.has(hostOf(index))).toBe(false);
-      }
-    }
-
-    await scrollPaneTo(w, PANE_PX);
-    await vi.waitFor(() => {
-      const readers = statusReaders(w, "environment.status");
-      expect(readers.has(hostOf(FIRST_AT_REST))).toBe(true);
-      expect(readers.has(hostOf(19))).toBe(true);
+    const before = readsOf(w, "host.status", hostOf(far));
+    w.state.hostStatus = () => ({
+      busy: false,
+      busySessionCount: 0,
+      sessions: { agents: [], terminals: [] },
     });
-    expect(statusReaders(w, "environment.status").has(hostOf(ROWS - 1))).toBe(
-      false,
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+    await vi.waitFor(() =>
+      expect(rowOf(far).textContent).toContain("0 sessions running"),
     );
+    expect(readsOf(w, "host.status", hostOf(far))).toBeGreaterThan(before);
   });
 
-  it("shows a row back in reach what a row shows before its host has answered, not its last failure", async () => {
-    const w = world(0);
-    await mountPanel(w);
-    await readsFromRowsInReach(w, FIRST_AT_REST - 1);
-    const healthy = controlNames(rowOf(0));
-    const failure = /settings didn't apply/;
-
-    await scrollPaneTo(w, 3000);
-    w.state.status = () => FAILED_SETTING;
-    await scrollPaneTo(w, 0);
-    await vi.waitFor(() =>
-      expect(within(rowOf(0)).getByText(failure)).toBeTruthy(),
-    );
-
-    await scrollPaneTo(w, 3000);
-    w.state.status = () => new Promise<never>(() => undefined);
-    const before = readsOf(w, "environment.status", hostOf(0));
-    await scrollPaneTo(w, 0);
-    await vi.waitFor(() =>
-      expect(readsOf(w, "environment.status", hostOf(0))).toBeGreaterThan(
-        before,
-      ),
-    );
-    expect(within(rowOf(0)).queryByText(failure)).toBeNull();
-    expect(
-      within(rowOf(0)).queryByRole("button", { name: /retry|repair/i }),
-    ).toBeNull();
-    expect(controlNames(rowOf(0))).toEqual(healthy);
-  });
-
-  it("shows a session answer from before the rest as no live session, when the row comes back into reach", async () => {
-    const w = world(0);
-    w.state.hostStatus = () => ONE_TERMINAL;
-    await mountPanel(w);
-    await vi.waitFor(() =>
-      expect(rowOf(0).textContent).toContain("1 session running"),
-    );
-
-    await scrollPaneTo(w, 3000);
-    const realNow = Date.now.bind(Date);
-    vi.spyOn(Date, "now").mockImplementation(() => realNow() + 20 * 60_000);
-    w.state.hostStatus = () => new Promise<never>(() => undefined);
-    const before = readsOf(w, "host.status", hostOf(0));
-    await scrollPaneTo(w, 0);
-    await vi.waitFor(() =>
-      expect(readsOf(w, "host.status", hostOf(0))).toBeGreaterThan(before),
-    );
-    expect(rowOf(0).textContent).not.toContain("session running");
-    expect(rowOf(0).textContent).not.toContain("build-shell");
-    expect(rowOf(0).textContent).toMatch(/Sessions (as of|unknown)/);
-  });
-
-  it("reads a session answer kept from before the rest as of its time, when the row comes back into reach", async () => {
-    const w = world(0);
-    // The app keeps a host's status answer for five minutes after its last
-    // reader leaves; this suite's client drops it at once.
-    w.harness.queryClient.setQueryDefaults(["host"], { gcTime: 5 * 60_000 });
-    w.state.hostStatus = () => ONE_TERMINAL;
-    await mountPanel(w);
-    await vi.waitFor(() =>
-      expect(rowOf(0).textContent).toContain("1 session running"),
-    );
-
-    await scrollPaneTo(w, 3000);
-    const realNow = Date.now.bind(Date);
-    vi.spyOn(Date, "now").mockImplementation(() => realNow() + 2 * 60_000);
-    w.state.hostStatus = () => new Promise<never>(() => undefined);
-    const before = readsOf(w, "host.status", hostOf(0));
-    await scrollPaneTo(w, 0);
-    await vi.waitFor(() =>
-      expect(readsOf(w, "host.status", hostOf(0))).toBeGreaterThan(before),
-    );
-    expect(rowOf(0).textContent).not.toContain("session running");
-    expect(rowOf(0).textContent).toMatch(/Sessions as of/);
-  });
-
-  it("still says a Suspend settled after its row went to rest", async () => {
+  it("says a Suspend settled after its row scrolled out of view", async () => {
     const w = world(0);
     const held = Promise.withResolvers<never>();
     w.binding.auth.runSandboxVerb.mockImplementation(() => held.promise);
     await mountPanel(w);
-    await readsFromRowsInReach(w, FIRST_AT_REST - 1);
+    await everyRowRead(w);
     await suspendRow(w, 0);
 
     await scrollPaneTo(w, 3000);
-    act(() => within(rowOf(30)).getAllByRole("button")[0].focus());
     await act(async () => {
       held.resolve({ kind: "ok", settled: true, state: "suspended" } as never);
       await held.promise;
@@ -669,15 +583,17 @@ describe("Settings › Sandboxes with a long list", () => {
     await vi.waitFor(() =>
       expect(mocks.toastSuccess.mock.calls).toEqual([["Suspended box-0"]]),
     );
+    await scrollPaneTo(w, 0);
+    expect(mocks.toastSuccess.mock.calls).toEqual([["Suspended box-0"]]);
   });
 
-  it("keeps a failed Suspend's notice and its Retry on the row after six minutes at rest", async () => {
+  it("keeps a failed Suspend's notice and its Retry on the row after six minutes out of view", async () => {
     const w = world(0);
     w.binding.auth.runSandboxVerb.mockImplementation(() =>
       Promise.resolve({ kind: "network-error", detail: "no route" } as never),
     );
     await mountPanel(w);
-    await readsFromRowsInReach(w, FIRST_AT_REST - 1);
+    await everyRowRead(w);
     await suspendRow(w, 0);
     await vi.waitFor(() =>
       expect(
@@ -685,9 +601,8 @@ describe("Settings › Sandboxes with a long list", () => {
       ).toBeTruthy(),
     );
 
-    await scrollPaneTo(w, 3000);
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    act(() => within(rowOf(30)).getAllByRole("button")[0].focus());
+    await scrollPaneTo(w, 3000);
     await act(async () => {
       await vi.advanceTimersByTimeAsync(6 * 60_000);
     });
@@ -699,75 +614,5 @@ describe("Settings › Sandboxes with a long list", () => {
       ).toBeTruthy(),
     );
     expect(within(rowOf(0)).getByText(/Couldn't suspend box-0/)).toBeTruthy();
-  });
-
-  it("keeps a row with a Suspend in flight live when a keystroke in search moves it out of reach", async () => {
-    const w = world(0);
-    w.binding.auth.runSandboxVerb.mockImplementation(
-      () => new Promise<never>(() => undefined),
-    );
-    await mountPanel(w);
-    await scrollPaneTo(w, 3000);
-    await vi.waitFor(() =>
-      expect(statusReaders(w, "environment.status").has(hostOf(31))).toBe(true),
-    );
-    await suspendRow(w, 31);
-    act(() => within(rowOf(32)).getAllByRole("button")[0].focus());
-    const pending = controlNames(rowOf(31));
-    expect(pending.some((name) => /pending/i.test(name))).toBe(true);
-
-    // "box-3" keeps box-3 and box-30..39: row 31 moves to index 2, far above the pane.
-    act(() => {
-      fireEvent.change(screen.getByTestId("sandboxes-search"), {
-        target: { value: "box-3" },
-      });
-    });
-    await scrollPaneTo(w, 3000);
-    expect(screen.getAllByTestId("sandboxes-row")).toHaveLength(11);
-    expect(controlNames(rowOf(31))).toEqual(pending);
-  });
-
-  it("keeps focus on the same control when a row at rest goes live", async () => {
-    const w = world(0);
-    await mountPanel(w);
-    await readsFromRowsInReach(w, FIRST_AT_REST - 1);
-    const row = rowOf(30);
-    const names = controlNames(row);
-    const index = names.findIndex((name) => /details/i.test(name));
-    const target = within(row).getAllByRole("button")[Math.max(index, 0)];
-    const name = names[Math.max(index, 0)];
-
-    act(() => target.focus());
-
-    await vi.waitFor(() =>
-      expect(statusReaders(w, "environment.status").has(hostOf(30))).toBe(true),
-    );
-    const active = document.activeElement;
-    expect(active?.isConnected).toBe(true);
-    expect(row.contains(active)).toBe(true);
-    expect(active?.getAttribute("aria-label") ?? active?.textContent).toBe(
-      name,
-    );
-  });
-
-  it("shows the same name, state, shape, cost and clock lines and controls for a row at rest and the same row live, once its host has answered", async () => {
-    const w = world(0);
-    await mountPanel(w);
-    await readsFromRowsInReach(w, FIRST_AT_REST - 1);
-    const sessionsLine = /0 sessions running|Sessions unknown · no report yet/;
-    const atRest = {
-      text: rowOf(30).textContent,
-      controls: controlNames(rowOf(30)),
-    };
-    expect(atRest.text).toContain("Sessions unknown · no report yet");
-
-    await scrollPaneTo(w, 2400);
-    await vi.waitFor(() =>
-      expect(rowOf(30).textContent).toContain("0 sessions running"),
-    );
-    expect(rowOf(30).textContent.replace(sessionsLine, "")).toBe(
-      atRest.text.replace(sessionsLine, ""),
-    );
-    expect(controlNames(rowOf(30))).toEqual(atRest.controls);
   });
 });

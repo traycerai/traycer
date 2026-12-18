@@ -96,13 +96,7 @@ interface SandboxRowActionsProps {
   readonly frozenOffersAddCredits: boolean;
   readonly settingsFailed: boolean;
   /**
-   * Whether the row is in reach of the screen or has had focus. A row that
-   * is not shows the same controls at rest, with none of the reads and
-   * writes behind them.
-   */
-  readonly live: boolean;
-  /**
-   * The row's minute clock. The actions read the row's rather than their
+   * The list's minute clock. The actions read the row's rather than their
    * own: a reader joining the clock wakes every reader of it.
    */
   readonly now: number;
@@ -128,22 +122,11 @@ const CONFIRMS: Partial<Record<RowDialog, SandboxRowAction>> = {
  */
 function useRowDialog(
   offered: (action: SandboxRowAction) => boolean,
-): readonly [
-  RowDialog | null,
-  (dialog: RowDialog | null) => void,
-  (dialog: RowDialog) => boolean,
-] {
+): readonly [RowDialog | null, (dialog: RowDialog | null) => void] {
   const [dialog, setDialog] = useState<RowDialog | null>(null);
-  // A dialog mounts when it first opens and stays, so it closes as it opens.
-  const [opened, setOpened] = useState<readonly RowDialog[]>([]);
   const confirming = dialog === null ? undefined : CONFIRMS[dialog];
   if (confirming !== undefined && !offered(confirming)) setDialog(null);
-  if (dialog !== null && !opened.includes(dialog)) {
-    setOpened([...opened, dialog]);
-  }
-  const mounted = (candidate: RowDialog): boolean =>
-    candidate === dialog || opened.includes(candidate);
-  return [dialog, setDialog, mounted];
+  return [dialog, setDialog];
 }
 
 /**
@@ -162,57 +145,13 @@ export function SandboxRowActions(props: SandboxRowActionsProps): ReactNode {
       />
     );
   }
-  const settingsFailure =
-    props.settingsFailed || props.summary.guestConfigured === false;
-  return props.live ? (
-    <SandboxLifecycleRowActions {...props} settingsFailure={settingsFailure} />
-  ) : (
-    <SandboxRestingRowActions {...props} settingsFailure={settingsFailure} />
-  );
-}
-
-/**
- * The controls a live row shows before anything is pending, with nothing
- * behind them: a row at rest is out of reach of the pointer, and the focus
- * that reaches one makes it live and lands on the same control there.
- */
-function SandboxRestingRowActions(
-  props: SandboxRowActionsProps & { readonly settingsFailure: boolean },
-): ReactNode {
-  const { summary } = props;
-  const actions = settingsRowActions(props);
-  const primary = useSandboxSettingsPrimaryAction(summary, actions.primary);
-  const inlineActions = settingsFailureInlineActions(
-    actions.menu,
-    props.settingsFailure,
-    null,
-  );
-  const atRest = (): void => undefined;
   return (
-    <div className="flex max-w-full min-w-0 flex-wrap items-center gap-2">
-      <SandboxRowActionButtons
-        summary={summary}
-        name={sandboxRowName(summary, props.pod)}
-        labelled={props.pod !== null}
-        giveAnother={sandboxGiveAnotherLabel(summary, props.now)}
-        givingAnother={false}
-        onGiveAnother={atRest}
-        primary={primary}
-        pendingVerb={null}
-        busy={false}
-        resumeOffered={
-          actions.primary === "resume" || actions.menu.includes("resume")
-        }
-        dialogOpen={false}
-        inlineActions={inlineActions}
-        menuActions={actions.menu.filter(
-          (action) => !inlineActions.includes(action),
-        )}
-        settingsFailure={props.settingsFailure}
-        onChooseAnother={atRest}
-        run={atRest}
-      />
-    </div>
+    <SandboxLifecycleRowActions
+      {...props}
+      settingsFailure={
+        props.settingsFailed || props.summary.guestConfigured === false
+      }
+    />
   );
 }
 
@@ -305,7 +244,7 @@ function SandboxLifecycleRowActions(
       : [];
   const offered = (action: SandboxRowAction): boolean =>
     actions.primary === action || actions.menu.includes(action);
-  const [dialog, setDialog, dialogMounted] = useRowDialog(offered);
+  const [dialog, setDialog] = useRowDialog(offered);
   const shownOperation = sandboxOperationShown(
     summary.kind,
     operation,
@@ -363,37 +302,87 @@ function SandboxLifecycleRowActions(
         </p>
       ) : null}
       <SettingsApplyFailure operation={applyingOperation} name={name} />
-      <SandboxRowActionButtons
-        summary={summary}
+      {giveAnother === null ? null : (
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          disabled={busy}
+          data-testid="sandbox-row-give-another"
+          onClick={() =>
+            patch.mutate(
+              {
+                displayName: null,
+                idleMinutes: null,
+                destroyAfterRestingMinutes: summary.destroyAfterRestingMinutes,
+              },
+              {
+                onSuccess: (outcome) => {
+                  if (outcome === "gone") {
+                    toast.info(alreadyDestroyedLine(summary.displayName));
+                  }
+                },
+              },
+            )
+          }
+        >
+          {patch.isPending ? (
+            <AgentSpinningDots
+              className={undefined}
+              testId={undefined}
+              variant={undefined}
+            />
+          ) : null}
+          {giveAnother}
+        </Button>
+      )}
+      {sandboxCapacityWait(summary) !== null ? (
+        <SandboxCapacityWait summary={summary} />
+      ) : (
+        <SandboxRowPrimaryAction
+          primary={primary}
+          pendingVerb={pendingVerb}
+          busy={busy}
+          resumeOffered={offered("resume")}
+          dialogOpen={dialog !== null}
+          run={run}
+        />
+      )}
+      {inlineActions.map((action) => (
+        <Button
+          key={action}
+          type="button"
+          variant="outline"
+          size="sm"
+          disabled={busy}
+          onClick={() => run(action)}
+        >
+          {sandboxRowActionLabel(action)}
+        </Button>
+      ))}
+      {props.settingsFailure ? (
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={chooseAnother}
+        >
+          Choose another host
+        </Button>
+      ) : null}
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        onClick={() => openSandboxDetails(summary.id)}
+      >
+        {DETAILS}
+      </Button>
+      <SandboxRowMenu
+        actions={menuActions}
         name={name}
         labelled={props.pod !== null}
-        giveAnother={giveAnother}
-        givingAnother={patch.isPending}
-        onGiveAnother={() =>
-          patch.mutate(
-            {
-              displayName: null,
-              idleMinutes: null,
-              destroyAfterRestingMinutes: summary.destroyAfterRestingMinutes,
-            },
-            {
-              onSuccess: (outcome) => {
-                if (outcome === "gone") {
-                  toast.info(alreadyDestroyedLine(summary.displayName));
-                }
-              },
-            },
-          )
-        }
-        primary={primary}
-        pendingVerb={pendingVerb}
         busy={busy}
-        resumeOffered={offered("resume")}
-        dialogOpen={dialog !== null}
-        inlineActions={inlineActions}
-        menuActions={menuActions}
-        settingsFailure={props.settingsFailure}
-        onChooseAnother={chooseAnother}
         run={run}
       />
       <SandboxOperationFailure
@@ -416,174 +405,41 @@ function SandboxLifecycleRowActions(
           else wake(pressed);
         }}
       />
-      <SandboxRowDialogs
-        summary={summary}
+      <SandboxSuspendDialog
+        sandbox={summary}
+        open={dialog === "suspend"}
+        onOpenChange={(open) => setDialog(open ? "suspend" : null)}
+      />
+      <SandboxStopDialog
+        sandbox={summary}
+        name={name}
+        open={dialog === "stop"}
+        onOpenChange={(open) => setDialog(open ? "stop" : null)}
+      />
+      <SandboxDestroyDialog
+        sandbox={summary}
         name={name}
         hostAwake={registryAwake}
-        dialog={dialog}
-        setDialog={setDialog}
-        mounted={dialogMounted}
+        open={dialog === "destroy"}
+        onOpenChange={(open) => setDialog(open ? "destroy" : null)}
+        onDestroyed={null}
+      />
+      <SandboxKeepDialog
+        sandbox={summary}
+        open={dialog === "keep"}
+        onOpenChange={(open) => setDialog(open ? "keep" : null)}
+      />
+      <SandboxRenameDialog
+        sandbox={summary}
+        open={dialog === "rename"}
+        onOpenChange={(open) => setDialog(open ? "rename" : null)}
+      />
+      <SandboxIdleSettingsDialog
+        sandbox={summary}
+        open={dialog === "idle"}
+        onOpenChange={(open) => setDialog(open ? "idle" : null)}
       />
     </div>
-  );
-}
-
-/** The row's confirmations and editors: each mounts on its first open. */
-function SandboxRowDialogs(props: {
-  readonly summary: SandboxSummary;
-  /** The row's name as shown, a pod's label included. */
-  readonly name: string;
-  readonly hostAwake: boolean;
-  readonly dialog: RowDialog | null;
-  readonly setDialog: (dialog: RowDialog | null) => void;
-  readonly mounted: (dialog: RowDialog) => boolean;
-}): ReactNode {
-  const { summary, name, dialog, setDialog, mounted } = props;
-  return (
-    <>
-      {mounted("suspend") ? (
-        <SandboxSuspendDialog
-          sandbox={summary}
-          open={dialog === "suspend"}
-          onOpenChange={(open) => setDialog(open ? "suspend" : null)}
-        />
-      ) : null}
-      {mounted("stop") ? (
-        <SandboxStopDialog
-          sandbox={summary}
-          name={name}
-          open={dialog === "stop"}
-          onOpenChange={(open) => setDialog(open ? "stop" : null)}
-        />
-      ) : null}
-      {mounted("destroy") ? (
-        <SandboxDestroyDialog
-          sandbox={summary}
-          name={name}
-          hostAwake={props.hostAwake}
-          open={dialog === "destroy"}
-          onOpenChange={(open) => setDialog(open ? "destroy" : null)}
-          onDestroyed={null}
-        />
-      ) : null}
-      {mounted("keep") ? (
-        <SandboxKeepDialog
-          sandbox={summary}
-          open={dialog === "keep"}
-          onOpenChange={(open) => setDialog(open ? "keep" : null)}
-        />
-      ) : null}
-      {mounted("rename") ? (
-        <SandboxRenameDialog
-          sandbox={summary}
-          open={dialog === "rename"}
-          onOpenChange={(open) => setDialog(open ? "rename" : null)}
-        />
-      ) : null}
-      {mounted("idle") ? (
-        <SandboxIdleSettingsDialog
-          sandbox={summary}
-          open={dialog === "idle"}
-          onOpenChange={(open) => setDialog(open ? "idle" : null)}
-        />
-      ) : null}
-    </>
-  );
-}
-
-/** A row's controls, the same whether the row is live or at rest. */
-function SandboxRowActionButtons(props: {
-  readonly summary: SandboxSummary;
-  /** The row's name as shown, a pod's label included. */
-  readonly name: string;
-  /** Heads the menu with that name. */
-  readonly labelled: boolean;
-  readonly giveAnother: string | null;
-  readonly givingAnother: boolean;
-  readonly onGiveAnother: () => void;
-  readonly primary: SandboxRowAction | null;
-  readonly pendingVerb: SandboxRowVerb | null;
-  readonly busy: boolean;
-  readonly resumeOffered: boolean;
-  readonly dialogOpen: boolean;
-  readonly inlineActions: readonly SandboxRowAction[];
-  readonly menuActions: readonly SandboxRowAction[];
-  readonly settingsFailure: boolean;
-  readonly onChooseAnother: () => void;
-  readonly run: (action: SandboxRowAction) => void;
-}): ReactNode {
-  const { summary, busy, run } = props;
-  return (
-    <>
-      {props.giveAnother === null ? null : (
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          disabled={busy}
-          data-testid="sandbox-row-give-another"
-          onClick={props.onGiveAnother}
-        >
-          {props.givingAnother ? (
-            <AgentSpinningDots
-              className={undefined}
-              testId={undefined}
-              variant={undefined}
-            />
-          ) : null}
-          {props.giveAnother}
-        </Button>
-      )}
-      {sandboxCapacityWait(summary) !== null ? (
-        <SandboxCapacityWait summary={summary} />
-      ) : (
-        <SandboxRowPrimaryAction
-          primary={props.primary}
-          pendingVerb={props.pendingVerb}
-          busy={busy}
-          resumeOffered={props.resumeOffered}
-          dialogOpen={props.dialogOpen}
-          run={run}
-        />
-      )}
-      {props.inlineActions.map((action) => (
-        <Button
-          key={action}
-          type="button"
-          variant="outline"
-          size="sm"
-          disabled={busy}
-          onClick={() => run(action)}
-        >
-          {sandboxRowActionLabel(action)}
-        </Button>
-      ))}
-      {props.settingsFailure ? (
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          onClick={props.onChooseAnother}
-        >
-          Choose another host
-        </Button>
-      ) : null}
-      <Button
-        type="button"
-        variant="outline"
-        size="sm"
-        onClick={() => openSandboxDetails(summary.id)}
-      >
-        {DETAILS}
-      </Button>
-      <SandboxRowMenu
-        actions={props.menuActions}
-        name={props.name}
-        labelled={props.labelled}
-        busy={busy}
-        run={run}
-      />
-    </>
   );
 }
 

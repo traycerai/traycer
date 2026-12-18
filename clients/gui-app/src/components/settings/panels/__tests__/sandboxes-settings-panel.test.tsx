@@ -483,7 +483,6 @@ vi.mock(
         unreachable: boolean;
         frozenOffersAddCredits: boolean;
         settingsFailed: boolean;
-        live: boolean;
         now: number;
       }) => {
         if (mocks.realActions) return <original.SandboxRowActions {...props} />;

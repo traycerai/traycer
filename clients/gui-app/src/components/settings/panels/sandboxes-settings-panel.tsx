@@ -2,16 +2,7 @@ import { sandboxCapacityWait } from "@traycer-clients/shared/host-client/sandbox
 import { SandboxSetupSettingsSection } from "@/components/sandbox-setup/sandbox-setup-settings";
 import { useOpenSandboxSetupDraft } from "@/hooks/sandbox-setup/use-open-sandbox-setup-draft";
 import { SandboxSessionNotice } from "@/components/hosts/sandbox-session-notice";
-import {
-  memo,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-  type FocusEvent,
-  type ReactNode,
-  type RefObject,
-} from "react";
+import { memo, useMemo, useState, type ReactNode } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { replaceEqualDeep, type UseQueryResult } from "@tanstack/react-query";
 import {
@@ -38,7 +29,6 @@ import { SandboxRowActions } from "@/components/settings/panels/sandbox-row-acti
 import { sandboxCreateTeams } from "@/components/hosts/sandbox-create-model";
 import { useAuthUser } from "@/hooks/auth/use-auth-user-query";
 import { useOpenAutomationTerminal } from "@/components/settings/panels/use-open-automation-terminal";
-import { useSandboxRowWindow } from "@/components/settings/panels/use-sandbox-row-window";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -600,7 +590,6 @@ function SandboxListSection(props: SandboxListSectionProps): ReactNode {
   const shown = namedRows.filter((named) =>
     namedRowMatches(named, filter, viewerUserId),
   );
-  const { attachList, live, holdRow } = useSandboxRowWindow(shown.length);
   const unstartedAutomations = automationsUnstarted({
     rows: configurationRows,
     automation,
@@ -719,8 +708,8 @@ function SandboxListSection(props: SandboxListSectionProps): ReactNode {
           )}
         </div>
       </div>
-      <ul ref={attachList} className="divide-y divide-border/60">
-        {shown.map(({ row, pod }, index) => {
+      <ul className="divide-y divide-border/60">
+        {shown.map(({ row, pod }) => {
           const facts = rowFacts(row);
           return (
             <SandboxListRow
@@ -736,8 +725,6 @@ function SandboxListSection(props: SandboxListSectionProps): ReactNode {
               cost={costBySandboxId.get(row.id) ?? null}
               viewerUserId={viewerUserId}
               now={now}
-              live={live(index, row.id)}
-              holdRow={holdRow}
             />
           );
         })}
@@ -1214,34 +1201,6 @@ function rowClock(input: SandboxClockInput): string | null {
   return sandboxClockLine(input);
 }
 
-/**
- * A row's controls when it goes live are new elements: focus that reached a
- * control at rest is put on the same control there, so Tab goes on from it.
- */
-function useFocusCarriedToLive(
-  row: RefObject<HTMLLIElement | null>,
-  live: boolean,
-): (event: FocusEvent<HTMLLIElement>) => void {
-  const carried = useRef<number | null>(null);
-  useLayoutEffect(() => {
-    const index = carried.current;
-    carried.current = null;
-    if (!live || index === null || row.current === null) return;
-    rowControls(row.current)[index]?.focus();
-  }, [live, row]);
-  return (event) => {
-    if (live || row.current === null) return;
-    const index = rowControls(row.current).findIndex(
-      (control) => control === event.target,
-    );
-    carried.current = index < 0 ? null : index;
-  };
-}
-
-function rowControls(row: HTMLElement): readonly HTMLElement[] {
-  return Array.from(row.querySelectorAll<HTMLElement>("button, a[href]"));
-}
-
 interface SandboxListRowProps {
   readonly summary: SandboxSummary;
   /**
@@ -1262,105 +1221,23 @@ interface SandboxListRowProps {
   readonly now: number;
 }
 
-/** What a row's host has answered; nothing yet on a row at rest. */
-interface SandboxRowReads {
-  readonly settingsItems: readonly {
-    readonly kind: string;
-    readonly status: string;
-  }[];
-  readonly sessions: {
-    readonly report: SandboxSessionReport;
-    readonly failed: boolean;
-    readonly resumePending: boolean;
-  };
-}
-
-const NOTHING_READ: SandboxRowReads = {
-  settingsItems: [],
-  sessions: {
-    report: { kind: "unknown" },
-    failed: false,
-    resumePending: false,
-  },
-};
-
-/**
- * Memoised: a list read, a keystroke or another row's change leaves it be.
- * The `<li>` stays. Its content reads the host and holds the actions only
- * while the list's window holds the row live (in reach, or touched); a row at
- * rest shows what a row shows before its host has answered.
- */
+/** Memoised: a list read, a keystroke or another row's change leaves it be. */
 const SandboxListRow = memo(function SandboxListRow(
-  props: SandboxListRowProps & {
-    readonly live: boolean;
-    readonly holdRow: (rowId: string) => void;
-  },
+  props: SandboxListRowProps,
 ): ReactNode {
-  const { summary, live, holdRow, ...content } = props;
-  const row = useRef<HTMLLIElement>(null);
-  const carryFocus = useFocusCarriedToLive(row, live);
-  return (
-    <li
-      ref={row}
-      data-sandbox-row={summary.id}
-      data-settings-anchor={sandboxSettingsRowAnchor(summary.id)}
-      data-state={sandboxPublicState(summary)}
-      data-testid="sandboxes-row"
-      className="flex flex-col gap-4 px-5 py-4 sm:flex-row sm:items-center sm:justify-between"
-      onFocus={(event) => {
-        carryFocus(event);
-        holdRow(summary.id);
-      }}
-      onPointerDown={() => holdRow(summary.id)}
-    >
-      {live ? (
-        <LiveSandboxRowContent summary={summary} {...content} />
-      ) : (
-        <SandboxRowContent
-          summary={summary}
-          {...content}
-          live={false}
-          reads={NOTHING_READ}
-        />
-      )}
-    </li>
-  );
-});
-
-/**
- * A live row's host reads. They mount with the row's live spell, so a row
- * that comes back into reach starts from no answer, or from a session answer
- * no older than the poll keeps it (`useSandboxRowSessionReport`).
- */
-function LiveSandboxRowContent(props: SandboxListRowProps): ReactNode {
-  const settings = useSandboxSettingsStatus(props.summary);
-  const sessions = useSandboxRowSessionReport(props.summary);
-  return (
-    <SandboxRowContent
-      {...props}
-      live
-      reads={{ settingsItems: settings.data?.items ?? [], sessions }}
-    />
-  );
-}
-
-function SandboxRowContent(
-  props: SandboxListRowProps & {
-    readonly live: boolean;
-    readonly reads: SandboxRowReads;
-  },
-): ReactNode {
-  const { summary, configuration, viewerUserId, credits, now, live } = props;
-  const { settingsItems, sessions } = props.reads;
+  const { summary, configuration, viewerUserId, credits, now } = props;
   const pod: SandboxRowPod | null =
     props.podName === null
       ? null
       : { name: props.podName, lifecycle: props.podLifecycle };
+  const settings = useSandboxSettingsStatus(summary);
+  const settingsItems = settings.data?.items ?? [];
   const settingsFailed = sandboxSettingsFailed(settingsItems);
   const publicState = sandboxPublicState(summary);
   const state = summary.state;
   const waiting = sandboxCapacityWait(summary) !== null;
   const awake = publicState === "awake" && !waiting;
+  const sessions = useSandboxRowSessionReport(summary);
   const unreachable = useSandboxRowUnreachable(
     summary,
     sessions.failed && sessions.report.kind !== "live",
@@ -1391,7 +1268,13 @@ function SandboxRowContent(
   });
 
   return (
-    <>
+    <li
+      data-sandbox-row={summary.id}
+      data-settings-anchor={sandboxSettingsRowAnchor(summary.id)}
+      data-state={publicState}
+      data-testid="sandboxes-row"
+      className="flex flex-col gap-4 px-5 py-4 sm:flex-row sm:items-center sm:justify-between"
+    >
       <div className="flex min-w-0 flex-1 gap-3 sm:shrink-0 sm:basis-80">
         <div className="flex size-9 shrink-0 items-center justify-center rounded-md bg-foreground/8 text-muted-foreground">
           <KindTile summary={summary} />
@@ -1455,12 +1338,11 @@ function SandboxRowContent(
         unreachable={unreachable}
         frozenOffersAddCredits={frozen.offersAddCredits}
         settingsFailed={settingsFailed}
-        live={live}
         now={now}
       />
-    </>
+    </li>
   );
-}
+});
 
 function SandboxRowIdentityBadges(props: {
   readonly summary: SandboxSummary;

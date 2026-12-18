@@ -275,7 +275,6 @@ function Rows(): ReactNode {
         credits={mocks.configuration}
         unreachable={false}
         frozenOffersAddCredits={false}
-        live
         now={now}
         settingsFailed={false}
       />
