@@ -767,12 +767,85 @@ describe("decideHostRpcDispatch", () => {
     }
   });
 
+  const SANDBOX_USAGE_METHODS = [
+    "host.usage.sandboxResources",
+    "host.usage.sandboxSummary",
+  ] as const;
+  const SANDBOX_USAGE_MANIFEST = new Set<string>(SANDBOX_USAGE_METHODS);
+
+  it.each(SANDBOX_USAGE_METHODS)(
+    "sends %s from a pool-bound client to the pool, not E_COMPUTER_NEEDED",
+    (method) => {
+      const route = hostRpcRouteOf(method);
+      expect(route).toBe("addressed-peer");
+      if (route === null) throw new Error(`${method} has no route`);
+      expect(
+        decideHostRpcDispatch(
+          method,
+          route,
+          poolEntry,
+          SANDBOX_USAGE_MANIFEST,
+          POOL_PLAN,
+          null,
+          NO_SERVING_PEER_DECISION,
+          null,
+        ),
+      ).toEqual({ kind: "dispatch", entry: poolEntry });
+    },
+  );
+
+  it.each(SANDBOX_USAGE_METHODS)(
+    "sends %s to the computer that requests it, whatever serves the app",
+    (method) => {
+      for (const plan of [POOL_PLAN, NO_POOL_HOST_RPC_TIER_PLAN]) {
+        expect(
+          decideHostRpcDispatch(
+            method,
+            "addressed-peer",
+            personalRemoteEntry,
+            SANDBOX_USAGE_MANIFEST,
+            plan,
+            null,
+            {
+              servingPeer: poolEntry,
+              servingPeerMethods: SANDBOX_USAGE_MANIFEST,
+              servingPeerEnvironmentId: null,
+            },
+            null,
+          ),
+        ).toEqual({ kind: "dispatch", entry: personalRemoteEntry });
+      }
+    },
+  );
+
+  it.each(SANDBOX_USAGE_METHODS)(
+    "sends %s from a sandbox-bound client to that sandbox",
+    (method) => {
+      for (const entry of [personalSandboxEntry, teamSandboxEntry]) {
+        expect(
+          decideHostRpcDispatch(
+            method,
+            "addressed-peer",
+            entry,
+            SANDBOX_USAGE_MANIFEST,
+            POOL_PLAN,
+            null,
+            NO_SERVING_PEER_DECISION,
+            null,
+          ),
+        ).toEqual({ kind: "dispatch", entry });
+      }
+    },
+  );
+
   it("routes sandbox usage to the addressed peer and refuses an older pool before dispatch", () => {
     const method = "host.usage.sandboxSummary";
     const route = hostRpcRouteOf(method);
     if (route === null) throw new Error(`${method} has no route`);
     expect(route).toBe("addressed-peer");
-    expect(hostRpcRouteOf("host.usage.sandboxResources")).toBe("target-host");
+    expect(hostRpcRouteOf("host.usage.sandboxResources")).toBe(
+      "addressed-peer",
+    );
     expect(hostRpcRouteOf("host.usage.summary")).toBe("addressed-peer");
 
     expect(
