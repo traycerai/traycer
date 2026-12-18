@@ -43,9 +43,10 @@ export { OpeningBotContext, type OpeningBot };
  * (`new-task-bot.ts`), is its bot before its record arrives: its host makes
  * it the task's bot, so its first paint is already the conversation. The
  * chat's host is the tile's, or with no tile the task's. Before its task
- * opens, it is drawn from its first message (`OpeningBotContext`), from the
- * press. A host on an older Traycer labels no chat, so there it waits for
- * the record like any other. Once the record is here it decides.
+ * opens, and while its record is still absent from an open task, it is drawn
+ * from its first message (`OpeningBotContext`), from the press. A host on an
+ * older Traycer labels no chat, so there it waits for the record like any
+ * other. Once the record is here it decides.
  */
 export function useIsCourierChat(chatId: string): boolean {
   const createdHere = useChatCreatedHere(chatId);
@@ -68,6 +69,7 @@ export function useIsCourierChat(chatId: string): boolean {
   return useMaybeEpicStore((s) => {
     if (!Object.hasOwn(s.chats.byId, chatId)) {
       return (
+        opening ||
         cloudCourier ||
         (!laneHostRunsOlder &&
           isNewTaskBotPending(tabHostId ?? laneHostId, s.epicId, chatId))

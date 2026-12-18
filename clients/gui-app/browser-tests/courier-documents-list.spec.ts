@@ -24,10 +24,16 @@ test.describe("Focused document list browser behavior", () => {
       page,
     }) => {
       const line = await openScene(page);
-      await line
-        .getByRole("button", { name: "Show these 5 documents" })
-        .click();
+      const opener = line.getByRole("button", {
+        name: "Show these 5 documents",
+      });
+      const openerBounds = await boxOf(opener);
+      await page.touchscreen.tap(
+        openerBounds.x + openerBounds.width / 2,
+        openerBounds.y + openerBounds.height / 2,
+      );
       const list = page.getByRole("list", { name: "Documents" });
+      await expect(list).toBeVisible();
       const column = page.locator("[data-chat-keyboard-scroll-scope]");
       const listBounds = await boxOf(list);
       const columnBounds = await boxOf(column);

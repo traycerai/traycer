@@ -214,6 +214,7 @@ function OverlayMember(props: {
       agents={NO_LIVE_AGENTS}
       status={null}
       section={null}
+      unread={false}
       disclosure={null}
       title={label}
       hoverCardBody={label}
@@ -313,6 +314,7 @@ function OverlayTabRow(props: {
       })}
       // The dragged row travels without its agents, so it names their requests.
       section={row === null ? null : sectionStyleOf(row, half, null)}
+      unread={indicatorState.unreadDone}
       disclosure={null}
       title={displayName}
       hoverCardBody={displayName}

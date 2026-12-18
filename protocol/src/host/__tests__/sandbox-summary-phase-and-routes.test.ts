@@ -276,6 +276,26 @@ describe("sandbox summary environmentId", () => {
   });
 });
 
+describe("sandbox summary setupBuild", () => {
+  it("keeps true and false, leaves an unsent field absent, and reads an unreadable one as unsent without failing the list", () => {
+    const { sandboxes } = sandboxListResponseSchema.parse({
+      sandboxes: [
+        { ...SANDBOX_VIEW, id: "sbx_built", setupBuild: true },
+        { ...SANDBOX_VIEW, id: "sbx_agent", setupBuild: false },
+        { ...SANDBOX_VIEW, id: "sbx_older" },
+        { ...SANDBOX_VIEW, id: "sbx_odd", setupBuild: "yes" },
+      ],
+    });
+    expect(sandboxes.map((row) => [row.id, row.setupBuild])).toEqual([
+      ["sbx_built", true],
+      ["sbx_agent", false],
+      ["sbx_older", undefined],
+      ["sbx_odd", undefined],
+    ]);
+    expect(sandboxes[2]).not.toHaveProperty("setupBuild");
+  });
+});
+
 describe("a server before the resting clock, keep and today's cost", () => {
   it("reads a summary without the five new fields as nulls", () => {
     const parsed = sandboxSummarySchema.parse(SANDBOX_VIEW);

@@ -347,7 +347,7 @@ describe("BrowserPeekTile toolbar chrome", () => {
     },
   );
 
-  it("reports the whole pane once and sends nothing when Take over appears and goes away over a fixed preset", async () => {
+  it("reports the whole pane once and sends nothing when an agent holds the size and then lets go over a fixed preset", async () => {
     vi.useFakeTimers();
     vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
     vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(700);
@@ -397,7 +397,6 @@ describe("BrowserPeekTile toolbar chrome", () => {
     const view = renderPeekTile(tile(watching("another-viewer")));
     liveStream();
     await act(() => vi.advanceTimersByTimeAsync(250));
-    expect(screen.getByRole("button", { name: "Take over" })).toBeTruthy();
     expect(reportViewport.mock.calls.map(([report]) => report)).toMatchObject([
       { claim: false, geometry: { width: 1000, height: 700 } },
     ]);
@@ -407,7 +406,6 @@ describe("BrowserPeekTile toolbar chrome", () => {
     );
     await act(() => vi.advanceTimersByTimeAsync(250));
 
-    expect(screen.queryByRole("button", { name: "Take over" })).toBeNull();
     expect(reportViewport).toHaveBeenCalledTimes(1);
     expect(setViewport).not.toHaveBeenCalled();
   });

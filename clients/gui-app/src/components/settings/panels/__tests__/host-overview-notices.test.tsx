@@ -324,6 +324,7 @@ describe("<HostOverviewAnswerCard/> draws only an answer with something to say, 
       onUpdateLatest: vi.fn(),
       remedy: null,
       failureDescription: null,
+      attemptFailureDescription: null,
       ...overrides,
     };
   }
@@ -480,7 +481,10 @@ describe("<HostOverviewAnswerCard/> draws only an answer with something to say, 
     { name: "available", answer: answerWith({}), inFlight: false },
     {
       name: "available with a refused-install footer",
-      answer: answerWith({ failureDescription: "host-a refused the update." }),
+      answer: answerWith({
+        failureDescription: "host-a refused the update.",
+        attemptFailureDescription: "host-a refused the update.",
+      }),
       inFlight: false,
     },
     {
@@ -550,7 +554,10 @@ describe("<HostOverviewAnswerCard/> draws only an answer with something to say, 
     },
     {
       name: "failed-attempt",
-      answer: answerWith({ failureDescription: "host-a refused the update." }),
+      answer: answerWith({
+        failureDescription: "host-a refused the update.",
+        attemptFailureDescription: "host-a refused the update.",
+      }),
       inFlight: true,
     },
   ];
@@ -1572,6 +1579,8 @@ describe("a refused/failed attempt line shows while an update is in flight, even
             remedy: null,
             failureDescription:
               "host-a refused the last Force update… request.",
+            attemptFailureDescription:
+              "host-a refused the last Force update… request.",
           },
           degrade: null,
           desktopBridge: null,
@@ -1620,6 +1629,7 @@ describe("a refused/failed attempt line shows while an update is in flight, even
     onUpdateLatest: vi.fn(),
     remedy: null,
     failureDescription: "host-a refused the last update.",
+    attemptFailureDescription: "host-a refused the last update.",
   };
 
   it("keeps the failure as a footer inside the card, under a shown answer and under a failed check alike", () => {
@@ -1646,6 +1656,7 @@ describe("a refused/failed attempt line shows while an update is in flight, even
           updatableVersion: null,
           failureDescription:
             "host-a's Traycer CLI couldn't complete the request.",
+          attemptFailureDescription: null,
         })}
         inFlight={false}
       />,
@@ -1664,8 +1675,8 @@ describe("a refused/failed attempt line shows while an update is in flight, even
   });
 
   it("a failed check does not promote an earlier attempt's failure to its answer: the line is the check's own sentence and the install failure stays in the footer", () => {
-    // Pins: `failureDescription` is the last ATTEMPT's failure
-    // (`installFailure ?? check.transient`), so under "Update check failed"
+    // Pins: `failureDescription` is `attemptFailureDescription ?? checkFailureDescription`,
+    // so under "Update check failed"
     // it must never become the line - an earlier install's error would read
     // as what the check reported.
     const installFailure = "host-a's CLI can't install v1.6.0.";
@@ -1679,6 +1690,7 @@ describe("a refused/failed attempt line shows while an update is in flight, even
           description: "Couldn't check for updates on build-box.",
           updatableVersion: null,
           failureDescription: installFailure,
+          attemptFailureDescription: installFailure,
         })}
         inFlight={false}
       />,
@@ -1691,6 +1703,55 @@ describe("a refused/failed attempt line shows while an update is in flight, even
       within(card).getByTestId("host-overview-update-attempt-failed")
         .textContent,
     ).toBe(installFailure);
+  });
+
+  it("withholds a check-failed answer and its failureDescription in flight when attemptFailureDescription is null", () => {
+    render(
+      <HostOverviewAnswerCard
+        version="1.5.0"
+        answer={failureAnswer({
+          ...FAILURE_BASE,
+          answerKind: "check-failed",
+          description: "Couldn't check for updates on host-a.",
+          updatableVersion: null,
+          failureDescription:
+            "host-a's Traycer CLI couldn't complete the request.",
+          attemptFailureDescription: null,
+        })}
+        inFlight
+      />,
+    );
+    expect(screen.queryByTestId("host-overview-answer-card")).toBeNull();
+    expect(
+      screen.queryByTestId("host-overview-update-attempt-failed"),
+    ).toBeNull();
+    expect(screen.queryByTestId("host-overview-updates")).toBeNull();
+  });
+
+  it("renders data-answer='failed-attempt' from attemptFailureDescription in flight even when failureDescription differs", () => {
+    render(
+      <HostOverviewAnswerCard
+        version="1.5.0"
+        answer={failureAnswer({
+          ...FAILURE_BASE,
+          answerKind: "check-failed",
+          description: "Couldn't check for updates on host-a.",
+          updatableVersion: null,
+          failureDescription:
+            "host-a's Traycer CLI couldn't complete the request.",
+          attemptFailureDescription:
+            "host-a refused the last Force update… request.",
+        })}
+        inFlight
+      />,
+    );
+    const card = screen.getByTestId("host-overview-answer-card");
+    expect(card.getAttribute("data-answer")).toBe("failed-attempt");
+    expect(
+      within(card).getByTestId("host-overview-update-attempt-failed")
+        .textContent,
+    ).toBe("host-a refused the last Force update… request.");
+    expect(screen.queryByTestId("host-overview-updates")).toBeNull();
   });
 });
 

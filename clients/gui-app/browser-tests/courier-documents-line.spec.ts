@@ -47,6 +47,25 @@ async function open(
 }
 
 test.describe("Focused document line browser behavior", () => {
+  test("aligns the activity row to the bot bubble and reveals its caret on hover", async ({
+    page,
+  }) => {
+    const line = await open(page, "scene", "light");
+    const bubble = page.locator("[data-courier-bubble-box]").last();
+    const rowBounds = await boxOf(line);
+    const bubbleBounds = await boxOf(bubble);
+    expect(Math.abs(rowBounds.x - bubbleBounds.x)).toBeLessThanOrEqual(2);
+
+    const caret = line.locator("p > svg").last();
+    await expect
+      .poll(() => caret.evaluate((node) => getComputedStyle(node).opacity))
+      .toBe("0");
+    await line.locator("p").first().hover();
+    await expect
+      .poll(() => caret.evaluate((node) => getComputedStyle(node).opacity))
+      .toBe("1");
+  });
+
   test("clicking a created ticket opens its live task tile", async ({
     page,
   }) => {
@@ -113,6 +132,38 @@ test.describe("Focused document line browser behavior", () => {
           expect(hitsOwnButton).toBe(true);
         }
       }
+    });
+
+    test("coarse pointer keeps row height and gives names 44px hit areas", async ({
+      page,
+    }) => {
+      const line = await open(page, "many-created", "light");
+      const names = line.getByRole("button", { name: /^Open / });
+      const session = await page.context().newCDPSession(page);
+      await session.send("Emulation.setEmulatedMedia", {
+        features: [
+          { name: "pointer", value: "fine" },
+          { name: "hover", value: "hover" },
+        ],
+      });
+      const fineHeight = (await boxOf(line)).height;
+      await session.send("Emulation.setEmulatedMedia", {
+        features: [
+          { name: "pointer", value: "coarse" },
+          { name: "hover", value: "none" },
+        ],
+      });
+      for (const name of await names.all()) {
+        await expect
+          .poll(() =>
+            name.evaluate((node) =>
+              Number.parseFloat(getComputedStyle(node, "::after").height),
+            ),
+          )
+          .toBeGreaterThanOrEqual(44);
+      }
+      expect((await boxOf(line)).height).toBe(fineHeight);
+      await session.detach();
     });
 
     test("stacked names keep their full touch targets", async ({ page }) => {

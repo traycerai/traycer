@@ -4531,7 +4531,7 @@ describe("eager remoteDesktopLifecycleReady pre-warm and remoteDesktopPlacementP
   });
 });
 
-describe("status events carry the negotiated reopenTabHere capability", () => {
+describe("status events carry the negotiated reopenTabHere and shared-agent-input capabilities", () => {
   async function liveStatusAt(minor: number) {
     const harness = createRegistryHarness();
     const hostId = `remote-reopen-${minor}`;
@@ -4552,16 +4552,27 @@ describe("status events carry the negotiated reopenTabHere capability", () => {
       .filter((event) => event.kind === "status" && event.lifecycle === "live")
       .at(-1);
     registry.dispose();
-    return status?.kind === "status" ? status.supportsReopenTabHere : null;
+    if (status?.kind !== "status") throw new Error("expected a live status");
+    return status;
   }
 
   it("is true once the stream negotiated browser.sessions@2.5", async () => {
-    expect(await liveStatusAt(5)).toBe(true);
+    expect((await liveStatusAt(5)).supportsReopenTabHere).toBe(true);
   });
 
   it("is false on a stream that negotiated browser.sessions@2.4", async () => {
-    expect(await liveStatusAt(4)).toBe(false);
+    expect((await liveStatusAt(4)).supportsReopenTabHere).toBe(false);
   });
+
+  it.each([
+    { minor: 9, shared: false },
+    { minor: 10, shared: true },
+  ])(
+    "reports shared agent input only once browser.sessions@2.10 is negotiated (2.$minor)",
+    async ({ minor, shared }) => {
+      expect((await liveStatusAt(minor)).supportsSharedAgentInput).toBe(shared);
+    },
+  );
 });
 
 /**

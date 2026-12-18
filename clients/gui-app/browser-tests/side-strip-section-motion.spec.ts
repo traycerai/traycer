@@ -60,7 +60,10 @@ test("slides a row that changes section from where it was, by transform alone", 
   const before = await boxOf(watcher);
 
   await moveTask(page, "watcher", "to-review");
-  await expect(watcher.getByTestId("side-tab-section-detail")).toBeVisible();
+  await expect(watcher.getByTestId("side-tab-title")).toHaveCSS(
+    "font-weight",
+    "600",
+  );
 
   const slide = (await startedAnimations(page)).find(
     (started) => started.on === "frame",
@@ -129,7 +132,10 @@ test("keeps the row under the pointer in its section until the pointer leaves", 
 
   // The row says what is now true of it, and has not moved; its section still
   // counts it.
-  await expect(watcher.getByTestId("side-tab-section-detail")).toBeVisible();
+  await expect(watcher.getByTestId("side-tab-title")).toHaveCSS(
+    "font-weight",
+    "600",
+  );
   expect(await laneOf(watcher)).toBe("working");
   await expect(page.getByTestId("side-strip-section-working")).toHaveText(
     "Working6",
@@ -153,7 +159,10 @@ test("keeps the row holding keyboard focus in its section until focus moves on",
 
   await moveTask(page, "watcher", "to-review");
 
-  await expect(watcher.getByTestId("side-tab-section-detail")).toBeVisible();
+  await expect(watcher.getByTestId("side-tab-title")).toHaveCSS(
+    "font-weight",
+    "600",
+  );
   expect(await laneOf(watcher)).toBe("working");
 
   await watcher.evaluate((node) => {
