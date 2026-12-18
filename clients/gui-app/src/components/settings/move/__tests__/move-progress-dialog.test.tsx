@@ -2098,7 +2098,12 @@ describe("<MoveProgressDialog />", () => {
     it.each([false, true])(
       "discards only this host's first pre-execute answer (later committed %s)",
       async (committed) => {
-        const harness = mount(atRest({ kind: "personal" }, committed ? 5 : 4));
+        // A rejected Team → Personal move leaves the computer on Team A
+        // at the original generation. Only a fresh read can confirm that.
+        const source = atRest({ kind: "team", teamName: "A" }, 4);
+        const harness = mount(
+          committed ? atRest({ kind: "personal" }, 5) : source,
+        );
         const { queryClient } = harness;
         const key = (id: string) =>
           hostQueryKeys.method<HostRpcRegistry, "environment.status">(
@@ -2121,7 +2126,7 @@ describe("<MoveProgressDialog />", () => {
             queryFn: async ({ signal }) => {
               signal.addEventListener("abort", () => cancelled.push(id));
               await old;
-              return atRest({ kind: "team", teamName: "A" }, 4);
+              return source;
             },
           });
         const first = start(HOST_ID);
