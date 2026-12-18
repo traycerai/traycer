@@ -36,23 +36,6 @@ export function chatOpencodeLine(chat: ChatLineFacts): OpencodeLine | null {
     : null;
 }
 
-/** Whether this chat runs OpenCode 1.x, so it can be continued on 2.x. */
-export function chatRunsOpencodeLineOne(
-  chat: ChatLineFacts & Pick<Chat, "settings">,
-): boolean {
-  return (
-    chat.settings?.harnessId === "opencode" && chatOpencodeLine(chat) === 1
-  );
-}
-
-/** Whether a host's negotiated `epic.createChat` takes a line (1.3). */
-export function epicCreateChatCarriesOpencodeLine(
-  version: SchemaVersion | null,
-): boolean {
-  if (version === null) return false;
-  return version.major > 1 || (version.major === 1 && version.minor >= 3);
-}
-
 /**
  * Whether a host's negotiated `providers.setSelection` is 2.3 or later, where a
  * Managed line picked in Settings moves existing chats too.
