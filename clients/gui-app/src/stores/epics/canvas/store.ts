@@ -896,8 +896,9 @@ export interface EpicCanvasStore {
    * Retires tile instances of a task, open or closed, as a confirmed deletion
    * retires an agent's: an open one closes in the same write without a
    * Back/Forward capture, so it evicts no other tile's payload from its tab's
-   * bounded cache, and their reopen and Back/Forward entries go. A
-   * pending-create mark stays while an open tile of its id remains.
+   * bounded cache, and their reopen and Back/Forward entries go. They are
+   * retired for good: no later write publishes one again. A pending-create
+   * mark stays while a tile of its id is open in an open tab.
    */
   retireChatTileInstances: (
     epicId: string,
@@ -1808,9 +1809,10 @@ function withoutRetiredMembers(
 }
 
 /**
- * `next` keeping each pending-create mark `state` held that an open tile of
- * that id still has. The mark names a bare id, so retiring one instance must
- * not lift it from another instance of the id whose create is catching up.
+ * `next` keeping each pending-create mark `state` held that a tile of that id
+ * open in an open tab still has. The mark names a bare id, so retiring one
+ * instance must not lift it from another instance of the id whose create is
+ * catching up. A closed tab's preserved canvas holds no open tile.
  */
 function keepingPendingCreatesOfOpenTiles(
   state: EpicCanvasStore,
@@ -1820,9 +1822,10 @@ function keepingPendingCreatesOfOpenTiles(
     return next;
   }
   const openIds = new Set(
-    Object.values(next.canvasByTabId).flatMap((canvas) =>
-      Object.values(canvas?.tilesByInstanceId ?? {}).flatMap((tile) =>
-        tile === undefined || tile.type === "terminal" ? [] : [tile.id],
+    next.openTabOrder.flatMap((tabId) =>
+      Object.values(next.canvasByTabId[tabId]?.tilesByInstanceId ?? {}).flatMap(
+        (tile) =>
+          tile === undefined || tile.type === "terminal" ? [] : [tile.id],
       ),
     ),
   );
@@ -2111,15 +2114,18 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
         return placed;
       };
       // Takes `members` off every canvas of `epicId` in the one write `retire`
-      // makes. Each is marked unrestorable before it, and its reopen entries
-      // are pruned and the mark forgotten after it is published, so the first
-      // notification any subscriber sees has no member left to copy, move or
-      // restore. The closes count as closes. Returns the state before the write.
+      // makes, and retires them for good, so no later write, an incoming
+      // desktop snapshot included, publishes one again. Each is marked
+      // unrestorable before the write, and its reopen entries are pruned and
+      // the mark forgotten after it is published, so the first notification
+      // any subscriber sees has no member left to copy, move or restore. The
+      // closes count as closes. Returns the state before the write.
       const retireTileInstances = (
         epicId: string,
         members: ReadonlySet<string>,
         retire: (state: EpicCanvasStore) => EpicCanvasStore,
       ): EpicCanvasStore => {
+        markRetiredChatTileInstances(members);
         markTileInstancesUnrestorable(members);
         const before = get();
         // Captures reading positions into the reading-position service
@@ -3618,7 +3624,6 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
         },
 
         retireRefusedChatTiles: (epicId, members, focusTabId) => {
-          markRetiredChatTileInstances(members);
           const before = retireTileInstances(epicId, members, (state) =>
             withoutRetiredMembers(state, epicId, members),
           );
@@ -4566,10 +4571,9 @@ function ruledCanvasWrite(
     placement.canvasByTabId !== state.canvasByTabId
   ) {
     const incoming = { ...state, ...resolved };
-    const withoutRetired = withoutRetiredMembers(
+    const withoutRetired = keepingPendingCreatesOfOpenTiles(
       incoming,
-      null,
-      retiredChatTileInstances,
+      withoutRetiredMembers(incoming, null, retiredChatTileInstances),
     );
     if (withoutRetired !== incoming) filtered = withoutRetired;
   }

@@ -17,6 +17,7 @@ import {
   installChatOpenExpectation,
   placeChatOpenTile,
   markChatOpenExpectationChecked,
+  markChatOpenInstanceMatched,
   readChatOpenExpectation,
   reissueCheckedChatOpenExpectation,
   sealRefusedChatOpenExpectation,
@@ -478,8 +479,61 @@ describe("the write that brings A", () => {
   });
 });
 
+describe("retiring a chat instance that shares its id with an open tile", () => {
+  const LOCAL = "inst-local";
+
+  it("lifts the pending-create mark when the only other tile of the id is in a closed tab", () => {
+    openB();
+    const store = useEpicCanvasStore.getState();
+    store.openTileInTab(OTHER_TAB, chatTile(LOCAL, OWNER_A));
+    store.markArtifactPendingCreate(ADDRESS.chatId);
+    store.closeTab(TAB);
+    expect(useEpicCanvasStore.getState().openTabOrder).not.toContain(TAB);
+    expect(
+      useEpicCanvasStore.getState().canvasByTabId[TAB]?.tilesByInstanceId[B],
+    ).toBeDefined();
+
+    useEpicCanvasStore
+      .getState()
+      .retireChatTileInstances(ADDRESS.epicId, new Set([LOCAL]));
+
+    expect(openChatInstances()).toEqual([B]);
+    expect(
+      useEpicCanvasStore
+        .getState()
+        .pendingCreateArtifactIds.has(ADDRESS.chatId),
+    ).toBe(false);
+  });
+
+  it("keeps the pending-create mark and the open tile when a newer desktop snapshot still holds the retired one", () => {
+    // The canvas write rule is installed by the first open expectation; a
+    // separate address keeps this case's own chat out of it.
+    file(SECOND_ADDRESS);
+    useBridge();
+    openB();
+    useEpicCanvasStore
+      .getState()
+      .openTileInTab(OTHER_TAB, chatTile(LOCAL, OWNER_A));
+    useEpicCanvasStore.getState().markArtifactPendingCreate(ADDRESS.chatId);
+    const before = echoSnapshot();
+    applyEpicCanvasDesktopProjection({ ...before, revision: 15 });
+
+    useEpicCanvasStore
+      .getState()
+      .retireChatTileInstances(ADDRESS.epicId, new Set([B]));
+    applyEpicCanvasDesktopProjection({ ...before, revision: 16 });
+
+    expect(
+      useEpicCanvasStore
+        .getState()
+        .pendingCreateArtifactIds.has(ADDRESS.chatId),
+    ).toBe(true);
+    expect(openChatInstances()).toEqual([LOCAL]);
+  });
+});
+
 describe("an incoming layout that still holds a retired tile", () => {
-  it.each(["forfeit", "refusal", "unchecked close"])(
+  it.each(["forfeit", "refusal", "unchecked close", "exact own delete"])(
     "does not publish B from a newer desktop snapshot after %s",
     async (retirement) => {
       vi.useFakeTimers();
@@ -506,10 +560,17 @@ describe("an incoming layout that still holds a retired tile", () => {
             .getState()
             .retireRefusedChatTiles(ADDRESS.epicId, sealed.members, TAB);
           sealed.announce();
+        } else if (retirement === "exact own delete") {
+          markChatOpenInstanceMatched(ADDRESS, token, B);
+          useEpicCanvasStore
+            .getState()
+            .retireChatTileInstances(ADDRESS.epicId, new Set([B]));
         } else {
           closeTile(TAB, B);
         }
-        expect(readChatOpenExpectation(ADDRESS)).toBeNull();
+        if (retirement !== "exact own delete") {
+          expect(readChatOpenExpectation(ADDRESS)).toBeNull();
+        }
         expect(openChatInstances()).not.toContain(B);
         expect(update).not.toHaveBeenCalled();
 
