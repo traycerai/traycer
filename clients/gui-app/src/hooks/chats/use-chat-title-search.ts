@@ -82,6 +82,13 @@ export interface ChatTitleSearchRequest {
   readonly text: string;
   /** Whether empty `text` lists every row in scope; otherwise it asks nothing. */
   readonly listsEmptyText: boolean;
+  /**
+   * Which opening of the surface asks. A surface that stays mounted from one
+   * opening to the next counts them here. A new one asks afresh, as changed
+   * text does: it takes up none of the earlier one's further pages, and asks
+   * even though the host refused the viewer before.
+   */
+  readonly opening: number;
   /** `null` reads every row, those with no role included. */
   readonly roles: ReadonlyArray<TaskChatRole> | null;
   /** Read in order, each to its last page before the next one starts. */
@@ -250,6 +257,7 @@ export function useChatTitleSearch(
     roles,
     scopes,
     limit,
+    request.opening,
   ]);
   const hold = useHoldWhileRefused(query, access);
   const search = JSON.stringify([query, access.refusals]);

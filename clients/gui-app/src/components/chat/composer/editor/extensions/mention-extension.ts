@@ -118,6 +118,10 @@ export function createMentionExtension(deps: MentionExtensionDeps) {
           deps.pickerStore.getState().setStep({ kind: "root" });
           return;
         }
+        if (action.kind === "run") {
+          action.run();
+          return;
+        }
         if (action.kind === "navigate") {
           deps.pickerStore.getState().setStep(action.step);
           if (action.clearQuery === true && range.to > range.from + 1) {

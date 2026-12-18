@@ -425,6 +425,73 @@ describe("ComposerMenu and the software keyboard", () => {
   );
 });
 
+describe("ComposerMenu status row while rows are still loading", () => {
+  function openLoadingStep(
+    store: ComposerPickerStore,
+    status: { readonly label: string; readonly busy: boolean },
+  ): void {
+    openMentionPicker(store, () => new DOMRect(20, 300, 0, 20));
+    store.getState().setStep(PULL_REQUESTS_STEP);
+    store.getState().setItems({
+      sessionId: SESSION_ID,
+      kind: "mention",
+      query: "",
+      slashScope: null,
+      step: PULL_REQUESTS_STEP,
+      items: [],
+      loading: true,
+      loadFailed: false,
+      retryLoad: null,
+    });
+    store.getState().setStepChrome({
+      sessionId: SESSION_ID,
+      step: PULL_REQUESTS_STEP,
+      chrome: {
+        refresh: null,
+        freshness: null,
+        notice: null,
+        filter: null,
+        banner: null,
+        appendedStatus: status,
+        emptyLabel: null,
+      },
+    });
+  }
+
+  async function renderMenu(store: ComposerPickerStore): Promise<void> {
+    render(
+      <ComposerMenu
+        pickerStore={store}
+        replyRow={null}
+        menuCopy={mentionProviderRegistry.menuCopy}
+        listboxId={null}
+      />,
+    );
+    await flush();
+  }
+
+  it("keeps a failure statement beside Loading…", async () => {
+    const store = createComposerPickerStore();
+    openLoadingStep(store, {
+      label: "Couldn’t load pull requests.",
+      busy: false,
+    });
+    await renderMenu(store);
+
+    expect(screen.getByText("Couldn’t load pull requests.")).toBeTruthy();
+    expect(screen.getByText("Loading…")).toBeTruthy();
+  });
+
+  it("drops a busy statement that would only repeat Loading…", async () => {
+    const store = createComposerPickerStore();
+    openLoadingStep(store, { label: "Searching pull requests…", busy: true });
+    await renderMenu(store);
+
+    expect(screen.queryByText("Searching pull requests…")).toBeNull();
+    expect(screen.getByText("Loading…")).toBeTruthy();
+  });
+});
+
 describe("ComposerMenu inside a modal dialog's overlay boundary", () => {
   // The menu portals to `document.body`, so the filter popover it opens must
   // portal there too, beside it. In the boundary it would paint beneath the
