@@ -153,6 +153,12 @@ export interface SandboxSetupLineActions {
   readonly onKeepWaiting: () => void;
   /** Before dispatch: Cancel and keep the draft; never destroys the sandbox. */
   readonly onCancel: (() => void) | null;
+  /**
+   * A terminal-only start's wait for room was cancelled: take that start off
+   * the surface, as Cancel does, only while the surface still holds the start
+   * the press acted on (its `clientRequestId`) and is still mounted.
+   */
+  readonly onWaitCancelled: ((clientRequestId: string | null) => void) | null;
   readonly onChooseAnotherHost: (() => void) | null;
   readonly chooseAnotherHostLabel: string;
   /** A new create with a new key, after a terminal failure. */
@@ -233,6 +239,7 @@ export function SandboxSetupLine(props: {
       ? {
           ...props.actions,
           onCancel: null,
+          onWaitCancelled: null,
           onChooseAnotherHost: null,
           onStop: null,
           onChangeShape: null,
@@ -253,6 +260,8 @@ export function SandboxSetupLine(props: {
         terminalOnly={props.facts.terminalOnly}
         withdrawalAllowed={props.withdrawalAllowed}
         onCancel={actions.onCancel}
+        onWaitCancelled={actions.onWaitCancelled}
+        startKey={stage.clientRequestId}
       />
     );
   }
@@ -324,8 +333,12 @@ function SandboxCapacityWaitLine(props: {
   readonly terminalOnly: boolean;
   readonly withdrawalAllowed: boolean | undefined;
   readonly onCancel: (() => void) | null;
+  readonly onWaitCancelled: ((clientRequestId: string | null) => void) | null;
+  /** The start this line draws, which a press of the wait's Cancel acts on. */
+  readonly startKey: string | null;
 }): ReactNode {
   const waitCancels = useSandboxWaitCanceller() !== null;
+  const { onWaitCancelled, startKey } = props;
   return (
     <div
       className="flex w-full min-w-0 flex-wrap items-center gap-2 text-ui-xs"
@@ -335,7 +348,9 @@ function SandboxCapacityWaitLine(props: {
       {props.terminalOnly && waitCancels ? (
         <SandboxStartCapacityWait
           summary={props.summary}
-          onCancelled={props.onCancel}
+          onCancelled={
+            onWaitCancelled === null ? null : () => onWaitCancelled(startKey)
+          }
         />
       ) : (
         <>

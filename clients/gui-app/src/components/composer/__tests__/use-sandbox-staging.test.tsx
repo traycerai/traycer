@@ -1644,6 +1644,7 @@ describe("useSandboxStaging New rows", () => {
     const actions: SandboxSetupLineActions = {
       onKeepWaiting: () => undefined,
       onCancel: null,
+      onWaitCancelled: null,
       onChooseAnotherHost: null,
       chooseAnotherHostLabel: "Use This computer",
       onRetryCreation: () => undefined,

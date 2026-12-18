@@ -12,6 +12,14 @@ import { useHostBinding } from "@/lib/host";
 import { sandboxMutationKeys, sandboxQueryKeys } from "@/lib/query-keys";
 import { signedInUserId } from "@/lib/sandboxes/sandbox-account-fence";
 
+/**
+ * What a cancel press did: `cancelled` only when the control plane cancelled
+ * this wait for the account that pressed. Every other settled answer (a wait
+ * already over or replaced, a 409, a 404, a changed sign-in) cancelled
+ * nothing, and the list refresh moves the wait's line on.
+ */
+export type SandboxWaitCancelOutcome = "cancelled" | "not-cancelled";
+
 /** A cancel belongs to the displayed operation, even if a new wake replaces it. */
 export function useSandboxCancelWake(
   sandboxId: string,
@@ -20,57 +28,59 @@ export function useSandboxCancelWake(
 ) {
   const client = useQueryClient();
   const binding = useHostBinding();
-  return usePressCapturedMutation<void, Error, void, PressSignIn | null>(
-    () => (binding === null ? null : pressSignIn(binding.auth)),
-    {
-      mutationKey: sandboxMutationKeys.cancelWake(
-        userId,
-        sandboxId,
-        operationId,
-      ),
-      retry: false,
-      mutationFn: async (_variables: void, press) => {
-        if (binding === null || press === null) return;
-        const { auth } = binding;
-        const current = (): boolean =>
-          press.isCurrent() && signedInUserId() === userId;
-        if (!current() || !auth.supportsCapacityWait()) return;
-        const queryKey = sandboxQueryKeys.list(auth, userId);
-        const replaced = (): boolean => {
-          const list = client.getQueryData<SandboxListResponse | null>(
-            queryKey,
-          );
-          // A detached receipt can outlive its sign-in. Require proof from
-          // this account's list even when the old control is still mounted.
-          const row = list?.sandboxes.find((item) => item.id === sandboxId);
-          return (
-            row === undefined ||
-            sandboxCapacityWait(row)?.operationId !== operationId
-          );
-        };
-        const stillQueued = (): boolean => current() && !replaced();
-        if (replaced()) return;
-        try {
-          const result = await auth.cancelSandboxWake(sandboxId, operationId);
-          if (!stillQueued() || result.kind === "ok") return;
-          if (
-            result.kind === "refused" &&
-            (result.code === SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT ||
-              result.code === SANDBOX_REFUSAL_CODE_NOT_FOUND)
-          )
-            return;
-          throw new SandboxOperationError(result);
-        } finally {
-          // A read begun before cancellation can still show the old queue.
+  return usePressCapturedMutation<
+    SandboxWaitCancelOutcome,
+    Error,
+    void,
+    PressSignIn | null
+  >(() => (binding === null ? null : pressSignIn(binding.auth)), {
+    mutationKey: sandboxMutationKeys.cancelWake(userId, sandboxId, operationId),
+    retry: false,
+    mutationFn: async (
+      _variables: void,
+      press,
+    ): Promise<SandboxWaitCancelOutcome> => {
+      if (binding === null || press === null) return "not-cancelled";
+      const { auth } = binding;
+      const current = (): boolean =>
+        press.isCurrent() && signedInUserId() === userId;
+      if (!current() || !auth.supportsCapacityWait()) return "not-cancelled";
+      const queryKey = sandboxQueryKeys.list(auth, userId);
+      const replaced = (): boolean => {
+        const list = client.getQueryData<SandboxListResponse | null>(queryKey);
+        // A detached receipt can outlive its sign-in. Require proof from
+        // this account's list even when the old control is still mounted.
+        const row = list?.sandboxes.find((item) => item.id === sandboxId);
+        return (
+          row === undefined ||
+          sandboxCapacityWait(row)?.operationId !== operationId
+        );
+      };
+      const stillQueued = (): boolean => current() && !replaced();
+      if (replaced()) return "not-cancelled";
+      try {
+        const result = await auth.cancelSandboxWake(sandboxId, operationId);
+        if (result.kind === "ok") {
+          return current() ? "cancelled" : "not-cancelled";
+        }
+        if (!stillQueued()) return "not-cancelled";
+        if (
+          result.kind === "refused" &&
+          (result.code === SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT ||
+            result.code === SANDBOX_REFUSAL_CODE_NOT_FOUND)
+        )
+          return "not-cancelled";
+        throw new SandboxOperationError(result);
+      } finally {
+        // A read begun before cancellation can still show the old queue.
+        if (stillQueued()) {
+          await client.cancelQueries({ queryKey, exact: true });
           if (stillQueued()) {
-            await client.cancelQueries({ queryKey, exact: true });
-            if (stillQueued()) {
-              void binding.directory.refresh();
-              await client.invalidateQueries({ queryKey, exact: true });
-            }
+            void binding.directory.refresh();
+            await client.invalidateQueries({ queryKey, exact: true });
           }
         }
-      },
+      }
     },
-  );
+  });
 }

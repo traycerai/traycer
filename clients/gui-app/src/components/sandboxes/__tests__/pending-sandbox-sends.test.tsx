@@ -57,6 +57,8 @@ import {
 } from "./pending-sandbox-send-fixture";
 // After the fixture, whose `sonner` mock this reads.
 import { toast, type ExternalToast } from "sonner";
+import { refusal } from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
+import type { SandboxCancelWakeFetchResult } from "@traycer-clients/shared/host-client/sandbox-control";
 
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import { providerProfile } from "@/components/chat/fallback/__tests__/fallback-fixtures";
@@ -2913,6 +2915,39 @@ describe("a send whose sandbox rests while it waits for the agent", () => {
         OPERATION_ID,
       );
     });
+
+    it.each([
+      ["409", "sandbox_transition_conflict"],
+      ["404", "sandbox_not_found"],
+    ])(
+      "keeps a pending terminal send when the cancel answers a %s refusal",
+      async (status, code) => {
+        const answer = Promise.withResolvers<SandboxCancelWakeFetchResult>();
+        mocks.cancelSandboxWake.mockReturnValueOnce(answer.promise);
+        await mountQueued({ request: { kind: "terminal" }, text: "" });
+
+        fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+        await waitFor(() => {
+          expect(mocks.cancelSandboxWake).toHaveBeenCalledTimes(1);
+        });
+        await act(async () => {
+          answer.resolve(refusal(Number(status), code));
+          await answer.promise;
+        });
+        // The press is idle again once its mutation has answered.
+        await waitFor(() => {
+          expect(screen.getByRole("button", { name: "Cancel" })).toHaveProperty(
+            "disabled",
+            false,
+          );
+        });
+
+        expect(mocks.cancelSandboxWake).toHaveBeenCalledTimes(1);
+        expect(
+          usePendingSandboxSendStore.getState().sends[SEND_ID],
+        ).toBeDefined();
+      },
+    );
 
     it("keeps a pending message send's Cancel the message beside the wait's Cancel, and only the wait's sends the cancel", async () => {
       await mountQueued(null);

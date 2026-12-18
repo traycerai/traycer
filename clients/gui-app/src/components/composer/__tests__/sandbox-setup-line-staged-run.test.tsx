@@ -88,6 +88,7 @@ afterEach(cleanup);
 const ACTIONS: SandboxSetupLineActions = {
   onKeepWaiting: () => undefined,
   onCancel: () => undefined,
+  onWaitCancelled: null,
   onChooseAnotherHost: null,
   chooseAnotherHostLabel: "Use This computer",
   onRetryCreation: () => undefined,

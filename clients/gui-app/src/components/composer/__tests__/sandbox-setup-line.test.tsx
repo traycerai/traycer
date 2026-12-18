@@ -58,6 +58,7 @@ const onStop = vi.fn();
 const ACTIONS: SandboxSetupLineActions = {
   onKeepWaiting: vi.fn(),
   onCancel: vi.fn(),
+  onWaitCancelled: null,
   onChooseAnotherHost: vi.fn(),
   chooseAnotherHostLabel: "Use This computer",
   onRetryCreation: vi.fn(),

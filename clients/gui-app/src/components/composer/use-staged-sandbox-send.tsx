@@ -545,6 +545,25 @@ export function useStagedSandboxSend(input: {
     else verb.mutate("stop", { onSuccess: clearCurrentStage });
   }, [stage, surfaceKey, verb]);
 
+  // A cancelled wait clears its start only while this surface still holds
+  // that start: a late answer must not clear a newer one, or one it gave up.
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  const onWaitCancelled = useCallback(
+    (clientRequestId: string | null): void => {
+      if (surfaceKey === null || !mounted.current) return;
+      if (readStagedSandbox(surfaceKey)?.clientRequestId !== clientRequestId)
+        return;
+      useStagedSandboxStore.getState().cancel(surfaceKey);
+    },
+    [surfaceKey],
+  );
+
   const line =
     surfaceKey === null || stage === null || facts === null ? null : (
       <>
@@ -555,6 +574,7 @@ export function useStagedSandboxSend(input: {
           actions={{
             onKeepWaiting: () => runFromLine(false),
             onCancel: () => useStagedSandboxStore.getState().cancel(surfaceKey),
+            onWaitCancelled,
             onChooseAnotherHost: () => {
               void useStagedSandboxStore
                 .getState()

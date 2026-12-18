@@ -25,8 +25,9 @@ export function SandboxCapacityWait(props: {
 
 /**
  * A start's wait for room on its setup line, where the wait's Cancel is the
- * start's only one: once the wait is cancelled it also takes the start off
- * its surface (`onCancelled`). A failed cancel leaves the start where it is.
+ * start's only one: once the control plane has cancelled the wait it also
+ * takes the start off its surface (`onCancelled`, as the press found it). A
+ * cancel that failed or cancelled nothing leaves the start where it is.
  */
 export function SandboxStartCapacityWait(props: {
   readonly summary: SandboxSummary;
@@ -92,12 +93,15 @@ function CancelWake(props: {
         disabled={pending}
         onClick={() => {
           if (client.isMutating({ mutationKey }) !== 0) return;
+          // The press acts on the start it found, even if this line unmounts.
           const { onCancelled } = props;
-          cancel.mutate(undefined, {
-            onSuccess: () => {
-              if (onCancelled !== null) onCancelled();
-            },
-          });
+          void cancel
+            .mutateAsync()
+            .then((outcome) => {
+              if (outcome === "cancelled" && onCancelled !== null)
+                onCancelled();
+            })
+            .catch(() => undefined);
         }}
       >
         {pending ? (

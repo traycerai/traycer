@@ -4740,6 +4740,15 @@ function PendingStagedSendItem(props: {
     [send.id, send.userId],
   );
   const facts = useSetupLineFacts(stage, send.request.kind === "terminal");
+  // A cancelled wait ends its send only while this item still shows the start
+  // the press acted on: a late answer must not end a newer one.
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const runner = useStagedSandboxRunner();
   const retrySend = usePendingStagedSendRetry(send, runner);
   const sandboxId = stage?.createdSandboxId ?? "";
@@ -4870,6 +4879,24 @@ function PendingStagedSendItem(props: {
     onChooseAnotherHost: giveBacks.onChooseAnotherHost,
     chooseAnotherHostLabel: giveBackLabel,
   });
+  const cancelSend = (): void => {
+    if (marked) {
+      cancelMarkedPendingSend(send);
+      return;
+    }
+    if (send.request.kind === "message") {
+      void returnPendingSandboxMessage(send.id, false, true).catch(
+        () => undefined,
+      );
+      return;
+    }
+    const returned = backToComposer(
+      false,
+      returnedSandboxPick(send, stage, rowState),
+    );
+    if (!Object.hasOwn(usePendingSandboxSendStore.getState().sends, send.id))
+      recordCancelledSandboxSend(send, returned);
+  };
   return (
     <div
       className="flex w-full flex-col gap-2"
@@ -4896,28 +4923,15 @@ function PendingStagedSendItem(props: {
           facts={facts}
           actions={{
             onKeepWaiting: () => retrySend("keep-waiting"),
-            onCancel: () => {
-              if (marked) {
-                cancelMarkedPendingSend(send);
-                return;
-              }
-              if (send.request.kind === "message") {
-                void returnPendingSandboxMessage(send.id, false, true).catch(
-                  () => undefined,
-                );
-                return;
-              }
-              const returned = backToComposer(
-                false,
-                returnedSandboxPick(send, stage, rowState),
-              );
+            onCancel: cancelSend,
+            onWaitCancelled: (clientRequestId) => {
               if (
-                !Object.hasOwn(
-                  usePendingSandboxSendStore.getState().sends,
-                  send.id,
-                )
+                !mounted.current ||
+                readStagedSandbox(surfaceKey)?.clientRequestId !==
+                  clientRequestId
               )
-                recordCancelledSandboxSend(send, returned);
+                return;
+              cancelSend();
             },
             onChooseAnotherHost: lineRemedies.onChooseAnotherHost,
             chooseAnotherHostLabel: lineRemedies.chooseAnotherHostLabel,
