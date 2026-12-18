@@ -1,21 +1,31 @@
 import "../../../../../__tests__/test-browser-apis";
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { requireViewingHostClient } from "@/components/settings/environment/__tests__/team-configuration-test-support";
+import type { ChosenSignIn } from "@/lib/auth/auth-service";
+import { skillStoreQueryKeys } from "@/lib/query-keys";
+import { environmentPick } from "@/lib/skill-store/skills-pick";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { useSkillsPickStore } from "@/stores/settings/skills-pick-store";
 import {
+  ACME_PLACE,
   BY_TRAYCER,
+  ENVIRONMENT_ID,
+  SIGNED_IN_USER,
   SkillStoreShell,
   WHOLE_ENVIRONMENT,
   answered,
   byBot,
   byPerson,
+  findNotice,
   listedSkill,
   minutesAgo,
   mountSkillsPage,
   needsApprovalRowButton,
   needsApprovalRowButtons,
   needsApprovalRowOf,
+  noticeIsShown,
   queryNeedsApprovalRowButton,
   said,
   unmountSkillsPage,
@@ -1037,4 +1047,496 @@ describe("2 changes competing review dialog", () => {
       (await within(dialog).findByTestId("diff-patch")).textContent,
     ).toContain("Proposed review-traycer-w2 for copy-review.");
   });
+
+  it("renders a matching tabpanel for the active tab, locks tabs while settling, and advances cleanly without a stale notice", async () => {
+    const shell = shellWithSettlement([
+      competingBuiltInSkill({ reviewer: true }),
+      ordinaryChangeSkill("triage", "triage-w1", "Sort bugs.", minutesAgo(10)),
+    ]);
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const strip = await screen.findByRole("region", { name: "Needs approval" });
+
+    await user.click(needsApprovalRowButton(strip, "traycer-review", false));
+    const dialog = await screen.findByRole("dialog", {
+      name: "traycer-review",
+    });
+    const releaseTab = within(dialog).getByRole("tab", {
+      name: /Release bot/,
+    });
+    const traycerTab = within(dialog).getByRole("tab", { name: /Traycer/ });
+    const panelId = releaseTab.getAttribute("aria-controls");
+    expect(panelId).toBeTruthy();
+    const panel = within(dialog).getByRole("tabpanel");
+    expect(panel.id).toBe(panelId);
+    await within(panel).findByTestId("diff-patch");
+
+    const acceptRelease = within(dialog).getByRole("button", {
+      name: "Accept Release bot's",
+    });
+    await waitFor(() =>
+      expect(acceptRelease.hasAttribute("disabled")).toBe(false),
+    );
+    const releaseWrite = shell.hold("write");
+    try {
+      await user.click(acceptRelease);
+      await waitFor(() => expect(shell.callsTo("write")).toHaveLength(1));
+
+      expect(releaseTab.hasAttribute("disabled")).toBe(true);
+      expect(traycerTab.hasAttribute("disabled")).toBe(true);
+      await user.click(traycerTab);
+      expect(releaseTab.getAttribute("aria-selected")).toBe("true");
+      expect(
+        within(dialog)
+          .getByRole("button", { name: "Accept Release bot's" })
+          .hasAttribute("disabled"),
+      ).toBe(true);
+    } finally {
+      releaseWrite();
+    }
+
+    expect(
+      await screen.findByRole("dialog", { name: "triage" }),
+    ).toBeTruthy();
+    expect(noticeIsShown("This changed while you were looking.")).toBe(false);
+  });
+});
+
+describe("Needs approval selection lifecycle and bulk settlement outcomes", () => {
+  it("resets ticked selection when switching picks within the same environment and returning", async () => {
+    const releaseTask = {
+      kind: "factory",
+      taskId: "task-release",
+      name: "Release",
+    } as const;
+    const hotfixTask = {
+      kind: "factory",
+      taskId: "task-hotfix",
+      name: "Hotfix",
+    } as const;
+    const releaseSkill = listedSkill({
+      skillId: "release-skill",
+      shared: "release-v1",
+      frozen: true,
+      inUse: {
+        version: "release-v1",
+        name: "release-skill",
+        description: "Release checks.",
+        places: [releaseTask],
+        changedAt: minutesAgo(120),
+      },
+      waiting: [
+        waitingChange({
+          version: "release-w1",
+          name: "release-skill",
+          places: [releaseTask],
+          at: minutesAgo(60),
+        }),
+      ],
+    });
+    const hotfixSkill = listedSkill({
+      skillId: "hotfix-skill",
+      shared: "hotfix-v1",
+      frozen: true,
+      inUse: {
+        version: "hotfix-v1",
+        name: "hotfix-skill",
+        description: "Hotfix checks.",
+        places: [hotfixTask],
+        changedAt: minutesAgo(120),
+      },
+      waiting: [
+        waitingChange({
+          version: "hotfix-w1",
+          name: "hotfix-skill",
+          places: [hotfixTask],
+          at: minutesAgo(30),
+        }),
+      ],
+    });
+    mountSkillsPage(
+      shellWithSettlement([releaseSkill, hotfixSkill]),
+      "team",
+      "admin",
+    );
+    const user = userEvent.setup();
+    const strip = await screen.findByRole("region", { name: "Needs approval" });
+
+    await tickSkill(user, strip, "release-skill");
+    await tickSkill(user, strip, "hotfix-skill");
+    expect(within(strip).getByText("2 selected")).toBeTruthy();
+
+    act(() =>
+      useSkillsPickStore.getState().setPick({
+        kind: "task",
+        taskId: "task-release",
+        name: "Release",
+        environment: ACME_PLACE,
+      }),
+    );
+    await waitFor(() =>
+      expect(
+        queryNeedsApprovalRowButton(strip, "hotfix-skill", false),
+      ).toBeNull(),
+    );
+    expect(within(strip).getByText("Needs approval")).toBeTruthy();
+    expect(
+      within(strip)
+        .getByRole("checkbox", { name: "Select release-skill" })
+        .getAttribute("aria-checked"),
+    ).toBe("false");
+
+    act(() =>
+      useSkillsPickStore.getState().setPick(environmentPick(ACME_PLACE)),
+    );
+    await waitFor(() =>
+      expect(
+        needsApprovalRowButton(strip, "hotfix-skill", false),
+      ).toBeTruthy(),
+    );
+    expect(within(strip).getByText("Needs approval")).toBeTruthy();
+    expect(
+      within(strip)
+        .getByRole("checkbox", { name: "Select release-skill" })
+        .getAttribute("aria-checked"),
+    ).toBe("false");
+    expect(
+      within(strip)
+        .getByRole("checkbox", { name: "Select hotfix-skill" })
+        .getAttribute("aria-checked"),
+    ).toBe("false");
+  });
+
+  it("prunes a settled skill from selection so a later waiting change on it is not pre-checked", async () => {
+    const alpha = ordinaryChangeSkill(
+      "alpha",
+      "alpha-w1",
+      "Alpha workflow.",
+      minutesAgo(90),
+    );
+    const beta = ordinaryChangeSkill(
+      "beta",
+      "beta-w1",
+      "Beta workflow.",
+      minutesAgo(60),
+    );
+    const shell = shellWithSettlement([alpha, beta]);
+    const { harness } = mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const strip = await screen.findByRole("region", { name: "Needs approval" });
+
+    await tickSkill(user, strip, "alpha");
+    await tickSkill(user, strip, "beta");
+    expect(within(strip).getByText("2 selected")).toBeTruthy();
+
+    shell.skills = [{ ...alpha, waiting: [] }, beta];
+    await act(async () => {
+      await harness.queryClient.invalidateQueries({
+        queryKey: skillStoreQueryKeys.list(SIGNED_IN_USER, ENVIRONMENT_ID),
+      });
+    });
+    await waitFor(() =>
+      expect(queryNeedsApprovalRowButton(strip, "alpha", false)).toBeNull(),
+    );
+    expect(within(strip).getByText("1 selected")).toBeTruthy();
+
+    shell.skills = [
+      ordinaryChangeSkill(
+        "alpha",
+        "alpha-w2",
+        "Alpha workflow.",
+        minutesAgo(5),
+      ),
+      beta,
+    ];
+    await act(async () => {
+      await harness.queryClient.invalidateQueries({
+        queryKey: skillStoreQueryKeys.list(SIGNED_IN_USER, ENVIRONMENT_ID),
+      });
+    });
+    await waitFor(() =>
+      expect(needsApprovalRowButton(strip, "alpha", false)).toBeTruthy(),
+    );
+    expect(
+      within(strip)
+        .getByRole("checkbox", { name: "Select alpha" })
+        .getAttribute("aria-checked"),
+    ).toBe("false");
+    expect(
+      within(strip)
+        .getByRole("checkbox", { name: "Select beta" })
+        .getAttribute("aria-checked"),
+    ).toBe("true");
+    expect(within(strip).getByText("1 selected")).toBeTruthy();
+  });
+
+  it("auto-closes the bulk confirmation dialog if a background refetch resolves the competing row", async () => {
+    const triage = ordinaryChangeSkill(
+      "triage",
+      "triage-w1",
+      "Sort bugs.",
+      minutesAgo(60),
+    );
+    const competing = competingBuiltInSkill({ reviewer: true });
+    const shell = shellWithSettlement([triage, competing]);
+    const { harness } = mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const strip = await screen.findByRole("region", { name: "Needs approval" });
+
+    await tickSkill(user, strip, "triage");
+    await tickSkill(user, strip, "traycer-review");
+    await user.click(within(strip).getByRole("button", { name: "Accept" }));
+    await screen.findByRole("dialog", { name: "Accept selected changes?" });
+
+    shell.skills = [triage, { ...competing, waiting: [] }];
+    await act(async () => {
+      await harness.queryClient.invalidateQueries({
+        queryKey: skillStoreQueryKeys.list(SIGNED_IN_USER, ENVIRONMENT_ID),
+      });
+    });
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(
+      within(strip)
+        .getByRole("checkbox", { name: "Select triage" })
+        .getAttribute("aria-checked"),
+    ).toBe("true");
+  });
+
+  it("keeps the Accept 1, skip 1 button steady during the post-write reread, then closes and clears selection", async () => {
+    const shell = shellWithSettlement([
+      ordinaryChangeSkill("triage", "triage-w1", "Sort bugs.", minutesAgo(60)),
+      competingBuiltInSkill({ reviewer: true }),
+    ]);
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const strip = await screen.findByRole("region", { name: "Needs approval" });
+
+    await tickSkill(user, strip, "triage");
+    await tickSkill(user, strip, "traycer-review");
+    await user.click(within(strip).getByRole("button", { name: "Accept" }));
+    const confirm = await screen.findByRole("dialog", {
+      name: "Accept selected changes?",
+    });
+
+    const releaseList = shell.hold("list");
+    try {
+      await user.click(
+        within(confirm).getByRole("button", { name: "Accept 1, skip 1" }),
+      );
+      await waitFor(() => expect(shell.writes()).toHaveLength(1));
+      await waitFor(() => expect(shell.callsTo("list")).toHaveLength(2));
+
+      const stillOpen = screen.getByRole("dialog", {
+        name: "Accept selected changes?",
+      });
+      const primary = within(stillOpen).getByRole("button", {
+        name: "Accept 1, skip 1",
+      });
+      expect(primary.hasAttribute("disabled")).toBe(true);
+    } finally {
+      releaseList();
+    }
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() =>
+      expect(queryNeedsApprovalRowButton(strip, "triage", false)).toBeNull(),
+    );
+    expect(
+      needsApprovalRowButton(strip, "traycer-review", false),
+    ).toBeTruthy();
+    expect(within(strip).getByText("Needs approval")).toBeTruthy();
+  });
+
+  it("reports a partial bulk accept when one change is stale, and clears selection", async () => {
+    const shell = shellWithSettlement([
+      newSkillProposal("deploy", "deploy-w1", "Ship releases.", minutesAgo(90)),
+      ordinaryChangeSkill("triage", "triage-w1", "Sort bugs.", minutesAgo(60)),
+    ]);
+    shell.onWrite = (operation) => {
+      const skillId = String(operation.skillId);
+      if (skillId === "deploy") {
+        shell.skills = shell.skills.map((skill) =>
+          skill.skillId === "deploy" ? { ...skill, waiting: [] } : skill,
+        );
+        return answered({
+          outcome: "live",
+          skillId: "deploy",
+          version: "settled-deploy",
+        });
+      }
+      return { status: 409, body: { outcome: "stale" } };
+    };
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const strip = await screen.findByRole("region", { name: "Needs approval" });
+
+    await user.click(
+      within(strip).getByRole("checkbox", {
+        name: "Select all waiting changes",
+      }),
+    );
+    await user.click(within(strip).getByRole("button", { name: "Accept" }));
+
+    expect(
+      await findNotice(
+        "Accepted 1 of 2. The rest changed or couldn't be saved.",
+      ),
+    ).toBeTruthy();
+    await waitFor(() =>
+      expect(queryNeedsApprovalRowButton(strip, "deploy", false)).toBeNull(),
+    );
+    expect(needsApprovalRowButton(strip, "triage", false)).toBeTruthy();
+    expect(within(strip).getByText("Needs approval")).toBeTruthy();
+  });
+
+  it("reports changed while looking when every selected change is stale, and clears selection", async () => {
+    const shell = shellWithSettlement([
+      newSkillProposal("deploy", "deploy-w1", "Ship releases.", minutesAgo(90)),
+      ordinaryChangeSkill("triage", "triage-w1", "Sort bugs.", minutesAgo(60)),
+    ]);
+    shell.onWrite = () => ({ status: 409, body: { outcome: "stale" } });
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const strip = await screen.findByRole("region", { name: "Needs approval" });
+
+    await user.click(
+      within(strip).getByRole("checkbox", {
+        name: "Select all waiting changes",
+      }),
+    );
+    await user.click(within(strip).getByRole("button", { name: "Accept" }));
+
+    expect(
+      await findNotice("This changed while you were looking."),
+    ).toBeTruthy();
+    await waitFor(() =>
+      expect(within(strip).getByText("Needs approval")).toBeTruthy(),
+    );
+  });
+
+  it("shows an error notice and keeps selection and confirmation dialog intact when every write fails", async () => {
+    const shell = shellWithSettlement([
+      ordinaryChangeSkill("triage", "triage-w1", "Sort bugs.", minutesAgo(60)),
+      customizedBuiltInUpdate({
+        at: minutesAgo(30),
+        owner: { kind: "team", name: "Acme" },
+      }),
+    ]);
+    shell.onWrite = () => ({ status: 500, body: { code: "internal_error" } });
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const strip = await screen.findByRole("region", { name: "Needs approval" });
+
+    await user.click(
+      within(strip).getByRole("checkbox", {
+        name: "Select all waiting changes",
+      }),
+    );
+    await user.click(within(strip).getByRole("button", { name: "Accept" }));
+    const confirm = await screen.findByRole("dialog", {
+      name: "Accept 2 selected changes?",
+    });
+
+    await user.click(
+      within(confirm).getByRole("button", { name: "Replace & accept all 2" }),
+    );
+
+    expect(
+      await findNotice("Couldn't accept the selected changes."),
+    ).toBeTruthy();
+    const stillOpen = screen.getByRole("dialog", {
+      name: "Accept 2 selected changes?",
+    });
+    expect(
+      within(stillOpen)
+        .getByRole("button", { name: "Replace & accept all 2" })
+        .hasAttribute("disabled"),
+    ).toBe(false);
+    await user.click(within(stillOpen).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(within(strip).getByText("2 selected")).toBeTruthy();
+  });
+
+  it.each(["succeeds", "fails"] as const)(
+    "stops remaining bulk writes and emits no leaked toast when sign-in ends while item 1 %s",
+    async (firstOutcome) => {
+      const shell = shellWithSettlement([
+        newSkillProposal(
+          "deploy",
+          "deploy-w1",
+          "Ship releases.",
+          minutesAgo(90),
+        ),
+        ordinaryChangeSkill(
+          "triage",
+          "triage-w1",
+          "Sort bugs.",
+          minutesAgo(60),
+        ),
+      ]);
+      if (firstOutcome === "fails") {
+        shell.onWrite = () => ({
+          status: 500,
+          body: { code: "internal_error" },
+        });
+      }
+      const { harness } = mountSkillsPage(shell, "team", "admin");
+      const originalSignIn: ChosenSignIn = {
+        identityGeneration: 1,
+        accountGeneration: 1,
+        sessionFamily: "first-session",
+        userId: SIGNED_IN_USER,
+      };
+      const signedOutSignIn: ChosenSignIn = {
+        identityGeneration: 2,
+        accountGeneration: 2,
+        sessionFamily: null,
+        userId: null,
+      };
+      let activeSignIn: ChosenSignIn = originalSignIn;
+      vi.spyOn(harness.auth, "chosenSignIn").mockImplementation(
+        () => activeSignIn,
+      );
+      vi.spyOn(harness.auth, "signInCurrent").mockImplementation(
+        (chosen) =>
+          chosen.identityGeneration === activeSignIn.identityGeneration &&
+          chosen.accountGeneration === activeSignIn.accountGeneration &&
+          chosen.sessionFamily === activeSignIn.sessionFamily &&
+          chosen.userId === activeSignIn.userId,
+      );
+      const user = userEvent.setup();
+      const strip = await screen.findByRole("region", {
+        name: "Needs approval",
+      });
+
+      await user.click(
+        within(strip).getByRole("checkbox", {
+          name: "Select all waiting changes",
+        }),
+      );
+      const releaseWrite = shell.hold("write");
+      try {
+        await user.click(within(strip).getByRole("button", { name: "Accept" }));
+        await waitFor(() => expect(shell.callsTo("write")).toHaveLength(1));
+
+        activeSignIn = signedOutSignIn;
+        act(() =>
+          useAuthStore.setState({
+            status: "signed-out",
+            profile: null,
+            contextMetadata: null,
+            shareableTeams: [],
+            subscriptionStatus: null,
+          }),
+        );
+      } finally {
+        releaseWrite();
+      }
+
+      await waitFor(() => expect(harness.queryClient.isMutating()).toBe(0));
+      expect(shell.callsTo("write")).toHaveLength(1);
+      expect(document.querySelectorAll("[data-sonner-toast]")).toHaveLength(0);
+    },
+  );
 });

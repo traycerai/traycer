@@ -736,7 +736,7 @@ describe("the stepper in a review's header", () => {
     expect(within(previous).getByText("1 of 4")).toBeTruthy();
   });
 
-  it("holds the widest step label in data-widest so stepping past double digits keeps the arrows steady", async () => {
+  it("steps across the double-digit boundary from 9 of 10 to 10 of 10 and back while keeping focus on Next change at the end", async () => {
     const ten = Array.from({ length: 10 }, (_, index) => {
       const id = `skill-${String(index + 1).padStart(2, "0")}`;
       return skillWaiting(id, [
@@ -745,11 +745,21 @@ describe("the stepper in a review's header", () => {
     });
     mountSkillsPage(shellOf(...ten), "team", "admin");
     const user = userEvent.setup();
-    await openReviewAt(user, 0);
+    await openReviewAt(user, 8);
 
-    const review = await reviewShowing("skill-01", "skill-01-w");
-    const counter = within(review).getByText("1 of 10").parentElement;
-    expect(counter?.getAttribute("data-widest")).toBe("10 of 10");
+    const ninth = await reviewShowing("skill-09", "skill-09-w");
+    expect(within(ninth).getByText("9 of 10")).toBeTruthy();
+
+    await user.click(stepButton(ninth, "Next change"));
+    const tenth = await reviewShowing("skill-10", "skill-10-w");
+    expect(within(tenth).getByText("10 of 10")).toBeTruthy();
+    const nextAtEnd = stepButton(tenth, "Next change");
+    expect(nextAtEnd.getAttribute("aria-disabled")).toBe("true");
+    expect(document.activeElement).toBe(nextAtEnd);
+
+    await user.click(stepButton(tenth, "Previous change"));
+    const back = await reviewShowing("skill-09", "skill-09-w");
+    expect(within(back).getByText("9 of 10")).toBeTruthy();
   });
 });
 

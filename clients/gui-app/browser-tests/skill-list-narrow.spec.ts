@@ -74,4 +74,41 @@ for (const width of WIDTHS_UNDER_28REM) {
       rowBox.x + rowBox.width,
     );
   });
+
+  test(`keeps Needs approval rows within ${String(width)}px with whole kind labels and clipped long bot names`, async ({
+    page,
+  }) => {
+    await page.goto(`${fixture("skill-list-narrow")}?width=${String(width)}`);
+    const section = page.getByRole("region", { name: "Needs approval" });
+    await expect(section).toBeVisible();
+
+    const sectionMeasure = await measureOf(section);
+    expect(sectionMeasure.scrollWidth).toBeLessThanOrEqual(
+      sectionMeasure.clientWidth,
+    );
+
+    for (const kindLabel of ["New skill", "2 changes"]) {
+      const kind = section.getByText(kindLabel, { exact: true });
+      await expect(kind).toBeVisible();
+      const kindMeasure = await measureOf(kind);
+      expect(kindMeasure.clientWidth).toBeGreaterThan(0);
+      expect(kindMeasure.scrollWidth).toBeLessThanOrEqual(
+        kindMeasure.clientWidth,
+      );
+    }
+
+    const competingRow = section.getByRole("button", { name: /traycer-review/ });
+    const bot = competingRow.getByText(LONG_BOT_NAME, { exact: true });
+    await expect(bot).toBeVisible();
+    const botMeasure = await measureOf(bot);
+    expect(botMeasure.textOverflow).toBe("ellipsis");
+    expect(botMeasure.scrollWidth).toBeGreaterThan(botMeasure.clientWidth);
+    const age = competingRow.getByText(/^\s*·\s*25m\s*$/);
+    await expect(age).toBeVisible();
+    const rowBox = await boxOf(competingRow);
+    const ageBox = await boxOf(age);
+    expect(ageBox.x + ageBox.width).toBeLessThanOrEqual(
+      rowBox.x + rowBox.width,
+    );
+  });
 }
