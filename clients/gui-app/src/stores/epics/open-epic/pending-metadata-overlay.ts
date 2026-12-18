@@ -250,10 +250,12 @@ export interface ResolvedPendingChain {
  *   the chain dies (see {@link ResolvedPendingChain.dead} for why death is
  *   terminal even mid-flight).
  *
- * `confirmed` holds values that writes committed before the chain began set
- * on the field, which the chain's own baseline does not show (a write carried
- * from a replaced session): each anchors the chain as its baseline does, in
- * both states.
+ * `confirmed` holds values that writes committed before the one carrying them
+ * set on the field, which the chain's own baseline does not show: a write
+ * carried from a replaced session, or an index-lane write anchored on the
+ * value the pin echoed of its chain's earlier writes (`lane-write-overlay.ts`). Each
+ * anchors the chain as its baseline does, in both states. The index lane
+ * bounds that: the pin moving off its echo drops the chain.
  */
 function resolvePendingChain(
   authoritative: PendingMetadataValue,

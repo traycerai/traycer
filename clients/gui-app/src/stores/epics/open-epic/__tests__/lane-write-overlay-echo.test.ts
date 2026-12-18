@@ -1,0 +1,290 @@
+/**
+ * A write made on the value the pin echoed of its chain: the overlay anchors
+ * it on that echo, so the pin still showing the echo while the write lands
+ * unanswered is stale and not a peer's, and a pin that moves off its echo to
+ * anything but a later write's target is a peer's.
+ */
+import { afterEach, describe, expect, it } from "vitest";
+import type { CommandRecord } from "@traycer-clients/shared/replica-runtime";
+import { entryOf } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
+import {
+  drawnIndexArtifact,
+  type IndexWrites,
+} from "@/stores/epics/artifact-index/index-write-overlay";
+import {
+  createLaneWriteOverlay,
+  type LaneWriteOverlay,
+} from "../lane-write-overlay";
+import type {
+  EpicWriteCommandIntent,
+  LaneWriteIntent,
+} from "../runtime/epic-write-command";
+import { openLaneRecords, type LaneRecords } from "./lane-write-rig";
+
+const ARTIFACT = "doc-1";
+const TTL_MS = 30_000;
+
+const records: LaneRecords[] = [];
+const overlays: LaneWriteOverlay[] = [];
+
+interface Rig extends LaneRecords {
+  readonly overlay: LaneWriteOverlay;
+  readonly published: IndexWrites[];
+}
+
+function openRig(title: string): Rig {
+  const base = openLaneRecords([entryOf(ARTIFACT, { title })]);
+  records.push(base);
+  const published: IndexWrites[] = [];
+  const overlay = createLaneWriteOverlay({
+    records: base.port,
+    scheduler: base.scheduler,
+    publish: (writes) => published.push(writes),
+    scope: () => null,
+    observe: () => undefined,
+  });
+  overlays.push(overlay);
+  base.pin(ARTIFACT);
+  return { ...base, overlay, published };
+}
+
+afterEach(() => {
+  for (const overlay of overlays.splice(0)) overlay.dispose();
+  for (const lane of records.splice(0)) lane.dispose();
+});
+
+function renameTo(title: string): LaneWriteIntent {
+  return { kind: "rename-artifact", artifactId: ARTIFACT, title };
+}
+
+function committed(
+  intent: EpicWriteCommandIntent,
+  commandId: string,
+): CommandRecord<EpicWriteCommandIntent> {
+  return {
+    commandId,
+    intent,
+    state: "committed",
+    delivery: "settled",
+    issuedAtMs: 0,
+    attempts: 1,
+    expectedEntityVersion: null,
+    resolution: null,
+  };
+}
+
+/** Renames from the pin's row as the queue admits it: begun, then stamped. */
+function stampRename(rig: Rig, title: string, commandId: string): void {
+  const start = rig.overlay.begin(renameTo(title));
+  if (start === null) throw new Error("the overlay refused the write");
+  start.stamp(commandId);
+  rig.settle();
+}
+
+/** The queue's commit of the rename `stampRename` stamped. */
+function commit(rig: Rig, title: string, commandId: string): void {
+  rig.overlay.followCommands([committed(renameTo(title), commandId)]);
+  rig.settle();
+}
+
+/** The pin's answer, as a peer or our own echo sets it. */
+function pinShows(rig: Rig, title: string, createdAt: number): void {
+  rig.lane.upsert([entryOf(ARTIFACT, { title, createdAt })]);
+  rig.settle();
+}
+
+/** The title a reader of the pin draws. */
+function drawnOnPin(rig: Rig): string {
+  const pinned = rig.port.pinnedRow(ARTIFACT);
+  if (pinned === null) throw new Error("the pin has no answer");
+  return drawnIndexArtifact(pinned.artifact, rig.overlay.writes()).title;
+}
+
+/** The title a reader of a level row listing `title` draws. */
+function drawnOnLevelRow(rig: Rig, title: string): string {
+  return drawnIndexArtifact(
+    entryOf(ARTIFACT, { title }).artifact,
+    rig.overlay.writes(),
+  ).title;
+}
+
+/** A rig whose rename A landed and was echoed by the pin. */
+function echoedA(): Rig {
+  const rig = openRig("base");
+  stampRename(rig, "A", "c1");
+  commit(rig, "A", "c1");
+  pinShows(rig, "A", 1);
+  return rig;
+}
+
+/** `echoedA`, then AB stamped and committed with the pin still showing "A". */
+function committedAB(): Rig {
+  const rig = echoedA();
+  stampRename(rig, "AB", "c2");
+  commit(rig, "AB", "c2");
+  return rig;
+}
+
+/** The pin has echoed AB, and ABC is stamped and committed with the pin still at AB. */
+function committedABC(): Rig {
+  const rig = committedAB();
+  pinShows(rig, "AB", 1);
+  stampRename(rig, "ABC", "c3");
+  commit(rig, "ABC", "c3");
+  return rig;
+}
+
+/** `echoedA`, AB committed, ABC stamped with the pin still at "A", then the pin shows "AB" while ABC is unanswered. */
+function prefixEchoed(): Rig {
+  const rig = echoedA();
+  stampRename(rig, "AB", "c2");
+  commit(rig, "AB", "c2");
+  stampRename(rig, "ABC", "c3");
+  pinShows(rig, "AB", 1);
+  return rig;
+}
+
+describe("a write made on the value the pin echoed", () => {
+  it("stays drawn once committed while the pin still shows the echo, on the pin and on a level row listing it, and nothing is left once the pin echoes it", () => {
+    const rig = committedAB();
+
+    expect(rig.overlay.writes().overlay.size).toBe(2);
+    expect(rig.overlay.writes().confirmed.get("c2")).toEqual(["A"]);
+    expect(drawnOnPin(rig)).toBe("AB");
+    expect(drawnOnLevelRow(rig, "A")).toBe("AB");
+
+    pinShows(rig, "AB", 1);
+
+    expect(drawnOnPin(rig)).toBe("AB");
+    expect(drawnOnLevelRow(rig, "A")).toBe("AB");
+    rig.advance(TTL_MS);
+    expect(rig.overlay.writes().overlay.size).toBe(0);
+    expect(rig.overlay.writes().confirmed.size).toBe(0);
+  });
+
+  it("drops the chain when a peer sets the pin back to an older value of it, and every reader draws that value", () => {
+    const rig = committedABC();
+    expect(drawnOnPin(rig)).toBe("ABC");
+
+    pinShows(rig, "A", 1);
+
+    expect(rig.overlay.writes().overlay.size).toBe(0);
+    expect(rig.overlay.writes().confirmed.size).toBe(0);
+    expect(drawnOnPin(rig)).toBe("A");
+    expect(drawnOnLevelRow(rig, "A")).toBe("A");
+  });
+
+  it("does not take a level row still listing an older value for a peer's: it draws the newest write", () => {
+    const rig = committedABC();
+
+    expect(drawnOnLevelRow(rig, "A")).toBe("ABC");
+    expect(drawnOnLevelRow(rig, "AB")).toBe("ABC");
+    expect(rig.overlay.writes().overlay.size).toBe(3);
+  });
+
+  it("drops the chain when the pin shows the title from before the first write, once it has echoed past it", () => {
+    const rig = committedAB();
+
+    pinShows(rig, "base", 1);
+
+    expect(rig.overlay.writes().overlay.size).toBe(0);
+    expect(drawnOnPin(rig)).toBe("base");
+    expect(drawnOnLevelRow(rig, "base")).toBe("base");
+  });
+
+  it("does not anchor a write on another artifact's echo under the same id and the same title", () => {
+    const rig = echoedA();
+
+    // The id is replaced by an artifact made later, titled the same.
+    pinShows(rig, "A", 2);
+    expect(rig.overlay.writes().overlay.size).toBe(0);
+    stampRename(rig, "AB", "c2");
+
+    expect(rig.overlay.writes().overlay.has("c2")).toBe(true);
+    expect(rig.overlay.writes().confirmed.has("c2")).toBe(false);
+  });
+
+  it("anchors a write made on the echo of a carried write, as on any other", () => {
+    const identity = { kind: "spec", createdAt: 1 } as const;
+    const rig = openRig("One");
+    const two: LaneWriteIntent = {
+      ...renameTo("Two"),
+      lane: {
+        pair: "state2Index1",
+        authorityEpoch: "epoch-before",
+        baseline: { identity, value: "Old" },
+        identity,
+        destinationChain: null,
+      },
+    };
+    expect(rig.overlay.adopt("c2", two, rig.authority(), ["One"])).toBe(true);
+    rig.overlay.followCommands([committed(two, "c2")]);
+    rig.settle();
+    expect(rig.overlay.writes().confirmed.get("c2")).toEqual(["One"]);
+
+    pinShows(rig, "Two", 1);
+    stampRename(rig, "Three", "c3");
+    commit(rig, "Three", "c3");
+
+    expect(rig.overlay.writes().confirmed.get("c3")).toEqual(["Two"]);
+    expect(drawnOnPin(rig)).toBe("Three");
+    expect(drawnOnLevelRow(rig, "Two")).toBe("Three");
+  });
+
+  it("holds for the 30 s bound after its last write lands, and no longer: a level row listing the echo then draws it", () => {
+    const rig = committedAB();
+
+    rig.advance(TTL_MS - 1);
+    expect(rig.overlay.writes().overlay.size).toBe(2);
+    expect(drawnOnLevelRow(rig, "A")).toBe("AB");
+
+    rig.advance(1);
+
+    expect(rig.overlay.writes().overlay.size).toBe(0);
+    expect(drawnOnLevelRow(rig, "A")).toBe("A");
+  });
+});
+
+describe("the pin showing a landed write's target while a later write is unanswered", () => {
+  it("echoes the chain up to it: ABC committed with the pin still at AB draws on the pin and on a level row listing AB, anchored on AB", () => {
+    const rig = prefixEchoed();
+    expect(drawnOnPin(rig)).toBe("ABC");
+
+    commit(rig, "ABC", "c3");
+
+    expect(rig.overlay.writes().confirmed.get("c3")).toEqual(["AB"]);
+    expect(rig.overlay.writes().overlay.size).toBe(3);
+    expect(drawnOnPin(rig)).toBe("ABC");
+    expect(drawnOnLevelRow(rig, "AB")).toBe("ABC");
+
+    pinShows(rig, "ABC", 1);
+
+    expect(drawnOnPin(rig)).toBe("ABC");
+    rig.advance(TTL_MS);
+    expect(rig.overlay.writes().overlay.size).toBe(0);
+  });
+
+  it("is a peer's once every write has landed: AB first shown after ABC committed drops the chain", () => {
+    const rig = echoedA();
+    stampRename(rig, "AB", "c2");
+    commit(rig, "AB", "c2");
+    stampRename(rig, "ABC", "c3");
+    commit(rig, "ABC", "c3");
+
+    pinShows(rig, "AB", 1);
+
+    expect(rig.overlay.writes().overlay.size).toBe(0);
+    expect(drawnOnPin(rig)).toBe("AB");
+  });
+
+  it("drops the chain when a peer then sets the pin back to an older value", () => {
+    const rig = prefixEchoed();
+    commit(rig, "ABC", "c3");
+
+    pinShows(rig, "A", 1);
+
+    expect(rig.overlay.writes().overlay.size).toBe(0);
+    expect(drawnOnPin(rig)).toBe("A");
+    expect(drawnOnLevelRow(rig, "A")).toBe("A");
+  });
+});
