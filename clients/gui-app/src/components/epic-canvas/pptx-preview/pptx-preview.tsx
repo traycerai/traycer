@@ -8,7 +8,7 @@
  * opened.
  */
 import { use, type ReactNode } from "react";
-import { PresentationCommentContext } from "./pptx-comment-context";
+import { FileCommentContext } from "../document-preview/file-comment-context";
 import { CommentablePresentation } from "./pptx-comments";
 import type { DocumentViewerProps } from "@/components/epic-canvas/document-preview/lazy-document-viewer";
 import {
@@ -44,7 +44,7 @@ const PPTX_RENDERER: ShadowDocumentRenderer = {
 };
 
 export default function PptxPreview(props: DocumentViewerProps): ReactNode {
-  const scope = use(PresentationCommentContext);
+  const scope = use(FileCommentContext);
   if (scope !== null)
     return (
       <CommentablePresentation

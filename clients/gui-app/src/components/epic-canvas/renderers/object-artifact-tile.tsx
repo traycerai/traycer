@@ -1,7 +1,7 @@
 import {
-  PresentationCommentContext,
-  usePresentationCommentScope,
-} from "../pptx-preview/pptx-comment-context";
+  FileCommentContext,
+  useFileCommentScope,
+} from "../document-preview/file-comment-context";
 import { FileArtifactViewer } from "./file-artifact-viewer";
 import { CanvasSelectionProvider } from "@/components/canvas-artifact/canvas-selection-provider";
 import { useEpicViewTabId } from "@/components/epic-canvas/view-tab-context";
@@ -62,7 +62,7 @@ export function ObjectArtifactTile(props: {
     node: props.node,
     artifact,
   });
-  const commentScope = usePresentationCommentScope(
+  const commentScope = useFileCommentScope(
     props.epicId,
     props.node,
     viewTabId,
@@ -73,7 +73,7 @@ export function ObjectArtifactTile(props: {
   // that runs the epic's file work, so the folder on disk is captured and a
   // collaborator's head is materialised while the artifact is being looked
   // at. Without it a chat-only task never captures a hand-written folder. A
-  // canvas tile leases through its surface; a presentation needs only its comment room.
+  // canvas tile leases through its surface; a file preview needs only its comment room.
   useEpicArtifactBodyLease(artifact?.kind === "html" ? artifact.id : null);
   const artifacts = useEpicStore((state) => state.artifacts);
   const client = useTabHostClient();
@@ -120,17 +120,18 @@ export function ObjectArtifactTile(props: {
     );
   if (artifact.kind === "file" && fileVersion.object !== null) {
     return (
-      <PresentationCommentContext value={commentScope}>
+      <FileCommentContext value={commentScope}>
         <FileArtifactViewer
           key={`${artifact.id}:${fileVersion.object.sha256}`}
           epicId={props.epicId}
+          scrollInstanceId={props.node.instanceId}
           hostId={hostId}
           name={artifactFileName(artifact)}
           object={fileVersion.object}
           readSpan={readSpan}
           toolbarControls={<FileArtifactVersionPicker version={fileVersion} />}
         />
-      </PresentationCommentContext>
+      </FileCommentContext>
     );
   }
   if (artifact.kind === "canvas") {
