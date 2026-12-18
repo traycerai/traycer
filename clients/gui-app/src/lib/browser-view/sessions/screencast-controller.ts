@@ -44,7 +44,13 @@ import {
   type ScreencastKeyboardInput,
   type ScreencastNavInput,
   type ScreencastPointerInput,
+  type ScreencastTouchGestureInput,
+  normalizedPointerPosition,
 } from "@/lib/browser-view/sessions/screencast-input-encoding";
+import {
+  readClipboardText,
+  writeClipboardTextWhenReady,
+} from "@/lib/native-clipboard";
 import type { BrowserInputChannelLabel } from "@/lib/browser-view/tiles/webrtc-media-registry";
 import { wheelDeltaToPixels } from "@/lib/wheel-delta-to-pixels";
 import { isTextHistoryShortcut } from "@traycer-clients/shared/keybindings/text-history-shortcut";
@@ -311,6 +317,76 @@ export type ScreencastDialog = Extract<
   { readonly kind: "dialogOpened" }
 > & { readonly armEpoch: number };
 
+type TouchGestureFrame = Extract<
+  BrowserScreencastServerFrame,
+  {
+    readonly kind:
+      | "touchContextMenu"
+      | "touchSelection"
+      | "touchDrag"
+      | "clipboardText";
+  }
+>;
+
+/** What a touch frame names besides its content: the view it was measured in. */
+type TouchFrameEnvelope =
+  | "kind"
+  | "hasBinaryPayload"
+  | "viewportEpoch"
+  | "documentRevision";
+
+/**
+ * A long press's menu (2.8): what was pressed, its `href`, `linkText` or
+ * `src`, and its box. Every rect and point of the touch state is viewport
+ * DIP, the space `frameSize` spans, measured in the view the tile shows.
+ */
+export type ScreencastTouchMenu = Omit<
+  Extract<TouchGestureFrame, { readonly kind: "touchContextMenu" }>,
+  TouchFrameEnvelope
+>;
+
+/** The page's selection as its handles are drawn: each end's caret box. */
+export type ScreencastTouchSelection = NonNullable<
+  Extract<TouchGestureFrame, { readonly kind: "touchSelection" }>["selection"]
+>;
+
+/** A link or image being dragged, and the finger (`x`, `y`) under it. */
+export type ScreencastTouchDrag = Omit<
+  Extract<TouchGestureFrame, { readonly kind: "touchDrag" }>,
+  TouchFrameEnvelope | "phase"
+>;
+
+export type ScreencastTouchMenuAction = Extract<
+  ScreencastTouchGestureInput,
+  { readonly kind: "touchMenuAction" }
+>["action"];
+
+export type ScreencastSelectionHandle = Extract<
+  ScreencastTouchGestureInput,
+  { readonly kind: "touchSelectionHandle" }
+>["which"];
+
+/** What the tile draws over the page for a phone's long press. */
+export interface ScreencastTouchGestures {
+  /** Open until a choice, a dismissal, the next touch, or the drag it turns into. */
+  readonly menu: ScreencastTouchMenu | null;
+  /** Shown until the page clears it or the next touch. */
+  readonly selection: ScreencastTouchSelection | null;
+  readonly drag: ScreencastTouchDrag | null;
+}
+
+export const NO_TOUCH_GESTURES: ScreencastTouchGestures = {
+  menu: null,
+  selection: null,
+  drag: null,
+};
+
+/** A client point: a finger on the tile's own touch UI. */
+export interface ScreencastClientPoint {
+  readonly clientX: number;
+  readonly clientY: number;
+}
+
 export interface ScreencastSessionRefs {
   readonly tileRef: RefObject<HTMLDivElement | null>;
   readonly viewportRef: RefObject<HTMLDivElement | null>;
@@ -395,6 +471,7 @@ export interface ScreencastControllerListeners {
   readonly onLocalArmCleared: () => void;
   readonly onComposingChange: (composing: boolean) => void;
   readonly onDialogSettled: () => void;
+  readonly onTouchGesturesChange: (state: ScreencastTouchGestures) => void;
 }
 
 /** What the tab's keyboard input offers the person right now. */
@@ -564,6 +641,26 @@ export interface ScreencastController {
   readonly abandonKeystrokes: () => void;
   readonly abandonPointers: () => void;
   readonly handleWheel: (event: WheelEvent, surface: HTMLElement) => void;
+  readonly noteTouchGestureFrame: (frame: TouchGestureFrame) => void;
+  /**
+   * A finger took a selection handle. The handle keeps its offset from the
+   * finger, so the selection end moves with the finger without jumping to it.
+   */
+  readonly beginTouchSelectionHandle: (
+    which: ScreencastSelectionHandle,
+    point: ScreencastClientPoint,
+  ) => void;
+  /** At most one `touchSelectionHandle` per animation frame, the latest. */
+  readonly moveTouchSelectionHandle: (point: ScreencastClientPoint) => void;
+  readonly endTouchSelectionHandle: (point: ScreencastClientPoint) => void;
+  /**
+   * A press on the menu or the selection bar. Call it from the press's own
+   * handler: a copy starts its clipboard write, and a paste its clipboard
+   * read, under the press's user activation.
+   */
+  readonly chooseTouchMenuAction: (action: ScreencastTouchMenuAction) => void;
+  /** The menu closed with no action: a press outside it, Back, or an `Open`. */
+  readonly dismissTouchMenu: () => void;
   readonly overlayHandlers: ScreencastOverlayHandlers;
   readonly imeHandlers: ScreencastImeHandlers;
 }
@@ -1187,6 +1284,8 @@ export function createScreencastController(options: {
    * rule its native twin follows at `agent-browser-tile.tsx`'s `closeTab`.
    */
   readonly readRequestCloseTab: () => (() => void) | null;
+  /** Whether the stream serves the 2.8 touch menu, selection and drag. */
+  readonly readTouchGestures: () => boolean;
 }): ScreencastController {
   const {
     listeners,
@@ -1194,6 +1293,7 @@ export function createScreencastController(options: {
     readHostJudgesStalePress,
     readNativeTouch,
     readRequestNewTab,
+    readTouchGestures,
     readVideoPainting,
     refs,
     sendFrame,
@@ -1709,7 +1809,7 @@ export function createScreencastController(options: {
   // Coalescing every tick into at most one send per animation frame caps each
   // continuous stream at ~60/s, leaving headroom for keyboard bursts and
   // clicks sharing the same budget.
-  const moveInput = rafCoalescer(
+  const moveInput = rafCoalescer<ScreencastPointerInput>(
     (_pending, next) => next,
     (frame) => {
       sendWireInput(frame, "input-lossy");
@@ -1725,7 +1825,7 @@ export function createScreencastController(options: {
     moveInput.flush();
     sendWireInput(frame, "input-reliable");
   };
-  const wheelInput = rafCoalescer(
+  const wheelInput = rafCoalescer<ScreencastPointerInput>(
     // An unaimed wheel only takes control, which the aimed one does too.
     (pending, next) =>
       namesNoSurface(next)
@@ -1737,6 +1837,232 @@ export function createScreencastController(options: {
           },
     sendWheel,
   );
+
+  let touchGestures = NO_TOUCH_GESTURES;
+  /**
+   * The newest document revision a touch frame or `textFocus` has named. A
+   * frame of an older document is stale; a newer one retires what the older
+   * document showed.
+   */
+  let touchDocument: number | null = null;
+  /**
+   * The handle a finger holds, and that end's offset from the finger, as a
+   * share of the frame.
+   */
+  let heldSelectionHandle: {
+    readonly which: ScreencastSelectionHandle;
+    readonly offsetX: number;
+    readonly offsetY: number;
+  } | null = null;
+  /** A copy waiting for its `clipboardText`, its clipboard write already started. */
+  let pendingCopy: {
+    readonly resolve: (text: string) => void;
+    readonly abandon: () => void;
+  } | null = null;
+  const selectionHandleInput = rafCoalescer<ScreencastTouchGestureInput>(
+    (_pending, next) => next,
+    (frame) => {
+      sendInput(frame);
+    },
+  );
+
+  const publishTouchGestures = (next: ScreencastTouchGestures): void => {
+    if (
+      next.menu === touchGestures.menu &&
+      next.selection === touchGestures.selection &&
+      next.drag === touchGestures.drag
+    )
+      return;
+    touchGestures = next;
+    listeners.onTouchGesturesChange(next);
+  };
+
+  const abandonPendingCopy = (): void => {
+    const copy = pendingCopy;
+    pendingCopy = null;
+    copy?.abandon();
+  };
+
+  /** The next touch the page gets closes the menu and the selection's UI. */
+  const dismissTouchGestures = (): void => {
+    heldSelectionHandle = null;
+    selectionHandleInput.cancel();
+    publishTouchGestures({ ...touchGestures, menu: null, selection: null });
+  };
+
+  /** The view the touch state was measured in is gone: nothing of it stays up. */
+  const clearTouchGestures = (): void => {
+    heldSelectionHandle = null;
+    selectionHandleInput.cancel();
+    publishTouchGestures(NO_TOUCH_GESTURES);
+  };
+
+  const resetTouchGestures = (): void => {
+    abandonPendingCopy();
+    clearTouchGestures();
+  };
+
+  /** Whether `revision` is the document the tile shows, now that it was named. */
+  const noteTouchDocument = (revision: number): boolean => {
+    if (touchDocument !== null && revision < touchDocument) return false;
+    if (touchDocument !== null && revision > touchDocument)
+      clearTouchGestures();
+    touchDocument = revision;
+    return true;
+  };
+
+  const noteTouchGestureFrame = (frame: TouchGestureFrame): void => {
+    // A rect or point measured in a view the tile no longer shows would land
+    // in the wrong place: such a frame is dropped.
+    if (
+      frame.kind !== "clipboardText" &&
+      (frame.viewportEpoch !== viewportEpoch ||
+        !noteTouchDocument(frame.documentRevision))
+    )
+      return;
+    switch (frame.kind) {
+      case "touchContextMenu": {
+        const {
+          kind: _kind,
+          hasBinaryPayload: _payload,
+          viewportEpoch: _epoch,
+          documentRevision: _document,
+          ...menu
+        } = frame;
+        publishTouchGestures({ ...touchGestures, menu });
+        return;
+      }
+      case "touchSelection":
+        if (frame.selection === null) {
+          heldSelectionHandle = null;
+          selectionHandleInput.cancel();
+        }
+        publishTouchGestures({ ...touchGestures, selection: frame.selection });
+        return;
+      case "touchDrag": {
+        const {
+          kind: _kind,
+          hasBinaryPayload: _payload,
+          viewportEpoch: _epoch,
+          documentRevision: _document,
+          phase,
+          ...drag
+        } = frame;
+        // Dragging what was long-pressed closes its menu, as on Android.
+        publishTouchGestures({
+          ...touchGestures,
+          menu: null,
+          drag: phase === "end" ? null : drag,
+        });
+        return;
+      }
+      case "clipboardText": {
+        // Only the copy this viewer asked for reaches its clipboard.
+        const copy = pendingCopy;
+        pendingCopy = null;
+        // A null answer copied nothing.
+        if (frame.text === null) copy?.abandon();
+        else copy?.resolve(frame.text);
+        return;
+      }
+    }
+  };
+
+  const fingerOnFrame = (
+    point: ScreencastClientPoint,
+  ): { readonly normalizedX: number; readonly normalizedY: number } | null =>
+    normalizedPointerPosition({
+      clientX: point.clientX,
+      clientY: point.clientY,
+      surface: paintSurface(),
+      frameSize,
+      clampToEdge: true,
+    });
+
+  const beginTouchSelectionHandle = (
+    which: ScreencastSelectionHandle,
+    point: ScreencastClientPoint,
+  ): void => {
+    const selection = touchGestures.selection;
+    const finger = fingerOnFrame(point);
+    if (
+      !readTouchGestures() ||
+      selection === null ||
+      finger === null ||
+      frameSize === null
+    )
+      return;
+    // The end's caret box centre, so the selection holds still at the grab.
+    const end = selection[which];
+    heldSelectionHandle = {
+      which,
+      offsetX: (end.x + end.width / 2) / frameSize.width - finger.normalizedX,
+      offsetY: (end.y + end.height / 2) / frameSize.height - finger.normalizedY,
+    };
+  };
+
+  /** Aimed as a pointer frame is: at the frame or epoch painted now. */
+  const moveTouchSelectionHandle = (point: ScreencastClientPoint): void => {
+    const held = heldSelectionHandle;
+    const finger = fingerOnFrame(point);
+    const token = correlationToken();
+    if (held === null || finger === null || token === null) return;
+    const onVideo = captureMode === "video";
+    selectionHandleInput.schedule({
+      kind: "touchSelectionHandle",
+      which: held.which,
+      castSequence: onVideo ? null : token,
+      viewportEpoch: onVideo ? token : null,
+      normalizedX: finger.normalizedX + held.offsetX,
+      normalizedY: finger.normalizedY + held.offsetY,
+    });
+  };
+
+  const endTouchSelectionHandle = (point: ScreencastClientPoint): void => {
+    moveTouchSelectionHandle(point);
+    selectionHandleInput.flush();
+    heldSelectionHandle = null;
+  };
+
+  /** Starts the clipboard write now, for the text the host answers with. */
+  const startCopy = (): void => {
+    abandonPendingCopy();
+    let abandoned = false;
+    const text = new Promise<string>((resolve, reject) => {
+      pendingCopy = {
+        resolve,
+        abandon: () => {
+          abandoned = true;
+          reject(new Error("The copy was abandoned."));
+        },
+      };
+    });
+    writeClipboardTextWhenReady(text).catch((error: unknown) => {
+      if (abandoned) return;
+      appLogger.error("[screencast] touch menu copy failed", {}, error);
+      toast.error("Could not copy text");
+    });
+  };
+
+  const chooseTouchMenuAction = (action: ScreencastTouchMenuAction): void => {
+    if (!readTouchGestures()) return;
+    publishTouchGestures({ ...touchGestures, menu: null });
+    // A choice the page cannot take now neither reads nor writes the clipboard.
+    if (activeArmEpoch === null || inputAccess !== "all") return;
+    if (action === "paste") {
+      readClipboardText().then(
+        (text) => {
+          // Native Paste offers nothing to paste from an empty clipboard.
+          if (text === "") return;
+          sendInput({ kind: "touchMenuAction", action, text });
+        },
+        () => toast.error("Could not read the clipboard."),
+      );
+      return;
+    }
+    if (TOUCH_MENU_COPIES.has(action)) startCopy();
+    sendInput({ kind: "touchMenuAction", action, text: null });
+  };
 
   const releaseWaitsForDown = (input: ControllerInput): boolean => {
     if (input.kind !== "key" || input.frame.type !== "keyUp") return false;
@@ -3463,6 +3789,7 @@ export function createScreencastController(options: {
     lastMuxInputSeq = null;
     unconsumedReliableSeq = null;
     gestureArmed = false;
+    resetTouchGestures();
     // The card answers only the current dialog, so dropping it takes the card
     // down: left up, it could never be answered, and the host's settle for it
     // would find nothing here to match.
@@ -4316,6 +4643,7 @@ export function createScreencastController(options: {
         resetTextFocus();
       }
       textFocusDocument = frame.documentRevision;
+      noteTouchDocument(frame.documentRevision);
     }
     if (frame.editable !== null) textFocusEditable = frame.editable;
     const tap = pendingFocusTap;
@@ -5617,6 +5945,7 @@ export function createScreencastController(options: {
     frame: ScreencastPointerInput,
   ): void => {
     const input: NativeTouchInput = { kind: "touch", contact, frame };
+    if (frame.type === "touchStart") dismissTouchGestures();
     // The arm grant can precede the field snapshot. Both fingers must
     // follow the first start, including every sample of a buffered flick.
     if (
@@ -6727,8 +7056,12 @@ export function createScreencastController(options: {
     },
     retirePresentedFrame: retirePresentation,
     noteViewportEpoch: (epoch) => {
-      // A new layout moves what the fling was scrolling.
-      if (epoch !== viewportEpoch) endMomentum();
+      // A new layout moves what the fling was scrolling, and every rect the
+      // touch state holds; the host resends what is still up in the new one.
+      if (epoch !== viewportEpoch) {
+        endMomentum();
+        clearTouchGestures();
+      }
       viewportEpoch = epoch;
     },
     viewportEpoch: () => viewportEpoch,
@@ -6887,6 +7220,7 @@ export function createScreencastController(options: {
         textFocusDocument = null;
         textFocusEditable = null;
       }
+      touchDocument = null;
       preserveFieldOnLoss = false;
       publishFieldInput();
     },
@@ -6896,6 +7230,14 @@ export function createScreencastController(options: {
       resumeField = null;
     },
     noteArmed,
+    noteTouchGestureFrame,
+    beginTouchSelectionHandle,
+    moveTouchSelectionHandle,
+    endTouchSelectionHandle,
+    chooseTouchMenuAction,
+    dismissTouchMenu: () => {
+      publishTouchGestures({ ...touchGestures, menu: null });
+    },
     noteArmDisplaced: () => {
       resetLocalArmRefs("displaced");
       listeners.onLocalArmCleared();
@@ -7427,6 +7769,15 @@ export function createScreencastController(options: {
   };
 }
 
+/** The menu actions the host answers with `clipboardText`. */
+const TOUCH_MENU_COPIES: ReadonlySet<ScreencastTouchMenuAction> = new Set([
+  "copy",
+  "cut",
+  "copyLinkAddress",
+  "copyLinkText",
+  "copyImageAddress",
+]);
+
 function maySendWhileHeld(frame: ScreencastInputFrame): boolean {
   return (
     (frame.kind === "keyboard" && frame.type === "keyUp") ||
@@ -7438,12 +7789,12 @@ function maySendWhileHeld(frame: ScreencastInputFrame): boolean {
   );
 }
 
-interface RafCoalescer {
-  readonly schedule: (frame: ScreencastPointerInput) => void;
+interface RafCoalescer<F> {
+  readonly schedule: (frame: F) => void;
   /** Emits whatever is pending right now (a discrete frame needs it ordered ahead). */
   readonly flush: () => void;
   /** Takes pending input before a caller chooses how to send it. */
-  readonly take: () => ScreencastPointerInput | null;
+  readonly take: () => F | null;
   /** Drops whatever is pending without emitting it (teardown, pointer cancel). */
   readonly cancel: () => void;
 }
@@ -7481,14 +7832,11 @@ function isInputMethodKey(event: KeyboardEvent, key: string): boolean {
  * ticks inside one frame add up to: the latest position for moves, the summed
  * deltas for wheels.
  */
-function rafCoalescer(
-  merge: (
-    pending: ScreencastPointerInput,
-    next: ScreencastPointerInput,
-  ) => ScreencastPointerInput,
-  emit: (frame: ScreencastPointerInput) => void,
-): RafCoalescer {
-  let pending: ScreencastPointerInput | null = null;
+function rafCoalescer<F>(
+  merge: (pending: F, next: F) => F,
+  emit: (frame: F) => void,
+): RafCoalescer<F> {
+  let pending: F | null = null;
   let raf: number | null = null;
 
   const cancelRaf = (): void => {
@@ -7496,7 +7844,7 @@ function rafCoalescer(
     window.cancelAnimationFrame(raf);
     raf = null;
   };
-  const take = (): ScreencastPointerInput | null => {
+  const take = (): F | null => {
     const frame = pending;
     pending = null;
     cancelRaf();

@@ -45,6 +45,7 @@ import { onWakeReconnect } from "@/lib/host/wake-reconnect";
 import { useRunnerHostOrNull } from "@/providers/use-runner-host";
 import {
   createScreencastController,
+  NO_TOUCH_GESTURES,
   type KeyboardBandPan,
   type ScreencastController,
   type ScreencastDialog,
@@ -55,6 +56,7 @@ import {
   type ScreencastOverlayHandlers,
   type ScreencastPresentedFrame,
   type ScreencastSessionRefs,
+  type ScreencastTouchGestures,
 } from "@/lib/browser-view/sessions/screencast-controller";
 import type {
   AgentCursorPosition,
@@ -206,6 +208,13 @@ export interface ScreencastSession {
    * driving it. Positional only - the overlay owns how long it stays visible.
    */
   readonly agentCursor: AgentCursorPosition | null;
+  /** A phone's long-press menu, selection and drag, for the tile to draw. */
+  readonly touchGestures: ScreencastTouchGestures;
+  readonly beginTouchSelectionHandle: ScreencastController["beginTouchSelectionHandle"];
+  readonly moveTouchSelectionHandle: ScreencastController["moveTouchSelectionHandle"];
+  readonly endTouchSelectionHandle: ScreencastController["endTouchSelectionHandle"];
+  readonly chooseTouchMenuAction: ScreencastController["chooseTouchMenuAction"];
+  readonly dismissTouchMenu: ScreencastController["dismissTouchMenu"];
   readonly overlayHandlers: ScreencastOverlayHandlers;
   readonly imeHandlers: ScreencastImeHandlers;
 }
@@ -227,6 +236,14 @@ function scopedToClient<T>(
   client: ScreencastHostClient | null,
 ): T | null {
   return state !== null && state.client === client ? state.value : null;
+}
+
+/** The touch UI the client's stream left up; none after a client swap. */
+function touchGesturesOf(
+  state: ClientScoped<ScreencastTouchGestures> | null,
+  client: ScreencastHostClient | null,
+): ScreencastTouchGestures {
+  return scopedToClient(state, client) ?? NO_TOUCH_GESTURES;
 }
 
 interface ScreencastRenderState {
@@ -511,6 +528,8 @@ export function useScreencastSession(
   );
   const [dialogState, setDialogState] =
     useState<ClientScoped<ScreencastDialog> | null>(null);
+  const [touchGesturesState, setTouchGesturesState] =
+    useState<ClientScoped<ScreencastTouchGestures> | null>(null);
   const [composing, setComposing] = useState(false);
   const [agentCursorState, setAgentCursorState] =
     useState<ClientScoped<AgentCursorPosition> | null>(null);
@@ -580,6 +599,8 @@ export function useScreencastSession(
         (streamRef.current?.supportsNativeTouch() ?? false),
       readRequestNewTab: () => requestNewTabRef.current,
       readRequestCloseTab: () => requestCloseTabRef.current,
+      readTouchGestures: () =>
+        streamRef.current?.servesTouchGestures() ?? false,
       listeners: {
         onTextFieldChange: (next, conflict) => {
           setFieldEditConflict(conflict);
@@ -597,6 +618,11 @@ export function useScreencastSession(
         onComposingChange: setComposing,
         onDialogSettled: () => {
           setDialogState(null);
+        },
+        onTouchGesturesChange: (state) => {
+          const owner = clientRef.current;
+          if (owner !== null)
+            setTouchGesturesState({ client: owner, value: state });
         },
       },
     }),
@@ -629,6 +655,7 @@ export function useScreencastSession(
   const grant = visible ? scopedToClient(grantState, client) : null;
   const armedEpoch = typeof grant?.epoch === "number" ? grant.epoch : null;
   const dialog = scopedToClient(dialogState, client);
+  const touchGestures = touchGesturesOf(touchGesturesState, client);
   const agentCursor = subscribed
     ? scopedToClient(agentCursorState, client)
     : null;
@@ -954,6 +981,12 @@ export function useScreencastSession(
           return true;
         case "compositionEnded":
           controller.noteCompositionEnded(frame);
+          return true;
+        case "touchContextMenu":
+        case "touchSelection":
+        case "touchDrag":
+        case "clipboardText":
+          controller.noteTouchGestureFrame(frame);
           return true;
         default:
           return false;
@@ -1464,6 +1497,12 @@ export function useScreencastSession(
     respondToDialog: controller.respondToDialog,
     notePresented,
     agentCursor,
+    touchGestures,
+    beginTouchSelectionHandle: controller.beginTouchSelectionHandle,
+    moveTouchSelectionHandle: controller.moveTouchSelectionHandle,
+    endTouchSelectionHandle: controller.endTouchSelectionHandle,
+    chooseTouchMenuAction: controller.chooseTouchMenuAction,
+    dismissTouchMenu: controller.dismissTouchMenu,
     overlayHandlers: controller.overlayHandlers,
     imeHandlers: controller.imeHandlers,
   };
