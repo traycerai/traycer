@@ -541,5 +541,97 @@ describe("replay of pre-update drafts and saved takes", () => {
         });
       }
     });
+
+    it("is still read when its account id is 256 non-ASCII characters, which stamp to 2,306", async () => {
+      const wideAccount = "字".repeat(256);
+      expect(stampDraftKey(wideAccount, "").length).toBe(2_306);
+      await seedComposer({ drafts: {}, draftSlotsByAddress: {} });
+      const wide = receiptFor(
+        longKey,
+        "claim-wide",
+        "rcpt-wide",
+        "ed-w:1",
+        serializedRow("rcpt-wide", "ed-w:1", "Wide row"),
+        false,
+      );
+      await seedLanding({
+        restoreReceipts: [
+          { ...wide, claim: { ...wide.claim, accountId: wideAccount } },
+        ],
+      });
+
+      const first = await start();
+      // Any later write of the ledger saves what it holds, now stamped.
+      const allocated = first.store.call(
+        { kind: "allocate-draft" },
+        "w1",
+        NO_COPIES,
+      ).response;
+      if (allocated.kind !== "draft-allocated")
+        throw new Error("not allocated");
+      first.store.call(
+        {
+          kind: "restore-draft",
+          accountId: ACCT_A,
+          edit: {
+            address: { kind: "chat-composer", key: "epic-l:chat-other" },
+            draftId: allocated.draftId,
+            editorId: "editor-1",
+            sequence: 1,
+            clearRevision: 0,
+            row: JSON.stringify({ draftId: allocated.draftId }),
+          },
+          expected: { kind: "empty" },
+          claim: {
+            accountId: ACCT_A,
+            hostId: "host-1",
+            epicId: "epic-l",
+            chatId: "chat-other",
+            kind: "message-delivery",
+            id: "claim-other",
+          },
+        },
+        "w1",
+        NO_COPIES,
+      );
+      expect(await savedKeys("restoreReceipts")).toContain(
+        stampDraftKey(wideAccount, longKey),
+      );
+      const second = await restart();
+
+      expect(
+        (await mapOf("drafts"))[stampDraftKey(wideAccount, longKey)],
+      ).toEqual(expect.stringContaining("Wide row"));
+      // The saved receipt survived the restart: its claim is still claimed.
+      const retried = second.store.call(
+        {
+          kind: "restore-draft",
+          accountId: wideAccount,
+          edit: {
+            address: { kind: "chat-composer", key: longKey },
+            draftId: "retry-draft",
+            editorId: "editor-1",
+            sequence: 1,
+            clearRevision: 0,
+            row: JSON.stringify({ draftId: "retry-draft" }),
+          },
+          expected: { kind: "empty" },
+          claim: {
+            accountId: wideAccount,
+            hostId: wide.claim.hostId,
+            epicId: wide.claim.epicId,
+            chatId: wide.claim.chatId,
+            kind: "message-delivery",
+            id: wide.claim.id,
+          },
+        },
+        "w1",
+        NO_COPIES,
+      ).response;
+      expect(retried).toEqual({
+        kind: "draft-restore-claimed",
+        acknowledged: false,
+      });
+    });
   });
 });

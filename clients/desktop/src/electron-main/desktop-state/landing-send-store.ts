@@ -1613,23 +1613,11 @@ export class LandingSendStore {
           delivery.draftId,
           send.accountId,
         );
-        const normalizedSource = {
-          ...source,
-          address: stampedDraftAddress(send.accountId, source.address),
-          ...(source.pendingEdit === undefined
-            ? {}
-            : {
-                pendingEdit: {
-                  ...source.pendingEdit,
-                  address: stampedDraftAddress(
-                    send.accountId,
-                    source.pendingEdit.address,
-                  ),
-                },
-              }),
-        };
+        const normalizedSource = requestDraftSource(send.accountId, source);
         const take =
-          this.options.ledger.prepareChatDraftTake?.(normalizedSource);
+          normalizedSource === null
+            ? null
+            : this.options.ledger.prepareChatDraftTake?.(normalizedSource);
         if (take == null || !this.canUseComposerDraft(take.draftId))
           return unchanged({
             kind: "unavailable",
@@ -3758,6 +3746,29 @@ function requestDraftAddress(
   const stamp = parseStampedDraftKey(address.key);
   if (stamp !== null && stamp.owner !== accountId) return null;
   return stampedDraftAddress(accountId, address);
+}
+
+/**
+ * A send's draft source with its addresses stamped for the send's account, or
+ * `null` when one of them is stamped for another account.
+ */
+function requestDraftSource(
+  accountId: string,
+  source: DraftTakeSource,
+): DraftTakeSource | null {
+  const address = requestDraftAddress(accountId, source.address);
+  if (address === null) return null;
+  if (source.pendingEdit === undefined) return { ...source, address };
+  const pendingAddress = requestDraftAddress(
+    accountId,
+    source.pendingEdit.address,
+  );
+  if (pendingAddress === null) return null;
+  return {
+    ...source,
+    address,
+    pendingEdit: { ...source.pendingEdit, address: pendingAddress },
+  };
 }
 
 function stampedDraftTake(accountId: string, take: DraftTake): DraftTake {

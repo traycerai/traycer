@@ -3,7 +3,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { stampDraftKey } from "@traycer-clients/shared/draft-entry-operations";
-import type { DraftTakeAddress } from "@traycer-clients/shared/draft-take-operations";
+import type {
+  DraftTake,
+  DraftTakeAddress,
+  DraftTakeSource,
+} from "@traycer-clients/shared/draft-take-operations";
 import type { LandingSendsRequest } from "@traycer-clients/shared/landing-send-operations";
 import type { DraftTakeSlot } from "../draft-takes";
 import {
@@ -81,6 +85,19 @@ class RecordingLedger implements LandingSendsLedger {
 
   releaseDraftSlot(address: DraftTakeAddress): void {
     this.keys.push(address.key);
+  }
+
+  prepareChatDraftTake(source: DraftTakeSource): DraftTake {
+    this.keys.push(source.address.key);
+    return {
+      address: source.address,
+      draftId: source.draftId,
+      freshId: "fresh-draft",
+      clearRevision: 0,
+      clearGeneration: 0,
+      submitted: source.row,
+      kept: null,
+    };
   }
 
   clearFence(): { revision: number; generation: number; cutoff: number } {
@@ -258,6 +275,75 @@ describe("a request from account B naming its own slot", () => {
       });
       expect(ledger.keys.length).toBeGreaterThan(0);
       expect(new Set(ledger.keys)).toEqual(new Set([OWN.key]));
+    });
+  }
+});
+
+function trackRequest(
+  address: DraftTakeAddress,
+  pendingAddress: DraftTakeAddress | null,
+): LandingSendsRequest {
+  const draftId = allocateDraft();
+  const row = JSON.stringify({ draftId, content: "typed" });
+  return {
+    kind: "track-chat-draft-send",
+    send: {
+      accountId: ACCOUNT_B,
+      hostId: "host",
+      epicId: "epic",
+      chatId: "chat",
+      messageId: "message-1",
+      drafts: [
+        {
+          draftId,
+          target: { hostId: "host", accountId: ACCOUNT_B },
+          source: {
+            address,
+            draftId,
+            row,
+            clearRevision: 0,
+            observedEditId: null,
+            ...(pendingAddress === null
+              ? {}
+              : {
+                  pendingEdit: {
+                    address: pendingAddress,
+                    draftId,
+                    editorId: "editor-1",
+                    sequence: 1,
+                    clearRevision: 0,
+                    row,
+                  },
+                }),
+          },
+        },
+      ],
+    },
+  };
+}
+
+describe("a send from account B whose draft source names account A's slot", () => {
+  const refused = { kind: "unavailable", reason: "draft take refused" };
+
+  it("prepares no take when the source address is stamped for A", () => {
+    expect(answer(trackRequest(FOREIGN, null))).toEqual(refused);
+    expect(ledger.keys).toEqual([]);
+  });
+
+  it("prepares no take when the pending edit's address is stamped for A", () => {
+    expect(answer(trackRequest(OWN, FOREIGN))).toEqual(refused);
+    expect(ledger.keys).toEqual([]);
+  });
+
+  for (const { name, address } of [
+    { name: "stamped for B", address: OWN },
+    { name: "unstamped", address: UNSTAMPED },
+  ]) {
+    it(`prepares the take on B's slot when the source and pending edit are ${name}`, () => {
+      expect(answer(trackRequest(address, address))).toEqual({
+        kind: "chat-draft-send-tracked",
+      });
+      expect(ledger.keys).toEqual([OWN.key]);
     });
   }
 });

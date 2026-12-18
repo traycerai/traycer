@@ -222,7 +222,7 @@ async function runPendingImageIngestJob(args: {
   readonly preparationSession: ImagePreparationSession;
   readonly ownerLifetime: DraftOwnerLifetime | null;
   readonly ownerEpoch: number;
-  /** Lets the node be ingested again: its job ended for an account change. */
+  /** Frees the node to be ingested again: its job ended for an account change. */
   readonly releaseNode: () => void;
 }): Promise<void> {
   const {
@@ -410,8 +410,8 @@ export function useComposerPendingImageIngest(args: {
    * Recorded at job START, synchronously and before any await, because two
    * content changes in one tick would otherwise both see the node unstarted.
    * Never cleared while the mount lives, except for a node whose job an
-   * account change discarded: that node comes back with its account's draft
-   * and is ingested again. Never consulted across mounts:
+   * account change ended: if this mount meets that node again it is free to
+   * ingest it. Never consulted across mounts:
    * that scoping is deliberate, because upstream's budget-refusal branch
    * leaves the node inline on the stated grounds that a full budget is
    * recoverable and "every mount retries". A mount-scoped guard keeps exactly

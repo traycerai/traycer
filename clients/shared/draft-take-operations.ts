@@ -5,8 +5,11 @@ const id = z.string().min(1).max(256);
 
 /** A draft key's own length, before any owner stamp. */
 const DRAFT_KEY_MAX = 1024;
-/** `@<encoded account id>/`: an account id is at most 256 characters, each encoded as at most 3. */
-const OWNER_STAMP_MAX = 3 * 256 + 2;
+/**
+ * `@<encoded account id>/`: an account id is at most 256 UTF-16 units, and
+ * `encodeURIComponent` writes at most 9 characters for one.
+ */
+const OWNER_STAMP_MAX = 9 * 256 + 2;
 
 export const draftTakeAddressSchema = z.strictObject({
   kind: z.enum(["chat-composer", "new-chat"]),

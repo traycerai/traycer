@@ -29,6 +29,12 @@ describe("the key of a draft take address", () => {
     expect(accepts(stampDraftKey("/".repeat(256), longKey))).toBe(true);
   });
 
+  it("accepts it stamped for a 256-unit account id of characters that encode to nine", () => {
+    const account = "字".repeat(256);
+    expect(stampDraftKey(account, "").length).toBe(2_306);
+    expect(accepts(stampDraftKey(account, longKey))).toBe(true);
+  });
+
   it("rejects an unstamped key of 1,025 characters", () => {
     expect(accepts("k".repeat(OWN_MAX + 1))).toBe(false);
   });
