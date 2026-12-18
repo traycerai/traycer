@@ -2283,6 +2283,57 @@ describe("<SideTabStrip />", () => {
     }
 
     describe("in the phone shell's expanded strip", () => {
+      it("marks an unread running agent without changing its status or order, then clears the cue", async () => {
+        openEpicTabs(["Alpha"]);
+        warmEpic("e-alpha", [
+          chatProjection("c-radar", { title: "Radar", updatedAt: 10 }),
+          chatProjection("c-echo", { title: "Echo", updatedAt: 5 }),
+        ]);
+        busy("e-alpha", ["c-radar", "c-echo"]);
+        indicatorState.value = {
+          epics: {},
+          chats: { "c-radar": { ...NO_FLAGS, unreadDone: true } },
+        };
+        await renderStrip("/elsewhere", PHONE_EXPANDED_STRIP);
+
+        const group = screen.getByTestId("strip-agent-group");
+        const orderBefore = agentIds(group);
+        expect(orderBefore).toEqual([
+          "strip-agent-c-radar",
+          "strip-agent-c-echo",
+        ]);
+        const radar = screen.getByTestId("strip-agent-c-radar");
+        const name = radar.querySelector(".header-tab-title-text");
+        expect(name?.className).toContain("font-semibold");
+        expect(radar.getAttribute("aria-label")).toBe("Radar, unread, running");
+        expect(radar.dataset.status).toBe("turn");
+        expect(
+          radar.querySelector('[data-status-glyph="running"]'),
+        ).not.toBeNull();
+
+        indicatorState.value = {
+          epics: {},
+          chats: { "c-radar": { ...NO_FLAGS, unreadDone: false } },
+        };
+        cleanup();
+        await renderStrip("/elsewhere", PHONE_EXPANDED_STRIP);
+
+        const rerenderedGroup = screen.getByTestId("strip-agent-group");
+        const rerenderedRadar = screen.getByTestId("strip-agent-c-radar");
+        const rerenderedName = rerenderedRadar.querySelector(
+          ".header-tab-title-text",
+        );
+        expect(agentIds(rerenderedGroup)).toEqual(orderBefore);
+        expect(rerenderedName?.className).not.toContain("font-semibold");
+        expect(rerenderedRadar.getAttribute("aria-label")).toBe(
+          "Radar, running",
+        );
+        expect(rerenderedRadar.dataset.status).toBe("turn");
+        expect(
+          rerenderedRadar.querySelector('[data-status-glyph="running"]'),
+        ).not.toBeNull();
+      });
+
       it("nests a warm task's agents in a group its row names, and the chevron folds it to the agents waiting on you", async () => {
         openEpicTabs(["Alpha"]);
         warmEpic("e-alpha", [
@@ -3269,6 +3320,57 @@ describe("<SideTabStrip />", () => {
       };
     }
 
+    it("weights each split half from that task's unread reply alone", async () => {
+      openSplitPair("left");
+      indicatorState.value = {
+        epics: {
+          "e-alpha": { ...NO_FLAGS, unreadFailure: true },
+          "e-beta": { ...NO_FLAGS, pendingApproval: true },
+        },
+        chats: {},
+      };
+      await renderStrip("/elsewhere", PHONE_EXPANDED_STRIP);
+      const titleOf = (epic: string): HTMLElement =>
+        within(screen.getByTestId(`tab-epic-${epic}`)).getByTestId(
+          "side-tab-title",
+        );
+      expect(titleOf("e-alpha").className).not.toContain("font-semibold");
+      expect(titleOf("e-beta").className).not.toContain("font-semibold");
+
+      indicatorState.value = {
+        epics: {
+          "e-alpha": { ...NO_FLAGS, unreadFailure: true, unreadDone: true },
+          "e-beta": { ...NO_FLAGS, pendingApproval: true, unreadDone: true },
+        },
+        chats: {},
+      };
+      act(() => {
+        useTabsStore.setState({
+          activeItemId: tabItemId({ kind: "epic", id: "e-alpha" }),
+        });
+      });
+      for (const epic of ["e-alpha", "e-beta"]) {
+        expect(titleOf(epic).className).toContain("font-semibold");
+        expect(titleOf(epic).textContent.match(/, unread/g)).toHaveLength(1);
+      }
+      indicatorState.value = {
+        epics: {
+          "e-alpha": { ...NO_FLAGS, unreadFailure: true },
+          "e-beta": { ...NO_FLAGS, pendingApproval: true },
+        },
+        chats: {},
+      };
+      act(() => {
+        useTabsStore.setState({
+          activeItemId: tabItemId({ kind: "epic", id: "e-beta" }),
+        });
+      });
+      for (const epic of ["e-alpha", "e-beta"]) {
+        expect(titleOf(epic).className).not.toContain("font-semibold");
+        expect(titleOf(epic).textContent).not.toContain(", unread");
+      }
+    });
+
     /** The scroller's children in order: section headers and the tabs under them. */
     function listed(): ReadonlyArray<string | null> {
       return Array.from(
@@ -3458,7 +3560,75 @@ describe("<SideTabStrip />", () => {
         expect(secondLineOf("e-gamma")).toBe("Approve");
       });
 
-      it("draws Needs you and To review as two lines and Working and Idle as one", async () => {
+      it("makes only the unread reply bold, and clears that weight while approval or failure remains", async () => {
+        openSectionedTasks();
+        await renderStrip("/elsewhere", PHONE_EXPANDED_STRIP);
+
+        const titleOf = (epic: string): HTMLElement =>
+          within(screen.getByTestId(`tab-epic-${epic}`)).getByTestId(
+            "side-tab-title",
+          );
+        let activeId = "e-alpha";
+        const update = (gammaUnread: boolean, epsilonUnread: boolean): void => {
+          indicatorState.value = {
+            epics: {
+              "e-gamma": {
+                ...NO_FLAGS,
+                pendingApproval: true,
+                unreadDone: gammaUnread,
+              },
+              "e-delta": { ...NO_FLAGS, unreadDone: true },
+              "e-epsilon": {
+                ...NO_FLAGS,
+                unreadFailure: true,
+                unreadDone: epsilonUnread,
+              },
+            },
+            chats: {},
+          };
+          activeId = activeId === "e-alpha" ? "e-zeta" : "e-alpha";
+          act(() => {
+            useTabsStore.setState({
+              activeItemId: tabItemId({ kind: "epic", id: activeId }),
+            });
+          });
+        };
+
+        expect(titleOf("e-gamma").className).not.toContain("font-semibold");
+        expect(titleOf("e-epsilon").className).not.toContain("font-semibold");
+        update(true, true);
+        for (const epic of ["e-gamma", "e-epsilon"]) {
+          expect(titleOf(epic).className).toContain("font-semibold");
+          expect(titleOf(epic).textContent.match(/, unread/g)).toHaveLength(1);
+        }
+        update(false, false);
+        expect(titleOf("e-gamma").className).not.toContain("font-semibold");
+        expect(titleOf("e-epsilon").className).not.toContain("font-semibold");
+        expect(titleOf("e-gamma").textContent).not.toContain(", unread");
+        expect(titleOf("e-epsilon").textContent).not.toContain(", unread");
+      });
+
+      it("uses the reply cue once on an unread task and leaves it out of the expanded hover card", async () => {
+        openSectionedTasks();
+        setSideStripView("layered");
+        await renderStrip("/elsewhere", PHONE_EXPANDED_STRIP);
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+
+        const row = screen.getByTestId("tab-epic-e-delta");
+        const title = within(row).getByTestId("side-tab-title");
+        expect(title.textContent.match(/, unread/g)).toHaveLength(1);
+        fireEvent.pointerEnter(row, { pointerType: "mouse" });
+        fireEvent.mouseEnter(row);
+        await act(async () => vi.advanceTimersByTimeAsync(1000));
+        const card = document.querySelector<HTMLElement>(
+          '[data-slot="hover-card-content"]',
+        );
+        if (card === null) throw new Error("expanded row card did not open");
+        expect(card.textContent).not.toContain("Done, unread");
+        expect(card.querySelector('[data-status-glyph="done"]')).toBeNull();
+      });
+
+      it("keeps Needs you detail and shows To review detail only for a failure", async () => {
         openSectionedTasks();
         seedPrompts([
           {
@@ -3478,7 +3648,7 @@ describe("<SideTabStrip />", () => {
           )?.textContent ?? null;
         expect(secondLine("e-gamma")).toBe("Approve · Deploy agent");
         // The header says "to review"; the line says only how it ended.
-        expect(secondLine("e-delta")).toBe("Done");
+        expect(secondLine("e-delta")).toBeNull();
         expect(secondLine("e-epsilon")).toBe("Failed");
         expect(secondLine("e-beta")).toBeNull();
         expect(secondLine("e-alpha")).toBeNull();
@@ -3491,13 +3661,15 @@ describe("<SideTabStrip />", () => {
         // A two-line row carries no chip: its second line says it.
         expect(screen.queryByTestId("side-tab-waiting-chip")).toBeNull();
         expect(screen.queryByTestId("side-tab-failed-chip")).toBeNull();
-        // Loud titles are bold and foreground; an idle one is muted.
+        // Only the unread reply makes a task title bold; sections keep their
+        // own second lines and muted idle tone.
         const title = (epic: string): string =>
           within(screen.getByTestId(`tab-epic-${epic}`)).getByTestId(
             "side-tab-title",
           ).className;
-        expect(title("e-gamma")).toContain("font-semibold");
+        expect(title("e-gamma")).not.toContain("font-semibold");
         expect(title("e-delta")).toContain("font-semibold");
+        expect(title("e-epsilon")).not.toContain("font-semibold");
         expect(title("e-beta")).not.toContain("font-semibold");
         expect(screen.getByTestId("tab-epic-e-zeta").className).toContain(
           "text-muted-foreground",
@@ -3615,6 +3787,9 @@ describe("<SideTabStrip />", () => {
         expect(screen.queryByTestId("side-strip-needs-you")).toBeNull();
         const prompt = screen.getByTestId("strip-needs-you-prompt");
         expect(prompt.textContent).toContain("Release task");
+        expect(
+          prompt.querySelector(".header-tab-title-text")?.className,
+        ).not.toContain("font-semibold");
         expect(prompt.textContent).toContain("Approve · Release agent");
         expect(prompt.textContent).toContain("7m");
 
@@ -4312,7 +4487,8 @@ describe("<SideTabStrip />", () => {
         ).toBe("2m");
         close("e-gamma");
 
-        expect(secondLine(cardOf("e-delta"))).toBe("Done");
+        const deltaCard = cardOf("e-delta");
+        expect(secondLine(deltaCard)).toBe("Done");
         close("e-delta");
         expect(secondLine(cardOf("e-epsilon"))).toBe("Failed");
         close("e-epsilon");
@@ -4439,14 +4615,14 @@ describe("<SideTabStrip />", () => {
         ...NONE,
         name: "7 an unread done",
         flags: { unreadDone: true },
-        shows: "done glyph",
+        shows: "nothing",
       },
       {
         ...NONE,
         name: "7 an unread done over a terminal failure",
         flags: { unreadDone: true },
         terminalFailure: true,
-        shows: "done glyph",
+        shows: "failure glyph",
       },
       {
         ...NONE,
@@ -4599,7 +4775,7 @@ describe("<SideTabStrip />", () => {
         ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
       });
 
-      it("shows the active row's status and its close, the close always revealed", async () => {
+      it("keeps the unread title and its accessible word beside the always-revealed close, with no done mark", async () => {
         indicatorState.value = {
           epics: { "e-alpha": { ...NO_FLAGS, unreadDone: true } },
           chats: {},
@@ -4607,11 +4783,12 @@ describe("<SideTabStrip />", () => {
         await renderStrip("/elsewhere", PHONE_EXPANDED_STRIP);
 
         const alpha = screen.getByTestId("tab-epic-e-alpha");
-        const done = alpha.querySelector('[data-status-glyph="done"]');
+        const title = within(alpha).getByTestId("side-tab-title");
         const close = within(alpha).getByTestId("tab-close-epic-e-alpha");
-        expect(done).not.toBeNull();
+        expect(title.className).toContain("font-semibold");
+        expect(title.textContent.match(/, unread/g)).toHaveLength(1);
         expect(close.parentElement?.dataset.revealed).toBe("always");
-        expect(close.parentElement?.parentElement?.contains(done)).toBe(false);
+        expect(alpha.querySelector('[data-status-glyph="done"]')).toBeNull();
       });
 
       it("gives a rename input the whole row, with no status and no close", async () => {
@@ -4628,7 +4805,7 @@ describe("<SideTabStrip />", () => {
         expect(within(beta).queryByTestId("tab-close-epic-e-beta")).toBeNull();
       });
 
-      it("has a row's meter keep the pip that says what its task needs, with no badge", async () => {
+      it("omits the unread pip from a row's meter", async () => {
         setBeta({
           ...NONE,
           flags: { unreadDone: true },
@@ -4640,7 +4817,6 @@ describe("<SideTabStrip />", () => {
         expect(pipsOf(screen.getByTestId("tab-epic-e-beta"))).toEqual([
           "turn",
           "background",
-          "unread",
         ]);
       });
     });
@@ -4659,6 +4835,17 @@ describe("<SideTabStrip />", () => {
           .getAttribute("data-kind"),
       ).toBe("unread");
       expect(pipsOf(tile)).toEqual(["turn", "background"]);
+
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      fireEvent.pointerEnter(tile, { pointerType: "mouse" });
+      fireEvent.mouseEnter(tile);
+      await act(async () => vi.advanceTimersByTimeAsync(1000));
+      const card = document.querySelector<HTMLElement>(
+        '[data-slot="hover-card-content"]',
+      );
+      if (card === null) throw new Error("collapsed rail card did not open");
+      expect(within(card).getByText("Done, unread")).not.toBeNull();
+      expect(card.querySelector('[data-status-glyph="done"]')).not.toBeNull();
     });
   });
 

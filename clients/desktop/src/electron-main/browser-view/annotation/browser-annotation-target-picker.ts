@@ -6,6 +6,7 @@ export interface AnnotationTargetPicker {
   readonly dispose: () => void;
   readonly getDefaultChatId: () => string | null;
   readonly isOpen: () => boolean;
+  readonly reposition: () => void;
   readonly setDisabled: (disabled: boolean) => void;
   readonly setTargets: (
     targets: readonly BrowserAnnotationTargetOption[],
@@ -303,6 +304,9 @@ export function createAnnotationTargetPicker(input: {
     dispose: () => listeners.abort(),
     getDefaultChatId: () => defaultTarget?.chatId ?? null,
     isOpen,
+    reposition: () => {
+      if (isOpen()) placeMenu();
+    },
     setDisabled: (disabled) => {
       busy = disabled;
       applyDisabled();

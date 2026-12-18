@@ -19,6 +19,7 @@ import {
 } from "@/components/task-bots/chat-authority";
 import {
   useChatFailures,
+  useChatUnreadReplies,
   type ChatFailureEntity,
 } from "@/components/notifications/notification-indicator-context";
 import { useInstalledAppTileFormWhen } from "@/hooks/ui/use-installed-app-level2-form";
@@ -230,7 +231,27 @@ export function useTaskChatFailures(
   taskId: string,
   chats: ReadonlyArray<TaskChatRow>,
 ): ReadonlyMap<string, boolean> {
-  const entities = useMemo(() => {
+  const entities = useTaskChatEntities(taskId, chats);
+  return heldFailures(entities, useChatFailures(entities));
+}
+
+/**
+ * Whether a bot sent the person a message they have not read in each of a
+ * task's chats that is not archived, read as {@link useTaskChatFailures} reads
+ * failures. Keyed by `chatFailureKey`.
+ */
+export function useTaskChatUnreadReplies(
+  taskId: string,
+  chats: ReadonlyArray<TaskChatRow>,
+): ReadonlyMap<string, boolean> {
+  return useChatUnreadReplies(useTaskChatEntities(taskId, chats));
+}
+
+function useTaskChatEntities(
+  taskId: string,
+  chats: ReadonlyArray<TaskChatRow>,
+): ReadonlyArray<ChatFailureEntity> {
+  return useMemo(() => {
     if (chats.length === 0) return NO_FAILURE_ENTITIES;
     let byTask = entitiesByRows.get(chats);
     if (byTask === undefined) {
@@ -247,7 +268,6 @@ export function useTaskChatFailures(
     byTask.set(taskId, result);
     return result;
   }, [chats, taskId]);
-  return heldFailures(entities, useChatFailures(entities));
 }
 
 /**

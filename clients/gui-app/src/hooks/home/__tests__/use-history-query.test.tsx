@@ -15,6 +15,7 @@ import type {
   ListTaskLight,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { SchemaVersion } from "@traycer/protocol/framework/index";
+import type { TaskKind } from "@traycer/protocol/host/epic/task-kind";
 import type { OrganizationView } from "@traycer/protocol/host/organization/contracts";
 import type {
   TaskLabel,
@@ -505,6 +506,98 @@ describe("useHistoryQuery", () => {
           .textContent.split("|")
           .sort(),
       ).toEqual([...shown]);
+    },
+  );
+
+  it.each<{
+    readonly label: string;
+    readonly taskKinds: ReadonlyArray<TaskKind>;
+    readonly labelNames: ReadonlyArray<string>;
+    readonly mode: "any" | "all";
+    readonly shown: ReadonlyArray<string>;
+  }>([
+    {
+      label:
+        "Factory only excludes plain, legacy custom 'factory' label, local-only, and phases",
+      taskKinds: ["factory"],
+      labelNames: [],
+      mode: "any",
+      shown: ["factory-only", "factory-ops"],
+    },
+    {
+      label: "legacy custom 'factory' label never matches real factories",
+      taskKinds: [],
+      labelNames: ["factory"],
+      mode: "any",
+      shown: ["legacy-fac"],
+    },
+    {
+      label: "Factory OR Ops under any-mode",
+      taskKinds: ["factory"],
+      labelNames: ["Ops"],
+      mode: "any",
+      shown: ["factory-only", "factory-ops", "plain-ops"],
+    },
+    {
+      label: "Factory AND Ops under all-mode",
+      taskKinds: ["factory"],
+      labelNames: ["Ops"],
+      mode: "all",
+      shown: ["factory-ops"],
+    },
+    {
+      label:
+        "Factory AND legacy custom 'factory' label returns empty when disjoint",
+      taskKinds: ["factory"],
+      labelNames: ["factory"],
+      mode: "all",
+      shown: [],
+    },
+    {
+      label:
+        "task kind excludes factories and phases while keeping local-only epics",
+      taskKinds: ["task"],
+      labelNames: [],
+      mode: "any",
+      shown: ["legacy-fac", "local-only", "plain-ops"],
+    },
+  ])(
+    "filters cached rows locally for taskKinds: $label",
+    ({ taskKinds, labelNames, mode, shown }) => {
+      testState.isFetching = true;
+      testState.tasks = [
+        { ...labelledTask("factory-ops", ["Ops"]), kind: "factory" },
+        {
+          ...taskLight("factory-only", "factory-only", "traycer/gui-app"),
+          kind: "factory",
+        },
+        { ...labelledTask("plain-ops", ["Ops"]), kind: "task" },
+        { ...labelledTask("legacy-fac", ["factory"]), kind: "task" },
+        {
+          ...taskLight("local-only", "local-only", "traycer/gui-app"),
+          home: "local",
+          kind: "factory",
+        },
+        phaseTask("phase-row"),
+      ];
+      testState.response = { tasks: testState.tasks, hasMore: false };
+
+      render(
+        <HistoryQueryHarness
+          search={patchHistorySearch(DEFAULT_HISTORY_SEARCH, {
+            taskKinds,
+            labelNames,
+            labelMode: mode,
+          })}
+        />,
+      );
+
+      const titles = screen
+        .getByRole("status", { name: "History titles" })
+        .textContent.split("|")
+        .filter((title) => title.length > 0)
+        .sort();
+      expect(titles).toEqual([...shown]);
     },
   );
 
@@ -1826,6 +1919,31 @@ function labelledTask(
     appearance: { taskId: id, version: "1", color: null, icon: null },
     group: null,
   });
+}
+
+function phaseTask(id: string): ListTaskLight {
+  return {
+    epic: null,
+    phase: {
+      light: {
+        id,
+        title: id,
+        userQuery: "",
+        phaseLength: 1,
+        status: "draft",
+        createdAt: Date.parse("2026-04-22T10:00:00.000Z"),
+        updatedAt: Date.parse("2026-04-22T11:00:00.000Z"),
+        createdBy: "user-1",
+        version: "1.0.0",
+      },
+      permission: null,
+      repos: [],
+      workspaces: [],
+      roomInfo: null,
+    },
+    pinned: false,
+    kind: "factory",
+  };
 }
 
 function taskLabel(labelId: string, name: string): TaskLabel {

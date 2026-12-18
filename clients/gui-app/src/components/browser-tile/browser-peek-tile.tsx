@@ -299,16 +299,16 @@ function isScreencastSurfacePress(event: SyntheticEvent): boolean {
   );
 }
 
-function useScreencastWatchOnly(
-  watchOnly: boolean,
+function useScreencastInputHold(
+  agentHoldsInput: boolean,
   refs: ScreencastSession["refs"],
 ): void {
   useLayoutEffect(() => {
-    if (!watchOnly) return;
+    if (!agentHoldsInput) return;
     const focused = document.activeElement;
     if (focused instanceof HTMLElement && focused === refs.imeInputRef.current)
       focused.blur();
-  }, [watchOnly, refs]);
+  }, [agentHoldsInput, refs]);
 }
 
 function retryDocumentVisible(owner: Document): boolean {
@@ -380,8 +380,8 @@ function viewportSnapshotKey(viewport: BrowserViewportPresentation): string {
     viewport.paintedSize,
     viewport.guestViewport,
     viewport.nativeShape,
-    viewport.watchOnly,
-    viewport.takeoverRequired,
+    viewport.agentHoldsSize,
+    viewport.agentHoldsInput,
     control?.state,
     control?.size,
     control?.expanded,
@@ -416,13 +416,7 @@ function useHeldViewport(
   if (!held && !awaitingViewport && last.key !== key)
     setLast({ key, viewport });
   if (!held && !awaitingViewport) return { viewport, holding: false };
-  return {
-    viewport: {
-      ...last.viewport,
-      takeoverRequired: false,
-    },
-    holding: true,
-  };
+  return { viewport: last.viewport, holding: true };
 }
 
 function disabledViewport(
@@ -432,9 +426,10 @@ function disabledViewport(
   sessions: BrowserSessionsState | null,
 ): BrowserViewportPresentation {
   if (!disabled || viewport.controller === null) return viewport;
-  // A watcher can magnify the local picture without changing the host page.
+  // While the agent's size holds, a viewer can magnify the local picture
+  // without changing the host page.
   const canPreview =
-    viewport.takeoverRequired &&
+    viewport.agentHoldsSize &&
     sessions?.lifecycle === "live" &&
     session.presentation === "live" &&
     session.inputAccess === "all";
@@ -453,15 +448,6 @@ function disabledViewport(
       resize: () => Promise.resolve(),
     },
   };
-}
-
-function frameViewport(
-  viewport: BrowserViewportPresentation,
-  presentation: ScreencastSession["presentation"],
-  crashed: boolean,
-): BrowserViewportPresentation {
-  if (crashed || presentation !== "unavailable") return viewport;
-  return { ...viewport, takeoverRequired: false };
 }
 
 function BrowserPeekViewer(props: BrowserPeekViewerProps) {
@@ -495,7 +481,7 @@ function BrowserPeekViewer(props: BrowserPeekViewerProps) {
     props.hostUnreachable === true,
     browserSessions,
   );
-  const watchOnly = presentedViewport.watchOnly;
+  const agentHoldsInput = presentedViewport.agentHoldsInput;
   const snapshot = useVideoSnapshot(frameCacheKey, props.frameGeneration);
   const { crashed, promptAnswerMaxChars, sessionProfile } = peekedTabState(
     browserSessions,
@@ -511,7 +497,7 @@ function BrowserPeekViewer(props: BrowserPeekViewerProps) {
     sessionId: node.sessionId,
     tabId: node.tabId,
     viewerId,
-    watchOnly,
+    agentHoldsInput,
     visible,
     hasRetainedPicture: snapshot.image !== null,
     suppressSubscription: crashed || props.retryDelay !== null,
@@ -531,7 +517,7 @@ function BrowserPeekViewer(props: BrowserPeekViewerProps) {
   }, [image, noteLatest]);
   const showReconnecting = useBrowserPeekRecovery(session, props, crashed);
   const { tileRef, viewportRef } = session.refs;
-  useScreencastWatchOnly(watchOnly, session.refs);
+  useScreencastInputHold(agentHoldsInput, session.refs);
   const inputOwnerId =
     armedEpoch === null
       ? null
@@ -686,7 +672,8 @@ function BrowserPeekViewer(props: BrowserPeekViewerProps) {
     if (session.inputAccess !== "all") return;
     if (
       viewport.nativeShape &&
-      (watchOnly || viewport.controller?.state.fitOwnerId === viewerId)
+      (presentedViewport.agentHoldsSize ||
+        viewport.controller?.state.fitOwnerId === viewerId)
     )
       return;
     if (event.type === "wheel" && !viewport.nativeShape) return;
@@ -697,7 +684,7 @@ function BrowserPeekViewer(props: BrowserPeekViewerProps) {
     session,
     inputOwnerId,
     showStartPage,
-    watchOnly,
+    agentHoldsInput,
     unavailable,
     claimFitOn,
   });
@@ -770,7 +757,7 @@ function BrowserPeekViewer(props: BrowserPeekViewerProps) {
       <BrowserViewportFrame
         controlsDisabled={session.inputAccess !== "all"}
         notice={props.notice}
-        viewport={frameViewport(visibleViewport, session.presentation, crashed)}
+        viewport={visibleViewport}
         surfaceRef={null}
         focusTarget={session.textFieldTarget}
         focusRect={session.textFieldRect}
@@ -807,7 +794,7 @@ function BrowserPeekViewer(props: BrowserPeekViewerProps) {
               claimFitOn={claimFitOn}
               visible={visible}
               unavailable={unavailable}
-              watchOnly={watchOnly}
+              agentHoldsInput={agentHoldsInput}
               overlay={status.overlay}
               showStartPage={showStartPage}
               keyboardInput={keyboard.inline}
@@ -824,7 +811,7 @@ function BrowserPeekViewer(props: BrowserPeekViewerProps) {
                 crashed={crashed}
                 node={node}
                 viewerId={viewerId}
-                takeoverRequired={presentedViewport.takeoverRequired}
+                agentHoldsSize={presentedViewport.agentHoldsSize}
                 recover={browserSessions?.retryCrashedTab}
                 retryCapture={session.retry}
               />
@@ -1001,7 +988,7 @@ function UnavailableSurface(props: {
   readonly crashed: boolean;
   readonly node: BrowserPeekNode;
   readonly viewerId: string;
-  readonly takeoverRequired: boolean;
+  readonly agentHoldsSize: boolean;
   readonly recover: BrowserSessionsState["retryCrashedTab"];
   readonly retryCapture: () => void;
 }) {
@@ -1012,7 +999,7 @@ function UnavailableSurface(props: {
   const pending = request === "pending";
   const retry = (): void => {
     if (!props.crashed) return props.retryCapture();
-    if (recover === undefined || pending || props.takeoverRequired) return;
+    if (recover === undefined || pending || props.agentHoldsSize) return;
     setRequest("pending");
     void recover(node.sessionId, node.tabId, props.viewerId).then(
       () => setRequest(null),
@@ -1029,7 +1016,7 @@ function UnavailableSurface(props: {
         onClick={retry}
         disabled={
           pending ||
-          (props.crashed && (props.takeoverRequired || recover === undefined))
+          (props.crashed && (props.agentHoldsSize || recover === undefined))
         }
       >
         {pending ? (
@@ -1118,14 +1105,14 @@ function screencastKeyboardInput({
   session,
   inputOwnerId,
   showStartPage,
-  watchOnly,
+  agentHoldsInput,
   unavailable,
   claimFitOn,
 }: {
   readonly session: ScreencastSession;
   readonly inputOwnerId: string | null;
   readonly showStartPage: boolean;
-  readonly watchOnly: boolean;
+  readonly agentHoldsInput: boolean;
   readonly unavailable: boolean;
   readonly claimFitOn: (event: SyntheticEvent) => void;
 }): { readonly pinned: ReactNode; readonly inline: ReactNode } {
@@ -1143,7 +1130,7 @@ function screencastKeyboardInput({
     // Without a hint the soft keyboard's action key can be "Next", which moves
     // focus to the app's next field instead of sending Enter to the page.
     enterKeyHint: "enter" as const,
-    disabled: showStartPage || watchOnly || unavailable,
+    disabled: showStartPage || agentHoldsInput || unavailable,
     "aria-disabled": session.inputAccess !== "all" || undefined,
     className: "pointer-events-none absolute left-0 top-0 size-px opacity-0",
     ...session.imeHandlers,
@@ -1177,7 +1164,7 @@ interface ScreencastPeekSurfaceProps {
   readonly session: ScreencastSession;
   readonly visible: boolean;
   readonly unavailable: boolean;
-  readonly watchOnly: boolean;
+  readonly agentHoldsInput: boolean;
   readonly overlay: string | null;
   readonly showStartPage: boolean;
   readonly keyboardInput: ReactNode;
@@ -1237,7 +1224,7 @@ function ScreencastPeekSurface(props: ScreencastPeekSurfaceProps) {
   const { overlayButtonRef } = session.refs;
   const frameSize = session.frameSize;
   // During a recoverable hold the same IME must keep the keyboard and focus.
-  const controlsDisabled = props.watchOnly || props.unavailable;
+  const controlsDisabled = props.agentHoldsInput || props.unavailable;
   const pageDisabled = session.inputAccess !== "all";
   return (
     <>

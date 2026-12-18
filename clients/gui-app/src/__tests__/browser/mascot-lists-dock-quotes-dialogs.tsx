@@ -400,6 +400,7 @@ function stripAgent(id: string, title: string): StripAgent {
     status: "turn",
     kind: "running",
     since: 0,
+    unread: false,
   };
 }
 
@@ -480,6 +481,7 @@ function StripRows(): ReactNode {
                   status: "waiting",
                   kind: "approval",
                   since: 0,
+                  unread: false,
                 },
                 notification: PROMPT_NOTIFICATION,
                 prompt: null,

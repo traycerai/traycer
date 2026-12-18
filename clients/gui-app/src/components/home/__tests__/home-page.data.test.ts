@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type {
+  ListTaskLight,
   ListTaskLightPre13,
   ListTaskLightPre15,
 } from "@traycer/protocol/host/epic/unary-schemas";
@@ -668,6 +669,132 @@ describe("home-page history helpers", () => {
     expect(items.map((item) => item.updatedLabel)).toEqual([
       "just now",
       "5 minutes ago",
+    ]);
+  });
+
+  it("threads factory kind and parsed badgeColor onto epics while clearing both on phases", () => {
+    const epicRow = (
+      id: string,
+      extra: Pick<ListTaskLight, "kind" | "appearance">,
+    ): ListTaskLight => ({
+      epic: {
+        light: {
+          id,
+          title: id,
+          initialUserPrompt: "",
+          ticketCount: 0,
+          specCount: 0,
+          storyCount: 0,
+          reviewCount: 0,
+          status: "active",
+          createdAt: 1,
+          updatedAt: 1,
+          createdBy: "user-1",
+          version: "1",
+        },
+        permission: null,
+        repos: [],
+        workspaces: [],
+        roomInfo: null,
+      },
+      phase: null,
+      pinned: false,
+      ...extra,
+    });
+    const phaseRowWithFactoryMeta: ListTaskLight = {
+      epic: null,
+      phase: {
+        light: {
+          id: "phase-factory",
+          title: "Legacy phase",
+          userQuery: "Do phase work",
+          phaseLength: 1,
+          status: "ready",
+          createdAt: 1,
+          updatedAt: 1,
+          createdBy: "user-1",
+          version: "1.0.0",
+        },
+        permission: null,
+        repos: [],
+        workspaces: [],
+        roomInfo: null,
+      },
+      pinned: false,
+      kind: "factory",
+      appearance: { color: "green", mascot: null },
+    };
+
+    const items = buildHistoryItemsFromTasks(
+      [
+        epicRow("factory-green", {
+          kind: "factory",
+          appearance: { color: "green", mascot: null },
+        }),
+        epicRow("factory-unknown-color", {
+          kind: "factory",
+          appearance: { color: "chartreuse", mascot: null },
+        }),
+        epicRow("factory-no-color", {
+          kind: "factory",
+          appearance: null,
+        }),
+        epicRow("plain-task", {
+          kind: "task",
+          appearance: null,
+        }),
+        epicRow("legacy-task", {}),
+        phaseRowWithFactoryMeta,
+      ].map((task) => withHistoryRowPeer(task, "host-1")),
+      Date.parse("2026-04-22T12:00:00.000Z"),
+      "user-1",
+      EMPTY_LOCAL_HOMED_TASK_IDS,
+    );
+
+    expect(
+      items.map((item) => ({
+        epicId: item.epicId,
+        taskType: item.taskType,
+        kind: item.kind,
+        badgeColor: item.badgeColor,
+      })),
+    ).toEqual([
+      {
+        epicId: "factory-green",
+        taskType: "epic",
+        kind: "factory",
+        badgeColor: "green",
+      },
+      {
+        epicId: "factory-unknown-color",
+        taskType: "epic",
+        kind: "factory",
+        badgeColor: null,
+      },
+      {
+        epicId: "factory-no-color",
+        taskType: "epic",
+        kind: "factory",
+        badgeColor: null,
+      },
+      {
+        epicId: "plain-task",
+        taskType: "epic",
+        kind: "task",
+        badgeColor: null,
+      },
+      {
+        epicId: "legacy-task",
+        taskType: "epic",
+        kind: null,
+        badgeColor: null,
+      },
+      {
+        epicId: "phase-factory",
+        taskType: "phase",
+        kind: null,
+        badgeColor: null,
+      },
     ]);
   });
 

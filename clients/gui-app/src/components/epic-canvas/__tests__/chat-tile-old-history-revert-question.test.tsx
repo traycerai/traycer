@@ -25,7 +25,6 @@ import {
 beforeEach(() => {
   resetQueueEditTileTest();
   hostState.turnRunning = false;
-  setCourierDetailedView(CHAT_ARTIFACT.id, false);
 });
 afterEach(() => {
   cleanUpQueueEditTileTest();

@@ -19,6 +19,7 @@ import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { Skeleton } from "@/components/ui/skeleton";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { HistoryRowStatusIcon } from "@/components/epics/epics-list-shared";
+import { FactoryBadge } from "@/components/task-bots/factory-badge";
 import {
   PullIndicator,
   SETTLE_CLASS,
@@ -608,24 +609,33 @@ function DrawerTaskList(props: DrawerTaskListProps): ReactNode {
                 task, so a repeated glyph carried no information and cost the
                 title ~28px. What does take the leading slot is information:
                 the pin on pinned rows (mirrors the list panel's pinned style,
-                primary + filled), and the task's STATUS - an agent working, or
-                a result waiting to be read - through the same indicator the
-                desktop list and the history page render. A row with neither
-                gives its title the full width. Pinned and running shows both,
-                pin first. */}
-            {item.isPinned ? (
-              <Pin
-                aria-label="Pinned"
-                data-testid="mobile-nav-task-pin"
-                className="size-3.5 shrink-0 fill-current text-primary"
+                primary + filled), the task's STATUS - an agent working, or a
+                result waiting to be read - through the same indicator the
+                desktop list and the history page render, and the coloured
+                factory tile on factories. An idle unpinned ordinary row gives
+                its title the full width; when several apply, order is pin,
+                status, then factory tile before the title. */}
+            <span className="inline-flex shrink-0 items-center gap-1.5 empty:hidden">
+              {item.isPinned ? (
+                <Pin
+                  aria-label="Pinned"
+                  data-testid="mobile-nav-task-pin"
+                  className="size-3.5 shrink-0 fill-current text-primary"
+                />
+              ) : null}
+              <HistoryRowStatusIcon
+                item={item}
+                testIdPrefix="mobile-nav-task"
+                className="text-muted-foreground"
+                defaultIcon={null}
               />
-            ) : null}
-            <HistoryRowStatusIcon
-              item={item}
-              testIdPrefix="mobile-nav-task"
-              className="text-muted-foreground"
-              defaultIcon={null}
-            />
+              {item.taskType === "epic" && item.kind === "factory" ? (
+                <FactoryBadge
+                  color={item.badgeColor ?? null}
+                  className={undefined}
+                />
+              ) : null}
+            </span>
             <span className="min-w-0 flex-1 truncate text-left font-normal">
               {drawerItemDisplayTitle(item)}
             </span>

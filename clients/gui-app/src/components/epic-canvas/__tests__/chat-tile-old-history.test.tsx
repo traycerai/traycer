@@ -10,32 +10,56 @@ import "./chat-tile-queue-edit-stubs";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { act, fireEvent, screen } from "@testing-library/react";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
-import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
+import { installAnimationDouble } from "@/components/chat/__tests__/animation-double";
+import { persistKey, STORE_KEYS } from "@/lib/persist";
 import { __getChatSessionRegistryForTests } from "@/lib/registries/chat-session-registry";
 import { settleLegendList } from "@/components/chat/__tests__/legend-list-test-environment";
 import {
   CHAT_ARTIFACT,
   chatHarness,
   cleanUpQueueEditTileTest,
+  emitChatSnapshot,
   EPIC_ID,
   hostState,
+  queuedPromptItem,
+  QUEUED_CONTENT,
   resetQueueEditTileTest,
 } from "./chat-tile-queue-edit-harness";
 import {
   editMessageAndSend,
+  CUT_AT,
   messageMenuTrigger,
   openTile,
   PLAIN,
+  publishBot,
 } from "./chat-tile-old-history-harness";
 
 beforeEach(() => {
   resetQueueEditTileTest();
   hostState.turnRunning = false;
-  setCourierDetailedView(CHAT_ARTIFACT.id, false);
 });
 afterEach(() => {
   cleanUpQueueEditTileTest();
 });
+
+/** A view choice this device stored for `chatId`, or `null` when it stored none. */
+function storedViewChoice(chatId: string): "detailed" | "conversation" | null {
+  const raw = localStorage.getItem(persistKey(STORE_KEYS.courierDetailedView));
+  if (raw === null) return null;
+  const parsed: unknown = JSON.parse(raw);
+  if (typeof parsed !== "object" || parsed === null) return null;
+  const state: unknown = Reflect.get(parsed, "state");
+  if (typeof state !== "object" || state === null) return null;
+  const owns = (field: string): boolean => {
+    const ids: unknown = Reflect.get(state, field);
+    return (
+      typeof ids === "object" && ids !== null && Object.hasOwn(ids, chatId)
+    );
+  };
+  if (owns("detailedChatIds")) return "detailed";
+  if (owns("conversationChatIds")) return "conversation";
+  return null;
+}
 
 describe("an old chat whose host recorded an old conversation", () => {
   it("asks the revert question when an edit of an old message has file changes below it", async () => {
@@ -60,6 +84,43 @@ describe("an old chat whose host recorded an old conversation", () => {
 
     expect(messageMenuTrigger("message-1")).not.toBeNull();
     expect(screen.queryByTestId("old-history-fold")).toBeNull();
+  });
+});
+
+describe("an unchosen old chat whose history folds while it is open", () => {
+  it("opens whole with no switch, then folds under the Earlier conversation row and stays in the conversation", async () => {
+    const animations = installAnimationDouble();
+    try {
+      hostState.turnRunning = true;
+      await openTile({ version: 1, state: "unfolded" }, PLAIN);
+      await settleLegendList();
+      expect(screen.queryByTestId("old-history-fold")).toBeNull();
+      expect(screen.queryByText("Host chat content")).not.toBeNull();
+      expect(screen.queryByTestId("courier-detailed-view-toggle")).toBeNull();
+
+      publishBot(
+        { version: 1, state: "folded", messageId: "message-her", at: CUT_AT },
+        3,
+      );
+      act(() => {
+        emitChatSnapshot(chatHarness.callbacks(), "owner", [
+          { ...queuedPromptItem("her", QUEUED_CONTENT), createdAt: 9_000 },
+        ]);
+      });
+      await settleLegendList();
+
+      const fold = await screen.findByTestId("old-history-fold");
+      expect(fold.textContent).toContain("Earlier conversation");
+      expect(screen.queryByText("Host chat content")).toBeNull();
+      expect(
+        screen
+          .getByTestId("courier-detailed-view-toggle")
+          .getAttribute("aria-label"),
+      ).toBe("Detailed view");
+      expect(storedViewChoice(CHAT_ARTIFACT.id)).toBeNull();
+    } finally {
+      animations.restore();
+    }
   });
 });
 

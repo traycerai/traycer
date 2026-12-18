@@ -774,7 +774,7 @@ describe("browser.sessions / browser.screencast with independent scope", () => {
     completeHandshake(sockets[0]);
 
     const subscribeFrame = parseSent(sockets[0].textSent[1]);
-    expect(subscribeFrame.schemaVersion).toMatchObject({ major: 2, minor: 9 });
+    expect(subscribeFrame.schemaVersion).toMatchObject({ major: 2, minor: 10 });
     expect(subscribeFrame.params).toEqual({ scope: { kind: "independent" } });
 
     stream.close();
@@ -862,7 +862,7 @@ describe("browser.sessions / browser.screencast with independent scope", () => {
     stream.close();
   });
 
-  it("sends crashed-tab retry only on 2.9 and immediately acknowledges older lines", () => {
+  it("sends crashed-tab retry from 2.9 and immediately acknowledges older lines", () => {
     const retry = {
       kind: "retryCrashedTab",
       hasBinaryPayload: false,
@@ -970,7 +970,7 @@ describe("browser.sessions epic scope", () => {
     completeHandshake(sockets[0]);
 
     const subscribeFrame = parseSent(sockets[0].textSent[1]);
-    expect(subscribeFrame.schemaVersion).toMatchObject({ major: 2, minor: 9 });
+    expect(subscribeFrame.schemaVersion).toMatchObject({ major: 2, minor: 10 });
     expect(subscribeFrame.params).toEqual({
       scope: { kind: "epic", epicId: "epic-1" },
     });
@@ -1354,6 +1354,28 @@ describe("browser.sessions@2.2 and @2.3 minor gate", () => {
       expect(snap.sessions[0]?.tabs[0]?.nativePlacement).toBeNull();
       expect(snap.sessions[0]?.openedBy).toBe("agent");
 
+      stream.close();
+    },
+  );
+
+  it.each([
+    { minor: 9, shared: false },
+    { minor: 10, shared: true },
+  ])(
+    "reports shared agent input only from browser.sessions@2.10 (negotiated 2.$minor)",
+    ({ minor, shared }) => {
+      const { factory, sockets } = makeFactory();
+      const stream = new BrowserSessionsStreamClient({
+        wsStreamClient: makeClient(factory),
+        scope: { kind: "epic", epicId: "epic-1" },
+        callbacks: {
+          onServerFrame: () => undefined,
+          onConnectionStatus: () => undefined,
+        },
+      });
+      expect(stream.supportsSharedAgentInput()).toBe(false);
+      completeHandshakeAtBrowserSessionsMinor(sockets[0], minor);
+      expect(stream.supportsSharedAgentInput()).toBe(shared);
       stream.close();
     },
   );

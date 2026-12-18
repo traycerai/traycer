@@ -126,19 +126,29 @@ const NEEDS_YOU_CHAT = "wp-anchor-check";
 /** The workers with an unread failure; the probe changes it. */
 let failedChatIds: ReadonlySet<string> = new Set(["wp-glossary"]);
 
+/**
+ * `?unread=1`: the bot "Docs writer", one of whose workers failed, and the
+ * thread "Rollout timing question" each hold a message to the person they
+ * have not read.
+ */
+const UNREAD_CHAT_IDS: ReadonlySet<string> =
+  new URLSearchParams(window.location.search).get("unread") === "1"
+    ? new Set(["wp-docs-bot", "wp-thread"])
+    : new Set();
+
 function indicatorAnswer() {
   const flags = (chatId: string) => ({
     pendingApproval: chatId === NEEDS_YOU_CHAT,
     pendingInterview: false,
     pendingFork: false,
     unreadFailure: failedChatIds.has(chatId),
-    unreadDone: false,
+    unreadDone: UNREAD_CHAT_IDS.has(chatId),
     unreadCount: 1,
   });
   return {
     epics: {},
     chats: Object.fromEntries(
-      [NEEDS_YOU_CHAT, ...failedChatIds].map((chatId) => [
+      [NEEDS_YOU_CHAT, ...failedChatIds, ...UNREAD_CHAT_IDS].map((chatId) => [
         chatId,
         flags(chatId),
       ]),

@@ -246,6 +246,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TestRouterProvider } from "../../../../__tests__/with-test-router";
 import { SignOutConfirmDialog } from "@/components/auth/sign-out-confirm-dialog";
 import { MobileNavDrawer } from "@/components/layout/shell/mobile-nav-drawer";
+import {
+  findFactoryBadge,
+  requireFactoryBadge,
+} from "@/components/task-bots/__tests__/factory-badge-probe";
 import { POOL_HOST_LABEL } from "@traycer-clients/shared/host-client/host-directory";
 import { holdEpicBatchDelete } from "@/hooks/epic/__tests__/hold-epic-batch-delete";
 import {
@@ -1745,6 +1749,159 @@ describe("MobileNavDrawer", () => {
       expect(rows[0]?.contains(activity)).toBe(true);
       expect(
         pin.compareDocumentPosition(activity) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+    });
+
+    it("shows the coloured factory badge before the title on idle factories while keeping ordinary tasks and phases icon-free", async () => {
+      testState.items = [
+        {
+          ...historyItem({
+            id: "plain",
+            title: "Ordinary task",
+            updatedAtMs: NOW_MS - DAY_MS,
+          }),
+          kind: "task",
+          badgeColor: null,
+        },
+        {
+          ...historyItem({
+            id: "factory-green",
+            title: "Release Bot",
+            updatedAtMs: NOW_MS - DAY_MS,
+          }),
+          kind: "factory",
+          badgeColor: "green",
+        },
+        {
+          ...historyItem({
+            id: "factory-unset",
+            title: "Unset Bot",
+            updatedAtMs: NOW_MS - DAY_MS,
+          }),
+          kind: "factory",
+          badgeColor: null,
+        },
+        {
+          ...historyItem({
+            id: "phase-factory",
+            title: "Legacy phase",
+            updatedAtMs: NOW_MS - DAY_MS,
+          }),
+          taskType: "phase",
+          kind: "factory",
+          badgeColor: "green",
+        },
+      ];
+      renderDrawer();
+      const rows = await screen.findAllByTestId("mobile-nav-task-row");
+      const rowByTitle = (title: string): HTMLElement => {
+        const row = rows.find((el) => el.textContent.includes(title));
+        if (row === undefined) throw new Error(`expected drawer row ${title}`);
+        return row;
+      };
+
+      const plainRow = rowByTitle("Ordinary task");
+      expect(plainRow.querySelector("svg")).toBeNull();
+
+      const greenRow = rowByTitle("Release Bot");
+      const greenBadge = requireFactoryBadge(greenRow);
+      const greenTitle = within(greenRow).getByText("Release Bot");
+      expect(greenBadge.fill).toBe("#3fa66a");
+      expect(greenRow.querySelector("svg.lucide-layers")).toBeNull();
+      expect(greenRow.querySelector('[role="status"]')).toBeNull();
+      expect(
+        greenBadge.svg.compareDocumentPosition(greenTitle) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+
+      const unsetRow = rowByTitle("Unset Bot");
+      const unsetBadge = requireFactoryBadge(unsetRow);
+      const unsetTitle = within(unsetRow).getByText("Unset Bot");
+      expect(unsetBadge.fill).toBe("#7d8582");
+      expect(
+        unsetBadge.svg.compareDocumentPosition(unsetTitle) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+
+      const phaseRow = rowByTitle("Legacy phase");
+      expect(findFactoryBadge(phaseRow)).toBeNull();
+    });
+
+    it("renders Pin, status indicator, and coloured FactoryBadge in order before the title on a pinned active factory", async () => {
+      testState.items = [
+        {
+          ...historyItem({
+            id: "f-running",
+            title: "Pinned running factory",
+            updatedAtMs: NOW_MS - DAY_MS,
+          }),
+          isPinned: true,
+          kind: "factory",
+          badgeColor: "green",
+        },
+        {
+          ...historyItem({
+            id: "f-done",
+            title: "Pinned unread factory",
+            updatedAtMs: NOW_MS - DAY_MS,
+          }),
+          isPinned: true,
+          kind: "factory",
+          badgeColor: "amber",
+        },
+      ];
+      testState.activity = { "f-running": "turn" };
+      testState.indicators = { "f-done": UNREAD_DONE };
+      renderDrawer();
+      const rows = await screen.findAllByTestId("mobile-nav-task-row");
+      const rowByTitle = (title: string): HTMLElement => {
+        const row = rows.find((el) => el.textContent.includes(title));
+        if (row === undefined) throw new Error(`expected drawer row ${title}`);
+        return row;
+      };
+
+      const runningRow = rowByTitle("Pinned running factory");
+      const runningPin = within(runningRow).getByTestId("mobile-nav-task-pin");
+      const runningStatus = within(runningRow).getByTestId(
+        "mobile-nav-task-activity-f-running",
+      );
+      const runningBadge = requireFactoryBadge(runningRow);
+      const runningTitle = within(runningRow).getByText(
+        "Pinned running factory",
+      );
+      expect(runningBadge.fill).toBe("#3fa66a");
+      expect(
+        runningPin.compareDocumentPosition(runningStatus) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+      expect(
+        runningStatus.compareDocumentPosition(runningBadge.svg) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+      expect(
+        runningBadge.svg.compareDocumentPosition(runningTitle) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+
+      const doneRow = rowByTitle("Pinned unread factory");
+      const donePin = within(doneRow).getByTestId("mobile-nav-task-pin");
+      const doneStatus = within(doneRow).getByTestId(
+        "mobile-nav-task-done-f-done",
+      );
+      const doneBadge = requireFactoryBadge(doneRow);
+      const doneTitle = within(doneRow).getByText("Pinned unread factory");
+      expect(doneBadge.fill).toBe("#e0873f");
+      expect(
+        donePin.compareDocumentPosition(doneStatus) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+      expect(
+        doneStatus.compareDocumentPosition(doneBadge.svg) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+      expect(
+        doneBadge.svg.compareDocumentPosition(doneTitle) &
           Node.DOCUMENT_POSITION_FOLLOWING,
       ).toBeTruthy();
     });

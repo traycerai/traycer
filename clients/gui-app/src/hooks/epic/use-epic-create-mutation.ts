@@ -28,10 +28,8 @@ import type {
   TaskRepoIdentifier,
   TaskWorkspaceIdentifier,
 } from "@traycer/protocol/host/epic/unary-schemas";
-import {
-  formatRepoIdentifier,
-  listTasksRequestSchema,
-} from "@traycer/protocol/host/epic/unary-schemas";
+import { formatRepoIdentifier } from "@traycer/protocol/host/epic/unary-schemas";
+import { cloudListTasksRequestSchema } from "@traycer/protocol/host/organization/schemas";
 import type { HostRpcRegistry } from "@/lib/host";
 import { useHostDirectoryList } from "@/hooks/host/use-host-directory-list-query";
 import { useHostMutation } from "@/hooks/host/use-host-query";
@@ -54,7 +52,10 @@ import {
   useAuthStore,
 } from "@/stores/auth/auth-store";
 import { cloudEpicTasksQueryKeyMatchesScope } from "@/lib/cloud-epic-tasks-query/cache";
-import type { ListCloudTasksRequest } from "@/lib/cloud-epic-tasks-query";
+import {
+  hasOrganizationFilters,
+  type ListCloudTasksRequest,
+} from "@/lib/cloud-epic-tasks-query/query";
 import { toast } from "sonner";
 import {
   toastFromHostError,
@@ -567,7 +568,7 @@ function patchCreatedTaskIntoCloudTaskCaches(
 function cloudEpicTasksRequestFromQueryKey(
   queryKey: readonly unknown[],
 ): ListCloudTasksRequest | null {
-  const parsed = listTasksRequestSchema.safeParse(queryKey[3]);
+  const parsed = cloudListTasksRequestSchema.safeParse(queryKey[3]);
   if (!parsed.success || parsed.data.cursor !== undefined) return null;
   const { cursor: _cursor, ...request } = parsed.data;
   return request;
@@ -646,6 +647,11 @@ function taskProjectionMatchesRequest(
   // filter's fail-closed design exists to prevent. The row appears on the next
   // fetch, once the server can answer for it.
   if (filters.chatHostIds !== undefined && filters.chatHostIds.length > 0) {
+    return false;
+  }
+  // A freshly created task is a plain task with no labels; refuse optimistic
+  // insertion into any label- or kind-filtered History cache.
+  if (hasOrganizationFilters(filters)) {
     return false;
   }
   return matchesWorkspaceFilter(projection.workspaces, filters);

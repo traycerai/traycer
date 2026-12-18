@@ -12,7 +12,9 @@ import {
   taskLabelStateSchema,
   cloudListTasksRequestSchema,
   cloudListTasksRequestSchemaPre12,
+  cloudListTasksRequestSchemaPre13,
   cloudListTasksResponseSchemaV10,
+  cloudListTasksResponseSchemaPre13,
   cloudListTasksResponseSchema,
 } from "./schemas";
 
@@ -185,7 +187,7 @@ export const organizationHistoryV11 = defineRpcContract({
   method: "organization.history",
   schemaVersion: { major: 1, minor: 1 } as const,
   requestSchema: cloudListTasksRequestSchemaPre12,
-  responseSchema: cloudListTasksResponseSchema,
+  responseSchema: cloudListTasksResponseSchemaPre13,
 });
 export const organizationHistoryUpgradeV10ToV11 = defineUpgradePath<
   typeof organizationHistoryV10,
@@ -200,8 +202,8 @@ export const organizationHistoryUpgradeV10ToV11 = defineUpgradePath<
 export const organizationHistoryV12 = defineRpcContract({
   method: "organization.history",
   schemaVersion: { major: 1, minor: 2 } as const,
-  requestSchema: cloudListTasksRequestSchema,
-  responseSchema: cloudListTasksResponseSchema,
+  requestSchema: cloudListTasksRequestSchemaPre13,
+  responseSchema: cloudListTasksResponseSchemaPre13,
 });
 export const organizationHistoryUpgradeV11ToV12 = defineUpgradePath<
   typeof organizationHistoryV11,
@@ -209,6 +211,22 @@ export const organizationHistoryUpgradeV11ToV12 = defineUpgradePath<
 >({
   from: organizationHistoryV11.schemaVersion,
   to: organizationHistoryV12.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+// Dedicated `taskKinds` filter and task `kind`/`appearance` row metadata.
+export const organizationHistoryV13 = defineRpcContract({
+  method: "organization.history",
+  schemaVersion: { major: 1, minor: 3 } as const,
+  requestSchema: cloudListTasksRequestSchema,
+  responseSchema: cloudListTasksResponseSchema,
+});
+export const organizationHistoryUpgradeV12ToV13 = defineUpgradePath<
+  typeof organizationHistoryV12,
+  typeof organizationHistoryV13
+>({
+  from: organizationHistoryV12.schemaVersion,
+  to: organizationHistoryV13.schemaVersion,
   upgradeRequest: (request) => request,
   upgradeResponse: (response) => response,
 });
