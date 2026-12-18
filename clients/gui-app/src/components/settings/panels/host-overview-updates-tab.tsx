@@ -67,6 +67,7 @@ export function HostOverviewUpdatesTab(
             item={props.autoUpdate.item}
             mutation={props.autoUpdate.mutation}
             writable={props.autoUpdate.writable}
+            statusLine={null}
             className=""
           />
         </div>

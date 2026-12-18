@@ -5,7 +5,6 @@ import {
   fireEvent,
   render,
   screen,
-  waitFor,
 } from "@testing-library/react";
 import {
   defaultScheduler,
@@ -17,15 +16,11 @@ import {
 } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AuthEra } from "@traycer-clients/shared/auth/request-context-provider";
-import {
-  isSandboxFrozenInEffect,
-  type SandboxListFetchResult,
-} from "@traycer-clients/shared/host-client/sandbox-control";
-import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import type { SandboxListFetchResult } from "@traycer-clients/shared/host-client/sandbox-control";
 import {
   isRemoteHostDirectoryEntry,
   type RemoteHostDirectoryEntry,
-  type RemoteHostFetcher,
+  type RemoteHostFetchOutcome,
 } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { sandboxHostEntry } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
@@ -44,13 +39,17 @@ import {
   type SandboxBatchResult,
   type SandboxDestroyBatchRequest,
 } from "@/hooks/sandboxes/use-sandbox-destroy-batch-mutation";
-import { clearAnsweredDestroyStates } from "@/hooks/sandboxes/record-answered-destroy-state";
+import {
+  answeredDestroyState,
+  clearAnsweredDestroyStates,
+} from "@/hooks/sandboxes/record-answered-destroy-state";
 import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
+import { registerHostPickerDirectory } from "@/hooks/host/use-host-picker-list";
 import { createFakeSandboxBinding } from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import { HostDirectoryService } from "@/lib/host";
 import { HostRuntimeTestProvider } from "@/lib/host/__tests__/host-runtime-test-provider";
-import { authQueryKeys, sandboxQueryKeys } from "@/lib/query-keys";
+import { authQueryKeys, sandboxQueryKeys, uiQueryKeys } from "@/lib/query-keys";
 import { RunnerHostContext } from "@/providers/runner-host-context";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEndedSandboxHostsStore } from "@/stores/sandboxes/ended-sandbox-hosts-store";
@@ -63,8 +62,8 @@ import type { EnvironmentHostRecordV13 } from "@traycer/protocol/host/environmen
 import type {
   SandboxListResponse,
   SandboxSummary,
+  UserSandboxCost,
 } from "@traycer/protocol/host/sandbox-control";
-import type { UserSandboxCost } from "@traycer/protocol/host/sandbox-control";
 
 const HOST = "sandbox-host";
 const OTHER = "other-sandbox";
@@ -81,6 +80,7 @@ const DESTROY_TARGET = {
   hostId: HOST,
   displayName: "test-box",
 };
+const HEADINGS = ["Awake", "Suspended", "Offline"] as const;
 
 const sources = vi.hoisted<{ binding: object | null }>(() => ({
   binding: null,
@@ -91,54 +91,92 @@ vi.mock("@/lib/host", async (importOriginal) => ({
   useHostBinding: () => sources.binding,
 }));
 
+type ListOk = Extract<SandboxListFetchResult, { kind: "ok" }>;
+
 interface EnvHostList {
   readonly hosts: readonly EnvironmentHostRecordV13[];
 }
 
-interface HeldList {
-  readonly started: Promise<void>;
-  readonly send: () => Promise<Extract<SandboxListFetchResult, { kind: "ok" }>>;
-  readonly answer: (
-    value: Extract<SandboxListFetchResult, { kind: "ok" }>,
-  ) => void;
-}
-
 interface DestroyAnswer {
   readonly kind: "ok";
-  readonly settled: true;
+  readonly settled: boolean;
   readonly sandbox: SandboxSummary;
 }
 
-interface HeldDestroy {
-  readonly started: Promise<void>;
-  readonly send: () => Promise<DestroyAnswer>;
-  readonly answer: (value: DestroyAnswer) => void;
+/** One call held until the test answers it. */
+interface Gate<T> {
+  /** Resolves once the call is out. */
+  readonly sent: Promise<void>;
+  readonly send: () => Promise<T>;
+  readonly answer: (value: T) => void;
 }
 
-interface PageHarness {
+function gate<T>(): Gate<T> {
+  const sent = Promise.withResolvers<void>();
+  const response = Promise.withResolvers<T>();
+  return {
+    sent: sent.promise,
+    send: () => {
+      sent.resolve();
+      return response.promise;
+    },
+    answer: response.resolve,
+  };
+}
+
+/**
+ * Calls answered in the order they are made: a queued hold keeps its call
+ * out until the test answers it, a queued pass and an empty queue answer at
+ * once with the server's current value.
+ */
+class Reads<T> {
+  private readonly queue: Array<Gate<T> | null> = [];
+  private readonly holds: Gate<T>[] = [];
+  private readonly current: () => T;
+
+  constructor(current: () => T) {
+    this.current = current;
+  }
+
+  pass(): void {
+    this.queue.push(null);
+  }
+
+  hold(): Gate<T> {
+    const next = gate<T>();
+    this.queue.push(next);
+    this.holds.push(next);
+    return next;
+  }
+
+  call(): Promise<T> {
+    const next = this.queue.shift();
+    if (next === undefined || next === null) {
+      return Promise.resolve(this.current());
+    }
+    return next.send();
+  }
+
+  /** Answers every hold so no test leaves a call pending for the next. */
+  drain(): void {
+    this.queue.length = 0;
+    for (const held of this.holds.splice(0)) held.answer(this.current());
+  }
+}
+
+interface Harness {
   readonly client: QueryClient;
-  readonly directory: DirectoryDouble;
+  readonly directory: HostDirectoryService;
   readonly listKey: readonly unknown[];
   readonly registryKey: readonly unknown[];
-  readonly release: () => void;
-  armReads: (preReads: number) => void;
-  refetchPicker: () => Promise<void>;
-  /** The post-success sandbox-list refetch, once `listSandboxes` is entered. */
-  listRead: () => Promise<void>;
-  answerListEmpty: () => void;
-  releaseDirectory: () => void;
-  settleList: () => Promise<void>;
-  /**
-   * Resolves once `destroySandbox` is entered and its response is still held.
-   * The mutation reaches that call only after `onMutate` yields, so this is
-   * waited outside the `act` that started the press.
-   */
-  destroyStarted: () => Promise<void>;
-  answerDestroy: () => void;
-  /** Resolves the held registry refetch with the hosts table's old mirror. */
-  answerRegistry: (state: HostSandboxState) => void;
-  settleRegistry: () => Promise<void>;
+  readonly pickerKey: readonly unknown[];
+  readonly lists: Reads<ListOk>;
+  readonly registry: Reads<HostListResponse>;
+  readonly destroys: Reads<DestroyAnswer>;
+  readonly directoryReads: Reads<RemoteHostFetchOutcome>;
 }
+
+type Mode = "single" | "batch" | "offline";
 
 let sandboxActions: {
   readonly destroy: () => Promise<boolean>;
@@ -146,9 +184,8 @@ let sandboxActions: {
     request: SandboxDestroyBatchRequest,
   ) => Promise<readonly SandboxBatchResult[]>;
 } | null = null;
-let listedState: HostSandboxState = "awake";
 let restoreListLayout: (() => void) | null = null;
-let page: PageHarness | null = null;
+let page: Harness | null = null;
 const startedDirectories: HostDirectoryService[] = [];
 
 function emptyEnvList(): Promise<EnvHostList> {
@@ -159,11 +196,6 @@ const envHostQuery = queryOptions({
   queryKey: ENV_HOST_KEY,
   queryFn: emptyEnvList,
   enabled: false,
-});
-
-const hostPickerQuery = queryOptions({
-  queryKey: ["host-picker"],
-  queryFn: () => Promise.resolve([]),
 });
 
 /** The Hosts list the real scope hooks and the real destroy hooks paint. */
@@ -245,107 +277,6 @@ function presentationOf(
   });
 }
 
-class DirectoryDouble {
-  entries: HostDirectoryEntry[];
-  armed = false;
-  waiters: Array<(entries: readonly HostDirectoryEntry[]) => void> = [];
-  private readonly listeners = new Set<() => void>();
-  private readonly readGate = Promise.withResolvers<void>();
-
-  constructor(entry: HostDirectoryEntry) {
-    this.entries = [entry];
-  }
-
-  snapshot(): readonly HostDirectoryEntry[] {
-    return this.entries;
-  }
-
-  noteAnsweredSandboxState(hostId: string, state: HostSandboxState): void {
-    this.entries = this.entries.map((entry) => noteEntry(entry, hostId, state));
-    for (const listener of this.listeners) listener();
-  }
-
-  list(): Promise<readonly HostDirectoryEntry[]> {
-    if (!this.armed) return Promise.resolve(this.snapshot());
-    this.readGate.resolve();
-    return new Promise((resolve) => {
-      this.waiters.push(resolve);
-    });
-  }
-
-  release(): void {
-    const entries = this.snapshot();
-    const waiting = this.waiters.splice(0);
-    this.armed = false;
-    for (const resolve of waiting) resolve(entries);
-  }
-
-  refresh(): void {
-    return undefined;
-  }
-
-  findById(hostId: string): HostDirectoryEntry | null {
-    return this.entries.find((entry) => entry.hostId === hostId) ?? null;
-  }
-
-  getLocalHostId(): string | null {
-    return null;
-  }
-
-  getLocalEntry(): null {
-    return null;
-  }
-
-  onChange(listener: () => void): { readonly dispose: () => void } {
-    this.listeners.add(listener);
-    return {
-      dispose: () => {
-        this.listeners.delete(listener);
-      },
-    };
-  }
-
-  isRefreshing(): boolean {
-    return false;
-  }
-
-  onRefreshStateChange(): { readonly dispose: () => void } {
-    return { dispose: () => undefined };
-  }
-
-  /** Resolves when an armed `list()` is actually in flight. */
-  readStarted(): Promise<void> {
-    return this.readGate.promise;
-  }
-}
-
-function noteEntry(
-  entry: HostDirectoryEntry,
-  hostId: string,
-  state: HostSandboxState,
-): HostDirectoryEntry {
-  if (
-    !isRemoteHostDirectoryEntry(entry) ||
-    entry.hostId !== hostId ||
-    entry.sandbox === null ||
-    entry.sandbox.state === state
-  ) {
-    return entry;
-  }
-  const sandbox = entry.sandbox;
-  const next: RemoteHostDirectoryEntry = {
-    ...entry,
-    sandbox: {
-      state,
-      frozen: isSandboxFrozenInEffect(state, sandbox.frozen),
-      profile: sandbox.profile,
-      ownerTeamName: sandbox.ownerTeamName,
-      ownerTeamId: sandbox.ownerTeamId,
-    },
-  };
-  return next;
-}
-
 function testRow(state: HostSandboxState): SandboxSummary {
   return sandboxSummaryFixture({
     hostId: HOST,
@@ -355,17 +286,19 @@ function testRow(state: HostSandboxState): SandboxSummary {
   });
 }
 
-function listed(
-  state: HostSandboxState,
-): Extract<SandboxListFetchResult, { kind: "ok" }> {
+function listed(state: HostSandboxState): ListOk {
   return { kind: "ok", response: { sandboxes: [testRow(state)] } };
 }
 
-function emptyList(): Extract<SandboxListFetchResult, { kind: "ok" }> {
+function emptyList(): ListOk {
   return { kind: "ok", response: { sandboxes: [] } };
 }
 
-function registryItem(hostId: string, name: string): HostListItem {
+function registryItem(
+  hostId: string,
+  name: string,
+  state: HostSandboxState,
+): HostListItem {
   return {
     hostId,
     displayName: name,
@@ -374,7 +307,7 @@ function registryItem(hostId: string, name: string): HostListItem {
     publicKey: `key-${hostId}`,
     createdAt: "2026-10-28T00:00:00Z",
     updatePolicy: "manual",
-    sandboxState: "awake",
+    sandboxState: state,
     sandboxFrozen: false,
     status: {
       connectivity: "connectable",
@@ -387,15 +320,25 @@ function registryItem(hostId: string, name: string): HostListItem {
   };
 }
 
-function awakeRegistry(): HostListResponse {
-  return registryWith("awake");
+function registryWith(state: HostSandboxState): HostListResponse {
+  return {
+    hosts: [
+      registryItem(HOST, "test-box", state),
+      registryItem(OTHER, "other-box", "awake"),
+    ],
+  };
 }
 
-function registryWith(state: HostSandboxState): HostListResponse {
-  const host = registryItem(HOST, "test-box");
-  return {
-    hosts: [{ ...host, sandboxState: state }, registryItem(OTHER, "other-box")],
-  };
+function directoryEntry(state: HostSandboxState): RemoteHostDirectoryEntry {
+  const entry = sandboxHostEntry(HOST, null);
+  if (entry.sandbox === null) {
+    throw new Error("the sandbox directory fixture has no sandbox block");
+  }
+  return { ...entry, sandbox: { ...entry.sandbox, state } };
+}
+
+function directoryHosts(state: HostSandboxState): RemoteHostFetchOutcome {
+  return { kind: "hosts", entries: [directoryEntry(state)] };
 }
 
 function sandboxRecord(state: HostSandboxState): EnvironmentHostRecordV13 {
@@ -418,38 +361,11 @@ function sandboxRecord(state: HostSandboxState): EnvironmentHostRecordV13 {
   };
 }
 
-function holdList(): HeldList {
-  const requested = Promise.withResolvers<void>();
-  const response =
-    Promise.withResolvers<Extract<SandboxListFetchResult, { kind: "ok" }>>();
-  return {
-    started: requested.promise,
-    send: () => {
-      requested.resolve();
-      return response.promise;
-    },
-    answer: response.resolve,
-  };
-}
-
-function destroyedAnswer(): DestroyAnswer {
+function destroyAnswer(state: "destroyed" | "destroying"): DestroyAnswer {
   return {
     kind: "ok",
-    settled: true,
-    sandbox: testRow("destroyed"),
-  };
-}
-
-function holdDestroy(): HeldDestroy {
-  const requested = Promise.withResolvers<void>();
-  const response = Promise.withResolvers<DestroyAnswer>();
-  return {
-    started: requested.promise,
-    send: () => {
-      requested.resolve();
-      return response.promise;
-    },
-    answer: response.resolve,
+    settled: state === "destroyed",
+    sandbox: testRow(state),
   };
 }
 
@@ -466,28 +382,42 @@ function runner(): MockRunnerHost {
   });
 }
 
-function mountHarness(state: HostSandboxState): PageHarness {
-  listedState = state;
+/** The real directory, reading through `reads` as the viewer below. */
+async function startDirectory(
+  reads: Reads<RemoteHostFetchOutcome>,
+  identity: () => string,
+): Promise<HostDirectoryService> {
+  const directory = new HostDirectoryService({
+    runnerHost: runner(),
+    remoteFetcher: () => reads.call(),
+    onRegistryPollTick: null,
+    authContextId: identity,
+    credentialGeneration: () => 1,
+    localHostIdSeeder: () => Promise.resolve(null),
+  });
+  startedDirectories.push(directory);
+  await directory.start();
+  return directory;
+}
+
+/**
+ * Mounts the list with every source at `before`, the state the sandbox was in
+ * before the destroy: the list, the registry's mirror, the directory and the
+ * environment record. A read left unheld answers with that state too.
+ */
+async function mountHarness(before: HostSandboxState): Promise<Harness> {
   useAuthStore.setState({
     status: "signed-in",
     contextMetadata: { userId: VIEWER, username: "Viewer" },
   });
   const fake = createFakeSandboxBinding();
-  const directory = new DirectoryDouble(sandboxHostEntry(HOST, null));
-  const pendingRegistry: Array<(value: HostListResponse) => void> = [];
-  let holdRegistry = false;
-  let preReads = 0;
-  let seenReads = 0;
-  let listHold: HeldList | null = null;
-  let destroyHold: HeldDestroy | null = null;
-  const fetchRegisteredHosts = vi.fn<
-    (era: AuthEra) => Promise<HostListResponse | null>
-  >(() => {
-    if (!holdRegistry) return Promise.resolve(awakeRegistry());
-    return new Promise((resolve) => {
-      pendingRegistry.push(resolve);
-    });
-  });
+  const lists = new Reads<ListOk>(() => listed(before));
+  const registry = new Reads<HostListResponse>(() => registryWith(before));
+  const destroys = new Reads<DestroyAnswer>(() => destroyAnswer("destroyed"));
+  const directoryReads = new Reads<RemoteHostFetchOutcome>(() =>
+    directoryHosts(before),
+  );
+  const directory = await startDirectory(directoryReads, () => VIEWER);
   const costs: UserSandboxCost = {
     sandboxes: [],
     awakeBurnMillicreditsPerHour: 0,
@@ -502,30 +432,20 @@ function mountHarness(state: HostSandboxState): PageHarness {
         identity: VIEWER,
         credentialGeneration: 1,
       }),
-      fetchRegisteredHosts,
+      fetchRegisteredHosts: () => registry.call(),
       getSandboxCosts: () => Promise.resolve({ kind: "ok" as const, costs }),
     },
     directory,
   };
   sources.binding = binding;
-  binding.auth.listSandboxes.mockImplementation(() => {
-    if (listHold === null) return Promise.resolve(listed(listedState));
-    seenReads += 1;
-    if (seenReads <= preReads) return Promise.resolve(listed(listedState));
-    return listHold.send();
-  });
-  binding.auth.destroySandbox.mockImplementation(() => {
-    if (destroyHold === null) return Promise.resolve(destroyedAnswer());
-    return destroyHold.send();
-  });
+  binding.auth.listSandboxes.mockImplementation(() => lists.call());
+  binding.auth.destroySandbox.mockImplementation(() => destroys.call());
   const client = new QueryClient({
     defaultOptions: {
       queries: { retry: false, gcTime: 0, staleTime: Infinity },
     },
   });
-  client.setQueryData(ENV_HOST_KEY, { hosts: [sandboxRecord("awake")] });
-  const listKey = sandboxQueryKeys.list(binding.auth, VIEWER);
-  const registryKey = authQueryKeys.registeredHosts(binding.auth, VIEWER);
+  client.setQueryData(ENV_HOST_KEY, { hosts: [sandboxRecord(before)] });
   render(
     <HostRuntimeTestProvider>
       <QueryClientProvider client={client}>
@@ -538,69 +458,26 @@ function mountHarness(state: HostSandboxState): PageHarness {
   return {
     client,
     directory,
-    listKey,
-    registryKey,
-    release: () => {
-      holdRegistry = false;
-      for (const resolve of pendingRegistry.splice(0)) resolve(awakeRegistry());
-      listHold?.answer(emptyList());
-      directory.release();
-      client.clear();
-    },
-    armReads: (reads: number) => {
-      holdRegistry = true;
-      directory.armed = true;
-      preReads = reads;
-      seenReads = 0;
-      listHold = holdList();
-      destroyHold = holdDestroy();
-    },
-    refetchPicker: () =>
-      client.refetchQueries({ queryKey: hostPickerQuery.queryKey }),
-    listRead: () => {
-      if (listHold === null) {
-        throw new Error("the list hold is not armed");
-      }
-      return listHold.started;
-    },
-    answerListEmpty: () => {
-      listHold?.answer(emptyList());
-    },
-    releaseDirectory: () => {
-      directory.release();
-    },
-    settleList: () => settleQuery(client, listKey),
-    destroyStarted: () => {
-      if (destroyHold === null) {
-        throw new Error("the destroy did not start");
-      }
-      return destroyHold.started;
-    },
-    answerDestroy: () => {
-      if (destroyHold === null) {
-        throw new Error("the destroy did not start");
-      }
-      destroyHold.answer(destroyedAnswer());
-    },
-    answerRegistry: (state: HostSandboxState) => {
-      const waiting = pendingRegistry.splice(0);
-      if (waiting.length === 0) {
-        throw new Error("the stale hosts read did not land");
-      }
-      const mirror = registryWith(state);
-      for (const resolve of waiting) resolve(mirror);
-    },
-    settleRegistry: () => settleQuery(client, registryKey),
+    listKey: sandboxQueryKeys.list(binding.auth, VIEWER),
+    registryKey: authQueryKeys.registeredHosts(binding.auth, VIEWER),
+    pickerKey: uiQueryKeys.hostPicker(registerHostPickerDirectory(directory)),
+    lists,
+    registry,
+    destroys,
+    directoryReads,
   };
 }
 
-function settleQuery(
+/** Resolves once the query holds an answer and no read of it is out. */
+function answered(
   client: QueryClient,
   queryKey: readonly unknown[],
 ): Promise<void> {
   return new Promise((resolve) => {
     const finish = (): void => {
-      if (client.getQueryState(queryKey)?.fetchStatus === "fetching") return;
+      const state = client.getQueryState(queryKey);
+      if (state === undefined || state.data === undefined) return;
+      if (state.fetchStatus === "fetching") return;
       unsubscribe();
       resolve();
     };
@@ -609,42 +486,18 @@ function settleQuery(
   });
 }
 
-function paintState(mode: "single" | "batch" | "offline"): HostSandboxState {
+/** Lets the query answers already in the cache reach the screen. */
+async function settle(
+  client: QueryClient,
+  ...keys: ReadonlyArray<readonly unknown[]>
+): Promise<void> {
+  await act(() => Promise.all(keys.map((key) => answered(client, key))));
+}
+
+function beforeState(mode: Mode): HostSandboxState {
   if (mode === "batch") return "suspended";
   if (mode === "offline") return "stopped";
   return "awake";
-}
-
-async function paint(
-  mode: "single" | "batch" | "offline",
-): Promise<PageHarness> {
-  const harness = mountHarness(paintState(mode));
-  page = harness;
-  await screen.findByTestId(ROW_ID);
-  await waitFor(() => {
-    const registry = harness.client.getQueryData<HostListResponse>(
-      harness.registryKey,
-    );
-    expect(
-      registry?.hosts.find((host) => host.hostId === HOST)?.sandboxState,
-    ).toBe("awake");
-    const list = harness.client.getQueryData<SandboxListResponse>(
-      harness.listKey,
-    );
-    expect(list?.sandboxes.some((row) => row.hostId === HOST)).toBe(true);
-    // The list's word is what the headings must already show. An environment
-    // record paints the row under Awake before that read lands.
-    if (mode === "single") {
-      expect(headingCount("Awake")).toBe("· 1");
-    } else if (mode === "batch") {
-      expect(headingCount("Suspended")).toBe("· 1");
-      expect(headingCount("Awake")).toBe("· 0");
-    } else {
-      expect(headingCount("Offline")).toBe("· 1");
-      expect(screen.getByTestId("hosts-remove-offline-sandboxes")).toBeTruthy();
-    }
-  });
-  return harness;
 }
 
 function headingCount(title: string): string | null {
@@ -652,79 +505,40 @@ function headingCount(title: string): string | null {
   return heading?.nextElementSibling?.textContent ?? null;
 }
 
-function assertNeverUnderAwake(): void {
-  if (screen.queryByTestId(ROW_ID) !== null) {
-    throw new Error("the destroyed sandbox is back under Awake");
-  }
-  const awake = headingCount("Awake");
-  if (awake !== null && awake !== "· 0") {
-    throw new Error("Awake still counts the destroyed sandbox");
-  }
-}
-
-/**
- * Start the mutation and end `act` before anything waits on it. Awaiting the
- * mutation inside the `act` that starts it never settles: the query scheduler
- * is a microtask, and `act` will not flush one while its callback is waiting.
- */
-function beginMutation<T>(run: () => Promise<T>): Promise<T> {
-  const started: Promise<T>[] = [];
-  act(() => {
-    started.push(run());
-  });
-  const pending = started.at(0);
-  if (pending === undefined) {
-    throw new Error("the destroy did not start");
-  }
-  return pending;
-}
-
-/** Commit the render the mutation already wrote. Does not wait for a read. */
-async function flushRender(): Promise<void> {
-  await Promise.resolve();
-  act(() => undefined);
-}
-
-async function answerHeldDestroy<T>(
-  harness: PageHarness,
-  pending: Promise<T>,
-): Promise<T> {
-  await harness.destroyStarted();
-  harness.answerDestroy();
-  return pending;
-}
-
-async function openRace(
-  harness: PageHarness,
-  mode: "single" | "batch",
-): Promise<{ readonly picker: Promise<void> }> {
-  harness.armReads(mode === "batch" ? 1 : 0);
+async function paint(mode: Mode): Promise<Harness> {
+  const harness = await mountHarness(beforeState(mode));
+  page = harness;
+  await settle(
+    harness.client,
+    harness.registryKey,
+    harness.listKey,
+    harness.pickerKey,
+  );
   if (mode === "single") {
-    const pending = beginMutation(() => actions().destroy());
-    const destroyed = await answerHeldDestroy(harness, pending);
-    await flushRender();
-    expect(destroyed).toBe(true);
+    expect(headingCount("Awake")).toBe("· 1");
+  } else if (mode === "batch") {
+    expect(headingCount("Suspended")).toBe("· 1");
   } else {
-    const pending = beginMutation(() =>
-      actions().batch({
-        startedBy: VIEWER,
-        targets: [
-          {
-            sandboxId: DESTROY_TARGET.id,
-            hostId: DESTROY_TARGET.hostId,
-            name: DESTROY_TARGET.displayName,
-          },
-        ],
-      }),
-    );
-    const results = await answerHeldDestroy(harness, pending);
-    await flushRender();
-    expect(results[0]?.outcome.kind).toBe("destroyed");
+    expect(headingCount("Offline")).toBe("· 1");
+    expect(screen.getByTestId("hosts-remove-offline-sandboxes")).toBeTruthy();
   }
-  assertNeverUnderAwake();
-  // Returning the refetch promise from this async function would await it.
-  // That read stays pending until answerDirectory releases the directory.
-  return { picker: harness.refetchPicker() };
+  return harness;
+}
+
+/** The destroyed sandbox is in no group, and no heading counts it. */
+function assertRowGone(): void {
+  if (screen.queryByTestId(ROW_ID) !== null) {
+    throw new Error("the destroyed sandbox is back in the list");
+  }
+  for (const title of HEADINGS) {
+    const count = headingCount(title);
+    if (count !== null && count !== "· 0") {
+      throw new Error(`the destroyed sandbox is back under ${title}`);
+    }
+  }
+  if (screen.queryByTestId("hosts-remove-offline-sandboxes") !== null) {
+    throw new Error("the destroyed sandbox is back under Offline");
+  }
 }
 
 function actions(): NonNullable<typeof sandboxActions> {
@@ -734,47 +548,95 @@ function actions(): NonNullable<typeof sandboxActions> {
   return sandboxActions;
 }
 
-async function answerOmittingList(harness: PageHarness): Promise<void> {
-  await harness.listRead();
-  harness.answerListEmpty();
-  await harness.settleList();
-  await flushRender();
-  const list = harness.client.getQueryData<SandboxListResponse>(
-    harness.listKey,
-  );
-  if ((list?.sandboxes.length ?? 0) !== 0) {
-    throw new Error("the omitting list read did not land");
-  }
+/**
+ * Presses destroy (one row, or the batch of that one row) and answers it.
+ * The press's `act` ends before the answer is given: the destroy is sent only
+ * after `onMutate` yields. Resolves with the mutation's own result, after its
+ * `onSuccess` or `onSettled` has run.
+ */
+async function pressAndAnswer(
+  harness: Harness,
+  mode: "single" | "batch",
+  answer: DestroyAnswer,
+): Promise<boolean> {
+  const held = harness.destroys.hold();
+  const started: Array<Promise<boolean>> = [];
+  act(() => {
+    if (mode === "single") {
+      started.push(actions().destroy());
+      return;
+    }
+    started.push(
+      actions()
+        .batch({
+          startedBy: VIEWER,
+          targets: [
+            {
+              sandboxId: DESTROY_TARGET.id,
+              hostId: DESTROY_TARGET.hostId,
+              name: DESTROY_TARGET.displayName,
+            },
+          ],
+        })
+        .then((results) => results[0]?.outcome.kind === "destroyed"),
+    );
+  });
+  const pending = started.at(0);
+  if (pending === undefined) throw new Error("the destroy did not start");
+  await held.sent;
+  held.answer(answer);
+  return act(() => pending);
 }
 
-async function answerDirectory(
-  harness: PageHarness,
-  picker: Promise<void>,
-): Promise<void> {
-  await harness.directory.readStarted();
-  harness.releaseDirectory();
-  await picker;
-  await flushRender();
+/** A list read sent now; resolves once its answer is in the cache. */
+async function listRead(harness: Harness, answer: ListOk): Promise<void> {
+  const held = harness.lists.hold();
+  const read = harness.client.refetchQueries({
+    queryKey: harness.listKey,
+    exact: true,
+  });
+  await held.sent;
+  held.answer(answer);
+  await act(() => read);
 }
 
-function assertAnsweredRecords(harness: PageHarness): void {
-  const entry = harness.directory
-    .snapshot()
-    .find((item) => item.hostId === HOST);
+function directoryState(directory: HostDirectoryService): string | null {
+  const entry = directory.snapshot().find((item) => item.hostId === HOST);
   if (
     entry === undefined ||
     !isRemoteHostDirectoryEntry(entry) ||
     entry.sandbox === null
   ) {
-    throw new Error("the directory has no sandbox row for the destroyed host");
+    return null;
   }
-  expect(entry.sandbox.state).toBe("destroyed");
+  return entry.sandbox.state;
+}
+
+function registryState(harness: Harness): HostSandboxState | null {
   const registry = harness.client.getQueryData<HostListResponse>(
     harness.registryKey,
   );
-  expect(
-    registry?.hosts.find((host) => host.hostId === HOST)?.sandboxState,
-  ).toBe("destroyed");
+  return (
+    registry?.hosts.find((host) => host.hostId === HOST)?.sandboxState ?? null
+  );
+}
+
+function assertDirectoryKeptAnswer(
+  harness: Harness,
+  state: HostSandboxState,
+): void {
+  if (directoryState(harness.directory) !== state) {
+    throw new Error("the directory took the read sent before the answer");
+  }
+}
+
+/** The answer is on every record the list falls back to, in its own turn. */
+function assertAnsweredRecords(harness: Harness): void {
+  expect(directoryState(harness.directory)).toBe("destroyed");
+  expect(registryState(harness)).toBe("destroyed");
+  const registry = harness.client.getQueryData<HostListResponse>(
+    harness.registryKey,
+  );
   expect(
     registry?.hosts.find((host) => host.hostId === OTHER)?.sandboxState,
   ).toBe("awake");
@@ -784,39 +646,56 @@ function assertAnsweredRecords(harness: PageHarness): void {
   );
 }
 
+/**
+ * A directory read and the answer race. The directory read is sent before
+ * the destroy answers and still carries the sandbox's old state; the
+ * mutation's own directory refresh joins it. The registry read the answer
+ * starts returns the hosts table's lagging mirror.
+ */
 async function runRace(
   mode: "single" | "batch",
   order: "list-first" | "directory-first",
 ): Promise<void> {
   const harness = await paint(mode);
-  const { picker } = await openRace(harness, mode);
-  if (order === "list-first") {
-    await answerOmittingList(harness);
-    assertNeverUnderAwake();
-    await answerDirectory(harness, picker);
-  } else {
-    await answerDirectory(harness, picker);
-    assertNeverUnderAwake();
-    await answerOmittingList(harness);
-  }
-  assertNeverUnderAwake();
+  const before = beforeState(mode);
+  const staleDirectory = harness.directoryReads.hold();
+  const directoryRefresh = harness.directory.refresh();
+  await staleDirectory.sent;
+  // The batch reads the list once before it sends any destroy.
+  if (mode === "batch") harness.lists.pass();
+  const omitting = harness.lists.hold();
+  const staleRegistry = harness.registry.hold();
+  expect(await pressAndAnswer(harness, mode, destroyAnswer("destroyed"))).toBe(
+    true,
+  );
+  assertRowGone();
   assertAnsweredRecords(harness);
-}
-
-function assertLeftTheOfflineList(): void {
-  if (screen.queryByTestId(ROW_ID) !== null) {
-    throw new Error("the destroyed sandbox is back under Offline");
+  const answerList = async (): Promise<void> => {
+    await omitting.sent;
+    omitting.answer(emptyList());
+    await settle(harness.client, harness.listKey);
+  };
+  const answerDirectory = async (): Promise<void> => {
+    staleDirectory.answer(directoryHosts(before));
+    await act(() => directoryRefresh);
+    await settle(harness.client, harness.pickerKey);
+  };
+  if (order === "list-first") {
+    await answerList();
+    assertRowGone();
+    await answerDirectory();
+  } else {
+    await answerDirectory();
+    assertRowGone();
+    await answerList();
   }
-  const offline = headingCount("Offline");
-  if (offline !== null && offline !== "· 0") {
-    throw new Error("the destroyed sandbox is back under Offline");
-  }
-  if (screen.queryByTestId("hosts-remove-offline-sandboxes") !== null) {
-    throw new Error("the destroyed sandbox is back under Offline");
-  }
-  if (screen.queryByTestId("hosts-segment-sandboxes") !== null) {
-    throw new Error("the destroyed sandbox is back under Offline");
-  }
+  assertRowGone();
+  await staleRegistry.sent;
+  staleRegistry.answer(registryWith(before));
+  await settle(harness.client, harness.registryKey);
+  expect(registryState(harness)).toBe(before);
+  assertRowGone();
+  assertDirectoryKeptAnswer(harness, "destroyed");
 }
 
 function batchSettled(client: QueryClient): Promise<void> {
@@ -842,41 +721,133 @@ async function runStaleMirror(): Promise<void> {
   act(() => {
     fireEvent.click(screen.getByTestId("hosts-remove-offline-sandboxes"));
   });
-  await act(async () => {
-    await Promise.resolve();
-  });
   const confirm = screen.getByTestId("confirm-action");
   if (!(confirm instanceof HTMLButtonElement) || confirm.disabled) {
     throw new Error("the remove dialog is not ready");
   }
-  harness.armReads(1);
+  harness.lists.pass();
+  const omitting = harness.lists.hold();
+  const staleRegistry = harness.registry.hold();
+  const held = harness.destroys.hold();
   const settled = batchSettled(harness.client);
   act(() => {
     fireEvent.click(confirm);
   });
-  await harness.destroyStarted();
-  harness.answerDestroy();
-  await settled;
-  await flushRender();
-  assertLeftTheOfflineList();
-  await answerOmittingList(harness);
-  harness.answerRegistry("stopped");
-  await harness.settleRegistry();
-  await harness.client.fetchQuery({
-    queryKey: ENV_HOST_KEY,
-    queryFn: () => Promise.resolve({ hosts: [sandboxRecord("stopped")] }),
-  });
-  await flushRender();
-  const registry = harness.client.getQueryData<HostListResponse>(
-    harness.registryKey,
+  await held.sent;
+  held.answer(destroyAnswer("destroyed"));
+  await act(() => settled);
+  assertRowGone();
+  await omitting.sent;
+  omitting.answer(emptyList());
+  await settle(harness.client, harness.listKey);
+  await staleRegistry.sent;
+  staleRegistry.answer(registryWith("stopped"));
+  await settle(harness.client, harness.registryKey);
+  await act(() =>
+    harness.client.fetchQuery({
+      queryKey: ENV_HOST_KEY,
+      queryFn: () => Promise.resolve({ hosts: [sandboxRecord("stopped")] }),
+    }),
   );
-  if (
-    registry?.hosts.find((host) => host.hostId === HOST)?.sandboxState !==
-    "stopped"
-  ) {
-    throw new Error("the stale hosts read did not land");
-  }
-  assertLeftTheOfflineList();
+  expect(registryState(harness)).toBe("stopped");
+  assertRowGone();
+}
+
+/**
+ * A 202: the destroy outlasted the server's deadline and answered
+ * `destroying`. The mutation's own list read lists the host as destroying,
+ * a later one omits it, the registry read the answer started returns the
+ * old mirror, and a directory read sent before the answer lands after it.
+ */
+async function runDestroying(): Promise<void> {
+  const harness = await paint("single");
+  const staleDirectory = harness.directoryReads.hold();
+  const directoryRefresh = harness.directory.refresh();
+  await staleDirectory.sent;
+  const destroyingList = harness.lists.hold();
+  const staleRegistry = harness.registry.hold();
+  expect(
+    await pressAndAnswer(harness, "single", destroyAnswer("destroying")),
+  ).toBe(false);
+  assertRowGone();
+  await destroyingList.sent;
+  destroyingList.answer(listed("destroying"));
+  await settle(harness.client, harness.listKey);
+  assertRowGone();
+  await staleRegistry.sent;
+  staleRegistry.answer(registryWith("awake"));
+  await settle(harness.client, harness.registryKey);
+  staleDirectory.answer(directoryHosts("awake"));
+  await act(() => directoryRefresh);
+  await settle(harness.client, harness.pickerKey);
+  assertRowGone();
+  await listRead(harness, emptyList());
+  expect(registryState(harness)).toBe("awake");
+  assertRowGone();
+  assertDirectoryKeptAnswer(harness, "destroying");
+}
+
+/**
+ * A list read and a registry read sent before the answer, both listing the
+ * sandbox as it was, land after it. Then the list omits the host and the
+ * registry's mirror still lags.
+ */
+async function runPreAnswerReads(): Promise<void> {
+  const harness = await paint("single");
+  const earlyList = harness.lists.hold();
+  const earlyListRead = harness.client.refetchQueries({
+    queryKey: harness.listKey,
+    exact: true,
+  });
+  await earlyList.sent;
+  const earlyRegistry = harness.registry.hold();
+  const earlyRegistryRead = harness.client.refetchQueries({
+    queryKey: harness.registryKey,
+    exact: true,
+  });
+  await earlyRegistry.sent;
+  const omitting = harness.lists.hold();
+  const staleRegistry = harness.registry.hold();
+  expect(
+    await pressAndAnswer(harness, "single", destroyAnswer("destroyed")),
+  ).toBe(true);
+  assertRowGone();
+  earlyList.answer(listed("awake"));
+  earlyRegistry.answer(registryWith("awake"));
+  await act(() => Promise.all([earlyListRead, earlyRegistryRead]));
+  assertRowGone();
+  await omitting.sent;
+  omitting.answer(emptyList());
+  await settle(harness.client, harness.listKey);
+  await staleRegistry.sent;
+  staleRegistry.answer(registryWith("awake"));
+  await settle(harness.client, harness.registryKey);
+  expect(registryState(harness)).toBe("awake");
+  assertRowGone();
+}
+
+/**
+ * The answer stands through a list read that agrees with it and one that
+ * omits the host. A list read sent after it that lists the host as failed
+ * (the destroy did not finish) drops it, and the row is back under Offline.
+ */
+async function runRelease(): Promise<void> {
+  const harness = await paint("single");
+  const destroyingList = harness.lists.hold();
+  expect(
+    await pressAndAnswer(harness, "single", destroyAnswer("destroying")),
+  ).toBe(false);
+  await destroyingList.sent;
+  destroyingList.answer(listed("destroying"));
+  await settle(harness.client, harness.listKey);
+  expect(answeredDestroyState(HOST)).toBe("destroying");
+  await listRead(harness, emptyList());
+  expect(answeredDestroyState(HOST)).toBe("destroying");
+  assertRowGone();
+  await listRead(harness, listed("failed"));
+  expect(answeredDestroyState(HOST)).toBeNull();
+  expect(screen.getByTestId(ROW_ID)).toBeTruthy();
+  expect(headingCount("Offline")).toBe("· 1");
 }
 
 function paneHeight(element: Element): number {
@@ -943,7 +914,17 @@ describe("a destroy answer keeps the host list and the directory on one state", 
 
   afterEach(() => {
     cleanup();
-    page?.release();
+    if (page !== null) {
+      for (const reads of [
+        page.lists,
+        page.registry,
+        page.destroys,
+        page.directoryReads,
+      ]) {
+        reads.drain();
+      }
+      page.client.clear();
+    }
     page = null;
     sources.binding = null;
     sandboxActions = null;
@@ -956,11 +937,11 @@ describe("a destroy answer keeps the host list and the directory on one state", 
     clearAnsweredDestroyStates();
   });
 
-  it("drops the row at once when the omitting list read lands before the directory read", async () => {
+  it("drops the row at once when the omitting list read lands before the stale directory read", async () => {
     await runRace("single", "list-first");
   });
 
-  it("drops the row at once when the directory read lands before the omitting list read", async () => {
+  it("drops the row at once when the stale directory read lands before the omitting list read", async () => {
     await runRace("single", "directory-first");
   });
 
@@ -968,7 +949,7 @@ describe("a destroy answer keeps the host list and the directory on one state", 
     await runRace("batch", "list-first");
   });
 
-  it("drops a batch row at once when the directory read lands first", async () => {
+  it("drops a batch row at once when the stale directory read lands first", async () => {
     await runRace("batch", "directory-first");
   });
 
@@ -976,39 +957,64 @@ describe("a destroy answer keeps the host list and the directory on one state", 
     await runStaleMirror();
   });
 
-  it("a later directory refresh replaces the noted destroy answer", async () => {
-    const host = runner();
-    const remoteFetcher: RemoteHostFetcher = () =>
-      Promise.resolve({
-        kind: "hosts",
-        entries: [sandboxHostEntry(HOST, null)],
+  it("keeps a 202 destroying answer through a destroying list read, an omitting one and stale reads", async () => {
+    await runDestroying();
+  });
+
+  it("a list read and a registry read sent before the answer do not bring the row back", async () => {
+    await runPreAnswerReads();
+  });
+
+  it("the answer stands until a list read sent after it lists the host outside the destroy", async () => {
+    await runRelease();
+  });
+
+  it("drops the answered destroys when another account signs in", async () => {
+    const harness = await paint("single");
+    const omitting = harness.lists.hold();
+    expect(
+      await pressAndAnswer(harness, "single", destroyAnswer("destroyed")),
+    ).toBe(true);
+    await omitting.sent;
+    omitting.answer(emptyList());
+    await settle(harness.client, harness.listKey);
+    expect(answeredDestroyState(HOST)).toBe("destroyed");
+    act(() => {
+      useAuthStore.setState({
+        status: "signed-in",
+        contextMetadata: { userId: "someone-else", username: "Someone" },
       });
-    const directory = new HostDirectoryService({
-      runnerHost: host,
-      remoteFetcher,
-      onRegistryPollTick: null,
-      authContextId: null,
-      credentialGeneration: null,
-      localHostIdSeeder: () => Promise.resolve(null),
     });
-    startedDirectories.push(directory);
-    await directory.start();
-    expect(sandboxStateOf(directory)).toBe("awake");
+    expect(answeredDestroyState(HOST)).toBeNull();
+  });
+
+  it("a directory refresh sent before the note commits under it; one sent after replaces it", async () => {
+    const reads = new Reads<RemoteHostFetchOutcome>(() =>
+      directoryHosts("awake"),
+    );
+    const directory = await startDirectory(reads, () => VIEWER);
+    const early = reads.hold();
+    const earlyRefresh = directory.refresh();
+    await early.sent;
     directory.noteAnsweredSandboxState(HOST, "destroyed");
-    expect(sandboxStateOf(directory)).toBe("destroyed");
+    expect(directoryState(directory)).toBe("destroyed");
+    early.answer(directoryHosts("awake"));
+    await earlyRefresh;
+    if (directoryState(directory) !== "destroyed") {
+      throw new Error("the directory took the read sent before the answer");
+    }
     await directory.refresh();
-    expect(sandboxStateOf(directory)).toBe("awake");
+    expect(directoryState(directory)).toBe("awake");
+  });
+
+  it("a note over rows another identity committed changes nothing", async () => {
+    let identity = VIEWER;
+    const reads = new Reads<RemoteHostFetchOutcome>(() =>
+      directoryHosts("awake"),
+    );
+    const directory = await startDirectory(reads, () => identity);
+    identity = "someone-else";
+    directory.noteAnsweredSandboxState(HOST, "destroyed");
+    expect(directoryState(directory)).toBe("awake");
   });
 });
-
-function sandboxStateOf(directory: HostDirectoryService): string | null {
-  const entry = directory.snapshot().find((item) => item.hostId === HOST);
-  if (
-    entry === undefined ||
-    !isRemoteHostDirectoryEntry(entry) ||
-    entry.sandbox === null
-  ) {
-    return null;
-  }
-  return entry.sandbox.state;
-}

@@ -77,6 +77,7 @@ export interface HostOverviewMainTabProps {
     readonly item: HostListItem;
     readonly mutation: UpdateHostVersionPolicyMutation;
     readonly writable: boolean;
+    readonly statusLine: string | null;
   } | null;
   readonly versions: VersionPickerProps | null;
   readonly inFlight: boolean;
@@ -264,6 +265,7 @@ function HostOverviewUpdatesGroup(props: {
             item={props.autoUpdate.item}
             mutation={props.autoUpdate.mutation}
             writable={props.autoUpdate.writable}
+            statusLine={props.autoUpdate.statusLine}
             className=""
           />
         </div>

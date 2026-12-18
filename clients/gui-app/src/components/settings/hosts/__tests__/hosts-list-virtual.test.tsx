@@ -42,6 +42,7 @@ function computerRow(
     policyRoute: { kind: "registry" },
     canUpdate: false,
     isQueuedForUpdate: false,
+    versionLine: null,
     overrideEntries: [],
     hasDifferences,
   };

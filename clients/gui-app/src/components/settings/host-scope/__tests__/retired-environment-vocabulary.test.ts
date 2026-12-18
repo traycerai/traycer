@@ -197,6 +197,11 @@ const ALLOWED_COPY: ReadonlyArray<VocabularyAllowance> = [
     file: "components/settings/panels/provider-skill-source-badge.ts",
     texts: ["Local"],
   },
+  // A still-local host seen from Personal: the Local environment it still runs on.
+  {
+    file: "components/settings/panels/host-overview-panel.tsx",
+    texts: ["Local"],
+  },
   // Approved Environments UX prototype copy: the host Skills segment and the
   // model-provider source column name a source that lives on the computer.
   {

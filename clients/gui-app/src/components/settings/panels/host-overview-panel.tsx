@@ -2102,6 +2102,7 @@ export function HostOverviewPanel(props: {
               item: registryItem,
               mutation: policyMutation,
               writable: policyWritable,
+              statusLine: pageCtx?.versionLine ?? null,
             }
       }
       versions={

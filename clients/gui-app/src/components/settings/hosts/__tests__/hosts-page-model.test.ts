@@ -31,6 +31,7 @@ function row(hostId: string, hasDifferences: boolean): HostListRowItem {
     policyRoute: { kind: "registry" },
     canUpdate: false,
     isQueuedForUpdate: false,
+    versionLine: null,
     overrideEntries: [],
     hasDifferences,
   };

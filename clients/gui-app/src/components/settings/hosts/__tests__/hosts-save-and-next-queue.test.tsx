@@ -90,6 +90,7 @@ function computerRow(hostId: string): HostListRowItem {
     policyRoute: { kind: "registry" },
     canUpdate: false,
     isQueuedForUpdate: false,
+    versionLine: null,
     overrideEntries: [],
     hasDifferences: false,
   };

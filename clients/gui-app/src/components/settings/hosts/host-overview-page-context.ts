@@ -11,6 +11,8 @@ export interface HostOverviewPageContextValue {
   readonly isStillLocalViewedFromPersonal: boolean;
   readonly onOpenStillLocalSettings: (() => void) | null;
   readonly duplicateShortId: string | null;
+  /** The selected row's version line, shown on its Auto-update row. */
+  readonly versionLine: string | null;
   readonly overrideEntries: readonly HostOverrideSummaryEntry[];
 }
 

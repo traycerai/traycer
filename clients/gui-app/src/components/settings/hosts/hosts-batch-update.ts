@@ -12,6 +12,7 @@ import {
   useAuthSavePress,
   type PressedCloudSave,
 } from "@/hooks/environment/use-environment-cloud";
+import { recordAnsweredDesiredVersion } from "@/hooks/environment/answered-desired-versions";
 import { refreshEnvironmentHostLists } from "@/hooks/environment/environment-host-list-key";
 import { sandboxFailureMessage } from "@/hooks/sandboxes/sandbox-failure-copy";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
@@ -30,6 +31,9 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 type HostBinding = HostRuntimeBinding<HostRpcRegistry>;
 
 export const BATCH_UPDATE_CONCURRENCY = 6;
+
+/** Writes one target's answered desired version onto the cached host lists. */
+type RecordAnsweredVersion = (hostId: string, version: string) => void;
 
 export type HostBatchUpdateState =
   | { readonly kind: "updating" }
@@ -126,9 +130,11 @@ async function updateSandboxBatchTarget(
   binding: HostBinding,
   target: HostListRowItem,
   version: string,
+  recordAnswer: RecordAnsweredVersion,
 ): Promise<HostBatchUpdateTargetResult> {
   try {
     await writeTargetVersionPolicy(binding, target, version);
+    recordAnswer(target.hostId, version);
     const kind =
       target.sandboxBucket === "suspended" ? "queued-resume" : "updating";
     return makeTargetResult(target, version, { kind });
@@ -185,10 +191,11 @@ async function updateSingleBatchTarget(
   binding: HostBinding,
   target: HostListRowItem,
   fallbackTargetVersion: string,
+  recordAnswer: RecordAnsweredVersion,
 ): Promise<HostBatchUpdateTargetResult> {
   const version = target.latestAvailableVersion ?? fallbackTargetVersion;
   if (target.kind === "sandbox") {
-    return updateSandboxBatchTarget(binding, target, version);
+    return updateSandboxBatchTarget(binding, target, version, recordAnswer);
   }
   const direct = await tryDirectOnlineComputerInstall(binding, target, version);
   if (direct !== null) {
@@ -196,6 +203,7 @@ async function updateSingleBatchTarget(
   }
   try {
     await writeTargetVersionPolicy(binding, target, version);
+    recordAnswer(target.hostId, version);
     return makeTargetResult(target, version, { kind: "queued-checkin" });
   } catch (err) {
     const detail =
@@ -235,6 +243,16 @@ export function useHostsBatchUpdateMutation(): UseMutationResult<
             throw new Error("You don't have permission to update these hosts.");
           }
           const { targets, targetVersion } = request;
+          const recordAnswer: RecordAnsweredVersion = (hostId, version) => {
+            recordAnsweredDesiredVersion(
+              queryClient,
+              hostId,
+              version,
+              () =>
+                (useAuthStore.getState().contextMetadata?.userId ?? null) ===
+                userId,
+            );
+          };
           const eligible = targets.filter(
             (target) =>
               target.policyRoute.kind === "registry" ||
@@ -254,6 +272,7 @@ export function useHostsBatchUpdateMutation(): UseMutationResult<
                 binding,
                 target,
                 targetVersion,
+                recordAnswer,
               );
             }
           };

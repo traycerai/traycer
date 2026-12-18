@@ -10,7 +10,6 @@ import { Button } from "@/components/ui/button";
 import {
   Dialog,
   DialogContent,
-  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -154,16 +153,13 @@ function HostsBatchUpdateDialogInner(props: {
       <DialogContent
         className="w-full sm:max-w-lg"
         data-testid="hosts-batch-update-dialog"
+        aria-describedby={undefined}
       >
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <CircleArrowUp className="size-5 shrink-0 text-primary" />
             <span>{title}</span>
           </DialogTitle>
-          <DialogDescription>
-            Suspended sandboxes update when they resume; online hosts install
-            without ending active sessions.
-          </DialogDescription>
         </DialogHeader>
 
         <ul

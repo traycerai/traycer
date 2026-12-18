@@ -919,6 +919,7 @@ describe("<HostAutoUpdateRow/> smoke (not the subject here, mounted only to prov
         }}
         mutation={policyMutationFixture()}
         writable
+        statusLine={null}
         className=""
       />,
     );

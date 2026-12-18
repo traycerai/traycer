@@ -9,19 +9,26 @@ import type {
 } from "@traycer/protocol/host/host-status";
 import type { HostDirectoryService } from "@/lib/host";
 import { authQueryKeys, hostQueryKeys } from "@/lib/query-keys";
+import { useAuthStore } from "@/stores/auth/auth-store";
+
+type AnsweredDestroyState = Extract<
+  HostSandboxState,
+  "destroying" | "destroyed"
+>;
 
 interface AnsweredDestroyMark {
-  readonly state: HostSandboxState;
+  readonly state: AnsweredDestroyState;
   readonly readOrder: number;
 }
 
 const answeredDestroyMarks = new Map<string, AnsweredDestroyMark>();
 let sandboxListReadOrder = 0;
+let clearsOnAccountChange = false;
 
 /**
- * The destroy answer still standing for this host. A sandbox-list read sent
- * after it, which still contains the host, drops the mark. A hosts-table read
- * does not.
+ * The destroy answer still standing for this host. Only a sandbox-list read
+ * sent after it, which lists the host in a state outside the destroy, drops
+ * it. A hosts-table read never does.
  */
 export function answeredDestroyState(hostId: string): HostSandboxState | null {
   return answeredDestroyMarks.get(hostId)?.state ?? null;
@@ -30,6 +37,27 @@ export function answeredDestroyState(hostId: string): HostSandboxState | null {
 /** Drops every mark so one test cannot pin the next. */
 export function clearAnsweredDestroyStates(): void {
   answeredDestroyMarks.clear();
+}
+
+/** A mark belongs to the account that pressed: a sign-out or a switch drops them all. */
+function clearOnAccountChange(): void {
+  if (clearsOnAccountChange) return;
+  clearsOnAccountChange = true;
+  useAuthStore.subscribe((next, previous) => {
+    if (
+      next.contextMetadata?.userId !== previous.contextMetadata?.userId ||
+      next.status === "signed-out" ||
+      next.status === "signing-in"
+    ) {
+      answeredDestroyMarks.clear();
+    }
+  });
+}
+
+function isAnsweredDestroyState(
+  state: HostSandboxState,
+): state is AnsweredDestroyState {
+  return state === "destroying" || state === "destroyed";
 }
 
 /**
@@ -43,17 +71,19 @@ export function noteSandboxListReadStarted(): number {
 }
 
 /**
- * Drops a mark when this list read was sent after the answer and still
- * contains the host. An older read, and a read that omits the host, leave
- * the answered state in place.
+ * Drops a mark when this list read was sent after the answer and lists the
+ * host in a state outside the destroy: the destroy failed or was undone. An
+ * older read, a read that omits the host, and a read that lists it as
+ * destroying or destroyed leave the answered state in place.
  */
 export function releaseAnsweredDestroysCoveredByList(
-  sandboxes: readonly Pick<SandboxSummary, "hostId">[],
+  sandboxes: readonly Pick<SandboxSummary, "hostId" | "state">[],
   readOrder: number,
 ): void {
   for (const [hostId, mark] of answeredDestroyMarks) {
     if (readOrder <= mark.readOrder) continue;
-    if (!sandboxes.some((row) => row.hostId === hostId)) continue;
+    const listed = sandboxes.find((row) => row.hostId === hostId);
+    if (listed === undefined || isAnsweredDestroyState(listed.state)) continue;
     answeredDestroyMarks.delete(hostId);
   }
 }
@@ -62,10 +92,10 @@ export function releaseAnsweredDestroysCoveredByList(
  * The destroy answer, written onto every record the Hosts page falls back to
  * when the sandbox list omits the row. The list write itself awaits a cancel,
  * so these land first, in the same turn. A later read of any of them replaces
- * the cache; the mark above keeps the answered state until a sandbox-list
- * read sent after this answer still contains the host. A directory that
- * cannot record an answer (the press-answer fakes) is left alone; the
- * registry and the environment host list still take the row.
+ * its cache; the mark above keeps a destroying or destroyed answer until a
+ * sandbox-list read sent after it lists the host in another state. A
+ * directory that cannot record an answer (the press-answer fakes) is left
+ * alone; the registry and the environment host list still take the row.
  */
 export function recordAnsweredDestroyState(
   client: QueryClient,
@@ -74,10 +104,13 @@ export function recordAnsweredDestroyState(
   isCurrentAccount: () => boolean,
 ): void {
   if (!isCurrentAccount()) return;
-  answeredDestroyMarks.set(row.hostId, {
-    state: row.state,
-    readOrder: sandboxListReadOrder,
-  });
+  if (isAnsweredDestroyState(row.state)) {
+    clearOnAccountChange();
+    answeredDestroyMarks.set(row.hostId, {
+      state: row.state,
+      readOrder: sandboxListReadOrder,
+    });
+  }
   const entries = noteDirectory(directory, row);
   if (entries !== null) patchHostPicker(client, entries);
   // Cancel without waiting: awaiting it would open the window this write closes.

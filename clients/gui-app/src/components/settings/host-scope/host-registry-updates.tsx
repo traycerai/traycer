@@ -43,12 +43,36 @@ export function HostAutoUpdateRow(props: {
    * change it.
    */
   readonly writable: boolean;
+  /**
+   * The Hosts page's version line for this host, shown in place of the
+   * pending tag; `null` keeps the tag.
+   */
+  readonly statusLine: string | null;
   /** Row chrome is the caller's, since the two rows now sit in different boxes. */
   readonly className: string;
 }): ReactNode {
   const { item, mutation } = props;
   const isAuto = item.updatePolicy === "auto";
-  const updatePending = item.status.updateState === "pending";
+  let status: ReactNode = null;
+  if (props.statusLine !== null) {
+    status = (
+      <span
+        className="shrink-0 text-ui-xs text-muted-foreground"
+        data-testid={`host-update-line-${item.hostId}`}
+      >
+        {props.statusLine}
+      </span>
+    );
+  } else if (item.status.updateState === "pending") {
+    status = (
+      <span
+        className="shrink-0 rounded-sm border border-warning/30 bg-warning/10 px-1.5 py-px text-ui-xs text-warning-foreground"
+        data-testid={`host-update-pill-${item.hostId}`}
+      >
+        {HOST_UPDATE_PENDING_LABEL}
+      </span>
+    );
+  }
 
   return (
     <div
@@ -94,14 +118,7 @@ export function HostAutoUpdateRow(props: {
               surprise. */}
         <HostUpdateCheckInLine />
       </div>
-      {updatePending ? (
-        <span
-          className="shrink-0 rounded-sm border border-warning/30 bg-warning/10 px-1.5 py-px text-ui-xs text-warning-foreground"
-          data-testid={`host-update-pill-${item.hostId}`}
-        >
-          {HOST_UPDATE_PENDING_LABEL}
-        </span>
-      ) : null}
+      {status}
     </div>
   );
 }

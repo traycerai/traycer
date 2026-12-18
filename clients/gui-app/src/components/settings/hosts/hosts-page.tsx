@@ -698,9 +698,24 @@ function buildOverviewPageContext(input: {
     isStillLocalViewedFromPersonal:
       inventory.isPersonalPick && isSelectedStillLocal,
     onOpenStillLocalSettings,
-    duplicateShortId:
-      selectedRow?.isDuplicateName === true ? selectedRow.shortId : null,
-    overrideEntries: selectedRow?.overrideEntries ?? [],
+    ...selectedRowDetail(selectedRow),
+  };
+}
+
+/** What the open row shows in its detail; no row shows none of it. */
+function selectedRowDetail(
+  row: HostListRowItem | null,
+): Pick<
+  HostOverviewPageContextValue,
+  "duplicateShortId" | "versionLine" | "overrideEntries"
+> {
+  if (row === null) {
+    return { duplicateShortId: null, versionLine: null, overrideEntries: [] };
+  }
+  return {
+    duplicateShortId: row.isDuplicateName ? row.shortId : null,
+    versionLine: row.versionLine,
+    overrideEntries: row.overrideEntries,
   };
 }
 
@@ -760,7 +775,7 @@ function HostsPageHeaderActions(props: {
         receipt={props.batchReceipt}
         envHosts={props.envHosts}
       />
-      {props.updatableCount > 0 ? (
+      {props.updatableCount >= 2 ? (
         <Button
           type="button"
           variant="outline"
@@ -770,7 +785,7 @@ function HostsPageHeaderActions(props: {
           onClick={props.onOpenBatchUpdate}
         >
           <CircleArrowUp aria-hidden />
-          {`Update ${props.updatableCount} ${props.updatableCount === 1 ? "host" : "hosts"}`}
+          {`Update ${props.updatableCount} hosts`}
         </Button>
       ) : null}
       <Button

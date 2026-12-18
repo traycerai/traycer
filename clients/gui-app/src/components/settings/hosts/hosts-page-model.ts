@@ -177,6 +177,8 @@ export interface HostListRowItem {
   /** True when this host can be updated now (or queued while suspended) and caller has a valid write route. */
   readonly canUpdate: boolean;
   readonly isQueuedForUpdate: boolean;
+  /** The host's version line on its Overview; `null` says nothing. */
+  readonly versionLine: string | null;
   readonly overrideEntries: readonly HostOverrideSummaryEntry[];
   readonly hasDifferences: boolean;
 }
@@ -241,6 +243,50 @@ export function computeHostUpdateEligibility(input: {
     return { canUpdate: cmp !== null && cmp < 0, isQueuedForUpdate: false };
   }
   return { canUpdate: input.scopeUpdateAvailable, isQueuedForUpdate: false };
+}
+
+/** An awake or online host whose asked update is not applied yet. */
+export function updatingToLine(version: string): string {
+  return `Updating to ${version}`;
+}
+
+/**
+ * A host's version line, in the words the Hosts page uses for each state.
+ * An offline host behind the latest version says it updates when next online
+ * only when Auto-update is on. An offline host whose update was asked has no
+ * line: the pending tag speaks for it.
+ */
+export function hostVersionLine(input: {
+  readonly kind: "computer" | "sandbox";
+  readonly isOnline: boolean;
+  readonly sandboxBucket: HostSandboxBucket | null;
+  readonly currentVersion: string | null;
+  readonly desiredVersion: string | null;
+  readonly latestAvailableVersion: string | null;
+  readonly updatesExternallyManaged: boolean;
+  readonly autoUpdate: boolean;
+}): string | null {
+  const current = normalizeSemver(input.currentVersion);
+  if (input.updatesExternallyManaged || current === null) return null;
+  const desired = normalizeSemver(input.desiredVersion);
+  const latest = normalizeSemver(input.latestAvailableVersion);
+  const offline =
+    input.kind === "sandbox"
+      ? input.sandboxBucket === "offline"
+      : !input.isOnline;
+  if (desired !== null && (compareSemver(current, desired) ?? 0) < 0) {
+    if (input.sandboxBucket === "suspended") return "Updates when it resumes";
+    if (offline) return null;
+    return updatingToLine(desired);
+  }
+  if (latest === null) return null;
+  const behind = compareSemver(current, latest);
+  if (behind === null) return null;
+  if (behind >= 0) return "Up to date";
+  if (offline) {
+    return input.autoUpdate ? "Updates when it is next online" : null;
+  }
+  return `${latest} ${input.autoUpdate ? "installs on its own" : "is available"}`;
 }
 
 export function isRemovableOfflineSandboxRow(row: HostListRowItem): boolean {
@@ -424,8 +470,9 @@ function buildPageShortIds(ctx: {
 
 /**
  * A destroy the server already answered, preferred over the hosts-table
- * mirror. The sandbox list still wins when it contains the host in some
- * other state: that read postdates the answer and says otherwise.
+ * mirror and the directory. A listed row in another state still speaks for
+ * itself: a list read sent after the answer that lists the host outside the
+ * destroy has already dropped the mark.
  */
 function preferredAnsweredDestroy(
   scopeHost: HostScopeOption | undefined,
@@ -780,6 +827,17 @@ function buildSingleHostRow(
     policyRoute,
   });
 
+  const versionLine = hostVersionLine({
+    kind,
+    isOnline: displayStatus.isOnline,
+    sandboxBucket,
+    currentVersion: versions.currentVersion,
+    desiredVersion: versions.desiredVersion,
+    latestAvailableVersion: versions.latestAvailableVersion,
+    updatesExternallyManaged: versions.updatesExternallyManaged,
+    autoUpdate: record?.updatePolicy === "auto",
+  });
+
   const { overrideEntries, hasDifferences } = resolveHostDifferences({
     isStillLocal,
     hostId,
@@ -804,6 +862,7 @@ function buildSingleHostRow(
     policyRoute,
     canUpdate,
     isQueuedForUpdate,
+    versionLine,
     overrideEntries,
     hasDifferences,
   };

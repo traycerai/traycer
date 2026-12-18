@@ -128,6 +128,7 @@ function Row(props: { readonly item?: HostListItem }) {
       item={props.item ?? hostItem("auto", "sandbox")}
       mutation={mutation}
       writable={writable}
+      statusLine={null}
       className=""
     />
   );
@@ -474,6 +475,7 @@ describe("HostAutoUpdateRow sandbox routing", () => {
             item={query.data}
             mutation={mutation}
             writable={writable}
+            statusLine={null}
             className=""
           />
         </>
