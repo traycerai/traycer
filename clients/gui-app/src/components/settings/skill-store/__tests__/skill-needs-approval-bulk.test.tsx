@@ -1803,4 +1803,133 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
     ).toBe(false);
     expect(within(strip).getByText("2 selected")).toBeTruthy();
   });
+
+  it("auto-closes the bulk confirmation dialog when a selected customized update is replaced by a newer version", async () => {
+    const triage = ordinaryChangeSkill(
+      "triage",
+      "triage-w1",
+      "Sort bugs.",
+      minutesAgo(60),
+    );
+    const customized = customizedBuiltInUpdate({
+      at: minutesAgo(30),
+      owner: { kind: "team", name: "Acme" },
+    });
+    const shell = shellWithSettlement([triage, customized]);
+    const { harness } = mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const strip = await screen.findByRole("region", { name: "Needs approval" });
+
+    await tickSkill(user, strip, "triage");
+    await tickSkill(user, strip, "traycer-changed");
+    await user.click(within(strip).getByRole("button", { name: "Accept" }));
+    await screen.findByRole("dialog", { name: "Accept 2 selected changes?" });
+
+    shell.skills = [
+      triage,
+      {
+        ...customized,
+        waiting: [
+          waitingChange({
+            version: "changed-traycer-v3",
+            name: "traycer-changed",
+            by: BY_TRAYCER,
+            reason: "",
+            at: minutesAgo(5),
+          }),
+        ],
+      },
+    ];
+    await act(async () => {
+      await harness.queryClient.invalidateQueries({
+        queryKey: skillStoreQueryKeys.list(SIGNED_IN_USER, ENVIRONMENT_ID),
+      });
+    });
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(shell.writes()).toEqual([]);
+    expect(within(strip).getByText("2 selected")).toBeTruthy();
+  });
+
+  it("keeps competing Accept and Decline disabled until the comparison redraws against a newer shared version", async () => {
+    const competing = competingBuiltInSkill({ reviewer: true });
+    const shell = shellWithSettlement([competing]);
+    shell.addVersion(
+      "copy-review-ours-v2",
+      { "SKILL.md": "Updated team text for copy-review.\n" },
+      { name: "traycer-review" },
+    );
+    const { harness } = mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const strip = await screen.findByRole("region", { name: "Needs approval" });
+
+    await user.click(needsApprovalRowButton(strip, "traycer-review", false));
+    const dialog = await screen.findByRole("dialog", {
+      name: "traycer-review",
+    });
+    await within(dialog).findByTestId("diff-patch");
+    await waitFor(() => {
+      expect(
+        within(dialog)
+          .getByRole("button", { name: "Accept Release bot's" })
+          .hasAttribute("disabled"),
+      ).toBe(false);
+      expect(
+        within(dialog)
+          .getByRole("button", { name: "Decline both" })
+          .hasAttribute("disabled"),
+      ).toBe(false);
+    });
+
+    const releaseDraw = holdDrawing();
+    try {
+      shell.skills = [
+        {
+          ...competing,
+          shared: "copy-review-ours-v2",
+          inUse:
+            competing.inUse === null
+              ? null
+              : { ...competing.inUse, version: "copy-review-ours-v2" },
+        },
+      ];
+      await act(async () => {
+        await harness.queryClient.invalidateQueries({
+          queryKey: skillStoreQueryKeys.list(SIGNED_IN_USER, ENVIRONMENT_ID),
+        });
+      });
+
+      await waitFor(() =>
+        expect(within(dialog).getByTestId("diff-patch").textContent).toContain(
+          "Updated team text for copy-review.",
+        ),
+      );
+      expect(
+        within(dialog)
+          .getByRole("button", { name: "Accept Release bot's" })
+          .hasAttribute("disabled"),
+      ).toBe(true);
+      expect(
+        within(dialog)
+          .getByRole("button", { name: "Decline both" })
+          .hasAttribute("disabled"),
+      ).toBe(true);
+
+      act(() => releaseDraw());
+      await waitFor(() => {
+        expect(
+          within(dialog)
+            .getByRole("button", { name: "Accept Release bot's" })
+            .hasAttribute("disabled"),
+        ).toBe(false);
+        expect(
+          within(dialog)
+            .getByRole("button", { name: "Decline both" })
+            .hasAttribute("disabled"),
+        ).toBe(false);
+      });
+    } finally {
+      releaseDraw();
+    }
+  });
 });

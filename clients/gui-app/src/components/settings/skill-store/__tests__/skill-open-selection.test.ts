@@ -97,4 +97,45 @@ describe("reviewSteps", () => {
       next: null,
     });
   });
+
+  it("never double-counts or steps to the same skill when its older sibling change departs", () => {
+    const [a, b, c] = answered([
+      {
+        ...skillOn(TEAM_OWNER, "a", [WHOLE_ENVIRONMENT]),
+        waiting: [waitingChange({ version: "a-w2", name: "a", at: 250 })],
+      },
+      {
+        ...skillOn(TEAM_OWNER, "b", [WHOLE_ENVIRONMENT]),
+        waiting: [waitingChange({ version: "b-w1", name: "b", at: 200 })],
+      },
+      {
+        ...skillOn(TEAM_OWNER, "c", [WHOLE_ENVIRONMENT]),
+        waiting: [waitingChange({ version: "c-w1", name: "c", at: 300 })],
+      },
+    ]);
+    const listed = [a, b, c];
+    const rows = listRows(TEAM_ENVIRONMENT, listed, SHIPPED, []);
+    const waitingRows = waitingRowsFor(
+      TEAM_PICK,
+      rows,
+      pickList(TEAM_PICK, rows, false),
+      listed,
+    );
+
+    expect(reviewSteps({ skill: a, oldestAt: 100 }, waitingRows)).toEqual({
+      position: 2,
+      count: 3,
+      previous: { kind: "review", skillId: "b", version: "b-w1" },
+      next: { kind: "review", skillId: "c", version: "c-w1" },
+    });
+
+    const onlyARows = listRows(TEAM_ENVIRONMENT, [a], SHIPPED, []);
+    const onlyAWaiting = waitingRowsFor(
+      TEAM_PICK,
+      onlyARows,
+      pickList(TEAM_PICK, onlyARows, false),
+      [a],
+    );
+    expect(reviewSteps({ skill: a, oldestAt: 100 }, onlyAWaiting)).toBeNull();
+  });
 });

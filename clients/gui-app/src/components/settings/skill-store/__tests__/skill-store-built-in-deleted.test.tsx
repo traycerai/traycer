@@ -361,6 +361,9 @@ describe("built-ins on the Skills tab", () => {
         const state = harness.queryClient.getQueryState(confirmKey);
         return state?.fetchStatus === "idle" && state.dataUpdateCount > 0;
       });
+      // Opening a removed built-in as a skill (e.g. from a chat skill card)
+      // enters built-in-waiting and waits for Deleted before deciding between
+      // the following detail and the pending comparison.
       act(() =>
         armSkillReviewOpenIntent({
           environmentId: ENVIRONMENT_ID,
@@ -410,6 +413,53 @@ describe("built-ins on the Skills tab", () => {
     } finally {
       releaseDeleted();
       releaseList();
+    }
+  });
+
+  it("opens a pending built-in's comparison directly from its grouped Needs approval row even while Deleted is held", async () => {
+    const shell = pendingRemovedShell();
+    const harness = mountBuiltInPage(shell, true, "admin");
+    const user = userEvent.setup();
+    await screen.findByRole("region", { name: "Needs approval" });
+
+    const deletedKey = skillStoreQueryKeys.deleted(
+      SIGNED_IN_USER,
+      ENVIRONMENT_ID,
+    );
+    const releaseDeleted = shell.hold("deleted");
+    const deletedFetching = whenQueryState(
+      harness,
+      deletedKey,
+      () =>
+        harness.queryClient.getQueryState(deletedKey)?.fetchStatus ===
+        "fetching",
+    );
+    try {
+      act(() => {
+        window.dispatchEvent(new Event("focus"));
+      });
+      await deletedFetching;
+
+      const strip = screen.getByRole("region", { name: "Needs approval" });
+      await user.click(needsApprovalRowButton(strip, "traycer-removed", false));
+
+      const review = await screen.findByRole("dialog", {
+        name: "traycer-removed",
+      });
+      expect(within(review).getByText("2 changes waiting")).toBeTruthy();
+      expect(
+        within(review).getByRole("tab", {
+          name: /Second submitter/,
+          selected: true,
+        }),
+      ).toBeTruthy();
+      const comparison = await within(review).findByTestId("diff-patch");
+      expect(comparison.textContent).toContain("Second proposal instructions.");
+      expect(comparison.textContent).not.toContain(
+        "First proposal instructions.",
+      );
+    } finally {
+      releaseDeleted();
     }
   });
 
