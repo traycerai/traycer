@@ -36,6 +36,22 @@ async function requireBox(locator: Locator, label: string): Promise<Box> {
   };
 }
 
+/**
+ * The popover zooms and slides in as it opens, and settling its height can
+ * start that again. A box read before it rests is not the box it rests at, and
+ * reads taken one by one can straddle a frame of it.
+ */
+async function openAnimationFinished(popover: Locator): Promise<void> {
+  await popover.evaluate(async (element) => {
+    let running = element.getAnimations();
+    while (running.length > 0) {
+      // A replaced animation rejects `finished`; the loop reads what runs now.
+      await Promise.allSettled(running.map((animation) => animation.finished));
+      running = element.getAnimations();
+    }
+  });
+}
+
 async function readScroll(locator: Locator): Promise<ScrollMetrics> {
   return locator.evaluate((element) => ({
     scrollTop: element.scrollTop,
@@ -83,6 +99,7 @@ test.describe("ResourceMonitorPopover on a short viewport", () => {
     await expect(popover).toBeVisible();
     const lastRow = popover.getByText("worker-16", { exact: true });
     await expect(lastRow).toBeAttached();
+    await openAnimationFinished(popover);
     await nextFrames(page, 3);
 
     const popoverBox = await requireBox(popover, "resources popover");
@@ -130,6 +147,7 @@ test.describe("VersionMenuTrigger inside Settings modal", () => {
     await expect(popover).toBeVisible();
     const panel = popover.getByTestId("provider-pack-version-manager");
     await expect(panel).toBeVisible();
+    await openAnimationFinished(popover);
     await nextFrames(page, 3);
 
     const modalBox = await requireBox(modal, "settings modal");
