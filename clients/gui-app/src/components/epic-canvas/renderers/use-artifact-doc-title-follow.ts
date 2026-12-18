@@ -334,7 +334,7 @@ export function useArtifactDocTitleFollow(params: {
      */
     let lastRequestedTitle = owed.lastRequestedTitle;
 
-    /** The body the run's binding was made in: see `movedToReplacement`. */
+    /** The body the run's binding was made in: see `releaseReplacedBody`. */
     let boundBody = known?.body ?? shownBody(editor);
     /**
      * The artifact this run follows the body of: the one an earlier run bound
@@ -350,39 +350,51 @@ export function useArtifactDocTitleFollow(params: {
      * it changes: see `unfollowedEdit`.
      */
     let unboundHeading: string | null = null;
+    /**
+     * The heading `owedIdentity` was recorded for, `null` before any: see
+     * `noteHeading`.
+     */
+    let notedHeading: { readonly heading: string | null } | null = null;
+    /** How many times `releaseReplacedBody` has dropped the old body's work. */
+    let releases = 0;
 
     /**
-     * Whether the editor shows another body than the binding was made in,
-     * and the answer, `identity`, names another artifact than it: the body is
-     * the replacement's, installed in place. The run then starts over in it
-     * unbound, owing nothing the old body owed. Another body of the same
-     * artifact keeps both.
+     * Where the editor shows another body than the binding was made in, and
+     * the answer `identity` names another artifact than it, whichever came
+     * first: the body is the replacement's, installed in place. Drops the
+     * binding and what the old body owed, so the read binds afresh. Another
+     * body of the same artifact keeps both, and the binding keeps the body it
+     * was made in until a replacement is bound.
      */
-    function movedToReplacement(identity: LaneArtifactIdentity): boolean {
+    function releaseReplacedBody(identity: LaneArtifactIdentity): void {
       const body = shownBody(activeEditor);
-      if (sameBody(boundBody, body)) {
-        boundBody ??= body;
-        return false;
+      boundBody ??= body;
+      if (
+        boundIdentity === null ||
+        sameBody(boundBody, body) ||
+        sameLaneIdentity(boundIdentity, identity)
+      ) {
+        return;
       }
-      boundBody = body;
-      if (boundIdentity === null || sameLaneIdentity(boundIdentity, identity))
-        return false;
       boundIdentity = null;
-      owedIdentity = null;
       if (persistTimer !== null) window.clearTimeout(persistTimer);
       persistTimer = null;
       pendingPersistTitle = null;
       deferredHeading = false;
       lastRequestedTitle = null;
       unboundHeading = null;
-      return true;
+      notedHeading = null;
+      releases += 1;
     }
 
     const followed = (state: OpenEpicState): FollowedArtifact | null => {
       const artifact = readArtifact(state, indexSessionRef.current, artifactId);
-      if (artifact === null || movedToReplacement(artifact.identity))
-        return null;
-      if (indexSessionRef.current !== null) boundIdentity ??= artifact.identity;
+      if (artifact === null) return null;
+      releaseReplacedBody(artifact.identity);
+      if (boundIdentity === null && indexSessionRef.current !== null) {
+        boundIdentity = artifact.identity;
+        boundBody = shownBody(activeEditor);
+      }
       return boundIdentity === null ||
         sameLaneIdentity(boundIdentity, artifact.identity)
         ? artifact
@@ -419,8 +431,11 @@ export function useArtifactDocTitleFollow(params: {
         return;
       const state = handle.store.getState();
       if (state.writeSessionEnded) return;
-      deferredHeading = false;
+      // Read first: a replacement's body drops the heading the old one owed.
+      const released = releases;
       const artifact = followed(state);
+      if (releases !== released) return;
+      deferredHeading = false;
       if (artifact === null || artifact.kind !== nodeType) return;
       const result = nextTitleFollow({
         nextDocTitle: leadingDocTitle(activeEditor),
@@ -443,6 +458,15 @@ export function useArtifactDocTitleFollow(params: {
         pendingPersistTitle = null;
         return;
       }
+      // RE-READ before sending. A sidebar or remote rename can land inside the
+      // 800 ms debounce window, and write commands carry no expected entity
+      // version — so a delayed request executes after the newer explicit rename
+      // and silently overwrites it. This is the guard the optimistic-write
+      // removal took with it: the old `artifact.title !== title` test relied on
+      // this hook having already written the title locally, so keeping it as-is
+      // would now discard EVERY rename rather than only superseded ones. Read
+      // before taking the title: a replacement's body drops the old one's.
+      const artifact = followed(handle.store.getState());
       const title = pendingPersistTitle;
       pendingPersistTitle = null;
       if (title === null) return;
@@ -450,14 +474,6 @@ export function useArtifactDocTitleFollow(params: {
         deferredHeading = true;
         return;
       }
-      // RE-READ before sending. A sidebar or remote rename can land inside the
-      // 800 ms debounce window, and write commands carry no expected entity
-      // version — so a delayed request executes after the newer explicit rename
-      // and silently overwrites it. This is the guard the optimistic-write
-      // removal took with it: the old `artifact.title !== title` test relied on
-      // this hook having already written the title locally, so keeping it as-is
-      // would now discard EVERY rename rather than only superseded ones.
-      const artifact = followed(handle.store.getState());
       if (
         artifact === null ||
         artifact.kind !== nodeType ||
@@ -496,8 +512,18 @@ export function useArtifactDocTitleFollow(params: {
       return false;
     }
 
-    /** Records the artifact a heading now owed was read against. */
-    const oweOn = (artifact: FollowedArtifact | null): void => {
+    /**
+     * Records the artifact `heading` was read against, `artifact`, as the one
+     * a rename owed from it is for, when the heading changes. An edit that
+     * leaves the heading as it was keeps the artifact it was first read
+     * against, whatever the row reads by then.
+     */
+    const noteHeading = (
+      heading: string | null,
+      artifact: FollowedArtifact | null,
+    ): void => {
+      if (notedHeading !== null && notedHeading.heading === heading) return;
+      notedHeading = { heading };
       owedIdentity = boundIdentity ?? artifact?.identity ?? null;
     };
 
@@ -507,11 +533,9 @@ export function useArtifactDocTitleFollow(params: {
       // Read first: a deferred heading binds the run as a followed one does.
       const artifact = followed(handle.store.getState());
       if (unfollowedEdit(nextDocTitle)) return;
+      noteHeading(nextDocTitle, artifact);
       if (!canFollow() || busy()) {
-        if (nextDocTitle !== lastDocTitle) {
-          deferredHeading = true;
-          oweOn(artifact);
-        }
+        if (nextDocTitle !== lastDocTitle) deferredHeading = true;
         return;
       }
       const result = nextTitleFollow({
@@ -526,7 +550,6 @@ export function useArtifactDocTitleFollow(params: {
       lastDocTitle = result.lastDocTitle;
       if (result.renameTo === null) return;
       pendingPersistTitle = result.renameTo;
-      oweOn(artifact);
       if (persistTimer !== null) window.clearTimeout(persistTimer);
       persistTimer = window.setTimeout(
         flushPersist,

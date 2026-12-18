@@ -55,6 +55,29 @@ function specEntry(
   return { ...entry, artifact: { ...entry.artifact, createdManually } };
 }
 
+/** The projection's row of `t`: a hand-created spec made at `createdAt`. */
+function seedProjection(seam: LaneSeam, createdAt: number): void {
+  seam.handle.store.setState({
+    artifacts: {
+      byId: {
+        t: {
+          id: "t",
+          kind: "spec",
+          title: DEFAULT_TITLE,
+          folderName: "t",
+          parentId: null,
+          artifactRoomId: null,
+          createdAt,
+          updatedAt: createdAt,
+          status: null,
+          createdManually: true,
+        },
+      },
+      allIds: ["t"],
+    },
+  });
+}
+
 /** What the follow asks of the host's readiness, which a case may hold back. */
 interface Readiness {
   ready: boolean;
@@ -525,6 +548,50 @@ describe("the title follow of a hand-created artifact read through the index lan
       }
     });
 
+    it.each([[1], [2]])(
+      "keeps the artifact an owed projected heading was read against across a paragraph edit, once the projected row is created at %d and the lane's pin answers it",
+      async (createdAt) => {
+        const seam = await openLaneSeam([
+          specEntry(DEFAULT_TITLE, true, "spec"),
+        ]);
+        seams.push(seam);
+        const readiness: Readiness = { ready: false, listeners: [] };
+        const mount = mountFollow(seam, readiness);
+        seedProjection(seam, 1);
+        act(() => {
+          mount.session.current = null;
+          mount.redraw();
+        });
+        await typeHeading(mount.editor, "Hello");
+        // The row becomes another one while only a paragraph is edited.
+        seedProjection(seam, createdAt);
+        await typeContent(mount.editor, "<h1>Hello</h1><p>below</p>");
+
+        seam.handle.store.setState({ writeSessionEnded: true });
+        act(() => mount.setEditable(false));
+        seam.handle.store.setState({ writeSessionEnded: false });
+        act(() => {
+          mount.session.current = seam.records.session;
+          mount.setEditable(true);
+        });
+        if (createdAt === 2) deliver(seam, replacement());
+        act(() => {
+          seam.records.pin("t");
+        });
+        act(() => {
+          readiness.ready = true;
+          for (const listener of readiness.listeners) listener();
+        });
+
+        if (createdAt === 2) {
+          await nothingSent(seam);
+        } else {
+          await sentCount(seam, 1);
+          expect(seam.requests[0].intent).toMatchObject(renameOf("Hello"));
+        }
+      },
+    );
+
     it("leaves a body-only edit alone while the heading stays what was typed before any answer, and follows the first heading that changes", async () => {
       const seam = await openLaneSeam([specEntry(DEFAULT_TITLE, true, "spec")]);
       seams.push(seam);
@@ -693,6 +760,53 @@ describe("the title follow of a hand-created artifact read through the index lan
       });
 
       await typeAtHeadingEnd(editor, "!");
+
+      await nothingSent(seam);
+      for (const doc of docs) doc.destroy();
+    });
+
+    it("follows the first heading typed in a body delivered before the replacement's pin", async () => {
+      const { seam, editor, handoff, docs } = await openCollabFollow();
+      vi.useFakeTimers();
+      // The body is installed while the pin still names the original.
+      docs.push(installBody(handoff, "Bravo"));
+      act(() => {
+        seam.records.lane.upsert([replacementPin()]);
+        seam.records.settle();
+      });
+      act(() => {
+        editor.view.dispatch(
+          editor.state.tr.insertText(
+            " two",
+            (editor.state.doc.firstChild?.nodeSize ?? 1) - 1,
+          ),
+        );
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(801);
+      });
+      vi.useRealTimers();
+
+      await sentCount(seam, 1);
+      expect(seam.requests[0].intent).toMatchObject(renameOf("Bravo two"));
+      for (const doc of docs) doc.destroy();
+    });
+
+    it("does not send the old body's pending rename to the replacement", async () => {
+      const { seam, editor, handoff, docs } = await openCollabFollow();
+      vi.useFakeTimers();
+      act(() => {
+        editor.view.dispatch(editor.state.tr.insertText("!", 6));
+      });
+      docs.push(installBody(handoff, "Bravo"));
+      act(() => {
+        seam.records.lane.upsert([replacementPin()]);
+        seam.records.settle();
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(801);
+      });
+      vi.useRealTimers();
 
       await nothingSent(seam);
       for (const doc of docs) doc.destroy();
