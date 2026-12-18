@@ -1,5 +1,6 @@
 import {
   changedSkill,
+  confirmReset,
   mountBuiltInPage,
   mountBuiltInPageWithOptions,
   openPendingBuiltIn,
@@ -285,6 +286,7 @@ describe("Reset in the ⋯ menu of a customized built-in, with a change waiting 
     });
     expect(reset.hasAttribute("aria-description")).toBe(false);
     await user.click(reset);
+    await confirmReset(user, "traycer-changed");
     await findNotice("Reset to Traycer's");
     expect(shell.writes()).toEqual([
       {
