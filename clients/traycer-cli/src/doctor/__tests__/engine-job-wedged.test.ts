@@ -2,6 +2,10 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+// Loads the doctor's module graph while this file is collected, outside every
+// test's time budget: on a cold machine that first load alone outlasts it.
+// Each test still evaluates its own copy after `vi.resetModules()`.
+import "../engine";
 
 // Wiring pin: `probeMacosWedgedJob` existing is not the same thing as
 // runDoctor consulting it. This mocks the probe module and asserts a
