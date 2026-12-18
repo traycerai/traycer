@@ -167,9 +167,7 @@ describe("a change that waits on an opened skill", () => {
   );
 
   describe("Remove in the ⋯ menu", () => {
-    async function openMenuOnWaitingNotes(
-      user: UserEvent,
-    ): Promise<{
+    async function openMenuOnWaitingNotes(user: UserEvent): Promise<{
       readonly shell: SkillStoreShell;
       readonly menu: HTMLElement;
     }> {
