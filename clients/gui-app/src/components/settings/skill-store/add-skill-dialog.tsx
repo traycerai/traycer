@@ -796,7 +796,11 @@ function RepositoryImportForm(props: {
           <dd className="min-w-0">
             <SkillModeSelect
               value={props.mode}
-              sourceLabel={followSourceLabel}
+              source={
+                followSourceLabel === null
+                  ? null
+                  : { kind: "repo", label: followSourceLabel }
+              }
               personal={props.environment.personal}
               disabled={props.pending}
               memberReadOnly={props.memberReadOnly}

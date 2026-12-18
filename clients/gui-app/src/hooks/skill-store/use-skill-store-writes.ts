@@ -36,11 +36,13 @@ import type { DroppedSkill } from "@/lib/skill-store/skill-drop";
 import {
   isNewSkill,
   skillName,
+  skillSourceOf,
   type ListedSkill,
   type SkillInUse,
   type SkillMode,
   type SkillRepositoryImportAnswer,
   type SkillRepositoryScanAnswer,
+  type SkillSource,
   type SkillWritten,
   type WaitingChange,
 } from "@/lib/skill-store/skill-store-answers";
@@ -51,7 +53,10 @@ import {
   type SkillStoreCaller,
   type SkillStoreWriteAnswer,
 } from "@/lib/skill-store/skill-store-call";
-import { sayChangedWhileLooking } from "@/lib/skill-store/skill-store-words";
+import {
+  sayChangedWhileLooking,
+  skillModeLabel,
+} from "@/lib/skill-store/skill-store-words";
 import {
   changeSkillListsLocally,
   useSkillStoreViewer,
@@ -253,8 +258,6 @@ function changedNotice(
         return `${done}. Sent for approval.`;
       case "waiting":
         return "Sent for approval";
-      case "frozen":
-      case "unfrozen":
       case "mode_set":
       case "adopted":
         return null;
@@ -262,14 +265,14 @@ function changedNotice(
   };
 }
 
-/** Three-value skill setting: `follows`, `self_evolving`, or `frozen`. Offered to the skill's reviewer. */
+/** Sets a skill's three-value mode. Offered to the skill's reviewer, also while a change waits. */
 export function useSkillSetMode(
   environmentId: string,
   skill: ListedSkill,
-  sourceLabel: string | null,
-  onWritten: ((mode: SkillMode, reset: boolean) => void) | null,
+  onWritten: ((mode: SkillMode, answer: SkillWritten) => void) | null,
 ): UseMutationResult<SkillWriteResult, Error, SkillMode> {
   const name = skillName(skill);
+  const source = skillSourceOf(skill);
   return useSkillStoreWrite(
     environmentId,
     skill.skillId,
@@ -277,57 +280,56 @@ export function useSkillSetMode(
     {
       failure: () => setModeFailure(name),
       prepare: (_caller, mode: SkillMode) =>
-        setModeWrite(skill.skillId, mode, sourceLabel),
+        setModeWrite(skill.skillId, mode, source),
       otherSkillId: null,
-      onWritten:
-        onWritten === null
-          ? null
-          : (mode, answer) =>
-              onWritten(
-                mode,
-                answer.outcome === "mode_set"
-                  ? answer.resetFromCustomized
-                  : false,
-              ),
+      onWritten,
     },
   );
-}
-
-function modeLabelForReason(
-  mode: SkillMode,
-  sourceLabel: string | null,
-): string {
-  if (mode === "follows") return `Follows ${sourceLabel ?? "source"}`;
-  if (mode === "frozen") return "Frozen";
-  return "Self-evolving";
 }
 
 export function setModeWrite(
   skillId: string,
   mode: SkillMode,
-  sourceLabel: string | null,
+  source: SkillSource | null,
 ): SkillWrite {
-  const label = modeLabelForReason(mode, sourceLabel);
+  const label = skillModeLabel(mode, source);
   return {
     operation: {
       kind: "set_mode",
       skillId,
       mode,
-      reason: `Set to ${label}`,
+      reason: mode === "follows" ? `Switched to ${label}` : `Set to ${label}`,
     },
-    notice: (answer) => {
-      if (answer.outcome !== "mode_set") return null;
-      return `Set to ${label}.`;
-    },
+    notice: (answer) => modeSetNotice(answer, mode, source),
   };
 }
 
 export function setModeFailure(name: string): string {
-  return `Couldn't change ${name}'s setting.`;
+  return `Couldn't update ${name}.`;
 }
 
 export function removeFailure(name: string): string {
   return `Couldn't remove ${name}.`;
+}
+
+function modeSetNotice(
+  answer: SkillWritten,
+  mode: SkillMode,
+  source: SkillSource | null,
+): string | null {
+  if (answer.outcome !== "mode_set") return null;
+  const label = skillModeLabel(mode, source);
+  if (mode === "self_evolving") {
+    const released = answer.released.length;
+    if (released === 0) return `Set to ${label}.`;
+    if (released === 1)
+      return `Set to ${label}. The waiting change is now in use.`;
+    return `Set to ${label}. ${String(released)} waiting changes are now in use.`;
+  }
+  const held = answer.held.length;
+  if (held === 0) return `Set to ${label}.`;
+  if (held === 1) return `Set to ${label}. A change that was in use now waits.`;
+  return `Set to ${label}. ${String(held)} changes that were in use now wait.`;
 }
 
 /**
@@ -341,7 +343,7 @@ export interface ChangeableSkill {
 }
 
 /**
- * The skill as Remove, Reset, Applies to and Restore this version take it, or
+ * The skill as Remove, Applies to and Restore this version take it, or
  * null where there is no version for them to build on. A change waiting on
  * the skill also stops them; the caller asks that of the skill, and says so.
  */
@@ -432,14 +434,15 @@ export function useSkillRestore(
 
 /**
  * The reviewer's choice on a waiting change. Accepting a new skill also sets
- * its setting, as its review's "Once accepted" says; null keeps the setting of
- * any other skill.
+ * its lock, as its review's "Once accepted" says; null keeps the lock of any
+ * other skill.
  */
 export type SkillSettlement =
   | {
       readonly choice: "accept";
       readonly change: WaitingChange;
-      readonly mode: SkillMode | null;
+      readonly frozen: boolean | null;
+      readonly mode?: SkillMode | null;
     }
   | { readonly choice: "decline" };
 
@@ -473,11 +476,16 @@ export function useSkillSettle(
             replaced,
             result: settledResult(skill, settlement),
             reason: accept ? "Accepted" : "Declined",
-            frozen:
-              accept && settlement.mode !== null
+            frozen: accept
+              ? settlement.mode !== undefined && settlement.mode !== null
                 ? settlement.mode !== "self_evolving"
-                : null,
-            mode: accept ? settlement.mode : null,
+                : settlement.frozen
+              : null,
+            ...(accept &&
+            settlement.mode !== undefined &&
+            settlement.mode !== null
+              ? { mode: settlement.mode }
+              : {}),
           },
           notice: (answer: SkillWritten) => {
             if (answer.outcome !== "live") return null;
@@ -549,8 +557,6 @@ function liveOrSentNotice(
       case "live_here":
       case "waiting":
         return "Sent for approval";
-      case "frozen":
-      case "unfrozen":
       case "mode_set":
       case "adopted":
         return null;

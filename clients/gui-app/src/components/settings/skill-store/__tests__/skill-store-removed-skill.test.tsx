@@ -104,7 +104,7 @@ describe("a removed skill opened from a chat's skill card", () => {
       within(dialog).getByRole("button", { name: "Restore" }),
     ).toBeTruthy();
     expect(
-      within(dialog).queryByRole("combobox", { name: "Changes" }),
+      within(dialog).queryByRole("combobox", { name: "Skill setting" }),
     ).toBeNull();
     expect(within(dialog).queryByRole("button", { name: "More" })).toBeNull();
     expect(within(dialog).getByRole("button", { name: "Close" })).toBeTruthy();

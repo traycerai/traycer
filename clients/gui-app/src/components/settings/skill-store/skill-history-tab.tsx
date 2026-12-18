@@ -9,7 +9,6 @@ import {
   DialogContent,
   DialogDescription,
   DialogFooter,
-  DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
@@ -27,17 +26,15 @@ import {
   HISTORY_DIFF_HEADINGS,
   HISTORY_EVENTS,
   READ_SKILL_FAILED,
-  RESTORE_MOVES_TO_FROZEN_DESCRIPTION,
   RESTORE_MOVES_TO_FROZEN_TITLE,
   UNAVAILABLE_WHILE_WAITING,
   derivedFromLine,
+  restoreMovesToFrozenDescription,
 } from "./skill-dialog-words";
-import {
-  skillModeOf,
-  type ListedSkill,
-  type SavedByAgent,
-  type SkillMode,
-  type SkillOwner,
+import type {
+  ListedSkill,
+  SavedByAgent,
+  SkillOwner,
 } from "@/lib/skill-store/skill-store-answers";
 import { historyEntries, type HistoryEntry } from "./skill-history-entries";
 import { useComparedChange } from "./skill-version-change";
@@ -73,7 +70,6 @@ export function SkillHistoryTab(props: {
       inUseVersion={skill.inUse?.version ?? skill.shared ?? ""}
       markerVersion={skill.builtIn?.settled ?? skill.source?.settled ?? null}
       builtInCopy={skill.builtIn !== null}
-      skillMode={skillModeOf(skill)}
       openedAt={props.openedAt}
       restore={
         changeable === null
@@ -82,6 +78,10 @@ export function SkillHistoryTab(props: {
               skill: changeable,
               available: props.canRestore,
               waiting: skill.waiting.length > 0,
+              confirmMovesToFrozen: skill.mode === "follows" && skill.reviewer,
+              personal: skill.owner.kind === "user",
+              markerVersion:
+                skill.builtIn?.settled ?? skill.source?.settled ?? null,
               onRestored: (restored) => {
                 if (skill.builtIn?.settled === restored) props.onClose();
                 else props.onRestoredChange?.(restored);
@@ -101,20 +101,11 @@ type RestoreTarget = {
   readonly skill: ChangeableSkill;
   readonly available: boolean;
   readonly waiting: boolean;
+  readonly confirmMovesToFrozen: boolean;
+  readonly personal: boolean;
+  readonly markerVersion: string | null;
   readonly onRestored: (version: string) => void;
 };
-
-function shouldWarnFollowsToFrozen(
-  skillMode: SkillMode,
-  entry: HistoryEntry,
-  markerVersion: string | null,
-): boolean {
-  if (skillMode !== "follows") return false;
-  return (
-    entry.customized ||
-    (markerVersion !== null && entry.version !== markerVersion)
-  );
-}
 
 /**
  * A skill's History: its entries, newest first, and what the chosen one
@@ -129,8 +120,7 @@ export function SkillHistory(props: {
   readonly owner: SkillOwner;
   readonly inUseVersion: string;
   readonly markerVersion: string | null;
-  readonly builtInCopy: boolean;
-  readonly skillMode: SkillMode;
+  readonly builtInCopy?: boolean;
   readonly openedAt: string | null;
   readonly restore: RestoreTarget | null;
 }): ReactNode {
@@ -219,12 +209,7 @@ export function SkillHistory(props: {
             environmentId={props.environmentId}
             skillId={props.skillId}
             owner={props.owner}
-            builtInCopy={props.builtInCopy}
-            warnsFollowsToFrozen={shouldWarnFollowsToFrozen(
-              props.skillMode,
-              chosen,
-              props.markerVersion,
-            )}
+            builtInCopy={props.builtInCopy ?? props.markerVersion !== null}
             entry={chosen}
             restore={chosen.version === currentVersion ? null : props.restore}
           />
@@ -332,7 +317,6 @@ function ChosenEntry(props: {
   readonly skillId: string;
   readonly owner: SkillOwner;
   readonly builtInCopy: boolean;
-  readonly warnsFollowsToFrozen: boolean;
   readonly entry: HistoryEntry;
   readonly restore: RestoreTarget | null;
 }): ReactNode {
@@ -343,6 +327,10 @@ function ChosenEntry(props: {
         {HISTORY_EVENTS[entry.event].said}
       </p>
     );
+  const confirmMovesToFrozen =
+    props.restore !== null &&
+    props.restore.confirmMovesToFrozen &&
+    entry.version !== props.restore.markerVersion;
   return (
     <EntryComparison
       environmentId={props.environmentId}
@@ -359,7 +347,8 @@ function ChosenEntry(props: {
             version={entry.version}
             available={props.restore.available}
             waiting={props.restore.waiting}
-            warnsFollowsToFrozen={props.warnsFollowsToFrozen}
+            confirmMovesToFrozen={confirmMovesToFrozen}
+            personal={props.restore.personal}
             onRestored={props.restore.onRestored}
           />
         )
@@ -410,25 +399,92 @@ function EntryComparison(props: {
  * While a change waits it is drawn off and says why (`unavailableAria`), and
  * restores nothing.
  */
+function RestoreMovesToFrozenDialog(props: {
+  readonly personal: boolean;
+  readonly pending: boolean;
+  readonly confirmDisabled: boolean;
+  readonly onCancel: () => void;
+  readonly onConfirm: () => void;
+}): ReactNode {
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open && !props.pending) props.onCancel();
+      }}
+    >
+      <DialogContent
+        layout="banded"
+        showCloseButton={false}
+        className="flex w-[min(92vw,28rem)] flex-col sm:max-w-md"
+      >
+        <div className="flex flex-col gap-1.5 p-5">
+          <DialogTitle className="wrap-anywhere">
+            {RESTORE_MOVES_TO_FROZEN_TITLE}
+          </DialogTitle>
+          <DialogDescription className="wrap-anywhere">
+            {restoreMovesToFrozenDescription(props.personal)}
+          </DialogDescription>
+        </div>
+        <DialogFooter>
+          <Button
+            type="button"
+            variant="outline"
+            size="default-touch"
+            disabled={props.pending}
+            onClick={props.onCancel}
+          >
+            Cancel
+          </Button>
+          <Button
+            type="button"
+            size="default-touch"
+            disabled={props.confirmDisabled}
+            onClick={props.onConfirm}
+          >
+            {props.pending ? <MutedAgentSpinner /> : null}
+            Restore
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 function RestoreThisVersion(props: {
   readonly environmentId: string;
   readonly skill: ChangeableSkill;
   readonly version: string;
   readonly available: boolean;
   readonly waiting: boolean;
-  readonly warnsFollowsToFrozen: boolean;
+  readonly confirmMovesToFrozen: boolean;
+  readonly personal: boolean;
   readonly onRestored: (version: string) => void;
 }): ReactNode {
-  const [confirming, setConfirming] = useState(false);
+  const [confirmTarget, setConfirmTarget] = useState<{
+    readonly base: string;
+  } | null>(null);
   const restore = useSkillRestore(props.environmentId, props.skill, (request) =>
     props.onRestored(request.version),
   );
   const writing = useSkillWriteOnItsWay(props.skill.skillId);
+  const canRestore = props.available && !props.waiting;
+  // Keep the confirmation open across brief background list refreshes
+  // (`props.available` temporarily false while `storeStatus === "reading"`),
+  // disabling only the Restore button meanwhile, and close it if a waiting
+  // change arrives or the skill stops requiring the moves-to-Frozen notice.
+  const showConfirm =
+    confirmTarget !== null &&
+    (restore.isPending || (props.confirmMovesToFrozen && !props.waiting));
+  if (confirmTarget !== null && !showConfirm) setConfirmTarget(null);
+  const activeConfirm = showConfirm ? confirmTarget : null;
   const reason = props.waiting ? UNAVAILABLE_WHILE_WAITING : null;
-  const runRestore = (): void => {
-    if (props.available && !props.waiting) {
-      restore.mutate({ base: props.skill.base, version: props.version });
-    }
+  const runRestore = (base: string): void => {
+    if (!canRestore) return;
+    restore.mutate(
+      { base, version: props.version },
+      { onSettled: () => setConfirmTarget(null) },
+    );
   };
   return (
     <>
@@ -446,48 +502,25 @@ function RestoreThisVersion(props: {
           {...unavailableAria(reason)}
           className="aria-disabled:opacity-50"
           onClick={() => {
-            if (!props.available || props.waiting) return;
-            if (props.warnsFollowsToFrozen) {
-              setConfirming(true);
-              return;
-            }
-            runRestore();
+            if (!canRestore) return;
+            if (props.confirmMovesToFrozen)
+              setConfirmTarget({ base: props.skill.base });
+            else runRestore(props.skill.base);
           }}
         >
           {restore.isPending ? <MutedAgentSpinner /> : null}
           Restore this version
         </Button>
       </TooltipWrapper>
-      <Dialog open={confirming} onOpenChange={setConfirming}>
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle>{RESTORE_MOVES_TO_FROZEN_TITLE}</DialogTitle>
-            <DialogDescription>
-              {RESTORE_MOVES_TO_FROZEN_DESCRIPTION}
-            </DialogDescription>
-          </DialogHeader>
-          <DialogFooter>
-            <Button
-              type="button"
-              variant="outline"
-              disabled={writing}
-              onClick={() => setConfirming(false)}
-            >
-              Cancel
-            </Button>
-            <Button
-              type="button"
-              disabled={writing || !props.available}
-              onClick={() => {
-                setConfirming(false);
-                runRestore();
-              }}
-            >
-              Restore
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      {activeConfirm !== null ? (
+        <RestoreMovesToFrozenDialog
+          personal={props.personal}
+          pending={restore.isPending}
+          confirmDisabled={writing || !canRestore}
+          onCancel={() => setConfirmTarget(null)}
+          onConfirm={() => runRestore(activeConfirm.base)}
+        />
+      ) : null}
     </>
   );
 }

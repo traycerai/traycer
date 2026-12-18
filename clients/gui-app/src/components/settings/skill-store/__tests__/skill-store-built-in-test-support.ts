@@ -20,6 +20,7 @@ import {
   unmountSkillsPage,
   waitingChange,
   type ListedSkill,
+  type SkillMode,
 } from "./skill-store-test-support";
 
 export const RELEASE = "app-v1";
@@ -212,6 +213,7 @@ export function setAdoptedCopy(
     readonly version: string;
     readonly waiting: ListedSkill["waiting"];
     readonly frozen: boolean;
+    readonly mode?: SkillMode;
   },
 ): void {
   shell.skills = [
@@ -220,6 +222,7 @@ export function setAdoptedCopy(
       builtIn: { name: adopted.name, settled: adopted.version },
       shared: adopted.version,
       frozen: adopted.frozen,
+      ...(adopted.mode === undefined ? {} : { mode: adopted.mode }),
       inUse: null,
       waiting: adopted.waiting,
     }),
@@ -365,16 +368,16 @@ export async function confirmRemoval(
   await user.click(within(question).getByRole("button", { name: "Remove" }));
 }
 
-/** Answers the confirmation asked when returning a customized skill to Follows `<sourceLabel>`. */
+/** Answers the Follow <source> again? confirmation dialog with its confirm button. */
 export async function confirmFollowAgain(
   user: UserEvent,
-  sourceLabel: string,
+  sourceName: string,
 ): Promise<void> {
   const question = await screen.findByRole("dialog", {
-    name: `Follow ${sourceLabel} again?`,
+    name: `Follow ${sourceName} again?`,
   });
   await user.click(
-    within(question).getByRole("button", { name: `Follow ${sourceLabel}` }),
+    within(question).getByRole("button", { name: `Follow ${sourceName}` }),
   );
 }
 

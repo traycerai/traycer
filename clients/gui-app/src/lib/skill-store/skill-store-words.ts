@@ -4,8 +4,10 @@ import {
   type Author,
   type ListedSkill,
   type SkillInUse,
+  type SkillMode,
   type SkillOwner,
   type SkillPlace,
+  type SkillSource,
   type WaitingChange,
 } from "./skill-store-answers";
 
@@ -21,29 +23,49 @@ export function sayChangedWhileLooking(): void {
 }
 
 /** The frozen lock's tooltip, on a row. */
-export const FROZEN_LOCK_TOOLTIP =
+const FROZEN_LOCK_TOOLTIP =
   "Frozen. Nothing changes until an admin accepts it.";
+
+export function frozenLockTooltip(personal: boolean): string {
+  return personal
+    ? "Frozen. Nothing changes until you accept it."
+    : FROZEN_LOCK_TOOLTIP;
+}
+
+/** Display name of a skill's update source: "Traycer" for built-ins, or the repo label. */
+export function sourceDisplayName(source: SkillSource): string {
+  return source.kind === "built_in" ? "Traycer" : source.label;
+}
+
+/** Short label for the `follows` mode option and toast. */
+export function followsModeLabel(source: SkillSource): string {
+  return `Follows ${sourceDisplayName(source)}`;
+}
+
+/** Short label for a skill's current mode. */
+export function skillModeLabel(
+  mode: SkillMode,
+  source: SkillSource | null,
+): string {
+  switch (mode) {
+    case "follows":
+      return source === null ? "Follows Traycer" : followsModeLabel(source);
+    case "self_evolving":
+      return "Self-evolving";
+    case "frozen":
+      return "Frozen";
+  }
+}
 
 /** Beside View, where the person is not the reviewer, on a strip line and in a review. */
 export const WAITING_FOR_AN_ADMIN = "Waiting for an admin";
 
-/** Whether a waiting change is an upstream update from Traycer or a repository source. */
-export function isSourceUpdate(change: WaitingChange): boolean {
-  return change.by.traycer || change.by.source !== null;
-}
-
-/** Publisher name for a waiting source update (`"Traycer"` or `"owner/repo"`), or null. */
-export function sourceUpdatePublisher(change: WaitingChange): string | null {
-  if (change.by.traycer) return "Traycer";
-  return change.by.source;
-}
-
 /**
- * Who asked for or made something: Traycer for its own text, a repository
- * source (`owner/repo`) for a source update, else the agent whose call made
- * it (its bot's, for something saved before agents were recorded), or the
- * person. An agent's name does not arrive when the person cannot open its
- * chat, nor a person's when they have no display name or an erased account.
+ * Who asked for or made something: Traycer for its own text, else the agent
+ * whose call made it (its bot's, for something saved before agents were
+ * recorded), or the person. An agent's name does not arrive when the person
+ * cannot open its chat, nor a person's when they have no display name or an
+ * erased account.
  */
 export function authorName(author: Author): string {
   if (author.traycer) return "Traycer";
@@ -119,7 +141,7 @@ export function requestWords(
 }
 
 function requestAction(skill: ListedSkill, change: WaitingChange): string {
-  if (isSourceUpdate(change)) return "Update";
+  if (change.by.traycer || change.by.source !== null) return "Update";
   if (isNewSkill(skill)) return "New skill";
   if (change.gone) return "Removal";
   // Where it applies only when that is all it changes: a change of both, or
@@ -127,6 +149,17 @@ function requestAction(skill: ListedSkill, change: WaitingChange): string {
   return change.changes.places && !change.changes.text
     ? "Where it applies"
     : "Change";
+}
+
+/** Whether a waiting change is an upstream update from Traycer or a repository source. */
+export function isSourceUpdate(change: WaitingChange): boolean {
+  return change.by.traycer || change.by.source !== null;
+}
+
+/** Publisher label of an upstream update ("Traycer" or "owner/repo"), or null for local changes. */
+export function sourceUpdatePublisher(change: WaitingChange): string | null {
+  if (change.by.traycer) return "Traycer";
+  return change.by.source;
 }
 
 /** The bell's line under a waiting change's skill. */

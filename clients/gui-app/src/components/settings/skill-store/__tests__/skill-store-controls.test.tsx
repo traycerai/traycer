@@ -2,14 +2,14 @@ import "../../../../../__tests__/test-browser-apis";
 import { screen, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { tooltipTextNear } from "@/components/ui/__tests__/tooltip-probe";
 import {
   SkillStoreShell,
   expectRemoveOffForWaiting,
   historyVersion,
   listedSkill,
+  modeLabelOf,
   modeSelectOf,
-  modeTooltipTriggerOf,
-  modeValue,
   findListRow,
   mountSkillsPage,
   openMoreMenu,
@@ -91,9 +91,9 @@ async function chooseOlderVersion(
   await within(dialog).findByText("This version");
 }
 
-const MEMBER_LOCK_MARK = "Only admins change this.";
+const MEMBER_SETTING_TOOLTIP = "Only admins change this.";
 
-describe("a skill's Changes setting follows its reviewer flag alone, and Remove and Restore are anyone's", () => {
+describe("a skill's setting dropdown follows its reviewer flag alone, and Remove and Restore are anyone's", () => {
   // An editor may change other settings and is still not a reviewer; a
   // viewer's seat says nothing against a skill whose reviewer flag is set.
   it.each([
@@ -115,18 +115,12 @@ describe("a skill's Changes setting follows its reviewer flag alone, and Remove 
       const dialog = await openSkill(user);
 
       // A person who may not decide still sees that the skill is frozen.
-      const mode = modeSelectOf(dialog, "Changes");
-      expect(modeValue(mode)).toBe("Frozen");
-      expect(mode.hasAttribute("disabled")).toBe(!reviewer);
-      const tooltipTrigger = modeTooltipTriggerOf(mode);
-      if (reviewer) {
-        expect(tooltipTrigger).toBeNull();
-      } else {
-        if (tooltipTrigger === null) {
-          throw new Error("Expected member-only tooltip trigger on mode select.");
-        }
-        expect(await tooltipOf(tooltipTrigger)).toBe(MEMBER_LOCK_MARK);
-      }
+      const select = modeSelectOf(dialog);
+      expect(modeLabelOf(dialog)).toBe("Frozen");
+      expect(select.hasAttribute("disabled")).toBe(!reviewer);
+      expect(tooltipTextNear(select)).toBe(
+        reviewer ? null : MEMBER_SETTING_TOOLTIP,
+      );
       expect(within(dialog).getByRole("button", { name: "More" })).toBeTruthy();
 
       await chooseOlderVersion(user, dialog);
@@ -192,7 +186,7 @@ describe("a skill's Changes setting follows its reviewer flag alone, and Remove 
       within(dialog).getByText("Scribe wants to change this."),
     ).toBeTruthy();
     expect(within(dialog).getByRole("button", { name: "Review" })).toBeTruthy();
-    expect(modeSelectOf(dialog, "Changes").hasAttribute("disabled")).toBe(false);
+    expect(modeSelectOf(dialog).hasAttribute("disabled")).toBe(false);
     expectRemoveOffForWaiting(await openMoreMenu(user, dialog));
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("menu")).toBeNull();
@@ -320,15 +314,14 @@ describe("the review of a waiting change", () => {
     await user.click(within(strip).getAllByRole("button", { name: "View" })[0]);
     const review = await screen.findByRole("dialog");
 
-    expect(within(review).getByText("2 changes waiting")).toBeTruthy();
+    expect(
+      within(review).getByText("Change from Scribe", { exact: false }),
+    ).toBeTruthy();
     expect(within(review).getByText("Tightened the steps.")).toBeTruthy();
     expect(within(review).getByText("Waiting for an admin")).toBeTruthy();
     expect(within(review).queryByRole("button", { name: "Accept" })).toBeNull();
     expect(
       within(review).queryByRole("button", { name: "Decline" }),
-    ).toBeNull();
-    expect(
-      within(review).queryByRole("button", { name: "Decline both" }),
     ).toBeNull();
     expect(within(review).queryByText(/Already in use/)).toBeNull();
     expect(within(review).queryByText(/Either choice drops/)).toBeNull();

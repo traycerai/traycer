@@ -19,8 +19,8 @@ import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useNewSkillsSettingChanging } from "@/hooks/skill-store/use-new-skills-setting-mutation";
 import { useCompactRelativeTime } from "@/lib/relative-time";
 import {
-  isListedSkillCustomized,
   isNewSkill,
+  skillIsCustomized,
   skillName,
   type Author,
   type ListedSkill,
@@ -28,11 +28,11 @@ import {
   type WaitingChange,
 } from "@/lib/skill-store/skill-store-answers";
 import {
-  FROZEN_LOCK_TOOLTIP,
   WAITING_FOR_AN_ADMIN,
   authorIsAgent,
   authorName,
   authorWhere,
+  frozenLockTooltip,
   isSourceUpdate,
   reachesWholeEnvironment,
   requestWords,
@@ -43,6 +43,7 @@ import { cn } from "@/lib/utils";
 import { useJustAddedSkillStore } from "@/stores/settings/just-added-skill-store";
 import type { OpenOverList } from "./skill-open-selection";
 import { InfoTip } from "./info-tip";
+import { sourceMark } from "./skill-dialog-words";
 import {
   FROM_TRAYCER,
   listedRows,
@@ -52,10 +53,6 @@ import {
   type SubGroup,
   type WaitingLine,
 } from "./skill-list-model";
-import {
-  customizedMark,
-  fromSourceMark,
-} from "./skill-dialog-words";
 import { SkillPlaceChip } from "./skill-place-chip";
 import { SkillWaitingDot } from "./skill-waiting-dot";
 import type { PickListing, ShippedRead } from "./use-pick-listing";
@@ -377,57 +374,6 @@ function Rows(props: {
  * round a long author squeezed the name to nothing. Who changed it keeps
  * 4.5rem, as on the wide row, for its mark and age.
  */
-function SkillRowMarks(props: { readonly row: ListRow }): ReactNode {
-  const { row } = props;
-  const builtInCustomized = customizedMark("Traycer", true);
-  const sourceMark =
-    row.source === null
-      ? null
-      : fromSourceMark(
-          row.source.label,
-          row.source.refKind,
-          row.source.ref,
-          row.source.commitSha,
-        );
-  const sourceCustomized =
-    row.source === null
-      ? null
-      : customizedMark(row.source.label, row.source.refKind === "branch");
-  return (
-    <span className="col-span-2 col-start-1 row-start-3 flex min-w-0 items-center gap-1.5 overflow-hidden @min-[28rem]/skills:col-span-1 @min-[28rem]/skills:col-start-3 @min-[28rem]/skills:row-start-1 @min-[28rem]/skills:justify-end">
-      {row.notInUse === null ? null : (
-        <NotInUse row={row} usedInstead={row.notInUse.usedInstead} />
-      )}
-      {row.builtIn === null ? null : (
-        <>
-          <TextChip text="Built-in" tooltip="Shipped with the app." />
-          {row.builtIn.customized ? (
-            <TextChip
-              text={builtInCustomized.label}
-              tooltip={builtInCustomized.tooltip}
-            />
-          ) : null}
-        </>
-      )}
-      {sourceMark === null ? null : (
-        <>
-          <TextChip text={sourceMark.label} tooltip={sourceMark.tooltip} />
-          {row.source?.customized === true && sourceCustomized !== null ? (
-            <TextChip
-              text={sourceCustomized.label}
-              tooltip={sourceCustomized.tooltip}
-            />
-          ) : null}
-        </>
-      )}
-      {/* A built-in says only where it reaches less or more than all of its environment. */}
-      {row.builtIn !== null && reachesWholeEnvironment(row.places) ? null : (
-        <SkillPlaceChip places={row.places} owner={row.owner} />
-      )}
-    </span>
-  );
-}
-
 function SkillListEntry(props: {
   readonly row: ListRow;
   readonly onOpen: () => void;
@@ -439,6 +385,15 @@ function SkillListEntry(props: {
   const sourceUpdate = row.waiting
     .map(sourceUpdatePublisher)
     .find((publisher): publisher is string => publisher !== null);
+  const mark = row.source === null ? null : sourceMark(row.source);
+  const customizedTooltip =
+    row.source === null
+      ? null
+      : row.source.kind === "built_in"
+        ? "This environment has its own version. Traycer's updates wait for approval."
+        : "refKind" in row.source && row.source.refKind === "pinned"
+          ? "Edited here."
+          : `Updates from ${row.source.label} wait for approval.`;
   return (
     <button
       type="button"
@@ -460,9 +415,9 @@ function SkillListEntry(props: {
         >
           {row.name}
         </span>
-        {row.frozen ? (
+        {row.mode === "frozen" ? (
           <TooltipWrapper
-            label={FROZEN_LOCK_TOOLTIP}
+            label={frozenLockTooltip(row.owner.kind === "user")}
             side="top"
             sideOffset={undefined}
             align="center"
@@ -478,7 +433,31 @@ function SkillListEntry(props: {
       <span className="col-span-2 col-start-1 row-start-2 min-w-0 truncate text-muted-foreground @min-[28rem]/skills:col-span-1 @min-[28rem]/skills:col-start-2 @min-[28rem]/skills:row-start-1">
         {row.descriptionLine}
       </span>
-      <SkillRowMarks row={row} />
+      <span className="col-span-2 col-start-1 row-start-3 flex min-w-0 items-center gap-1.5 overflow-hidden @min-[28rem]/skills:col-span-1 @min-[28rem]/skills:col-start-3 @min-[28rem]/skills:row-start-1 @min-[28rem]/skills:justify-end">
+        {row.notInUse === null ? null : (
+          <NotInUse row={row} usedInstead={row.notInUse.usedInstead} />
+        )}
+        {mark === null ? null : (
+          <>
+            <TextChip
+              text={mark.label}
+              tooltip={mark.tooltip}
+              truncate={row.source?.kind !== "built_in"}
+            />
+            {row.customized && customizedTooltip !== null ? (
+              <TextChip
+                text="Customized"
+                tooltip={customizedTooltip}
+                truncate={false}
+              />
+            ) : null}
+          </>
+        )}
+        {/* A built-in says only where it reaches less or more than all of its environment. */}
+        {row.builtIn !== null && reachesWholeEnvironment(row.places) ? null : (
+          <SkillPlaceChip places={row.places} owner={row.owner} />
+        )}
+      </span>
       <span className="col-start-2 row-start-1 flex min-w-0 justify-end @min-[28rem]/skills:col-start-4">
         {row.lastChange === null ? (
           <TooltipWrapper
@@ -504,6 +483,7 @@ function SkillListEntry(props: {
 function TextChip(props: {
   readonly text: string;
   readonly tooltip: string;
+  readonly truncate: boolean;
 }): ReactNode {
   return (
     <TooltipWrapper
@@ -512,9 +492,15 @@ function TextChip(props: {
       sideOffset={undefined}
       align="end"
     >
-      <Badge variant="muted" className="shrink-0">
-        {props.text}
-      </Badge>
+      {props.truncate ? (
+        <Badge variant="muted" className="min-w-0 max-w-full shrink">
+          <span className="truncate">{props.text}</span>
+        </Badge>
+      ) : (
+        <Badge variant="muted" className="shrink-0">
+          {props.text}
+        </Badge>
+      )}
     </TooltipWrapper>
   );
 }
@@ -632,8 +618,7 @@ function authorChatMark(author: Author): ResolvedTaskChatMark | null {
 
 /**
  * The strip of changes waiting on the skills the pick lists, shown only while
- * one waits. Multiple changes waiting on the same skill collapse into one row
- * (`2 changes`) so the reviewer sees both together in the review dialog.
+ * one waits. Its reviewer reviews a change; anyone else may view it.
  */
 function NeedsApproval(props: {
   readonly lines: readonly WaitingLine[];
@@ -647,7 +632,6 @@ function NeedsApproval(props: {
 }): ReactNode {
   const { lines } = props;
   if (lines.length === 0) return null;
-  const groups = groupWaitingLinesBySkill(lines);
   const explainsNewSkills =
     props.newSkillsFrozen && lines.some((line) => isNewSkill(line.skill));
   return (
@@ -658,7 +642,7 @@ function NeedsApproval(props: {
       <div className="flex items-center gap-2 px-3 pt-2 pb-1 text-ui-sm font-medium">
         Needs approval
         <UnreadCountBadge
-          count={groups.length}
+          count={lines.length}
           size="sm"
           testId="skills-needs-approval-count"
           corner={null}
@@ -678,7 +662,7 @@ function NeedsApproval(props: {
           onChange={props.onChangeNewSkills}
         />
       ) : null}
-      {groups.map((group) =>
+      {groupWaitingLinesBySkill(lines).map((group) =>
         group.length === 1 ? (
           <WaitingLineRow
             key={`${group[0].skill.skillId}:${group[0].change.version}`}
@@ -737,7 +721,7 @@ function CompetingWaitingRow(props: {
   const age = useCompactRelativeTime(latestAt);
   const name = skillName(first.skill);
   const authors = props.lines.map((line) => authorName(line.change.by)).join(", ");
-  const customized = isListedSkillCustomized(first.skill);
+  const customized = skillIsCustomized(first.skill);
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 px-3 py-1.5">
       <span className="flex min-w-0 max-w-full grow basis-full flex-wrap items-baseline gap-x-1.5 gap-y-0.5 @min-[28rem]/approval:basis-0">
@@ -836,7 +820,7 @@ function WaitingLineRow(props: {
   const name = skillName(props.skill);
   const words = requestWords(props.skill, props.change);
   const showCustomized =
-    isSourceUpdate(props.change) && isListedSkillCustomized(props.skill);
+    isSourceUpdate(props.change) && skillIsCustomized(props.skill);
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 px-3 py-1.5">
       {/* Below the list rows' breakpoint, Review or View goes under this, so

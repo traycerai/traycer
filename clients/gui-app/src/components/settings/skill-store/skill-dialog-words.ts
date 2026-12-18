@@ -1,9 +1,15 @@
 import type {
+  ListedSkillSource,
   SkillDerivation,
   SkillMode,
+  SkillSource,
   SkillWithCopy,
   WaitingChange,
 } from "@/lib/skill-store/skill-store-answers";
+import {
+  followsModeLabel,
+  sourceDisplayName,
+} from "@/lib/skill-store/skill-store-words";
 
 /**
  * The sentences the skill and review dialogs build from values. Several were
@@ -52,123 +58,150 @@ export function notASkillLine(label: string): string {
 /** Beside the name Add skill read, when the environment already has a skill of that name. */
 export const NAME_ALREADY_HERE = "Already here. Rename it in the file.";
 
-/** The skill setting's labels and descriptions. */
+/** The opened skill's setting choices: short labels and descriptions. */
 export const SELF_EVOLVING = "Self-evolving";
 export const FROZEN = "Frozen";
 
-export function skillModeLabel(
-  mode: SkillMode,
-  sourceLabel: string | null,
-): string {
-  switch (mode) {
-    case "follows":
-      return `Follows ${sourceLabel ?? "Traycer"}`;
-    case "self_evolving":
-      return SELF_EVOLVING;
-    case "frozen":
-      return FROZEN;
-  }
-}
-
-export function skillModeDescription(
-  mode: SkillMode,
-  sourceLabel: string | null,
-  personal: boolean,
-): string {
-  const approver = personal ? "you" : "an admin";
-  switch (mode) {
-    case "follows":
-      return sourceLabel === "Traycer"
-        ? `Always Traycer's version. An agent's change waits for ${approver}.`
-        : `Always the repository's version. An agent's change waits for ${approver}.`;
-    case "self_evolving":
-      return sourceLabel === null
-        ? "Agents change it at once."
-        : `Agents change it at once. Updates from ${sourceLabel} apply until it is changed here.`;
-    case "frozen":
-      return sourceLabel === null
-        ? `Nothing changes until ${approver} accept${personal ? "" : "s"} it.`
-        : `Nothing changes until ${approver} accept${personal ? "" : "s"} it, an update from ${sourceLabel} included.`;
-  }
-}
-
+/** The new-skill review's lock info mark, and the disabled tooltip for members. */
+export const LOCK_TOOLTIP_ADMIN =
+  "Self-evolving: agents' changes apply at once. Frozen: they wait for approval.";
 export const LOCK_TOOLTIP_MEMBER = "Only admins change this.";
 
-/** The marks beside a built-in or sourced skill's name, with their tooltips. */
-export const BUILT_IN_MARK = {
-  label: "Built-in",
-  tooltip: "Shipped with the app.",
-} as const;
-export function customizedMark(
-  sourceLabel: string,
-  updates: boolean,
-): {
+export interface SkillModeOption {
+  readonly mode: SkillMode;
   readonly label: string;
-  readonly tooltip: string;
-} {
-  return {
-    label: "Customized",
-    tooltip: updates
-      ? `Edited here. Updates from ${sourceLabel} wait for approval.`
-      : "Edited here.",
-  };
+  readonly description: string;
 }
-export function fromSourceMark(
-  label: string,
-  refKind: "branch" | "pinned",
-  ref: string,
-  commitSha: string,
-): {
-  readonly label: string;
-  readonly tooltip: string;
-} {
-  const shortSha = commitSha.slice(0, 7);
-  return {
-    label: `From ${label}`,
-    tooltip:
-      refKind === "pinned"
-        ? `Taken at commit ${shortSha}. It will not update.`
-        : `Imported from ${label} (${ref}).`,
-  };
+
+/**
+ * The dropdown options for a skill's setting: 3 choices when the skill has an
+ * update source (built-in or imported), 2 choices otherwise.
+ */
+export function skillModeOptions(
+  source: SkillSource | null,
+  personal: boolean,
+): readonly SkillModeOption[] {
+  const acceptor = personal ? "you accept" : "an admin accepts";
+  if (source === null) {
+    return [
+      {
+        mode: "self_evolving",
+        label: SELF_EVOLVING,
+        description: "Agents change it at once.",
+      },
+      {
+        mode: "frozen",
+        label: FROZEN,
+        description: `Nothing changes until ${acceptor} it.`,
+      },
+    ];
+  }
+  const sourceName = sourceDisplayName(source);
+  const sourceVersion =
+    source.kind === "built_in"
+      ? "Traycer's version"
+      : "the repository's version";
+  const waiter = personal ? "you" : "an admin";
+  return [
+    {
+      mode: "follows",
+      label: followsModeLabel(source),
+      description: `Always ${sourceVersion}. An agent's change waits for ${waiter}.`,
+    },
+    {
+      mode: "self_evolving",
+      label: SELF_EVOLVING,
+      description: `Agents change it at once. Updates from ${sourceName} apply until it is changed here.`,
+    },
+    {
+      mode: "frozen",
+      label: FROZEN,
+      description: `Nothing changes until ${acceptor} it, an update from ${sourceName} included.`,
+    },
+  ];
 }
-export const DERIVED_FROM_TOOLTIP = "Started as a copy of this skill.";
 
-export const READ_SKILL_FAILED = "Couldn't read this skill.";
-
-/** The tooltip on each control of an opened skill that a waiting change turns off: Applies to, Remove, and Restore this version. */
-export const UNAVAILABLE_WHILE_WAITING =
-  "Unavailable while a change waits for approval.";
-
-export const READ_CHANGE_FAILED = "Couldn't read this change.";
-
-/** Confirmation when switching a Customized skill back to `Follows <source>`. */
-export function followAgainTitle(sourceLabel: string): string {
-  return `Follow ${sourceLabel} again?`;
+/** Confirmation dialog when switching a Customized skill back to Follows <source>. */
+export function followAgainTitle(source: SkillSource): string {
+  return `Follow ${sourceDisplayName(source)} again?`;
 }
 
 export function followAgainDescription(
-  sourceLabel: string,
+  source: SkillSource,
   personal: boolean,
 ): string {
   const edits = personal ? "your edits" : "your team's edits";
-  return `Agents will use the latest version from ${sourceLabel}, replacing ${edits}. Your earlier version stays in History if you want to restore it.`;
+  return `Agents will use the latest version from ${sourceDisplayName(source)}, replacing ${edits}. Your earlier version stays in History if you want to restore it.`;
 }
 
-export function followAgainActionLabel(sourceLabel: string): string {
-  return `Follow ${sourceLabel}`;
+export function followAgainAction(source: SkillSource): string {
+  return `Follow ${sourceDisplayName(source)}`;
 }
 
-/** Confirmation when restoring a customized version from History onto a `Follows` skill. */
+/** Confirmation dialog when restoring a customized version from History onto a Follows skill. */
 export const RESTORE_MOVES_TO_FROZEN_TITLE = "Restore this version?";
-export const RESTORE_MOVES_TO_FROZEN_DESCRIPTION =
-  "Agents will use these edits again, and this skill will move to Frozen so future changes wait for approval.";
 
-/** Review notice when accepting a text change on a `Follows` skill moves it to Frozen. */
-export function acceptingMovesToFrozenLine(personal: boolean): string {
+export function restoreMovesToFrozenDescription(personal: boolean): string {
+  return personal
+    ? "Agents will use these edits again, and this skill will move to Frozen so future changes wait for your approval."
+    : "Agents will use these edits again, and this skill will move to Frozen so future changes wait for approval.";
+}
+
+/** Notice in the review dialog when accepting an agent/member text change on a Follows skill. */
+export function acceptingFollowsNotice(personal: boolean): string {
   return personal
     ? "Accepting moves this skill to Frozen so future changes wait for your approval."
     : "Accepting moves this skill to Frozen so future changes wait for approval.";
 }
+
+/** Source chip beside a sourced skill's name (Built-in or From <repo>). */
+export function sourceMark(source: SkillSource | ListedSkillSource): {
+  readonly label: string;
+  readonly tooltip: string;
+} {
+  if (source.kind === "built_in") return BUILT_IN_MARK;
+  if ("refKind" in source && source.refKind === "pinned") {
+    const shortSha =
+      source.commitSha !== null
+        ? source.commitSha.slice(0, 7)
+        : (source.ref ?? "");
+    return {
+      label: `From ${source.label}`,
+      tooltip: `Taken at commit ${shortSha}. It will not update.`,
+    };
+  }
+  if ("ref" in source && source.ref !== null) {
+    const pathPart = source.subpath.length > 0 ? ` (${source.subpath})` : "";
+    return {
+      label: `From ${source.label}`,
+      tooltip: `From ${source.label}, ${source.ref}${pathPart}.`,
+    };
+  }
+  return {
+    label: `From ${source.label}`,
+    tooltip: `Imported from ${source.label}.`,
+  };
+}
+
+/** The marks beside a built-in's name, with their tooltips. */
+const BUILT_IN_MARK = {
+  label: "Built-in",
+  tooltip: "Shipped with the app.",
+} as const;
+export const CUSTOMIZED_MARK = {
+  label: "Customized",
+  tooltip:
+    "This environment has its own version. Traycer's updates wait for approval.",
+} as const;
+export const DERIVED_FROM_TOOLTIP = "Started as a copy of this skill.";
+
+export const READ_SKILL_FAILED = "Couldn't read this skill.";
+
+/** The tooltip on each control of an opened skill that a waiting change turns off: Applies to, Remove and Restore this version. */
+export const UNAVAILABLE_WHILE_WAITING =
+  "Unavailable while a change waits for approval.";
+
+export const READ_CHANGE_FAILED = "Couldn't read this change.";
 
 export function removeTitle(name: string): string {
   return `Remove ${name}?`;
@@ -187,7 +220,7 @@ export const REMOVAL_WAITS = "Sends the removal to an admin for approval.";
  */
 export function removeDescription(skill: SkillWithCopy): string {
   if (!skill.reviewer) {
-    if (skill.frozen) return REMOVAL_WAITS;
+    if (skill.mode !== "self_evolving") return REMOVAL_WAITS;
     if (skill.inUse.places.some((place) => place.kind === "all_users"))
       return "Stops on these computers. An admin decides for the rest.";
   }

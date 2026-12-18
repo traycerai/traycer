@@ -32,7 +32,7 @@ import {
   findNotice,
   listedSkill,
   minutesAgo,
-  modeSelectOf,
+  labeledModeSelectOf,
   modeTooltipTriggerOf,
   modeValue,
   mountSkillsPage,
@@ -759,7 +759,7 @@ describe("the review of a new skill waiting for approval", () => {
     expect(matter.textContent).toBe(
       "---\nname: pr-review\ndescription: Review a pull request before it merges.\n---",
     );
-    const choice = modeSelectOf(review, "Once accepted");
+    const choice = labeledModeSelectOf(review, "Once accepted");
     expect(modeValue(choice)).toBe("Frozen");
     expect(choice.hasAttribute("disabled")).toBe(false);
     expect(
@@ -822,7 +822,7 @@ describe("the review of a new skill waiting for approval", () => {
     const review = await openReview(user, "Review");
     await chooseMode(user, review, "Once accepted", "Self-evolving");
 
-    expect(modeValue(modeSelectOf(review, "Once accepted"))).toBe(
+    expect(modeValue(labeledModeSelectOf(review, "Once accepted"))).toBe(
       "Self-evolving",
     );
     await accept(user, review);
@@ -929,7 +929,7 @@ describe("the review of a new skill waiting for approval", () => {
 
     const review = await openReview(user, "View");
 
-    const choice = modeSelectOf(review, "Once accepted");
+    const choice = labeledModeSelectOf(review, "Once accepted");
     expect(choice.hasAttribute("disabled")).toBe(true);
     expect(modeValue(choice)).toBe("Frozen");
     const tooltipTrigger = modeTooltipTriggerOf(choice);

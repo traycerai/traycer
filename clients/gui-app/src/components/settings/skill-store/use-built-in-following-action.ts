@@ -24,6 +24,8 @@ import {
 } from "@/lib/skill-store/skill-store-answers";
 import { readSkillStore } from "@/lib/skill-store/skill-store-call";
 
+const BUILT_IN_SOURCE = { kind: "built_in" } as const;
+
 /**
  * What a press asks of the built-in. Remove and Applies to change it, each on
  * `base`, the copy's shared version when the person chose, null when it had
@@ -59,20 +61,16 @@ function changeWrite(
     : appliesToWrite(target, change.appliesTo, change.places, environment);
 }
 
-type TargetMode = "uncopied" | "adopt-or-fallback" | "adopt-required";
-
 async function targetFor(
   caller: SkillWriteCaller,
   reviewer: boolean,
   read: () => Promise<EnvironmentBuiltInSkillsReadResponse | undefined>,
-  mode: TargetMode,
-): Promise<Target | "fallback" | null> {
+  /** Set for a change chosen while the built-in had no copy: a copy made since makes it stale. */
+  uncopiedName: string | null,
+): Promise<Target | null> {
   const files = await read();
-  if (files?.outcome !== "read") {
-    if (mode === "adopt-or-fallback") return "fallback";
-    throw new Error();
-  }
-  if (mode === "uncopied") {
+  if (files?.outcome !== "read") throw new Error();
+  if (uncopiedName !== null) {
     const fresh = await readSkillStore(caller, "list", {}, skillListSchema);
     if (
       fresh.skills.some(
@@ -113,6 +111,7 @@ export function useBuiltInFollowingAction(input: {
   readonly name: string;
   readonly skill: ListedSkill | null;
   readonly reviewer: boolean;
+  readonly canRead: boolean;
   readonly read: () => Promise<
     EnvironmentBuiltInSkillsReadResponse | undefined
   >;
@@ -165,9 +164,9 @@ export function useBuiltInFollowingAction(input: {
             );
           }
           if (change.base !== null) return null;
-          return targetFor(caller, input.reviewer, input.read, "uncopied").then(
+          return targetFor(caller, input.reviewer, input.read, input.name).then(
             (target) =>
-              target === null || target === "fallback"
+              target === null
                 ? null
                 : changeWrite(
                     change,
@@ -176,23 +175,23 @@ export function useBuiltInFollowingAction(input: {
                   ),
           );
         }
+        const { mode } = action;
+        // Adopt first only when creating a copy or snapshotting current app
+        // text before leaving `follows` / pinning as `frozen`.
         if (
           skill !== null &&
-          (action.mode === "follows" || skill.waiting.length > 0)
+          (mode === "follows" ||
+            skill.mode === "frozen" ||
+            skill.waiting.length > 0 ||
+            !input.canRead)
         )
-          return setModeWrite(skill.skillId, action.mode, "Traycer");
-        return targetFor(
-          caller,
-          input.reviewer,
-          input.read,
-          skill !== null ? "adopt-or-fallback" : "adopt-required",
-        ).then((target) => {
-          if (target === "fallback" && skill !== null)
-            return setModeWrite(skill.skillId, action.mode, "Traycer");
-          return target === null || target === "fallback"
-            ? null
-            : setModeWrite(target.skillId, action.mode, "Traycer");
-        });
+          return setModeWrite(skill.skillId, mode, BUILT_IN_SOURCE);
+        return targetFor(caller, input.reviewer, input.read, null).then(
+          (target) =>
+            target === null
+              ? null
+              : setModeWrite(target.skillId, mode, BUILT_IN_SOURCE),
+        );
       },
       otherSkillId: provisionalId,
       onWritten: (action, answer) => {

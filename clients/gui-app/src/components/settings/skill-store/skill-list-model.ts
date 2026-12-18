@@ -2,16 +2,17 @@ import type { QueryState } from "@tanstack/react-query";
 import { collapseToSingleLine } from "@/lib/text/format-single-line";
 import {
   builtInIdOf,
-  isListedSkillCustomized,
-  skillModeOf,
+  skillIsCustomized,
   type Author,
   type DeletedSkill,
   type ListedSkill,
+  type ListedSkillSource,
   type SkillInUse,
   type SkillList,
   type SkillMode,
   type SkillOwner,
   type SkillPlace,
+  type SkillSource,
   type WaitingChange,
 } from "@/lib/skill-store/skill-store-answers";
 import type { TaskOrBotPlace } from "@/lib/skill-store/skill-store-words";
@@ -139,17 +140,11 @@ export interface ListRow {
     readonly id: string;
     readonly customized: boolean;
   } | null;
-  /** Set on a skill imported from a repository source. */
-  readonly source: {
-    readonly label: string;
-    readonly refKind: "branch" | "pinned";
-    readonly ref: string;
-    readonly commitSha: string;
-    readonly customized: boolean;
-  } | null;
+  /** Where a sourced skill came from (built-in or imported repo, including pinned), or null. */
+  readonly source: SkillSource | ListedSkillSource | null;
+  /** Whether a sourced skill carries local text edits here. */
+  readonly customized: boolean;
   readonly mode: SkillMode;
-  /** True only when the skill's setting is `Frozen` (the lock icon is never shown for `Follows`). */
-  readonly frozen: boolean;
   readonly waiting: readonly WaitingChange[];
   /** Who made the text in use, and when; null for Traycer's text as the app ships it. */
   readonly lastChange: {
@@ -206,15 +201,18 @@ export function listRows(
     const id = builtInIdOf(skill.builtIn);
     if (removedBuiltIns.has(id)) continue;
     const app = shippedById.get(id);
-    if (app === undefined && skill.waiting.length === 0) continue;
+    if (
+      app === undefined &&
+      skill.waiting.length === 0 &&
+      skill.mode !== "frozen"
+    )
+      continue;
     const { name } = skill.builtIn;
-    const mode = skillModeOf(skill);
     rows.push({
       ...asShipped({ id, name }, app?.description ?? "", skill.owner),
       skill,
       places: nonEmpty(skill.builtIn.places) ?? WHOLE_ENVIRONMENT,
-      mode,
-      frozen: mode === "frozen",
+      mode: skill.mode,
       waiting: skill.waiting,
       notInUse: notInUse(skill, skills),
       opens: followingOpens(skill, name),
@@ -240,7 +238,6 @@ export function listRows(
 export function standsInForAppFolder(skill: ListedSkill): boolean {
   return (
     skill.inUse === null ||
-    !isListedSkillCustomized(skill) ||
     skill.inUse.places.some(
       (place) => place.kind !== "factory" && place.kind !== "bot",
     )
@@ -260,11 +257,17 @@ function givenAsAppFolder(places: readonly SkillPlace[]): boolean {
 
 /**
  * A following built-in opens its detail. Without a computer to read Traycer's
- * text from, that detail cannot show, so a waiting change opens instead.
+ * text from, a non-pinned detail cannot show, so a waiting change opens
+ * instead; an uncustomized Frozen built-in renders its pinned stored version
+ * directly so it still opens its detail offline.
  */
 function followingOpens(skill: ListedSkill, name: string): OpenOverList {
   const waiting = skill.waiting.at(0);
-  if (waiting === undefined) return { kind: "built-in", name };
+  if (
+    waiting === undefined ||
+    (skill.mode === "frozen" && skill.shared !== null)
+  )
+    return { kind: "built-in", name };
   return {
     kind: "built-in",
     name,
@@ -301,8 +304,8 @@ function rowInUse(
   inUse: SkillInUse,
   skills: readonly ListedSkill[],
 ): ListRow {
-  const mode = skillModeOf(skill);
-  const customized = isListedSkillCustomized(skill);
+  const source: SkillSource | ListedSkillSource | null =
+    skill.builtIn !== null ? { kind: "built_in" } : skill.source;
   return {
     key: skill.skillId,
     skill,
@@ -314,19 +317,10 @@ function rowInUse(
     builtIn:
       skill.builtIn === null
         ? null
-        : { id: builtInIdOf(skill.builtIn), customized },
-    source:
-      skill.source === null
-        ? null
-        : {
-            label: skill.source.label,
-            refKind: skill.source.refKind,
-            ref: skill.source.ref,
-            commitSha: skill.source.commitSha,
-            customized,
-          },
-    mode,
-    frozen: mode === "frozen",
+        : { id: builtInIdOf(skill.builtIn), customized: true },
+    source,
+    customized: skillIsCustomized(skill),
+    mode: skill.mode,
     waiting: skill.waiting,
     lastChange: { by: inUse.by, at: inUse.changedAt },
     notInUse: notInUse(skill, skills),
@@ -345,7 +339,7 @@ function notInUse(
   };
 }
 
-/** A built-in as the app ships it: follows Traycer, applying to the whole environment, nothing waiting. */
+/** A built-in as the app ships it: Follows Traycer, applying to the whole environment, nothing waiting. */
 function asShipped(
   builtIn: { readonly id: string; readonly name: string },
   description: string,
@@ -360,9 +354,9 @@ function asShipped(
     places: WHOLE_ENVIRONMENT,
     owner,
     builtIn: { id, customized: false },
-    source: null,
+    source: { kind: "built_in" },
+    customized: false,
     mode: "follows",
-    frozen: false,
     waiting: [],
     lastChange: null,
     notInUse: null,
@@ -537,7 +531,9 @@ function levelForAgent(
 ): number {
   const appFolder =
     row.skill === null ||
-    (row.builtIn?.customized === false && givenAsAppFolder(row.places));
+    (row.builtIn?.customized === false &&
+      row.mode !== "frozen" &&
+      givenAsAppFolder(row.places));
   if (appFolder) return APP_FOLDER_LEVEL;
   return Math.min(
     ...row.places.map((place) => {

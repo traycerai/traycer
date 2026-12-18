@@ -21,6 +21,7 @@ import {
   findListRow,
   findNotice,
   historyVersion,
+  labeledModeSelectOf,
   listedSkill,
   minutesAgo,
   modeSelectOf,
@@ -326,7 +327,7 @@ describe("Add skill from a repository", () => {
     expect(within(dialog).queryByText("Everywhere")).toBeNull();
 
     // Changes presets from newSkillsFrozen (Frozen) and offers all 3 modes for a branch source.
-    const changes = modeSelectOf(dialog, "Changes");
+    const changes = labeledModeSelectOf(dialog, "Changes");
     expect(modeValue(changes)).toBe("Frozen");
     await user.click(changes);
     expect(
@@ -337,7 +338,7 @@ describe("Add skill from a repository", () => {
     await user.click(
       screen.getByRole("option", { name: /^Follows acme\/skills/ }),
     );
-    expect(modeValue(modeSelectOf(dialog, "Changes"))).toBe(
+    expect(modeValue(labeledModeSelectOf(dialog, "Changes"))).toBe(
       "Follows acme/skills",
     );
 
@@ -439,7 +440,7 @@ describe("Add skill from a repository", () => {
         "Taken at commit 1234567. It will not update.",
       ),
     ).toBeTruthy();
-    const importChanges = modeSelectOf(dialog, "Changes");
+    const importChanges = labeledModeSelectOf(dialog, "Changes");
     expect(modeValue(importChanges)).toBe("Self-evolving");
     await user.click(importChanges);
     expect(screen.getAllByRole("option")).toHaveLength(2);
@@ -457,7 +458,7 @@ describe("Add skill from a repository", () => {
     const skillDialog = await screen.findByRole("dialog", {
       name: "pinned-lint",
     });
-    const detailChanges = modeSelectOf(skillDialog, "Changes");
+    const detailChanges = modeSelectOf(skillDialog);
     await user.click(detailChanges);
     expect(screen.getAllByRole("option")).toHaveLength(2);
     expect(screen.queryByRole("option", { name: /^Follows/ })).toBeNull();
@@ -558,7 +559,7 @@ describe("Add skill from a repository", () => {
     await submitRepoInput(user, dialog, "acme/skills");
     await within(dialog).findByText("member-import");
 
-    const changes = modeSelectOf(dialog, "Changes");
+    const changes = labeledModeSelectOf(dialog, "Changes");
     expect(modeValue(changes)).toBe("Frozen");
     expect(changes.hasAttribute("disabled")).toBe(true);
     const tip = modeTooltipTriggerOf(changes);
@@ -666,7 +667,7 @@ describe("imported skill mode transitions and history restore confirmations", ()
     const customDialog = await screen.findByRole("dialog", {
       name: "custom-deploy",
     });
-    await chooseMode(user, customDialog, "Changes", "Follows acme/skills");
+    await chooseMode(user, customDialog, "Skill setting", "Follows acme/skills");
 
     const confirmDialog = await screen.findByRole("dialog", {
       name: "Follow acme/skills again?",
@@ -681,7 +682,7 @@ describe("imported skill mode transitions and history restore confirmations", ()
     );
     expect(shell.writes()).toEqual([]);
 
-    await chooseMode(user, customDialog, "Changes", "Follows acme/skills");
+    await chooseMode(user, customDialog, "Skill setting", "Follows acme/skills");
     const confirmAgain = await screen.findByRole("dialog", {
       name: "Follow acme/skills again?",
     });
@@ -694,7 +695,7 @@ describe("imported skill mode transitions and history restore confirmations", ()
         kind: "set_mode",
         skillId: "imp-custom",
         mode: "follows",
-        reason: "Set to Follows acme/skills",
+        reason: "Switched to Follows acme/skills",
       },
     ]);
 
@@ -706,7 +707,7 @@ describe("imported skill mode transitions and history restore confirmations", ()
     const cleanDialog = await screen.findByRole("dialog", {
       name: "clean-deploy",
     });
-    await chooseMode(user, cleanDialog, "Changes", "Follows acme/skills");
+    await chooseMode(user, cleanDialog, "Skill setting", "Follows acme/skills");
 
     expect(
       screen.queryByRole("dialog", { name: "Follow acme/skills again?" }),
@@ -718,7 +719,7 @@ describe("imported skill mode transitions and history restore confirmations", ()
       kind: "set_mode",
       skillId: "imp-clean",
       mode: "follows",
-      reason: "Set to Follows acme/skills",
+      reason: "Switched to Follows acme/skills",
     });
   });
 

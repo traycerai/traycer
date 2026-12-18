@@ -194,6 +194,7 @@ describe("a row's chips", () => {
     expect(await tooltipOf(within(untouched).getByText("Built-in"))).toBe(
       "Shipped with the app.",
     );
+    expect(within(untouched).queryByLabelText("Frozen")).toBeNull();
     expect(within(untouched).queryByText("Customized")).toBeNull();
     expect(within(untouched).queryByText(/^(All of|Only) /)).toBeNull();
     expect(await tooltipOf(within(customized).getByText("Customized"))).toBe(
@@ -513,5 +514,51 @@ describe("what marks a row", () => {
       await tooltipOf(within(update).getByText("Traycer has an update.")),
     ).toBe("Traycer has an update.");
     expect(within(loose).queryByText("A change is waiting.")).toBeNull();
+  });
+
+  it("uses Personal copy on a Personal frozen lock tooltip, shows no lock on an untouched built-in, and renders From <repo> chips", async () => {
+    const shipped = [{ name: "traycer-review", description: "Shipped text." }];
+    mountSkillsPageForPick(
+      shellWith([
+        {
+          ...skillOn(PERSONAL_OWNER, "personal-frozen", [WHOLE_ENVIRONMENT]),
+          mode: "frozen",
+        },
+        {
+          ...skillOn(PERSONAL_OWNER, "repo-skill", [WHOLE_ENVIRONMENT]),
+          mode: "frozen",
+          source: { kind: "repo", label: "acme/skills", customized: true },
+        },
+        {
+          ...skillOn(PERSONAL_OWNER, "untouched-repo", [WHOLE_ENVIRONMENT]),
+          mode: "frozen",
+          source: { kind: "repo", label: "acme/untouched" },
+        },
+      ]),
+      PERSONAL_PICK,
+      "owner",
+      shippedSkillsHandlers(shipped),
+    );
+
+    const personalFrozen = await findListRow("personal-frozen");
+    const repoRow = await findListRow("repo-skill");
+    const untouchedRepoRow = await findListRow("untouched-repo");
+    const untouched = await findListRow("traycer-review");
+
+    expect(
+      await tooltipOf(within(personalFrozen).getByLabelText("Frozen")),
+    ).toBe("Frozen. Nothing changes until you accept it.");
+    expect(within(untouched).queryByLabelText("Frozen")).toBeNull();
+    expect(within(untouched).getByText("Built-in")).toBeTruthy();
+    expect(await tooltipOf(within(repoRow).getByText("From acme/skills"))).toBe(
+      "Imported from acme/skills.",
+    );
+    expect(await tooltipOf(within(repoRow).getByText("Customized"))).toBe(
+      "Updates from acme/skills wait for approval.",
+    );
+    expect(
+      within(untouchedRepoRow).getByText("From acme/untouched"),
+    ).toBeTruthy();
+    expect(within(untouchedRepoRow).queryByText("Customized")).toBeNull();
   });
 });

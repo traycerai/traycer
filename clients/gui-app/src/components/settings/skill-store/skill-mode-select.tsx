@@ -8,29 +8,22 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
-import type { SkillMode } from "@/lib/skill-store/skill-store-answers";
-import {
-  LOCK_TOOLTIP_MEMBER,
-  skillModeDescription,
-  skillModeLabel,
-} from "./skill-dialog-words";
-
-const THREE_MODES: readonly SkillMode[] = [
-  "follows",
-  "self_evolving",
-  "frozen",
-];
-const TWO_MODES: readonly SkillMode[] = ["self_evolving", "frozen"];
+import type {
+  SkillMode,
+  SkillSource,
+} from "@/lib/skill-store/skill-store-answers";
+import { skillModeLabel } from "@/lib/skill-store/skill-store-words";
+import { LOCK_TOOLTIP_MEMBER, skillModeOptions } from "./skill-dialog-words";
 
 /**
  * Dropdown for a skill's change setting: two choices (`Self-evolving`,
- * `Frozen`) on ordinary or commit/tag-pinned skills, and three choices
- * (`Follows <source>`, `Self-evolving`, `Frozen`) on built-ins and
+ * `Frozen`) on ordinary, derived, or commit/tag-pinned skills, and three
+ * choices (`Follows <source>`, `Self-evolving`, `Frozen`) on built-ins and
  * branch-imported skills.
  */
 export function SkillModeSelect(props: {
   readonly value: SkillMode;
-  readonly sourceLabel: string | null;
+  readonly source: SkillSource | null;
   readonly personal: boolean;
   readonly disabled: boolean;
   readonly memberReadOnly: boolean;
@@ -38,63 +31,54 @@ export function SkillModeSelect(props: {
   readonly ariaLabel: string;
   readonly onChange: (mode: SkillMode) => void;
 }): ReactNode {
-  const options = props.sourceLabel === null ? TWO_MODES : THREE_MODES;
+  const options = skillModeOptions(props.source, props.personal);
   const effectiveValue: SkillMode =
-    props.value === "follows" && props.sourceLabel === null
-      ? "frozen"
-      : props.value;
-  const currentLabel = skillModeLabel(effectiveValue, props.sourceLabel);
-  const trigger = (
-    <SelectTrigger
-      aria-label={props.ariaLabel}
-      size="sm"
-      className="max-w-full min-w-36"
-    >
-      <SelectValue>{currentLabel}</SelectValue>
-    </SelectTrigger>
-  );
+    props.value === "follows" && props.source === null ? "frozen" : props.value;
+  const triggerDisabled = props.memberReadOnly || props.disabled;
   return (
     <span className="inline-flex max-w-full items-center gap-1.5">
       <Select
         value={effectiveValue}
-        disabled={props.disabled || props.memberReadOnly}
-        onValueChange={(next) => {
-          if (
-            next === "follows" ||
-            next === "self_evolving" ||
-            next === "frozen"
-          ) {
-            if (next !== effectiveValue) props.onChange(next);
-          }
+        disabled={triggerDisabled}
+        onValueChange={(value) => {
+          const picked = options.find((option) => option.mode === value);
+          if (picked !== undefined && picked.mode !== effectiveValue)
+            props.onChange(picked.mode);
         }}
       >
-        {props.memberReadOnly ? (
-          <TooltipWrapper
-            label={LOCK_TOOLTIP_MEMBER}
-            side="bottom"
-            sideOffset={undefined}
-            align="center"
-          >
-            <span className="inline-flex">{trigger}</span>
-          </TooltipWrapper>
-        ) : (
-          trigger
-        )}
-        <SelectContent align="end" className="max-w-80">
-          {options.map((mode) => (
-            <SelectItem key={mode} value={mode} className="items-start">
-              <div className="flex flex-col gap-0.5 py-0.5 text-left">
-                <span className="font-medium">
-                  {skillModeLabel(mode, props.sourceLabel)}
-                </span>
+        <TooltipWrapper
+          label={props.memberReadOnly ? LOCK_TOOLTIP_MEMBER : null}
+          side="bottom"
+          sideOffset={undefined}
+          align="end"
+        >
+          {/* A span keeps hover active for the tooltip while the trigger is disabled. */}
+          <span className="inline-flex">
+            <SelectTrigger
+              size="sm"
+              aria-label={props.ariaLabel}
+              data-testid="skill-mode-select"
+            >
+              <SelectValue>
+                {skillModeLabel(effectiveValue, props.source)}
+              </SelectValue>
+            </SelectTrigger>
+          </span>
+        </TooltipWrapper>
+        <SelectContent align="end" className="w-[min(90vw,24rem)]">
+          {options.map((option) => (
+            <SelectItem
+              key={option.mode}
+              value={option.mode}
+              textValue={option.label}
+              data-testid={`skill-mode-option-${option.mode}`}
+            >
+              <span className="flex min-w-0 flex-col gap-0.5 py-1">
+                <span className="font-medium">{option.label}</span>
                 <span className="text-ui-xs whitespace-normal text-muted-foreground">
-                  {skillModeDescription(
-                    mode,
-                    props.sourceLabel,
-                    props.personal,
-                  )}
+                  {option.description}
                 </span>
-              </div>
+              </span>
             </SelectItem>
           ))}
         </SelectContent>

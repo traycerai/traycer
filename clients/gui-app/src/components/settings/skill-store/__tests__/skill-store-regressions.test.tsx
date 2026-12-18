@@ -8,7 +8,7 @@ import {
   SkillStoreShell,
   WHOLE_ENVIRONMENT,
   answered,
-  chooseMode,
+  chooseSkillMode,
   deletedSkill,
   environmentRow,
   findListRow,
@@ -99,10 +99,7 @@ function notesHistory(): SkillStoreShell {
     operation.kind === "set_mode"
       ? answered({
           outcome: "mode_set",
-          skillId:
-            typeof operation.skillId === "string" ? operation.skillId : "other",
-          mode: typeof operation.mode === "string" ? operation.mode : "frozen",
-          resetFromCustomized: false,
+          mode: operation.mode,
           held: [],
           released: [],
         })
@@ -168,12 +165,14 @@ describe("a second press in the same turn", () => {
     await user.click(within(dialog).getByRole("button", { name: "Close" }));
     await user.click(await findListRow("other"));
     const other = await screen.findByRole("dialog");
-    await chooseMode(user, other, "Changes", "Frozen");
+    chooseSkillMode(other, "frozen");
 
-    expect(shell.writes().map((write) => write.kind)).toEqual([
-      "restore",
-      "set_mode",
-    ]);
+    await waitFor(() => {
+      expect(shell.writes().map((write) => write.kind)).toEqual([
+        "restore",
+        "set_mode",
+      ]);
+    });
 
     release();
     await findNotice("Restored");

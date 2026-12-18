@@ -10,12 +10,11 @@ import {
   useSkillVersionQuery,
 } from "@/hooks/skill-store/use-skill-store-reads";
 import type { HostRpcRegistry } from "@/lib/host";
-import {
-  skillModeOf,
-  type ListedSkill,
-  type SkillInUse,
-  type SkillMode,
-  type WaitingChange,
+import type {
+  ListedSkill,
+  SkillInUse,
+  SkillMode,
+  WaitingChange,
 } from "@/lib/skill-store/skill-store-answers";
 import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
 import {
@@ -78,36 +77,42 @@ export function BuiltInFollowingDialog(
     const fresh = await read.refetch();
     return fresh.isError ? undefined : fresh.data;
   };
+  const canRead = read.data?.outcome === "read";
   const following = useBuiltInFollowingAction({
     environment: props.environment,
     name: props.name,
     skill: props.skill,
     reviewer: props.reviewer,
+    canRead,
     read: reread,
   });
   const action = following.mutation;
-  const canRead = read.data?.outcome === "read";
   const canChange = props.storeStatus === "ready";
   const waitingCount = props.skill?.waiting.length ?? 0;
-  const mode: SkillMode =
-    props.skill === null ? "follows" : skillModeOf(props.skill);
-  const frozen = mode !== "self_evolving";
-  const settingMode = action.isPending && action.variables.kind === "set-mode";
+  const mode: SkillMode = props.skill?.mode ?? "follows";
+  const pinnedFrozen = isPinnedFrozenBuiltIn(props.skill);
+  const modePending = action.isPending && action.variables.kind === "set-mode";
   return (
     <SkillDialogView
       name={props.name}
       removeDescription={
-        !props.reviewer && frozen ? REMOVAL_WAITS : REMOVE_DESCRIPTION
+        !props.reviewer && mode !== "self_evolving"
+          ? REMOVAL_WAITS
+          : REMOVE_DESCRIPTION
       }
       removalBase={props.skill?.shared ?? null}
       reviewer={props.reviewer}
-      mode={mode}
-      followSourceLabel="Traycer"
-      customized={false}
       personal={props.environment.personal}
-      waitingList={props.skill?.waiting ?? []}
+      mode={mode}
+      source={{ kind: "built_in" }}
+      customized={false}
+      waiting={props.skill?.waiting.at(0)}
       description={props.description}
-      marks={{ builtIn: "as-shipped", source: null, derivedFrom: null }}
+      marks={{
+        source: { kind: "built_in" },
+        customized: false,
+        derivedFrom: null,
+      }}
       appliesTo={
         <FollowingAppliesTo
           environment={props.environment}
@@ -116,15 +121,15 @@ export function BuiltInFollowingDialog(
           skill={props.skill}
           reviewer={props.reviewer}
           storeStatus={props.storeStatus}
-          canRead={!props.overridden && canRead}
+          canRead={!props.overridden && (canRead || pinnedFrozen)}
           read={reread}
         />
       }
       pending={following.writing}
-      modePending={settingMode}
+      modePending={modePending}
       canAct={offersActions(props, { canRead, mode, waitingCount })}
       canChange={canChange}
-      canRemove={canRead}
+      canRemove={canRead || pinnedFrozen}
       files={
         <FollowingFiles
           environmentId={environmentId}
@@ -138,8 +143,8 @@ export function BuiltInFollowingDialog(
       opensOnHistory={props.historyAt !== null}
       onClose={props.onClose}
       onReview={props.onReview}
-      onSetMode={(nextMode) =>
-        action.mutate({ kind: "set-mode", mode: nextMode })
+      onSetMode={(nextMode, onSettled) =>
+        action.mutate({ kind: "set-mode", mode: nextMode }, { onSettled })
       }
       onRemove={(base, done) =>
         action.mutate({
@@ -156,10 +161,15 @@ export function BuiltInFollowingDialog(
   );
 }
 
+function isPinnedFrozenBuiltIn(skill: ListedSkill | null): boolean {
+  return skill !== null && skill.mode === "frozen" && skill.shared !== null;
+}
+
 /**
- * The setting dropdown and Remove are offered while the text can be read or
- * something is left to settle, and never beside a changed copy on some tasks
- * or bots: changing the built-in there happens on the copy's own row.
+ * Setting changes and Remove are offered while the text can be read, while
+ * the copy is no longer in `follows` (pinned Frozen or Self-evolving), or
+ * while something waits, and never beside a changed copy on some tasks or
+ * bots: changing the built-in there happens on the copy's own row.
  */
 function offersActions(
   props: BuiltInFollowingDialogProps,
@@ -198,6 +208,7 @@ function FollowingAppliesTo(props: {
     name: props.name,
     skill: props.skill,
     reviewer: props.reviewer,
+    canRead: props.canRead,
     read: props.read,
   });
   const apply = following.mutation;
@@ -236,6 +247,36 @@ function followingHistory(
   );
 }
 
+function storedVersionForFollowing(
+  skill: ListedSkill | null,
+  response: EnvironmentBuiltInSkillsReadResponse | undefined,
+): {
+  readonly skillId: string;
+  readonly version: string;
+  readonly showFailure: boolean;
+} | null {
+  if (skill === null) return null;
+  // An uncustomized Frozen built-in pins its stored shared version rather than
+  // showing a newer app folder from the local computer.
+  if (skill.mode === "frozen" && skill.shared !== null)
+    return {
+      skillId: skill.skillId,
+      version: skill.shared,
+      showFailure: false,
+    };
+  if (
+    response?.outcome === "not_found" &&
+    skill.waiting.length > 0 &&
+    skill.builtIn !== null
+  )
+    return {
+      skillId: skill.skillId,
+      version: skill.builtIn.settled,
+      showFailure: true,
+    };
+  return null;
+}
+
 function FollowingFiles(props: {
   readonly environmentId: string;
   readonly skill: ListedSkill | null;
@@ -243,19 +284,17 @@ function FollowingFiles(props: {
   readonly failed: boolean;
   readonly retry: () => void;
 }): ReactNode {
-  const marker =
-    props.response?.outcome === "not_found" &&
-    (props.skill?.waiting.length ?? 0) > 0
-      ? props.skill?.builtIn
-      : null;
-  if (marker !== null && marker !== undefined && props.skill !== null)
+  const stored = storedVersionForFollowing(props.skill, props.response);
+  if (stored !== null)
     return (
       <>
-        {props.failed ? <BuiltInFilesFailure retry={props.retry} /> : null}
+        {stored.showFailure && props.failed ? (
+          <BuiltInFilesFailure retry={props.retry} />
+        ) : null}
         <FollowingMarkerFiles
           environmentId={props.environmentId}
-          skillId={props.skill.skillId}
-          version={marker.settled}
+          skillId={stored.skillId}
+          version={stored.version}
         />
       </>
     );

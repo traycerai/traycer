@@ -25,13 +25,14 @@ import {
   SkillStoreShell,
   UNAVAILABLE_WHILE_WAITING,
   botRow,
-  chooseMode,
+  chooseSkillMode,
   environmentRow,
   expectRemoveOffForWaiting,
   findListRow,
   historyVersion,
   listedSkill,
   minutesAgo,
+  modeSelectOf,
   openMoreMenu,
   tooltipOf,
   waitingChange,
@@ -220,7 +221,7 @@ describe("a change that waits on an opened skill", () => {
   });
 });
 
-/** A customized built-in with a change waiting on it: its ⋯ menu holds Reset and Remove. */
+/** A customized built-in with a change waiting on it: its ⋯ menu holds Remove. */
 function waitingChangedCopy(): ListedSkill {
   return changedSkill({
     waiting: [waitingChange({ version: "w1", name: "traycer-changed" })],
@@ -250,7 +251,7 @@ describe("the pointer over an item of the ⋯ menu", () => {
   it("leaves Remove unfocused and unlit under a mouse while a change waits, and shows its tooltip", async () => {
     const user = userEvent.setup();
     const { menu } = await openMenuOnWaitingCopy(user);
-    const item = expectRemoveOffForWaiting(menu);
+    const item = within(menu).getByRole("menuitem", { name: "Remove" });
 
     await user.hover(item);
 
@@ -463,7 +464,7 @@ describe("what a waiting change leaves out of a skill because it does not apply"
       ...fields,
     });
 
-  it("draws no ⋯ for a reviewer on a customized built-in that applies to a task or a bot only, where Remove does not apply", async () => {
+  it("draws no ⋯ menu for a reviewer on a customized built-in that applies to a task or a bot only, while keeping the setting dropdown active", async () => {
     const shell = shellWith(botOnlyCopyWithWaitingChange({}));
     mountBuiltInPage(shell, true, "admin");
     const user = userEvent.setup();
@@ -471,9 +472,10 @@ describe("what a waiting change leaves out of a skill because it does not apply"
     expect(within(dialog).getByRole("button", { name: "Review" })).toBeTruthy();
 
     expect(within(dialog).queryByRole("button", { name: "More" })).toBeNull();
+    expect(modeSelectOf(dialog).hasAttribute("disabled")).toBe(false);
   });
 
-  it("draws no ⋯ for a member on it, who is offered neither Reset nor Remove", async () => {
+  it("draws no ⋯ for a member on it, who is offered no Remove", async () => {
     const shell = shellWith(botOnlyCopyWithWaitingChange({ reviewer: false }));
     mountBuiltInPage(shell, false, "editor");
     const user = userEvent.setup();
@@ -557,7 +559,7 @@ describe("a control that is off for a reason other than a waiting change", () =>
     expect(restore.hasAttribute("disabled")).toBe(false);
     const finishWrite = shell.hold("write");
 
-    await chooseMode(user, dialog, "Changes", "Frozen");
+    chooseSkillMode(dialog, "frozen");
 
     await waitFor(() => expect(shell.callsTo("write")).toHaveLength(1));
     expect(isOffInSilence(appliesToOf(dialog))).toBe(true);

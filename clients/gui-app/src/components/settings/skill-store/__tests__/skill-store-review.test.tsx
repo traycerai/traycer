@@ -598,7 +598,6 @@ describe("deciding", () => {
         result: { version: "w1" },
         reason: "Accepted",
         frozen: null,
-        mode: null,
       },
     ]);
     await waitFor(() => {
@@ -650,7 +649,6 @@ describe("deciding", () => {
         result: { version: "v1" },
         reason: "Declined",
         frozen: null,
-        mode: null,
       },
     ]);
     await waitFor(() => {
@@ -697,7 +695,6 @@ describe("deciding", () => {
         result: { gone: true },
         reason: "Declined",
         frozen: null,
-        mode: null,
       },
     ]);
   });

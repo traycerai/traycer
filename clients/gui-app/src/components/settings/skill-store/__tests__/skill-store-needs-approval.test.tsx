@@ -22,7 +22,7 @@ import {
   byPerson,
   listedSkill,
   minutesAgo,
-  modeSelectOf,
+  labeledModeSelectOf,
   modeValue,
   mountSkillsPageForPick,
   shippedSkillsHandlers,
@@ -269,7 +269,7 @@ describe("the Needs approval strip", () => {
     expect(bodyAt).toBeGreaterThan(onceAt);
     expect(within(review).getByText("Applies to")).toBeTruthy();
     expect(within(review).getByText("All of traycerai")).toBeTruthy();
-    const choice = modeSelectOf(review, "Once accepted");
+    const choice = labeledModeSelectOf(review, "Once accepted");
     expect(modeValue(choice)).toBe("Frozen");
     expect(choice.hasAttribute("disabled")).toBe(false);
     expect(

@@ -8,12 +8,14 @@ import {
   PERSONAL_ENVIRONMENT_ID,
   SkillStoreShell,
   byBot,
+  closeModeSelect,
   deletedSkill,
   findListRow,
   historyVersion,
   listedSkill,
   mountSidebarCount,
   mountSkillsPage,
+  openModeSelect,
   unmountSkillsPage,
   waitingChange,
   type ListedSkill,
@@ -130,7 +132,7 @@ describe("every word on the page", () => {
     return within(line).getByRole("button", { name: "Review" });
   }
 
-  it("never says environment, binding or placeholder, in the list, a skill, its history, a review, Deleted or a failure", async () => {
+  it("never says environment, binding, placeholder, or the action verbs Freeze/Unfreeze/Unfrozen, in the list, a skill, its setting menu, its history, a review, Deleted or a failure", async () => {
     const shell = new SkillStoreShell();
     shell.skills = [
       listedSkill({
@@ -164,6 +166,9 @@ describe("every word on the page", () => {
     await user.click(await findListRow("notes"));
     let dialog = await screen.findByRole("dialog");
     seen.push(wordsOnScreen());
+    openModeSelect(dialog);
+    seen.push(wordsOnScreen());
+    closeModeSelect();
     await user.click(within(dialog).getByRole("tab", { name: "History" }));
     await within(dialog).findByText("Current");
     seen.push(wordsOnScreen());
@@ -189,6 +194,7 @@ describe("every word on the page", () => {
 
     for (const words of seen) {
       expect(words).not.toMatch(/environment|binding|placeholder/i);
+      expect(words).not.toMatch(/\b(?:freeze|unfreeze|unfrozen)\b/i);
     }
   });
 });

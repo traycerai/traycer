@@ -23,7 +23,7 @@ import {
   findNotice,
   listedSkill,
   minutesAgo,
-  modeSelectOf,
+  labeledModeSelectOf,
   modeValue,
   mountSkillsPage,
   noticeIsShown,
@@ -211,7 +211,7 @@ async function newSkillReviewShowing(skillId: string): Promise<HTMLElement> {
 
 /** Which setting a new skill's "Once accepted" dropdown currently shows. */
 function onceAccepted(review: HTMLElement): "frozen" | "self_evolving" {
-  const value = modeValue(modeSelectOf(review, "Once accepted"));
+  const value = modeValue(labeledModeSelectOf(review, "Once accepted"));
   return value === "Frozen" ? "frozen" : "self_evolving";
 }
 
@@ -257,7 +257,6 @@ describe("a review that steps through the changes waiting", () => {
         result: { version: "beta-w" },
         reason: "Accepted",
         frozen: null,
-        mode: null,
       },
     ]);
     expect(noticeIsShown(CHANGED)).toBe(false);

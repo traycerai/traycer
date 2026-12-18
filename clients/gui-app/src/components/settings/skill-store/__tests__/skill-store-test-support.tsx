@@ -120,6 +120,8 @@ export type WaitingChange = {
   readonly sourceCommitSha?: string | null;
 };
 
+export type SkillMode = "follows" | "self_evolving" | "frozen";
+
 export type SkillSourceRef = {
   readonly label: string;
   readonly refKind: "branch" | "pinned";
@@ -129,12 +131,23 @@ export type SkillSourceRef = {
   readonly settled: string;
 };
 
+export type SkillSource =
+  | {
+      readonly kind: "repo";
+      readonly label: string;
+      readonly customized?: boolean;
+    }
+  | SkillSourceRef;
+
 export type ListedSkill = {
   readonly skillId: string;
   readonly owner: Owner;
   readonly frozen: boolean;
-  readonly mode?: "follows" | "self_evolving" | "frozen";
+  /** Three-value setting; omitted by older servers. */
+  readonly mode?: SkillMode;
   readonly customized?: boolean;
+  /** Optional external repo source metadata for imported skills. */
+  readonly source?: SkillSource | null;
   readonly reviewer: boolean;
   readonly shared: string | null;
   /** Set on this environment's copy of a skill Traycer ships; a server that predates built-ins leaves it out. */
@@ -147,8 +160,6 @@ export type ListedSkill = {
   } | null;
   /** Set on a copy derived from a built-in under any name, to that built-in's id; a server that predates followed copies leaves it out. */
   readonly followsBuiltIn?: string | null;
-  /** Repository source when imported from GitHub; null for ordinary skills and built-ins. */
-  readonly source?: SkillSourceRef | null;
   readonly inUse: {
     readonly version: string;
     readonly name: string;
@@ -443,9 +454,12 @@ export function bySource(source: string): Author {
 export function listedSkill(
   fields: Partial<ListedSkill> & { readonly skillId: string },
 ): ListedSkill {
+  const frozen =
+    fields.frozen ??
+    (fields.mode !== undefined ? fields.mode !== "self_evolving" : false);
   return {
     owner: { kind: "team", name: "Acme" },
-    frozen: false,
+    frozen,
     reviewer: true,
     shared: `${fields.skillId}-v1`,
     builtIn: null,
@@ -573,13 +587,27 @@ export class SkillStoreShell {
   versions = new Map<string, VersionAnswer>();
   /** `null` answers the route as the field holds it; a result answers instead of it. */
   failing = new Map<SkillsRoute, SkillsRequestResult>();
+  /** Fails reads of one specific `version` while other versions still answer. */
+  failingVersions = new Map<string, SkillsRequestResult>();
   /**
    * The environment a mount opened. A call for another fails the case.
    * Null when one shell serves more than one environment.
    */
   environmentId: string | null = null;
-  onWrite: (operation: Record<string, unknown>) => ShellAnswer = () =>
-    answered({ outcome: "live", skillId: "any", version: "any" });
+  onWrite: (operation: Record<string, unknown>) => ShellAnswer = (
+    operation,
+  ) => {
+    if (operation.kind === "set_mode") {
+      return answered({
+        outcome: "mode_set",
+        skillId: String(operation.skillId),
+        mode: operation.mode,
+        held: [],
+        released: [],
+      });
+    }
+    return answered({ outcome: "live", skillId: "any", version: "any" });
+  };
   onRepositoryScan: (input: string) => ShellAnswer = () =>
     answered({ outcome: "invalid_input" });
   onRepositoryImport: (body: Record<string, unknown>) => ShellAnswer = () =>
@@ -631,6 +659,21 @@ export class SkillStoreShell {
     };
   }
 
+  private readonly heldVersions = new Map<string, Promise<void>>();
+
+  /**
+   * Holds every read of one `version` unanswered until the returned function
+   * is called, while reads of other versions are answered.
+   */
+  holdVersion(version: string): () => void {
+    const released = Promise.withResolvers<void>();
+    this.heldVersions.set(version, released.promise);
+    return () => {
+      this.heldVersions.delete(version);
+      released.resolve();
+    };
+  }
+
   request = async (
     route: SkillsRoute,
     body: object,
@@ -651,7 +694,13 @@ export class SkillStoreShell {
     this.calls.push({ route, body: fields });
     await this.held.get(route);
     if (route === "places") await this.heldPlaces.get(String(fields.kind));
-    const failing = this.failing.get(route);
+    if (route === "version")
+      await this.heldVersions.get(String(fields.version));
+    const failing =
+      this.failing.get(route) ??
+      (route === "version"
+        ? this.failingVersions.get(String(fields.version))
+        : undefined);
     if (failing !== undefined) return failing;
     const answer = this.answerTo(route, fields);
     return {
@@ -1330,18 +1379,46 @@ export function placesInTwoEnvironments(): PlaceRow[] {
   ];
 }
 
-/**
- * The "Changes" or "Once accepted" setting dropdown (`SkillModeSelect`): a
- * combobox trigger whose text reads the current setting label.
- */
-export function modeSelectOf(
+/** The opened skill's setting dropdown trigger (`Skill setting`). */
+export function modeSelectOf(dialog: HTMLElement): HTMLElement {
+  return within(dialog).getByRole("combobox", { name: "Skill setting" });
+}
+
+/** The setting label currently shown on the opened skill's dropdown trigger. */
+export function modeLabelOf(dialog: HTMLElement): string {
+  return modeSelectOf(dialog).textContent.trim();
+}
+
+/** Opens the opened skill's setting dropdown via keyboard and returns its listbox. */
+export function openModeSelect(dialog: HTMLElement): HTMLElement {
+  const trigger = modeSelectOf(dialog);
+  trigger.focus();
+  fireEvent.keyDown(trigger, { key: "ArrowDown" });
+  return screen.getByRole("listbox");
+}
+
+/** Closes an open setting dropdown via Escape. */
+export function closeModeSelect(): void {
+  fireEvent.keyDown(screen.getByRole("listbox"), { key: "Escape" });
+}
+
+/** Opens the skill's setting dropdown and commits `mode` via keyboard. */
+export function chooseSkillMode(dialog: HTMLElement, mode: SkillMode): void {
+  const listbox = openModeSelect(dialog);
+  const option = within(listbox).getByTestId(`skill-mode-option-${mode}`);
+  fireEvent.focus(option);
+  fireEvent.keyDown(option, { key: "Enter" });
+}
+
+/** A mode dropdown (`Changes`, `Once accepted`, or `Skill setting`) by its accessible name. */
+export function labeledModeSelectOf(
   container: HTMLElement,
   ariaLabel: string,
 ): HTMLElement {
   return within(container).getByRole("combobox", { name: ariaLabel });
 }
 
-/** The setting label the mode dropdown currently displays. */
+/** The setting label a mode dropdown trigger currently displays. */
 export function modeValue(trigger: HTMLElement): string {
   return trigger.textContent.trim();
 }
@@ -1355,14 +1432,14 @@ export function modeTooltipTriggerOf(trigger: HTMLElement): HTMLElement | null {
     : null;
 }
 
-/** Opens the mode dropdown and selects the option whose title starts with `label`. */
+/** Opens the labeled mode dropdown and selects the option whose title starts with `label`. */
 export async function chooseMode(
   user: UserEvent,
   container: HTMLElement,
   ariaLabel: string,
   label: string,
 ): Promise<void> {
-  await user.click(modeSelectOf(container, ariaLabel));
+  await user.click(labeledModeSelectOf(container, ariaLabel));
   const escaped = label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   await user.click(
     await screen.findByRole("option", { name: new RegExp(`^${escaped}`) }),
