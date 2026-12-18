@@ -23,13 +23,22 @@ const scopeOverrides = vi.hoisted((): { current: Record<string, unknown> } => ({
 vi.mock("@/components/settings/host-scope/use-host-scope", async () => {
   const { hostScopeFixture } =
     await import("@/components/settings/host-scope/host-scope-fixture");
-  return { useHostScope: () => hostScopeFixture(scopeOverrides.current) };
+  return {
+    WINDOW_HOST_SELECTION: {
+      scopedHostId: null,
+      setScopedHostId: () => undefined,
+      defaultsToFirstHost: false,
+    },
+    useHostScope: () => hostScopeFixture(scopeOverrides.current),
+    useHostScopeFor: () => hostScopeFixture(scopeOverrides.current),
+  };
 });
 
 interface HostBindingMock {
   readonly hostClient: unknown;
   readonly directory: {
     readonly getLocalEntry: () => { readonly hostId: string } | null;
+    readonly getLocalHostId: () => string | null;
     readonly findById: (hostId: string) => HostDirectoryEntry | null;
     readonly list: () => Promise<readonly []>;
     readonly onChange: (listener: () => void) => {
@@ -94,6 +103,7 @@ import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/hos
 import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
 import {
   buildOverviewHostFixture,
+  overviewHostDirectoryFixture,
   selectHostOverviewTab,
   updateCheckManifest,
   type OverviewHostFixture,
@@ -991,12 +1001,7 @@ function scopeFrom(
 function bindingWith(hostClient: unknown): HostBindingMock {
   return {
     hostClient,
-    directory: {
-      getLocalEntry: () => null,
-      findById: () => null,
-      list: () => Promise.resolve([]),
-      onChange: () => ({ dispose: () => undefined }),
-    },
+    directory: overviewHostDirectoryFixture(),
   };
 }
 

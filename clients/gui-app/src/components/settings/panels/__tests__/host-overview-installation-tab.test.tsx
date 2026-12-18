@@ -12,7 +12,13 @@ vi.mock("@/components/settings/host-scope/use-host-scope", async () => {
   const { hostScopeFixture } =
     await import("@/components/settings/host-scope/host-scope-fixture");
   return {
+    WINDOW_HOST_SELECTION: {
+      scopedHostId: null,
+      setScopedHostId: () => undefined,
+      defaultsToFirstHost: false,
+    },
     useHostScope: () => hostScopeFixture(scopeOverrides.current),
+    useHostScopeFor: () => hostScopeFixture(scopeOverrides.current),
   };
 });
 
@@ -20,8 +26,9 @@ interface HostBindingMock {
   readonly hostClient: unknown;
   readonly directory: {
     readonly getLocalEntry: () => { readonly hostId: string } | null;
+    readonly getLocalHostId: () => string | null;
     readonly list: () => Promise<readonly []>;
-    readonly findById: (hostId: string) => null;
+    readonly findById: (hostId: string) => HostDirectoryEntry | null;
     readonly onChange: (listener: () => void) => {
       readonly dispose: () => void;
     };
@@ -71,6 +78,7 @@ import type {
 import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
+import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
 import { HostSettingsPanel } from "@/components/settings/panels/host-settings-panel";
 import { hostQueryKeys } from "@/lib/query-keys";
@@ -78,6 +86,7 @@ import { formatSettingsDate } from "@/lib/settings/settings-date";
 import {
   buildOverviewHostFixture,
   buildOverviewManagement,
+  overviewHostDirectoryFixture,
   selectHostOverviewTab,
   type OverviewHostFixture,
 } from "@/components/settings/panels/__tests__/host-overview-test-support";
@@ -218,12 +227,7 @@ function mount(management: IHostManagement | null): Mounted {
 function bindingWith(fixture: OverviewHostFixture): HostBindingMock {
   return {
     hostClient: fixture.client,
-    directory: {
-      getLocalEntry: () => null,
-      list: () => Promise.resolve([]),
-      findById: () => null,
-      onChange: () => ({ dispose: () => undefined }),
-    },
+    directory: overviewHostDirectoryFixture(),
   };
 }
 

@@ -6,7 +6,6 @@ import {
   render,
   screen,
   waitFor,
-  within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { EnvironmentStatusResponseV11 } from "@traycer/protocol/host/environment-schemas";
@@ -253,6 +252,11 @@ function mount(): () => void {
   return () => setOverviewHost("old");
 }
 
+/** The Overview's Environment row: the source "old" reads its settings from. */
+function overviewSourceText(): string | null {
+  return screen.queryByTestId("host-settings-source")?.textContent ?? null;
+}
+
 /** "old" answers (or fails) in the card's read and in the picker's, together. */
 function oldAnswers(
   status: EnvironmentStatusResponseV11 | null,
@@ -301,11 +305,7 @@ describe("the Overview row after a pick made in the sidebar", () => {
     rerender();
 
     await waitFor(() => {
-      expect(
-        within(screen.getByRole("combobox", { name: "Environment" })).getByText(
-          "Old laptop",
-        ),
-      ).toBeTruthy();
+      expect(overviewSourceText()).toContain("Old laptop");
     });
     expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
       SPARE_DESKTOP,
@@ -326,7 +326,7 @@ describe("the Overview row after a pick made in the sidebar", () => {
 
     oldAnswers(null, true);
     rerender();
-    expect(screen.queryByRole("combobox", { name: "Environment" })).toBeNull();
+    expect(overviewSourceText()).toBeNull();
 
     pickSpareInSidebar();
     expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
@@ -336,9 +336,7 @@ describe("the Overview row after a pick made in the sidebar", () => {
     oldAnswers(OLD_OWN_SETTINGS, false);
     rerender();
     await waitFor(() => {
-      expect(
-        screen.getByRole("combobox", { name: "Environment" }),
-      ).toBeTruthy();
+      expect(overviewSourceText()).not.toBeNull();
     });
 
     expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
@@ -352,11 +350,7 @@ describe("the Overview row after a pick made in the sidebar", () => {
 
 async function overviewShowsOldLaptop(): Promise<void> {
   await waitFor(() => {
-    expect(
-      within(screen.getByRole("combobox", { name: "Environment" })).getByText(
-        "Old laptop",
-      ),
-    ).toBeTruthy();
+    expect(overviewSourceText()).toContain("Old laptop");
   });
 }
 
@@ -411,7 +405,7 @@ describe("the Overview row follows only while the person has done nothing later"
     });
 
     setOverviewHost(null);
-    expect(screen.queryByRole("combobox", { name: "Environment" })).toBeNull();
+    expect(overviewSourceText()).toBeNull();
     pickSpareInSidebar();
     expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
       SPARE_DESKTOP,
@@ -446,11 +440,7 @@ describe("the Overview row follows only while the person has done nothing later"
     reads.binding = TEAM_BINDING;
     setOverviewHost("old-reenrolled");
     await waitFor(() => {
-      expect(
-        within(screen.getByRole("combobox", { name: "Environment" })).getByText(
-          "Team A",
-        ),
-      ).toBeTruthy();
+      expect(overviewSourceText()).toContain("Team A");
     });
 
     expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(

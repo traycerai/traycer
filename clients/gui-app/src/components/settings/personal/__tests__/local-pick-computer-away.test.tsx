@@ -671,7 +671,7 @@ const MOVE_IN_PROGRESS_CASES: ReadonlyArray<{
     line: "the move's progress",
     testId: "host-settings-card-progress",
     status: environmentStatusFixture({
-      principal: null,
+      principal: { kind: "personal" },
       planes: { records: "local", broker: "local", room: "local" },
       consent: null,
       setup: { stage: "moving_settings", state: "running" },
@@ -696,7 +696,6 @@ const MOVE_PAGES: ReadonlyArray<{
   readonly name: string;
   readonly section: SettingsSectionId;
 }> = [
-  { name: "Connectors", section: "mcp-servers" },
   { name: "Sandboxes", section: "sandboxes" },
   { name: "Storage", section: "storage" },
 ];
@@ -788,7 +787,7 @@ describe("Local pick of a computer listed offline: the Move offer pages", () => 
       away: false,
     },
   ])(
-    "Connectors on a computer $name",
+    "Sandboxes on a computer $name",
     async ({ connectivity, version, servingLease, away }) => {
       world.minimumHostVersion = "1.4.0";
       world.awayAppVersion = version;
@@ -814,7 +813,7 @@ describe("Local pick of a computer listed offline: the Move offer pages", () => 
         toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"],
       });
       try {
-        render(settingsPage(harness, "mcp-servers"));
+        render(settingsPage(harness, "sandboxes"));
         await act(async () => {
           await vi.advanceTimersByTimeAsync(0);
         });
@@ -854,7 +853,7 @@ describe("Local pick of a computer listed offline: the Move offer pages", () => 
   );
 
   it.each(MOVE_IN_PROGRESS_CASES)(
-    "$name: Connectors keeps showing $line when the computer goes away, and sends it no further request",
+    "$name: Sandboxes keeps showing $line when the computer goes away, and sends it no further request",
     async (move) => {
       recordRegionManifests();
       localPick();
@@ -877,7 +876,7 @@ describe("Local pick of a computer listed offline: the Move offer pages", () => 
         toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"],
       });
       try {
-        const { rerender } = render(probedSettingsPage(harness, "mcp-servers"));
+        const { rerender } = render(probedSettingsPage(harness, "sandboxes"));
         await act(async () => {
           await vi.advanceTimersByTimeAsync(0);
         });
@@ -899,7 +898,7 @@ describe("Local pick of a computer listed offline: the Move offer pages", () => 
         // G drops off the HOSTS list, inside the relay grace.
         setHostLists({ awayConnectivity: "offline", leases: [] });
         world.clients.set(AWAY_HOST_ID, awayClient().client);
-        rerender(probedSettingsPage(harness, "mcp-servers"));
+        rerender(probedSettingsPage(harness, "sandboxes"));
         await act(async () => {
           await vi.advanceTimersByTimeAsync(0);
         });

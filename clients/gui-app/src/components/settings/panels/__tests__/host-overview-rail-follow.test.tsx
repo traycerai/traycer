@@ -49,6 +49,24 @@ vi.mock(
     }),
   }),
 );
+// The Overview's upgrade card counts the window's hosts through the scope; the
+// real one needs a runner host this suite does not mount.
+vi.mock(
+  "@/components/settings/host-scope/use-host-scope",
+  async (importOriginal) => {
+    const { hostScopeFixture: fixture, hostScopeOptionFixture: option } =
+      await import("@/components/settings/host-scope/host-scope-fixture");
+    const scope = fixture({
+      hosts: [option({ hostId: "old", name: "Old laptop" })],
+    });
+    return {
+      ...(await importOriginal<
+        typeof import("@/components/settings/host-scope/use-host-scope")
+      >()),
+      useHostScopeFor: () => scope,
+    };
+  },
+);
 vi.mock("@/hooks/environment/use-registered-host-environment-statuses", () => ({
   useRegisteredHostEnvironmentStatuses: () => reads.statuses,
 }));

@@ -130,14 +130,14 @@ vi.mock("@/components/settings/panels/appearance-settings-panel", async () => {
   };
 });
 
-vi.mock("@/components/settings/panels/host-settings-panel", async () => {
+vi.mock("@/components/settings/hosts/hosts-page", async () => {
   const React = await import("react");
   const { SettingsPanelShell } =
     await import("@/components/settings/settings-panel-shell");
   return {
-    HostSettingsPanel: () =>
+    HostsPage: () =>
       React.createElement(SettingsPanelShell, {
-        title: "Overview",
+        title: "Hosts",
         children: null,
       }),
   };
@@ -247,10 +247,10 @@ afterEach(() => {
 });
 
 describe("SettingsPanelForSection phone scope line", () => {
-  it("shows the host scope beneath the section title in phone layout at tablet width", () => {
+  it("shows the host scope beneath the Hosts title when a remembered Diagnostics page opens it, in phone layout at tablet width", () => {
     renderSection("diagnostics");
 
-    const title = screen.getByRole("heading", { name: "Diagnostics" });
+    const title = screen.getByRole("heading", { name: "Hosts" });
     const line = scopeLine();
     expect(line.textContent).toBe("Personal › tgill-mbp · Computer");
     expect(
@@ -286,7 +286,7 @@ describe("SettingsPanelForSection phone scope line", () => {
     expect(environmentList()?.getObserversCount()).toBe(1);
   });
 
-  it("shows the environment and host on Overview and Worktrees in phone layout", () => {
+  it("shows the environment and host on Hosts, and on a remembered Worktrees page, in phone layout", () => {
     const localPick: EnvironmentPick = {
       kind: "local",
       hostId: "host-local",
@@ -310,7 +310,7 @@ describe("SettingsPanelForSection phone scope line", () => {
         value: width,
       });
       renderSection("host");
-      expect(screen.getByRole("heading", { name: "Overview" })).not.toBeNull();
+      expect(screen.getByRole("heading", { name: "Hosts" })).not.toBeNull();
       expect(scopeLine().textContent).toBe(expected);
     }
 
@@ -323,7 +323,7 @@ describe("SettingsPanelForSection phone scope line", () => {
       value: 390,
     });
     renderSection("worktrees");
-    expect(screen.getByRole("heading", { name: "Worktrees" })).not.toBeNull();
+    expect(screen.getByRole("heading", { name: "Hosts" })).not.toBeNull();
     expect(scopeLine().textContent).toBe("Acme › tgill-mbp · Computer");
   });
 
@@ -369,7 +369,7 @@ describe("SettingsPanelForSection phone scope line", () => {
 
     cleanup();
     renderSection("host");
-    expect(screen.getByRole("heading", { name: "Overview" })).not.toBeNull();
+    expect(screen.getByRole("heading", { name: "Hosts" })).not.toBeNull();
     expect(screen.queryByTestId("settings-phone-scope-line")).toBeNull();
   });
 });

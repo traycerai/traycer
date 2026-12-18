@@ -469,14 +469,29 @@ export interface PageFrames {
   readonly notices: readonly string[];
   /** Every computer name the Overview's identity card headed. */
   readonly hostNames: readonly string[];
-  /** Every added text that names D, the team's other computer. */
+  /**
+   * Every added text of the host detail pane that names D, the team's other
+   * computer. The list and the page's header line name every computer of the
+   * team by design.
+   */
   readonly mentionsOfOther: readonly string[];
+}
+
+/** The text a node adds inside the host detail pane, outside the list. */
+function detailPaneText(node: Node): string {
+  const element = node instanceof Element ? node : node.parentElement;
+  if (element === null) return "";
+  const selector = '[data-testid="hosts-detail-pane"]';
+  if (element.closest(selector) !== null) return node.textContent ?? "";
+  return Array.from(element.querySelectorAll(selector))
+    .map((pane) => pane.textContent)
+    .join(" ");
 }
 
 /**
  * From now on, every appearance in the DOM of a "no longer here" notice (or
  * its Forget) and every computer name the Overview's identity card renders,
- * and of D's name anywhere. `beforeDrop` is what was rendered before the
+ * and of D's name in the host detail pane. `beforeDrop` is what was rendered before the
  * team's chosen computer left the store, everything when it never did.
  */
 export function watchPage(): {
@@ -512,7 +527,9 @@ export function watchPage(): {
           node.matches(selector) || node.querySelector(selector) !== null,
       );
     if (named || text.includes("is no longer here.")) frames.notices.push(text);
-    if (text.includes(OTHER_HOST_NAME)) frames.mentionsOfOther.push(text);
+    const detailText = detailPaneText(node);
+    if (detailText.includes(OTHER_HOST_NAME))
+      frames.mentionsOfOther.push(detailText);
     noteName(node);
   };
   const observer = new MutationObserver((records) => {

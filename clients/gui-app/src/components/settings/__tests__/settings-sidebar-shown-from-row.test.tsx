@@ -337,6 +337,8 @@ vi.mock("@/hooks/host/use-hold-nobody-signed-in-session", () => ({
 
 vi.mock("@/hooks/auth/use-registered-hosts-query", () => ({
   useRegisteredHostsPollLiveness: () => undefined,
+  // The Overview's upgrade card counts the account's hosts.
+  useRegisteredHosts: () => ({ data: { hosts: [] } }),
 }));
 
 vi.mock("@/hooks/host/use-refresh-host-directory-on-open", () => ({

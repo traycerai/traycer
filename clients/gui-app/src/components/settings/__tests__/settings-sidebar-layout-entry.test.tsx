@@ -70,6 +70,12 @@ vi.mock(
       state: "ready",
       retry: () => undefined,
     }),
+    // The Hosts row's count reads this; "loading" draws no count.
+    useHostsRunningConfiguration: () => ({
+      hosts: [],
+      state: "loading",
+      retry: () => undefined,
+    }),
   }),
 );
 vi.mock("@/hooks/environment/use-environment-list-query", () => ({
