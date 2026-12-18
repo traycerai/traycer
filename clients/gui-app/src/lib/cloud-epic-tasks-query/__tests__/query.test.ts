@@ -26,7 +26,11 @@ import {
   listCloudTasksRequestForHistorySearch,
   registerCloudEpicTasksClient,
 } from "@/lib/cloud-epic-tasks-query";
-import { fetchHostLocalHistoryPageByHostId } from "@/lib/cloud-epic-tasks-query/query";
+import {
+  fetchHostLocalHistoryPageByHostId,
+  historyPageMethod,
+} from "@/lib/cloud-epic-tasks-query/query";
+import { negotiatedOrganizationHistorySupportsTaskKinds } from "@/lib/cloud-epic-tasks-query/task-kinds-filter-admission";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import {
   recordNegotiatedHostManifest,
@@ -150,6 +154,44 @@ describe("listCloudTasksRequestForHistorySearch", () => {
         cloudEpicTasksQueryKey("host-1", "user-1", reverseRequest),
       ),
     ).toBe(settledPage);
+  });
+
+  it("sends taskKinds separately from labelNames, routes via organization.history, and canonicalizes order", () => {
+    const factoryOnly = listCloudTasksRequestForHistorySearch(
+      patchHistorySearch(DEFAULT_HISTORY_SEARCH, { taskKinds: ["factory"] }),
+    );
+    expect(factoryOnly.filters).toEqual({
+      taskKinds: ["factory"],
+      labelMatchMode: "any",
+    });
+    expect(historyPageMethod(factoryOnly)).toBe("organization.history");
+
+    const combined = listCloudTasksRequestForHistorySearch(
+      patchHistorySearch(DEFAULT_HISTORY_SEARCH, {
+        taskKinds: ["factory"],
+        labelNames: ["Ops"],
+        labelMode: "all",
+      }),
+    );
+    expect(combined.filters).toEqual({
+      taskKinds: ["factory"],
+      labelNames: ["Ops"],
+      labelMatchMode: "all",
+    });
+    expect(historyPageMethod(combined)).toBe("organization.history");
+
+    const duplicateReverse = listCloudTasksRequestForHistorySearch({
+      ...DEFAULT_HISTORY_SEARCH,
+      taskKinds: ["task", "factory", "factory"],
+    });
+    const canonical = listCloudTasksRequestForHistorySearch({
+      ...DEFAULT_HISTORY_SEARCH,
+      taskKinds: ["factory", "task"],
+    });
+    expect(duplicateReverse).toEqual(canonical);
+    expect(
+      cloudEpicTasksQueryKey("host-1", "user-1", duplicateReverse),
+    ).toEqual(cloudEpicTasksQueryKey("host-1", "user-1", canonical));
   });
 
   it("refetches an invalidated inactive page when History remounts", async () => {
@@ -871,6 +913,139 @@ describe("the created-desc sort on a labelled History read", () => {
         "Update this device to use Newest created with labels or groups.",
       );
       expect(historyCalls).toBe(0);
+    } finally {
+      resetNegotiatedManifests();
+      __resetCloudEpicTasksClientsForTests();
+      useAuthStore.getState().setSignedOut();
+    }
+  });
+});
+
+describe("taskKinds filter admission on organization.history", () => {
+  it.each([
+    [null, false],
+    [false, false],
+    [{ major: 1, minor: 0 }, false],
+    [{ major: 1, minor: 1 }, false],
+    [{ major: 1, minor: 2 }, false],
+    [{ major: 2, minor: 3 }, false],
+    [{ major: 1, minor: 3 }, true],
+    [{ major: 1, minor: 4 }, true],
+  ] as const)(
+    "negotiatedOrganizationHistorySupportsTaskKinds(%o) is %s",
+    (version, expected) => {
+      expect(negotiatedOrganizationHistorySupportsTaskKinds(version)).toBe(
+        expected,
+      );
+    },
+  );
+
+  it("refuses taskKinds on a host below organization.history@1.3 without dispatching, and dispatches on @1.3 preserving kind and appearance", async () => {
+    const dispatched: Array<{
+      readonly filters: unknown;
+    }> = [];
+    const queryClient = new QueryClient();
+    const factoryRow: ListTaskLight = {
+      epic: {
+        light: {
+          id: "factory-1",
+          title: "Release Bot",
+          initialUserPrompt: "Ship releases",
+          ticketCount: 0,
+          specCount: 0,
+          storyCount: 0,
+          reviewCount: 0,
+          status: "active",
+          createdAt: 100,
+          updatedAt: 200,
+          createdBy: USER_ID,
+          version: "2.0.0",
+        },
+        permission: null,
+        repos: [],
+        workspaces: [],
+        roomInfo: null,
+      },
+      phase: null,
+      kind: "factory",
+      appearance: { color: "green" },
+    };
+    const messenger = new MockHostMessenger<HostRpcRegistry>({
+      registry: hostRpcRegistry,
+      requestId: () => "factory-filter-check",
+      handlers: {
+        "organization.history": (params) => {
+          dispatched.push({ filters: params.filters });
+          return { tasks: [factoryRow], hasMore: false };
+        },
+        "epic.localHistory.read": () => ({
+          complete: true,
+          willComplete: true,
+          localHomeRows: [],
+          preservedRows: [],
+          tombstonedEpicIds: [],
+          localRows: "none",
+        }),
+      },
+    });
+    const spine = new HostClient<HostRpcRegistry>({
+      registry: hostRpcRegistry,
+      invalidator: createHostQueryInvalidator(queryClient),
+      findHostById: (hostId) =>
+        hostId === mockLocalHostEntry.hostId ? mockLocalHostEntry : null,
+      messenger,
+    });
+    spine.setRequestContext(requestContextFor(USER_ID));
+    useAuthStore.getState().setSignedIn(USER_PROFILE, USER_CONTEXT, []);
+    __resetHistoryContributionsForTests();
+    __resetCloudEpicTasksClientsForTests();
+    registerCloudEpicTasksClient(
+      mockLocalHostEntry.hostId,
+      spine.createRequester(mockLocalHostEntry),
+    );
+    const request = listCloudTasksRequestForHistorySearch(
+      patchHistorySearch(DEFAULT_HISTORY_SEARCH, { taskKinds: ["factory"] }),
+    );
+
+    try {
+      recordNegotiatedHostManifest(mockLocalHostEntry.hostId, {
+        "organization.history": { major: 1, minor: 2 },
+      });
+      await expect(
+        fetchCloudEpicTasksFirstPageByHostId(
+          mockLocalHostEntry.hostId,
+          USER_ID,
+          {
+            request,
+            abortSignal: undefined,
+            localFirstPhase: undefined,
+            requestContextPolicy: "require-current",
+            queryClient,
+          },
+        ),
+      ).rejects.toThrow("Update this device to filter by Factory.");
+      expect(dispatched).toHaveLength(0);
+
+      recordNegotiatedHostManifest(mockLocalHostEntry.hostId, {
+        "organization.history": { major: 1, minor: 3 },
+      });
+      const page = await fetchCloudEpicTasksFirstPageByHostId(
+        mockLocalHostEntry.hostId,
+        USER_ID,
+        {
+          request,
+          abortSignal: undefined,
+          localFirstPhase: undefined,
+          requestContextPolicy: "require-current",
+          queryClient,
+        },
+      );
+      expect(dispatched).toEqual([
+        { filters: { taskKinds: ["factory"], labelMatchMode: "any" } },
+      ]);
+      expect(page.tasks).toEqual([
+        { ...factoryRow, listedByPeerId: mockLocalHostEntry.hostId },
+      ]);
     } finally {
       resetNegotiatedManifests();
       __resetCloudEpicTasksClientsForTests();

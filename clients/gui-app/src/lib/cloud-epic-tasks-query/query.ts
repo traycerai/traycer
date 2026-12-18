@@ -48,6 +48,7 @@ import {
 import { CloudEpicTasksRequestContextTimeoutError } from "@/lib/cloud-epic-tasks-query/request-context-timeout-error";
 import { CloudEpicTasksVerdictWithdrawnError } from "@/lib/cloud-epic-tasks-query/verdict-withdrawn-error";
 import { negotiatedOrganizationHistorySortsByCreated } from "@/lib/cloud-epic-tasks-query/created-sort-admission";
+import { negotiatedOrganizationHistorySupportsTaskKinds } from "@/lib/cloud-epic-tasks-query/task-kinds-filter-admission";
 import {
   admitCloudEpicTasksFirstPage,
   removeDeletedEpicsFromCloudTaskCaches,
@@ -727,8 +728,16 @@ export function listCloudTasksRequestForHistorySearch(
   );
   const query = search.query.trim();
   const filters: CloudTaskFilters = {};
+  const taskKinds = Array.from(new Set(search.taskKinds ?? [])).sort(
+    (left, right) => left.localeCompare(right),
+  );
+  if (taskKinds.length > 0) {
+    filters.taskKinds = taskKinds;
+  }
   if (search.labelNames?.length) {
     filters.labelNames = [...search.labelNames].sort();
+  }
+  if (taskKinds.length > 0 || search.labelNames?.length) {
     filters.labelMatchMode = search.labelMode ?? "any";
   }
   if (query.length > 0) filters.query = query;
@@ -914,13 +923,24 @@ async function dispatchScopedPageWithCurrentRequestContext(
 export function hasOrganizationFilters(
   filters: CloudTaskFilters | null,
 ): boolean {
-  return Boolean(filters?.labelNames?.length);
+  return Boolean(filters?.labelNames?.length || filters?.taskKinds?.length);
 }
 async function fetchOrganizationHistory(
   client: HostClient<HostRpcRegistry>,
   hostId: string,
   options: FetchCloudEpicTasksScopedPageOptions,
 ): Promise<DispatchedHistoryPage> {
+  const version = getNegotiatedHostMethodVersion(
+    hostId,
+    "organization.history",
+  );
+  if (
+    options.request.filters?.taskKinds?.length &&
+    !negotiatedOrganizationHistorySupportsTaskKinds(version)
+  )
+    return Promise.reject(
+      new Error("Update this device to filter by Factory."),
+    );
   // The tier that serves `organization.history` (the pool, in a build with
   // one), whose manifest is the one that says whether it is there.
   if (!getNegotiatedHostMethods(hostId)?.has("organization.history"))
@@ -931,9 +951,7 @@ async function fetchOrganizationHistory(
   // History offer this sort.
   if (
     options.request.sort === "created-desc" &&
-    !negotiatedOrganizationHistorySortsByCreated(
-      getNegotiatedHostMethodVersion(hostId, "organization.history"),
-    )
+    !negotiatedOrganizationHistorySortsByCreated(version)
   )
     return Promise.reject(
       new Error(
