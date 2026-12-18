@@ -466,9 +466,13 @@ function RestoreThisVersion(props: {
   );
   const writing = useSkillWriteOnItsWay(props.skill.skillId);
   const canRestore = props.available && !props.waiting;
+  // Keep the confirmation open across brief background list refreshes
+  // (`props.available` temporarily false while `storeStatus === "reading"`),
+  // disabling only the Restore button meanwhile, and close it if a waiting
+  // change arrives or the skill stops requiring the moves-to-Frozen notice.
   const showConfirm =
     confirmTarget !== null &&
-    (restore.isPending || (props.confirmMovesToFrozen && canRestore));
+    (restore.isPending || (props.confirmMovesToFrozen && !props.waiting));
   if (confirmTarget !== null && !showConfirm) setConfirmTarget(null);
   const activeConfirm = showConfirm ? confirmTarget : null;
   const reason = props.waiting ? UNAVAILABLE_WHILE_WAITING : null;
