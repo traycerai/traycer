@@ -41,7 +41,9 @@ import {
 } from "@/lib/sandboxes/sandbox-row-lines";
 import {
   KEPT_UNTIL_YOU_DESTROY_IT,
+  NODE_DELETED_HISTORY_VERB,
   SANDBOX_LIST_FAILED,
+  SANDBOX_NODE_DELETED_CODE,
   SETUP_BUILD_REMOVAL_CLAUSE,
   WAITING_FOR_CAPACITY,
   formatSandboxCost,
@@ -306,6 +308,8 @@ function operationVerb(entry: SandboxHistoryEntry): string {
       return "Suspended";
     case "stopping":
     case "stopped":
+      if (entry.outcomeDetail === SANDBOX_NODE_DELETED_CODE)
+        return NODE_DELETED_HISTORY_VERB;
       return entry.outcomeCause === "failure"
         ? "Stopped after a failed wake"
         : "Stopped";

@@ -6379,7 +6379,7 @@ describe("account-aware per-window reset", () => {
     }
   });
 
-  it("keeps task tabs, strip layout, canvases and route through live sign-out for the returning account, hides them from another account, and clears them on Clear", async () => {
+  it("keeps task tabs, strip layout, canvases, route and start-page drafts through a removed credential for the returning account, hides them from another account, and clears them on Clear", async () => {
     const directory = await mkdtemp(join(tmpdir(), "traycer-signout-tabs-"));
     const tokenStore = new SignOutTokenStore();
     const windows = await registerDraftWindowsWithTokenStore(
@@ -6498,28 +6498,25 @@ describe("account-aware per-window reset", () => {
         await draftWindowInvoke(RunnerHostInvoke.perWindowStateGet, 101),
       ).toMatchObject(emptied);
 
-      const savedAfterSignOut = await readFile(windowsPath, "utf8");
-      expect(savedAfterSignOut).not.toContain("draft-a");
-      expect(JSON.parse(savedAfterSignOut)).toMatchObject({
+      expect(JSON.parse(await readFile(windowsPath, "utf8"))).toMatchObject({
         windows: { "window-a": emptied },
         landingByAccount: {
           [credentialAccountHash(ACCOUNT)]: {
             windows: {
               "window-a": {
                 tasks: expectedTasks,
-                landingDrafts: [],
-                activeLandingDraftId: null,
-                activeRoute: null,
-                placements: [],
+                landingDrafts: [{ id: "draft-a" }],
+                activeLandingDraftId: "draft-a",
+                placements: [{ ref: { kind: "draft", id: "draft-a" } }],
               },
             },
-            lineage: {},
           },
         },
       });
 
       // Another account signing in while Alice is signed out does not see
-      // Alice's kept tabs, strip layout, canvases or route (in-session or cold).
+      // Alice's kept tabs, drafts, strip layout, canvases or route (in-session
+      // or cold).
       setAccountSession(windows.session, "bob", "fixture-bob", true);
       await loadWindowAccount(windows, 101, "bob", "bind-bob-after-signout");
       expect(
@@ -6544,18 +6541,19 @@ describe("account-aware per-window reset", () => {
         await coldBobStore.flush();
       }
 
-      // Alice returning gets her tabs, strip layout, canvases and route back
-      // (in-session and on a cold start), without her retired draft/placements.
+      // Alice returning gets her tabs, strip layout, canvases, route and
+      // draft with its placement back (in-session and on a cold start).
+      const returned = {
+        ...expectedTasks,
+        landingDrafts: [{ id: "draft-a" }],
+        activeLandingDraftId: "draft-a",
+        landingPlacements: [{ ref: { kind: "draft", id: "draft-a" } }],
+      };
       setAccountSession(windows.session, ACCOUNT, "fixture-alice-return", true);
       await loadWindowAccount(windows, 101, ACCOUNT, "bind-alice-return");
       expect(
         await draftWindowInvoke(RunnerHostInvoke.perWindowStateGet, 101),
-      ).toMatchObject({
-        ...expectedTasks,
-        landingDrafts: [],
-        activeLandingDraftId: null,
-        landingPlacements: [],
-      });
+      ).toMatchObject(returned);
 
       const coldAliceStore = new DesktopStateStore({
         filePath: windowsPath,
@@ -6573,19 +6571,15 @@ describe("account-aware per-window reset", () => {
             .getRestorableWindowEntries()
             .map(({ windowId }) => windowId),
         ).toEqual(["window-a"]);
-        expect(coldAlice.state.get("window-a")).toMatchObject({
-          ...expectedTasks,
-          landingDrafts: [],
-          activeLandingDraftId: null,
-          landingPlacements: [],
-        });
+        expect(coldAlice.state.get("window-a")).toMatchObject(returned);
       } finally {
         coldAlice.dispose();
         await coldAliceStore.flush();
       }
 
       // Pressing Clear local data in Alice's window after she returns removes
-      // her kept tabs, strip layout, canvases and route (in-session and cold).
+      // her kept tabs, drafts, strip layout, canvases and route (in-session
+      // and cold).
       expect(
         await draftWindowInvoke(RunnerHostInvoke.desktopStateClear, 101, {
           requestId: "clear-alice-after-signout-return",

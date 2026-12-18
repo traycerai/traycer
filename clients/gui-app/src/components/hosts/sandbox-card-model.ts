@@ -27,6 +27,8 @@ import {
   sandboxWakeCancelled,
 } from "@/lib/sandboxes/sandbox-row-lines";
 import {
+  NODE_DELETED_STOPPED_LINE,
+  SANDBOX_NODE_DELETED_CODE,
   SETUP_BUILD_REMOVAL_LINE,
   teamPossessive,
 } from "@/lib/sandboxes/sandbox-strings";
@@ -290,6 +292,8 @@ function stoppedFailureLine(failureCode: string): string {
   if (failureCode === CHAT_STORE_NEWER_CODE) {
     return "This sandbox's data was saved by a newer version of Traycer, so it can't start yet. Start it again after the next Traycer update.";
   }
+  if (failureCode === SANDBOX_NODE_DELETED_CODE)
+    return NODE_DELETED_STOPPED_LINE;
   const reference = sandboxSupportReference(failureCode);
   return reference === null
     ? "The last start didn't finish. Start tries again."
