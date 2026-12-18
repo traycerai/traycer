@@ -27,7 +27,6 @@ import {
   retireNewTaskOpening,
   useInitialChatHandoffStore,
 } from "@/stores/epics/initial-chat-handoff-store";
-import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
 import {
   CHAT_ARTIFACT,
   cleanUpQueueEditTileTest,
@@ -45,7 +44,6 @@ let animations: AnimationDoubles | null = null;
 beforeEach(() => {
   animations = installAnimationDouble();
   resetQueueEditTileTest();
-  setCourierDetailedView(CHAT_ARTIFACT.id, false);
 });
 afterEach(() => {
   animations?.restore();
