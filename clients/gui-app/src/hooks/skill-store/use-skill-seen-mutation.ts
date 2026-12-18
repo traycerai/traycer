@@ -20,7 +20,8 @@ export interface SkillSeenMove {
 
 /**
  * The control that moves the seen moment: the bell's line, a waiting row's
- * tick or Review, its header's Mark all read or Clear, or the Activity tab.
+ * tick or the row itself, its header's Mark all read or Clear, or the
+ * Activity tab.
  * Each shows only its own moves as on their way.
  */
 export type SkillSeenFrom =

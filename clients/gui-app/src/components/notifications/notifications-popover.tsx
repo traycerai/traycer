@@ -1048,7 +1048,7 @@ interface NotificationsFeedSectionsProps {
   /** Attention's rows as drawn: its notifications, and any skill rows placed among them. */
   readonly attentionItems: readonly NotificationFeedItem[];
   readonly drawSkillRow: (feedId: string) => ReactNode;
-  /** Recent's rows as drawn: its notifications, and the changed-without-approval lines placed among them. */
+  /** Recent's rows as drawn: its notifications, and the changed-without-approval lines and waiting rows placed among them. */
   readonly recentItems: readonly NotificationFeedItem[];
   readonly drawRecentOther: (feedId: string) => ReactNode;
   readonly canLoadMoreAttention: boolean;

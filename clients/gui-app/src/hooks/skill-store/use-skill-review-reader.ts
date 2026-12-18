@@ -54,8 +54,8 @@ type RoundReach = "every" | "some";
 /**
  * The bell's skill requests and changed-without-approval lines, read once per
  * window and published for every surface (`useSkillReviewRequests`,
- * `useSkillChangeLines`), with each environment's seen moment, which hides a
- * waiting row the person has read (`useBellSkillReviewRows`).
+ * `useSkillChangeLines`), with each environment's seen moment, which marks a
+ * waiting row read (`useBellSkillReviewRows`).
  *
  * A round reads every configuration's list, and what changed there after the
  * person's seen moment, into the entries the Skills page reads, so a read by
