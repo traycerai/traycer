@@ -3,6 +3,8 @@ import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import {
   PublishedCloudChatHistoryContext,
+  useChatHistoryHostId,
+  useLiveSessionChatRole,
   useResolvedChatHistoryFact,
 } from "@/components/courier/chat-history-fact";
 import { taskChatRole } from "@/components/task-bots/chat-rows";
@@ -300,9 +302,15 @@ export function useCourierDetailedView(chatId: string): boolean {
   const reserved = useReservedChatDetailedView(chatId);
   const history = useResolvedChatHistoryFact(chatId);
   const cloudContext = use(PublishedCloudChatHistoryContext);
-  const epicIsBot = useMaybeEpicStore(
-    (s) => taskChatRole(s, chatId) === "bot",
-    false,
+  const epicId = useMaybeEpicStore((s) => s.epicId, null);
+  const hostId = useChatHistoryHostId(chatId);
+  const liveRole = useLiveSessionChatRole(chatId, epicId, hostId);
+  const epicBotState = useMaybeEpicStore<"absent" | "bot" | "other" | "none">(
+    (s) => {
+      if (!Object.hasOwn(s.chats.byId, chatId)) return "absent";
+      return taskChatRole(s, chatId) === "bot" ? "bot" : "other";
+    },
+    "none",
   );
   if (history?.state === "pending" || history?.state === "unavailable") {
     return false;
@@ -310,7 +318,8 @@ export function useCourierDetailedView(chatId: string): boolean {
   if (choice !== null) return choice === "detailed";
   if (reserved !== null) return reserved;
   const isBot =
-    epicIsBot ||
+    epicBotState === "bot" ||
+    (epicBotState === "absent" && liveRole === "bot") ||
     (cloudContext !== null &&
       cloudContext.chatId === chatId &&
       cloudContext.chatKind === "bot");

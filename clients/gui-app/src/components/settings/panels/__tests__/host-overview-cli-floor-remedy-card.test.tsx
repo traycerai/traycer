@@ -103,6 +103,7 @@ function summary(remedy: CliFloorRemedy): HostOverviewUpdatesSummary {
     description: remedy.sentence,
     answerKind: "available",
     failureDescription: null,
+    attemptFailureDescription: null,
     remedy,
     checking: false,
     updatableVersion: null,
