@@ -21,6 +21,7 @@ import { ReportIssueAction } from "@/components/report-issue/report-issue-action
 import { Skeleton } from "@/components/ui/skeleton";
 import { NotificationIndicatorIcon } from "@/components/notifications/notification-indicator-icon";
 import { useSurfaceNotificationIndicatorState } from "@/components/notifications/notification-indicator-context";
+import { FactoryBadge } from "@/components/task-bots/factory-badge";
 import { useEpicActivityStatus } from "@/hooks/epic/use-epic-activity-status";
 import { createReportIssueContext } from "@/lib/report-issue-context";
 import { credentialRefusalHeadline } from "@/lib/host-error-toast";
@@ -167,13 +168,31 @@ function HistoryRowProvenanceGlyph(props: {
 }
 
 /**
- * The history row's leading glyph: the task's status, and a plain layers icon
- * when it has none. Status rather than an action, which is why both list
- * bodies keep it however far they trim the rest of the row.
+ * The history row's leading glyph: an ordinary task or phase shows its status,
+ * or a plain layers icon when idle; a factory always shows its coloured badge,
+ * with any active status indicator beside it before the title. Status rather
+ * than an action, which is why both list bodies keep it however far they trim
+ * the rest of the row.
  */
 export function HistoryRowLeadingIcon(props: {
   readonly item: HistoryItem;
 }): ReactNode {
+  if (props.item.taskType === "epic" && props.item.kind === "factory") {
+    return (
+      <span className="inline-flex shrink-0 items-center gap-1.5">
+        <HistoryRowStatusIcon
+          item={props.item}
+          testIdPrefix="epics-list-row"
+          className="text-muted-foreground group-hover/list-row:text-foreground"
+          defaultIcon={null}
+        />
+        <FactoryBadge
+          color={props.item.badgeColor ?? null}
+          className={undefined}
+        />
+      </span>
+    );
+  }
   return (
     <HistoryRowStatusIcon
       item={props.item}
