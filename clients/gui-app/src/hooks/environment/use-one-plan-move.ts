@@ -111,12 +111,7 @@ export function useMoveHost(hostId: string): {
  * - `unreachable`: the host cannot be reached, and the route needs it.
  */
 export type OnePlanMoveMode =
-  | "live"
-  | "stored"
-  | "legacy"
-  | "needs_update"
-  | "waiting"
-  | "unreachable";
+  "live" | "stored" | "legacy" | "needs_update" | "waiting" | "unreachable";
 
 export function onePlanMoveMode(input: {
   readonly direction: MoveDirection;
@@ -243,12 +238,15 @@ export interface OnePlanMoveConfirm {
  * What Confirm came to:
  * - `completed`: the plan was applied as reviewed.
  * - `lost`: the host took the move but its answer was lost (a restart or a
- *   relay drop); the progress dialog follows it from the host.
+ *   relay drop), or answered conflict after the cloud committed it
+ *   ({@link COMMITTED_CONFLICT_REASONS}); the progress dialog follows it from
+ *   the host.
  * - `stale`: something the plan was read from changed; nothing was applied.
  * - `placed`: the computer is no longer where the review started; nothing
  *   was applied. The dialog reads where it is now.
  * - `sign_ins_stale`: a staged Personal sign-in expired; nothing was applied.
- * - `conflict`: the host refused the move; nothing was applied.
+ * - `conflict`: the host refused the move, or answered a conflict that does
+ *   not say the cloud committed it.
  */
 export type OnePlanMoveOutcome =
   | {
@@ -265,6 +263,19 @@ export type OnePlanMoveOutcome =
       >;
     }
   | { readonly kind: "conflict" };
+
+/**
+ * The host's conflict reasons that answer after the cloud committed the move,
+ * which this computer then applies on its own next status read:
+ * `not_followed` (the follow into Personal did not land) and `stage_failed`
+ * (a stage operation failed with no cloud code). A stage failure that carries
+ * a cloud code reads as that code, which a commit refusal can also carry, so
+ * it cannot be told apart and is not listed.
+ */
+const COMMITTED_CONFLICT_REASONS: ReadonlySet<string> = new Set([
+  "not_followed",
+  "stage_failed",
+]);
 
 interface ConfirmPress {
   readonly cloud: EnvironmentCloud | null;
@@ -373,7 +384,10 @@ async function executeOnHost(
           staleSignIns: answer.staleSignIns ?? [],
         };
       case "conflict":
-        return { kind: "conflict" };
+        return answer.reason !== undefined &&
+          COMMITTED_CONFLICT_REASONS.has(answer.reason)
+          ? { kind: "lost" }
+          : { kind: "conflict" };
     }
   } catch (error) {
     if (

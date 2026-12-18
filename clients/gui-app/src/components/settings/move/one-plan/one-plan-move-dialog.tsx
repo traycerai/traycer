@@ -116,8 +116,6 @@ interface PendingProfileEntry {
   readonly row: EnvironmentMovePersonalProfile;
 }
 
-const MOVE_CONFLICT_NOTICE =
-  "Another move is already running on this computer.";
 const SIGN_INS_STALE_NOTICE =
   "A sign-in expired before the move ran. Sign in again or skip it to continue.";
 
@@ -522,7 +520,7 @@ function handleConfirmOutcome(input: {
       return;
     case "conflict":
       if (!input.openingCurrent) return;
-      input.setConfirmError(MOVE_CONFLICT_NOTICE);
+      input.setConfirmError(SETTINGS_REFUSED_MESSAGE);
       return;
     case "lost":
       if (input.isPersonalToLocal) {
