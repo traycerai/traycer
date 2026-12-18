@@ -89,9 +89,11 @@ export interface InitialChatHandoff {
   /**
    * Saved at the press of a Send whose create has not gone out: the record
    * stays in this window and out of storage until the create goes, so a quit
-   * before then leaves nothing for a task that never existed.
+   * before then leaves nothing for a task that never existed. For an
+   * existing task it pauses projection expiry while its file converts.
+   * The submitted draft stays saved without this window's pause.
    */
-  readonly unsent?: true;
+  readonly unsent?: true | "file-converting";
   /**
    * Explicit placement for the eager-opened chat tile, or `null` to let the
    * conversation tile-placement setting decide. Only the in-pane
@@ -323,17 +325,37 @@ export function migrateInitialChatHandoffState(
   return { handoffs };
 }
 
-/** `stored`, with each of `held`'s unsent records storage has no row for. */
+function samePendingCreate(
+  row: InitialChatHandoff,
+  held: InitialChatHandoff,
+): boolean {
+  return (
+    row.status === "pending" &&
+    row.importedPending !== true &&
+    row.hostId === held.hostId &&
+    row.chatId === held.chatId &&
+    row.messageId === held.messageId &&
+    row.clientActionId === held.clientActionId
+  );
+}
+
+/** A sibling's save may refresh a paused action, replace it, or remove it. */
 function withUnsentHandoffs(
   stored: Readonly<Record<string, InitialChatHandoff>>,
   held: Readonly<Record<string, InitialChatHandoff>>,
 ): Readonly<Record<string, InitialChatHandoff>> {
-  const unsent = Object.entries(held).filter(
-    ([key, handoff]) => handoff.unsent === true && !Object.hasOwn(stored, key),
-  );
-  return unsent.length === 0
-    ? stored
-    : { ...stored, ...Object.fromEntries(unsent) };
+  const kept: Record<string, InitialChatHandoff> = {};
+  for (const [key, handoff] of Object.entries(held)) {
+    if (!Object.hasOwn(stored, key)) {
+      if (handoff.unsent === true) kept[key] = handoff;
+    } else if (
+      handoff.unsent === "file-converting" &&
+      samePendingCreate(stored[key], handoff)
+    ) {
+      kept[key] = { ...stored[key], unsent: "file-converting" };
+    }
+  }
+  return { ...stored, ...kept };
 }
 
 let setHandoffMemory: StoreApi<InitialChatHandoffStore>["setState"];
@@ -594,18 +616,19 @@ const handoffState: StateCreator<
       // conversion inside a synchronous localStorage hydration.
       partialize: (state) => ({
         handoffs: Object.fromEntries(
-          Object.entries(state.handoffs).flatMap(([key, handoff]) =>
-            handoff.unsent === true
-              ? []
-              : [
-                  [
-                    key,
-                    {
-                      ...handoff,
-                      content: stripBase64ImageNodes(handoff.content),
-                    },
+          Object.entries(state.handoffs).flatMap(
+            ([key, { unsent, ...handoff }]) =>
+              unsent === true
+                ? []
+                : [
+                    [
+                      key,
+                      {
+                        ...handoff,
+                        content: stripBase64ImageNodes(handoff.content),
+                      },
+                    ],
                   ],
-                ],
           ),
         ),
       }),
@@ -948,6 +971,46 @@ export function selectOpeningHandoff(
   )
     return null;
   return handoff;
+}
+
+/** A create refused while its task's chat file converts, paused until it is sent again or fails. */
+export interface PausedChatCreate {
+  /** The original request goes out again: its projection window starts now. */
+  readonly resume: () => boolean;
+  /** It will not go out again: the record is back as it was, for the caller's failure. */
+  readonly release: () => void;
+}
+
+/** A blocked create owes no projection until its original request goes out again. */
+export function pauseChatCreateProjection(
+  handoff: InitialChatHandoff,
+): PausedChatCreate {
+  const paused = updateHandoff(setHandoffMemory, handoff, (row) =>
+    samePendingCreate(row, handoff) && row.unsent === undefined
+      ? { ...row, unsent: "file-converting" }
+      : null,
+  );
+  const unpause = (
+    set: StoreApi<InitialChatHandoffStore>["setState"],
+    sentAt: number | null,
+  ): boolean =>
+    paused &&
+    updateHandoff(set, handoff, (row) => {
+      if (!samePendingCreate(row, handoff) || row.unsent !== "file-converting")
+        return null;
+      const { unsent: _unsent, ...unpaused } = row;
+      return sentAt === null ? unpaused : { ...unpaused, updatedAt: sentAt };
+    });
+  return {
+    resume: () =>
+      unpause(
+        (update) => useInitialChatHandoffStore.setState(update),
+        Date.now(),
+      ),
+    release: () => {
+      unpause(setHandoffMemory, null);
+    },
+  };
 }
 
 function updateHandoff(

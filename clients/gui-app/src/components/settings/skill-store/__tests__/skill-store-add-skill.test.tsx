@@ -166,6 +166,8 @@ describe("Add skill dialog", () => {
         taskId: "task-release",
         chatId: "chat-release",
         name: "Release bot",
+        appearance: null,
+        taskName: null,
         environment: ACME_PLACE,
       },
     });

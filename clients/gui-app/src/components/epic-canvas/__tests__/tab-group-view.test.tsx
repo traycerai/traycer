@@ -4531,7 +4531,7 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
             outcome: "done",
             reason: null,
             kindlessAreUpdating: false,
-            exemptChatIds: [],
+            chatCreateReadiness: "ready",
             uncheckedChatIds: [],
             setAsideChatIds: [{ ownerUserId: "user-1", chatId: CHAT.id }],
             counts: { labelled: 0, unchecked: 0, setAside: 1, waiting: 0 },

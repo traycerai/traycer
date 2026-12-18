@@ -1,4 +1,5 @@
 import { refreshConnectorUsage } from "@/hooks/bot-connectors/bot-connector-settings-read";
+import { sendWhenChatFileReady } from "@/lib/chats/held-file-create";
 import {
   QueryClient,
   useMutation,
@@ -18,7 +19,7 @@ import type {
   SetChatArchivedResponse,
   UpdateChatProfileRequest,
   UpdateChatProfileResponse,
-  UpdateChatRunSettingsRequestV12,
+  UpdateChatRunSettingsRequestV13,
   UpdateChatRunSettingsResponse,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -115,6 +116,8 @@ export function useEpicSendChatDraft(userId: string) {
   >({
     client,
     method: "epic.createChat",
+    sendPending: (sender, request, send, signal) =>
+      sendWhenChatFileReady(sender, request, send, signal),
     requiredHostMethodVersion: () => ({
       method: "epic.createChat",
       version: { major: 1, minor: 8 },
@@ -425,6 +428,8 @@ function useCreateChatForClient<TVariables>(
   >({
     client,
     method: "epic.createChat",
+    sendPending: (sender, request, send, signal) =>
+      sendWhenChatFileReady(sender, request, send, signal),
     // A thread needs 1.6 (which covers the annotations' 1.5): an older
     // host's schema strips `thread` and would make a plain chat instead.
     requiredHostMethodVersion: (variables) => {
@@ -811,7 +816,7 @@ function invalidateBindingsForEpic(
 export function useEpicUpdateChatRunSettings(): UseMutationResult<
   UpdateChatRunSettingsResponse,
   HostRpcError,
-  UpdateChatRunSettingsRequestV12
+  UpdateChatRunSettingsRequestV13
 > {
   const client = useTabHostClient();
   const queryClient = useQueryClient();
@@ -819,7 +824,7 @@ export function useEpicUpdateChatRunSettings(): UseMutationResult<
     HostRpcRegistry,
     "epic.updateChatRunSettings",
     { hostId: string | null },
-    UpdateChatRunSettingsRequestV12
+    UpdateChatRunSettingsRequestV13
   >({
     client,
     method: "epic.updateChatRunSettings",

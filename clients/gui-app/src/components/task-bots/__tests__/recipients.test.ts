@@ -403,7 +403,7 @@ describe("taskRecipients", () => {
               outcome: "done",
               reason: null,
               kindlessAreUpdating: false,
-              exemptChatIds: [],
+              chatCreateReadiness: "ready",
               uncheckedChatIds: [
                 {
                   chatId: "bot-unchecked",

@@ -74,12 +74,9 @@ export const Route = createFileRoute("/epics/")({
     // component would not spend a moment later.
     if (!admitsLocalPlane(auth.status)) return { historyNowMs };
     // ...but only if the host will actually serve it locally. The hook applies
-    // this same version gate before ITS leg, and the prefetch is that leg
-    // issued earlier: a pre-`@1.6` host strips `localFirstPhase` and runs the
-    // released cloud-backed list on the retained credential, so without the
-    // gate a route navigation spent cloud capability the verdict withheld. A
-    // manifest that has not arrived yet answers `null` and skips - the
-    // component fetches the moment the host says `1.6`.
+    // this same gate before ITS leg, and the prefetch is that leg issued
+    // earlier. A manifest that has not arrived yet answers `null` and skips -
+    // the component fetches the moment it arrives.
     const listTasksVersion = getNegotiatedHostMethodVersion(
       listPeerId,
       "epic.listTasks",

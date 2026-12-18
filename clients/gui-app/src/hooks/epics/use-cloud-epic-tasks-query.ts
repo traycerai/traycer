@@ -187,7 +187,7 @@ export interface CloudEpicTasksQueryResult {
   /**
    * The host's statement about the WHOLE rendered union - the first page and
    * every retained "Show more" tail - worst-of per member, or `null` when no
-   * page in it said anything (an older host, or a pre-`@1.5` negotiation).
+   * page in it said anything.
    *
    * Read this rather than `query.data.completeness`: `tasks` above is the
    * union, so a first-page-only statement presents first-page-complete status
@@ -252,12 +252,11 @@ function registerCloudEpicTasksClientIfAvailable(
   registerCloudEpicTasksClient(hostId, client);
 }
 
-// `negotiatedListTasksServesLocalFirst` - the version gate an unverified
-// session applies before constructing the local-first initial leg - lives in
+// `negotiatedListTasksServesLocalFirst` - the gate an unverified session
+// applies before constructing the local-first initial leg - lives in
 // `@/lib/cloud-epic-tasks-query/local-first-admission` so the route loaders'
 // prefetch of that same leg and the landing composer's create admission share
-// it. Its doc there explains why the request looks identical either way and
-// why the decision must precede the request.
+// it. Its doc there explains why the decision must precede the request.
 
 interface InitialLegAdmission {
   /** The initial (non-cursor) leg may be dispatched. */
@@ -914,7 +913,7 @@ export function useCloudEpicTasksQueryForClient(
     //
     // Both the render's answer AND the dispatch-time one: the render-captured
     // flag covers a surface that re-rendered, the live read covers a callback
-    // captured under a verdict (or a `1.6` negotiation) that no longer holds.
+    // captured under a verdict (or a negotiation) that no longer holds.
     //
     // Returns the fetch's own promise so a surface that awaits the refresh
     // (pull-to-refresh ends its spinner on it) follows the real request, and
