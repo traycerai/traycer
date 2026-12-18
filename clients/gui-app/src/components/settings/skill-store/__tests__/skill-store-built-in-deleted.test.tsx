@@ -352,7 +352,9 @@ describe("built-ins on the Skills tab", () => {
       );
       await waitFor(() => {
         const comparison = within(review).getByTestId("diff-patch");
-        expect(comparison.textContent).toContain("Second proposal instructions.");
+        expect(comparison.textContent).toContain(
+          "Second proposal instructions.",
+        );
         expect(comparison.textContent).not.toContain(
           "First proposal instructions.",
         );

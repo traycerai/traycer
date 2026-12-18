@@ -667,7 +667,12 @@ describe("imported skill mode transitions and history restore confirmations", ()
     const customDialog = await screen.findByRole("dialog", {
       name: "custom-deploy",
     });
-    await chooseMode(user, customDialog, "Skill setting", "Follows acme/skills");
+    await chooseMode(
+      user,
+      customDialog,
+      "Skill setting",
+      "Follows acme/skills",
+    );
 
     const confirmDialog = await screen.findByRole("dialog", {
       name: "Follow acme/skills again?",
@@ -682,7 +687,12 @@ describe("imported skill mode transitions and history restore confirmations", ()
     );
     expect(shell.writes()).toEqual([]);
 
-    await chooseMode(user, customDialog, "Skill setting", "Follows acme/skills");
+    await chooseMode(
+      user,
+      customDialog,
+      "Skill setting",
+      "Follows acme/skills",
+    );
     const confirmAgain = await screen.findByRole("dialog", {
       name: "Follow acme/skills again?",
     });

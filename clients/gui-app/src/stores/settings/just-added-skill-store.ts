@@ -21,10 +21,7 @@ export const useJustAddedSkillStore = create<JustAddedSkillState>((set) => ({
   mark: (skillId) => {
     window.clearTimeout(clearing);
     set({ skillIds: new Set([skillId]) });
-    clearing = window.setTimeout(
-      () => set({ skillIds: EMPTY }),
-      SHOWN_FOR_MS,
-    );
+    clearing = window.setTimeout(() => set({ skillIds: EMPTY }), SHOWN_FOR_MS);
   },
   markMany: (skillIds) => {
     window.clearTimeout(clearing);
@@ -33,9 +30,6 @@ export const useJustAddedSkillStore = create<JustAddedSkillState>((set) => ({
       return;
     }
     set({ skillIds: new Set(skillIds) });
-    clearing = window.setTimeout(
-      () => set({ skillIds: EMPTY }),
-      SHOWN_FOR_MS,
-    );
+    clearing = window.setTimeout(() => set({ skillIds: EMPTY }), SHOWN_FOR_MS);
   },
 }));

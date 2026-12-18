@@ -67,7 +67,6 @@ export function waitingSkillRequest(
       reviewer: true,
       builtIn: null,
       followsBuiltIn: null,
-      source: null,
       usedInstead: null,
       shared: `${skillId}-v1`,
       inUse: {

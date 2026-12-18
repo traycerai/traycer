@@ -949,8 +949,7 @@ function reviewerFooterModel(
         ? null
         : (sourceUpdatePublisher(sourceChange) ?? "Traycer");
     return {
-      declineLabel:
-        skill.waiting.length === 2 ? "Decline both" : "Decline all",
+      declineLabel: skill.waiting.length === 2 ? "Decline both" : "Decline all",
       declineTooltip: null,
       acceptLabel: competingAcceptLabel(change, publisher),
       acceptTooltip: null,
@@ -960,8 +959,7 @@ function reviewerFooterModel(
           : { change: sourceChange, publisher: sourcePublisher },
     };
   }
-  const customizedSourceUpdate =
-    publisher !== null && skillIsCustomized(skill);
+  const customizedSourceUpdate = publisher !== null && skillIsCustomized(skill);
   if (customizedSourceUpdate) {
     return {
       declineLabel: "Keep yours",

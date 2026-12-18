@@ -720,7 +720,9 @@ function CompetingWaitingRow(props: {
   const latestAt = Math.max(...props.lines.map((line) => line.change.at));
   const age = useCompactRelativeTime(latestAt);
   const name = skillName(first.skill);
-  const authors = props.lines.map((line) => authorName(line.change.by)).join(", ");
+  const authors = props.lines
+    .map((line) => authorName(line.change.by))
+    .join(", ");
   const customized = skillIsCustomized(first.skill);
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 px-3 py-1.5">
