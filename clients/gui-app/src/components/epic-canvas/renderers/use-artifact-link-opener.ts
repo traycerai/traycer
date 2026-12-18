@@ -4,9 +4,13 @@ import { useCallback, useEffect, useMemo, useRef } from "react";
 import { toast } from "sonner";
 import {
   buildChatLinkPolicy,
+  captureWorkspaceFileAuthority,
   firstEagerlyTrueIndex,
+  openIndexedLinkArtifact,
   openResolvedArtifact,
   openResolvedWorkspaceTarget,
+  readIndexedLinkDestination,
+  withIndexedLinkAuthority,
   type ChatLinkHandler,
   type ChatLinkLifecycle,
   type ChatLinkPolicyDeps,
@@ -15,15 +19,18 @@ import { candidateWorkspaceFileRefsForRelativeLinkPath } from "@/components/epic
 import type { ResolveArtifactByPathResult } from "@traycer/protocol/host/epic/unary-schemas";
 import type { OpenableArtifactLink } from "@/editor-core";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
+import { useIndexArtifactPathSource } from "@/hooks/epic/use-index-artifact-path-source";
+import { useIndexedArtifactLinkView } from "@/hooks/epic/use-indexed-artifact-link-view";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import { useWorktreeListBindingsForEpicForClient } from "@/hooks/worktree/use-worktree-list-bindings-for-epic-query";
 import { useArtifactFolderChain } from "@/lib/epic-selectors";
 import { fetchResolveArtifactByPath } from "@/lib/host/resolve-artifact-by-path";
+import type { IndexArtifactPathSource } from "@/lib/host/resolve-index-artifact-path";
 import { fetchWorkspaceFileExists } from "@/lib/host/probe-workspace-file-exists";
 import type { LinkClickEvent } from "@/lib/links/open-link";
 import { useOpenLinkWithPending } from "@/lib/links/open-link";
-import { isAbsolutePath } from "@/lib/path/cross-platform-path";
+import { getDirname, isAbsolutePath } from "@/lib/path/cross-platform-path";
 import { isBrowsable } from "@/lib/worktree/worktree-row-browsable";
 import { artifactEpicIdFromLinkPath } from "@/markdown/links/artifact-link-path";
 import type { MarkdownFileLink } from "@/markdown/links/markdown-link-context";
@@ -90,28 +97,17 @@ function resolveAndOpenArtifactRelativeHref(
   const clickToken = lifecycle.beginClick();
   lifecycle.getPendingProjectedOpenCancel()?.();
   lifecycle.setPendingProjectedOpenCancel(null);
-  if (deps.hostId === null || deps.workspaceClient === null) {
+  if (
+    deps.hostId === null ||
+    deps.workspaceClient === null ||
+    deps.client === null
+  ) {
     lifecycle.onAsyncFailure();
     return Promise.resolve();
   }
-  const hostId = deps.hostId;
-  const workspaceClient = deps.workspaceClient;
-  const fileCandidates = context.workspaceFiles
-    ? (candidateWorkspaceFileRefsForRelativeLinkPath(
-        hostId,
-        deps.workspaceRoots,
-        link.path,
-      ) ?? [])
-    : [];
-  const fileProbes = fileCandidates.map((ref) =>
-    fetchWorkspaceFileExists({
-      queryClient: deps.queryClient,
-      client: workspaceClient,
-      hostId,
-      workspacePath: ref.workspacePath,
-      filePath: ref.filePath,
-    }),
-  );
+  const { refs: fileCandidates, probes: fileProbes } = context.workspaceFiles
+    ? probeRelativeWorkspaceLinks(deps, link.path)
+    : { refs: [], probes: [] };
   const folderCandidatePath =
     selfFolderChain === null
       ? null
@@ -153,6 +149,7 @@ function resolveAndOpenArtifactRelativeHref(
       openResolvedWorkspaceTarget(deps, lifecycle, link, {
         ref: fileCandidates[winningIndex - 1],
         clickToken,
+        isWorkspaceCurrent: null,
       });
       return;
     }
@@ -166,6 +163,82 @@ function resolveAndOpenArtifactRelativeHref(
       onUnavailable: () => lifecycle.onAsyncFailure(),
     });
   });
+}
+
+async function resolveAndOpenIndexedRelativeHref(
+  deps: ChatLinkPolicyDeps & {
+    readonly indexPathSource: IndexArtifactPathSource;
+  },
+  owner: ChatLinkLifecycle,
+  link: MarkdownFileLink,
+  folderChain: readonly string[] | null,
+): Promise<void> {
+  const source = deps.indexPathSource;
+  const lifecycle = withIndexedLinkAuthority(owner, source);
+  const clickToken = lifecycle.beginClick();
+  const path =
+    folderChain === null
+      ? null
+      : resolveArtifactRelativeLinkPath(
+          deps.openEpicId,
+          folderChain,
+          link.path,
+        );
+  const destination =
+    path === null
+      ? Promise.resolve(null)
+      : readIndexedLinkDestination(deps, lifecycle, {
+          path: getDirname(path),
+          source,
+          clickToken,
+        });
+  const isWorkspaceCurrent = captureWorkspaceFileAuthority(deps, lifecycle);
+  const { refs, probes } = probeRelativeWorkspaceLinks(deps, link.path);
+  const artifactProbe = destination.then(
+    (result) => result?.kind === "answer" && result.path.result === "artifact",
+  );
+  const winner = await firstEagerlyTrueIndex([artifactProbe, ...probes]);
+  const result = await destination;
+  if (lifecycle.isDisposed() || !lifecycle.isCurrent(clickToken)) return;
+  if (result?.kind === "superseded") return;
+  if (result?.kind === "answer") {
+    if (!result.isCurrent()) return;
+    if (result.path.result === "artifact") {
+      openIndexedLinkArtifact(deps, result.path, result.hostId);
+      return;
+    }
+  }
+  if (winner > 0) {
+    openResolvedWorkspaceTarget(deps, lifecycle, link, {
+      ref: refs[winner - 1],
+      clickToken,
+      isWorkspaceCurrent,
+    });
+    return;
+  }
+  lifecycle.onAsyncFailure();
+}
+
+function probeRelativeWorkspaceLinks(deps: ChatLinkPolicyDeps, path: string) {
+  const { hostId, workspaceClient } = deps;
+  if (hostId === null || workspaceClient === null)
+    return { refs: [], probes: [] };
+  const refs =
+    candidateWorkspaceFileRefsForRelativeLinkPath(
+      hostId,
+      deps.workspaceRoots,
+      path,
+    ) ?? [];
+  const probes = refs.map((ref) =>
+    fetchWorkspaceFileExists({
+      queryClient: deps.queryClient,
+      client: workspaceClient,
+      hostId,
+      workspacePath: ref.workspacePath,
+      filePath: ref.filePath,
+    }),
+  );
+  return { refs, probes };
 }
 
 /**
@@ -197,6 +270,7 @@ export function useArtifactLinkOpener(args: {
 }): ArtifactLinkOpener {
   const selfFolderChain = useArtifactFolderChain(args.artifactId);
   const openTreeLink = useArtifactTreeLinkOpener({
+    artifactId: args.artifactId,
     epicId: args.epicId,
     viewTabId: args.viewTabId,
   });
@@ -220,9 +294,11 @@ interface TreeLinkRuntime {
   readonly unavailableMessage: string;
   readonly supersedePending: () => number;
   readonly newLifecycle: () => ChatLinkLifecycle;
+  readonly isCurrentView: () => boolean;
 }
 
 function useTreeLinkRuntime(args: {
+  readonly artifactId: string | null;
   readonly epicId: string;
   readonly viewTabId: string;
   /** `false` for an opener that never races workspace files: it neither loads nor waits for the worktrees. */
@@ -230,6 +306,8 @@ function useTreeLinkRuntime(args: {
 }): TreeLinkRuntime {
   const tabHostId = useTabHostId();
   const tabHostClient = useTabHostClient();
+  const taskIndexPathSource = useIndexArtifactPathSource();
+  const indexPathSource = args.workspaceFiles ? taskIndexPathSource : null;
   const activeHostId = tabHostId;
   const worktrees = useWorktreeListBindingsForEpicForClient({
     client: tabHostClient,
@@ -270,6 +348,20 @@ function useTreeLinkRuntime(args: {
     return clickTokenRef.current;
   }, []);
 
+  const { isCurrentView, isWorkspaceBindingCurrent } =
+    useIndexedArtifactLinkView({
+      source: indexPathSource,
+      epicId: args.epicId,
+      tabId: args.viewTabId,
+      artifactId: args.artifactId,
+      retirePending: supersedePending,
+      workspace: {
+        client: tabHostClient,
+        hostId: tabHostId,
+        roots: workspaceRoots ?? [],
+      },
+    });
+
   const newLifecycle = useCallback(
     (): ChatLinkLifecycle => ({
       isDisposed: () => disposedRef.current,
@@ -279,23 +371,29 @@ function useTreeLinkRuntime(args: {
         pendingProjectedOpenCancelRef.current = cancel;
       },
       beginClick: supersedePending,
-      isCurrent: (token) => token === clickTokenRef.current,
+      isCurrent: (token) => token === clickTokenRef.current && isCurrentView(),
+      isWorkspaceBindingCurrent,
       onAsyncFailure: () => toast("Couldn't open link"),
     }),
-    [supersedePending],
+    [supersedePending, isCurrentView, isWorkspaceBindingCurrent],
   );
 
   const chatDeps = useMemo<ChatLinkPolicyDeps | null>(() => {
-    if (workspaceRoots === null || tabHostClient === null) return null;
+    if (
+      indexPathSource === null &&
+      (workspaceRoots === null || tabHostClient === null)
+    )
+      return null;
     return {
       tabId: args.viewTabId,
       hostId: tabHostId,
-      workspaceRoots,
+      workspaceRoots: workspaceRoots ?? [],
       activeHostId,
       openEpicId: args.epicId,
       epicHandle,
       queryClient,
       client: tabHostClient,
+      indexPathSource,
       workspaceClient: tabHostClient,
       // An artifact page's links are in no chat, so no chat's computer applies.
       computerOutOfReach: false,
@@ -307,6 +405,7 @@ function useTreeLinkRuntime(args: {
     args.epicId,
     args.viewTabId,
     epicHandle,
+    indexPathSource,
     navigate,
     openTile,
     queryClient,
@@ -329,6 +428,7 @@ function useTreeLinkRuntime(args: {
         : "Folder links are still loading",
     supersedePending,
     newLifecycle,
+    isCurrentView,
   };
 }
 
@@ -345,6 +445,7 @@ function markdownFileLink(
 }
 
 function useArtifactTreeLinkOpener(args: {
+  readonly artifactId: string;
   readonly epicId: string;
   readonly viewTabId: string;
 }): ArtifactTreeLinkOpener {
@@ -354,6 +455,7 @@ function useArtifactTreeLinkOpener(args: {
     unavailableMessage,
     supersedePending,
     newLifecycle,
+    isCurrentView,
   } = useTreeLinkRuntime({ ...args, workspaceFiles: true });
   // `isPending` guards the egress the way the anchors do: each call
   // fires a fresh bridge request, so a double click would open two OS tabs.
@@ -366,6 +468,7 @@ function useArtifactTreeLinkOpener(args: {
       event: LinkClickEvent,
       folderChain: readonly string[] | null,
     ): void => {
+      if (!isCurrentView()) return;
       if (link.kind === "external") {
         if (urlOpenPending) return;
         supersedePending();
@@ -396,6 +499,16 @@ function useArtifactTreeLinkOpener(args: {
         if (!openFile(fileLink, lifecycle)) toast("Couldn't open link");
         return;
       }
+      const source = chatDeps.indexPathSource ?? null;
+      if (source !== null) {
+        void resolveAndOpenIndexedRelativeHref(
+          { ...chatDeps, indexPathSource: source },
+          lifecycle,
+          fileLink,
+          folderChain,
+        );
+        return;
+      }
       void resolveAndOpenArtifactRelativeHref(chatDeps, lifecycle, fileLink, {
         epicId: args.epicId,
         selfFolderChain: folderChain,
@@ -405,6 +518,7 @@ function useArtifactTreeLinkOpener(args: {
     [
       args.epicId,
       chatDeps,
+      isCurrentView,
       newLifecycle,
       openFile,
       openUrl,
@@ -426,7 +540,7 @@ export function useArtifactTreeOnlyOpener(args: {
   readonly viewTabId: string;
 }): ArtifactTreeOnlyOpener {
   const { chatDeps, unavailableMessage, supersedePending, newLifecycle } =
-    useTreeLinkRuntime({ ...args, workspaceFiles: false });
+    useTreeLinkRuntime({ ...args, artifactId: null, workspaceFiles: false });
   return useCallback(
     (path: string, folderChain: readonly string[]): void => {
       if (chatDeps === null) {

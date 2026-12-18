@@ -22,8 +22,13 @@ import { openProjectedSidebarNodeInTabWhenAvailable } from "@/components/epic-ca
 import { fetchResolveArtifactByPath } from "@/lib/host/resolve-artifact-by-path";
 import {
   resolveIndexArtifactPath,
+  type IndexArtifactPathRead,
   type IndexArtifactPathSource,
 } from "@/lib/host/resolve-index-artifact-path";
+import { epicIndexConfirmationOf } from "@/hooks/epic/use-epic-index-question";
+import { readHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
+import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
+import type { EpicIndexResolvedPath } from "@traycer/protocol/host/epic/index-questions";
 import { projectedArtifactForLinkPath } from "@/lib/artifacts/projected-artifact-for-link";
 import { fetchWorkspaceFileExists } from "@/lib/host/probe-workspace-file-exists";
 import {
@@ -85,7 +90,8 @@ export interface ChatLinkPolicyDeps {
    * Client for the ARTIFACT-resolve RPC, bound to `activeHostId` and used to
    * stamp the resolved artifact tile with that same host.
    */
-  readonly client: HostClient<HostRpcRegistry>;
+  readonly client: HostClient<HostRpcRegistry> | null;
+  readonly indexPathSource?: IndexArtifactPathSource | null;
   /**
    * Client for a RELATIVE plain-file link's existence probes, bound to
    * `hostId` (the chat tab's OWN host). `hostId` only scopes the query KEY;
@@ -124,8 +130,7 @@ export interface ChatLinkPolicyDeps {
  *   deferred opens (the resolve `.then` and the projection waiter's
  *   `onUnavailable`) drop rather than acting on a torn-down tab.
  * - `getPendingProjectedOpenCancel` / `setPendingProjectedOpenCancel` read and
- *   write the single in-flight projection-wait cancel handle, so a superseding
- *   click or an unmount can tear down the `store.subscribe` + 30s timeout.
+ *   write the single cancel handle for a projection wait or indexed lookup.
  * - `beginClick` / `isCurrent` back a monotonic supersession token (a ref-held
  *   counter in the component): each click bumps the token, and a deferred
  *   resolve checks `isCurrent` so a slow earlier RPC that settles AFTER a newer
@@ -139,6 +144,7 @@ export interface ChatLinkLifecycle {
   readonly beginClick: () => number;
   /** Whether `token` is still the latest click (not yet superseded). */
   readonly isCurrent: (token: number) => boolean;
+  readonly isWorkspaceBindingCurrent?: () => boolean;
   /** Reports an async artifact resolve/fallback that produced no open. */
   readonly onAsyncFailure: () => void;
   /** A required file was absent from every candidate, with no read errors. */
@@ -180,20 +186,54 @@ export type ChatLinkHandler = (
  * keyed reveal channel right before opening, so the tile scrolls to and
  * highlights the line; artifact links ignore it.
  */
-type ChatLinkHandlerDeps = Omit<ChatLinkPolicyDeps, "client"> & {
-  readonly client: HostClient<HostRpcRegistry> | null;
-  readonly indexPathSource?: IndexArtifactPathSource | null;
+type LegacyChatLinkPolicyDeps = ChatLinkPolicyDeps & {
+  readonly client: HostClient<HostRpcRegistry>;
 };
 
-export function buildChatLinkPolicy(
-  deps: ChatLinkHandlerDeps,
-): ChatLinkHandler {
+function indexSourceForLinkEpic(
+  deps: ChatLinkPolicyDeps,
+  artifactEpicId: string | null,
+): IndexArtifactPathSource | null {
+  return artifactEpicId === deps.openEpicId
+    ? (deps.indexPathSource ?? null)
+    : null;
+}
+
+/** Fence the whole click, including any workspace probe before the index read. */
+export function withIndexedLinkAuthority(
+  lifecycle: ChatLinkLifecycle,
+  source: IndexArtifactPathSource,
+): ChatLinkLifecycle {
+  const { session, client } = source;
+  const confirmation = epicIndexConfirmationOf(session);
+  const readiness = readHostReadiness(client);
+  return {
+    ...lifecycle,
+    isCurrent: (token) => {
+      const current = readHostReadiness(client);
+      return (
+        lifecycle.isCurrent(token) &&
+        current.hostId === readiness.hostId &&
+        current.requestContextUserId === readiness.requestContextUserId &&
+        current.canExecute === readiness.canExecute &&
+        getEpicSessionController().readArtifactIndexSession(session.epicId) ===
+          session &&
+        epicIndexConfirmationOf(session) === confirmation
+      );
+    },
+  };
+}
+
+export function buildChatLinkPolicy(deps: ChatLinkPolicyDeps): ChatLinkHandler {
   const legacyDeps =
     deps.client === null ? null : { ...deps, client: deps.client };
-  return (link, lifecycle) => {
+  return (link, owner) => {
     if (link.isDirectory && artifactEpicIdFromLinkPath(link.path) === null)
       return false;
 
+    const source = indexSourceForLinkEpic(deps, deps.openEpicId);
+    const lifecycle =
+      source === null ? owner : withIndexedLinkAuthority(owner, source);
     // Supersession (latest-click-wins): bump the token and SILENTLY cancel any
     // pending projection wait BEFORE branching, so ANY newer click — plain
     // file or cross-epic, not just a same-epic settle — abandons a prior wait
@@ -207,15 +247,12 @@ export function buildChatLinkPolicy(
     // the artifact tile. Root-prefix-agnostic so cross-machine links
     // (collaborators, second device, foreign home prefix) still match.
     const artifactEpicId = artifactEpicIdFromLinkPath(link.path);
-    const source = deps.indexPathSource;
-    if (
-      source !== undefined &&
-      source !== null &&
-      artifactEpicId === source.session.epicId
-    ) {
-      void openIndexedChatArtifact(deps, lifecycle, link, {
+    if (source !== null && artifactEpicId === deps.openEpicId) {
+      void openIndexedChatArtifact(deps, lifecycle, {
+        path: link.path,
         source,
         clickToken,
+        onNotFound: null,
       });
       return true;
     }
@@ -346,49 +383,88 @@ export function openResolvedArtifact(
   );
 }
 
-async function openIndexedChatArtifact(
-  deps: Pick<ChatLinkPolicyDeps, "queryClient" | "openTile" | "tabId">,
+interface IndexedArtifactLinkTarget {
+  readonly path: string;
+  readonly source: IndexArtifactPathSource;
+  readonly clickToken: number;
+}
+
+export async function readIndexedLinkDestination(
+  deps: Pick<ChatLinkPolicyDeps, "queryClient" | "openEpicId">,
   lifecycle: ChatLinkLifecycle,
-  link: MarkdownFileLink,
-  target: {
-    readonly source: IndexArtifactPathSource;
-    readonly clickToken: number;
+  target: IndexedArtifactLinkTarget,
+): Promise<IndexArtifactPathRead> {
+  const { path, source, clickToken } = target;
+  if (lifecycle.isDisposed() || !lifecycle.isCurrent(clickToken))
+    return { kind: "superseded" };
+  const logicalPath = artifactLinkPathRootAgnostic(path, null);
+  if (
+    source.session.epicId !== deps.openEpicId ||
+    logicalPath?.epicId !== deps.openEpicId
+  )
+    return { kind: "unavailable" };
+
+  const request = new AbortController();
+  const cancel = (): void => request.abort();
+  lifecycle.setPendingProjectedOpenCancel(cancel);
+  try {
+    const result = await resolveIndexArtifactPath(
+      deps.queryClient,
+      source,
+      logicalPath.segments.join("/"),
+      request.signal,
+    );
+    return lifecycle.isDisposed() || !lifecycle.isCurrent(clickToken)
+      ? { kind: "superseded" }
+      : result;
+  } finally {
+    if (lifecycle.getPendingProjectedOpenCancel() === cancel)
+      lifecycle.setPendingProjectedOpenCancel(null);
+  }
+}
+
+async function openIndexedChatArtifact(
+  deps: Pick<
+    ChatLinkPolicyDeps,
+    "queryClient" | "openEpicId" | "openTile" | "tabId"
+  >,
+  lifecycle: ChatLinkLifecycle,
+  target: IndexedArtifactLinkTarget & {
+    readonly onNotFound: (() => void) | null;
   },
 ): Promise<void> {
-  const { source, clickToken } = target;
-  const logicalPath = artifactLinkPathRootAgnostic(
-    link.path,
-    source.session.epicId,
-  );
-  if (logicalPath === null) {
-    lifecycle.onAsyncFailure();
-    return;
-  }
-  const result = await resolveIndexArtifactPath(
-    deps.queryClient,
-    source,
-    logicalPath.segments.join("/"),
-    null,
-  );
-  if (lifecycle.isDisposed() || !lifecycle.isCurrent(clickToken)) return;
+  const result = await readIndexedLinkDestination(deps, lifecycle, target);
+  if (lifecycle.isDisposed() || !lifecycle.isCurrent(target.clickToken)) return;
   if (result.kind === "superseded") return;
   if (result.kind !== "answer") {
     lifecycle.onAsyncFailure();
     return;
   }
   if (!result.isCurrent()) return;
-  if (result.path.result !== "artifact") {
-    lifecycle.onAsyncFailure();
+  if (result.path.result === "artifact") {
+    openIndexedLinkArtifact(deps, result.path, result.hostId);
     return;
   }
-  const { artifactId, artifactKind, title } = result.path;
+  if (result.path.result === "notFound" && target.onNotFound !== null) {
+    target.onNotFound();
+    return;
+  }
+  lifecycle.onAsyncFailure();
+}
+
+export function openIndexedLinkArtifact(
+  deps: Pick<ChatLinkPolicyDeps, "openTile" | "tabId">,
+  artifact: Extract<EpicIndexResolvedPath, { result: "artifact" }>,
+  hostId: string,
+): void {
+  const { artifactId, artifactKind, title } = artifact;
   deps.openTile(
     chatLinkOpenIntent(deps.tabId, {
       id: artifactId,
       instanceId: uuidv4(),
       type: artifactKind,
       name: displayTitle(title, artifactKind),
-      hostId: result.hostId,
+      hostId,
     }),
     "user",
   );
@@ -399,7 +475,7 @@ async function openIndexedChatArtifact(
  * resolve or a transport rejection, degrades to the raw file preview.
  */
 function resolveAndOpenArtifactLink(
-  deps: ChatLinkPolicyDeps,
+  deps: LegacyChatLinkPolicyDeps,
   lifecycle: ChatLinkLifecycle,
   link: MarkdownFileLink,
   target: ArtifactLinkTarget,
@@ -513,9 +589,7 @@ function openChatWorkspaceFilePreview(
     (synthesizeOutOfRoot && isAbsolutePath(link.path)
       ? workspaceFileRefFromAbsoluteFilePath(deps.hostId, link.path)
       : null);
-  if (ref === null) return false;
-  openWorkspaceFileRef(deps, link, ref);
-  return true;
+  return ref !== null && openUnprobedWorkspaceRef(deps, link, ref);
 }
 
 /**
@@ -546,7 +620,21 @@ function openWorkspaceFileUnprobed(
       deps.workspaceRoots,
       link.path,
     )?.[0] ?? null;
-  if (ref === null) return false;
+  return ref !== null && openUnprobedWorkspaceRef(deps, link, ref);
+}
+
+function openUnprobedWorkspaceRef(
+  deps: ChatLinkPolicyDeps,
+  link: MarkdownFileLink,
+  ref: WorkspaceFileRef,
+): boolean {
+  if (
+    (deps.indexPathSource ?? null) !== null &&
+    artifactEpicIdFromLinkPath(joinPath(ref.workspacePath, ref.filePath)) ===
+      deps.openEpicId
+  ) {
+    return false;
+  }
   openWorkspaceFileRef(deps, link, ref);
   return true;
 }
@@ -584,6 +672,30 @@ export interface ResolvedWorkspaceFileTarget {
   readonly ref: WorkspaceFileRef;
   /** The click's supersession token, checked when the resolve settles. */
   readonly clickToken: number;
+  readonly isWorkspaceCurrent: (() => boolean) | null;
+}
+
+/** Workspace proof belongs to the requester that made the existence probe. */
+export function captureWorkspaceFileAuthority(
+  deps: ChatLinkPolicyDeps,
+  lifecycle: ChatLinkLifecycle,
+): (() => boolean) | null {
+  if ((deps.indexPathSource ?? null) === null) return null;
+  const { workspaceClient: client, hostId } = deps;
+  const ready = readHostReadiness(client);
+  const endpoint = client?.getActiveHost()?.websocketUrl;
+  return () => {
+    const current = readHostReadiness(client);
+    return (
+      lifecycle.isWorkspaceBindingCurrent?.() !== false &&
+      ready.canExecute &&
+      ready.hostId === hostId &&
+      current.canExecute &&
+      current.hostId === hostId &&
+      current.requestContextUserId === ready.requestContextUserId &&
+      client?.getActiveHost()?.websocketUrl === endpoint
+    );
+  };
 }
 
 export function openResolvedWorkspaceTarget(
@@ -592,10 +704,33 @@ export function openResolvedWorkspaceTarget(
   link: MarkdownFileLink,
   resolved: ResolvedWorkspaceFileTarget,
 ): void {
-  const { ref, clickToken } = resolved;
+  const { ref, clickToken, isWorkspaceCurrent } = resolved;
+  if (isWorkspaceCurrent?.() === false) return;
   const fullPath = joinPath(ref.workspacePath, ref.filePath);
   const artifactEpicId = artifactEpicIdFromLinkPath(fullPath);
-  if (artifactEpicId === null || deps.activeHostId === null) {
+  const source = indexSourceForLinkEpic(deps, artifactEpicId);
+  if (source !== null) {
+    const workspaceLifecycle: ChatLinkLifecycle = {
+      ...lifecycle,
+      isCurrent: (token) =>
+        lifecycle.isCurrent(token) && isWorkspaceCurrent?.() !== false,
+    };
+    void openIndexedChatArtifact(deps, workspaceLifecycle, {
+      source,
+      path: fullPath,
+      clickToken,
+      // A probe may use a synthetic root for an out-of-workspace path.
+      onNotFound: deps.workspaceRoots.includes(ref.workspacePath)
+        ? () => openWorkspaceFileRef(deps, link, ref)
+        : null,
+    });
+    return;
+  }
+  if (
+    artifactEpicId === null ||
+    deps.activeHostId === null ||
+    deps.client === null
+  ) {
     openWorkspaceFileRef(deps, link, ref);
     return;
   }
@@ -748,6 +883,7 @@ function resolveAndOpenRelativeWorkspaceFile(
     lifecycle.onAsyncFailure();
     return Promise.resolve();
   }
+  const isWorkspaceCurrent = captureWorkspaceFileAuthority(deps, lifecycle);
   return probeWorkspaceFiles(
     deps.queryClient,
     workspaceClient,
@@ -765,6 +901,7 @@ function resolveAndOpenRelativeWorkspaceFile(
     openResolvedWorkspaceTarget(deps, lifecycle, link, {
       ref: result,
       clickToken: target.clickToken,
+      isWorkspaceCurrent,
     });
   });
 }
@@ -795,8 +932,22 @@ function resolveArtifactShapedFallback(
 ): void {
   const { clickToken, directoryIndexPath, openDirectFallback } = fallback;
   const artifactEpicId = artifactEpicIdFromLinkPath(directoryIndexPath);
+  const source = indexSourceForLinkEpic(deps, artifactEpicId);
+  if (source !== null) {
+    void openIndexedChatArtifact(deps, lifecycle, {
+      source,
+      path: directoryIndexPath,
+      clickToken,
+      onNotFound: null,
+    });
+    return;
+  }
   const resolveHostId = deps.activeHostId;
-  if (artifactEpicId === null || resolveHostId === null) {
+  if (
+    artifactEpicId === null ||
+    resolveHostId === null ||
+    deps.client === null
+  ) {
     openDirectFallback();
     return;
   }
@@ -883,6 +1034,7 @@ function resolveAndOpenAbsoluteWorkspaceFile(
     openDirectFallback();
     return Promise.resolve();
   }
+  const isWorkspaceCurrent = captureWorkspaceFileAuthority(deps, lifecycle);
   return probeWorkspaceFiles(
     deps.queryClient,
     workspaceClient,
@@ -895,6 +1047,7 @@ function resolveAndOpenAbsoluteWorkspaceFile(
       openResolvedWorkspaceTarget(deps, lifecycle, link, {
         ref: result,
         clickToken: target.clickToken,
+        isWorkspaceCurrent,
       });
       return;
     }
