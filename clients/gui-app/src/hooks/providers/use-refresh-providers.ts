@@ -10,7 +10,10 @@ import { useHostMutation } from "@/hooks/host/use-host-query";
 import { hostQueryKeys, providersMutationKeys } from "@/lib/query-keys";
 import { getConditionPollEpisodeCoordinator } from "@/lib/query/condition-poll-episode-coordinator";
 import { toastFromHostError } from "@/lib/host-error-toast";
-import { commitAuthoritativeProvidersList } from "@/hooks/providers/commit-authoritative-providers-list";
+import {
+  commitAuthoritativeProvidersList,
+  invalidateProviderDependents,
+} from "@/hooks/providers/commit-authoritative-providers-list";
 
 type ProvidersListRequest = RequestOfMethod<HostRpcRegistry, "providers.list">;
 type ProvidersListResponse = ResponseOfMethod<
@@ -32,6 +35,19 @@ export function useRefreshProviders(): () => Promise<void> {
 }
 
 /**
+ * Environment-page variant of {@link useRefreshProviders}: fences the forced
+ * probe with `expectedEnvironmentId` so a computer that left the environment
+ * refuses the refresh instead of returning another environment's providers,
+ * and exposes `isRefreshing` while the forced probe is in flight.
+ */
+export function useRefreshEnvironmentProviders(expectedEnvironmentId: string): {
+  readonly refresh: () => Promise<void>;
+  readonly isRefreshing: boolean;
+} {
+  return useRefreshProvidersMutation(useHostClient(), expectedEnvironmentId);
+}
+
+/**
  * Client-scoped form of {@link useRefreshProviders}: the host is whichever one
  * `client` addresses, so a composer-bound surface (the model picker's refresh
  * button) refreshes the host its turns run on rather than the app-wide active
@@ -48,6 +64,16 @@ export function useRefreshProviders(): () => Promise<void> {
 export function useRefreshProvidersForClient(
   client: HostClient<HostRpcRegistry> | null,
 ): () => Promise<void> {
+  return useRefreshProvidersMutation(client, null).refresh;
+}
+
+function useRefreshProvidersMutation(
+  client: HostClient<HostRpcRegistry> | null,
+  expectedEnvironmentId: string | null,
+): {
+  readonly refresh: () => Promise<void>;
+  readonly isRefreshing: boolean;
+} {
   const queryClient = useQueryClient();
   const mutation = useHostMutation<
     HostRpcRegistry,
@@ -62,6 +88,13 @@ export function useRefreshProvidersForClient(
       onMutate: () => ({ hostId: client?.getActiveHostId() ?? null }),
       onSuccess: async (data: ProvidersListResponse, _variables, ctx) => {
         if (ctx.hostId === null) return;
+        if (expectedEnvironmentId !== null) {
+          // Do not populate the unscoped `providersListQueryKey` cache with an
+          // environment-fenced answer; the environment page's own fenced query
+          // owns that entry, so only invalidate dependent catalogs here.
+          await invalidateProviderDependents(queryClient, ctx.hostId);
+          return;
+        }
         // Drops the harness catalogs alongside the list, which is what makes
         // good on this hook's contract under auto-enablement: a refresh can
         // now change which providers are available at all - a terminal
@@ -86,16 +119,26 @@ export function useRefreshProvidersForClient(
   // the providers panel's `onRefresh`) churn on every render and re-render the
   // refresh control on each provider-fetch tick.
   const { mutateAsync } = mutation;
-  return useCallback(async () => {
+  const refresh = useCallback(async () => {
     const hostId = client?.getActiveHostId() ?? null;
     if (hostId === null) return;
-    getConditionPollEpisodeCoordinator(queryClient).resetQueryByKey(
-      hostQueryKeys.method<HostRpcRegistry, "providers.list">(
-        hostId,
-        "providers.list",
-        { native: null },
-      ),
-    );
-    await mutateAsync({ forceAuthRefresh: true, native: null });
-  }, [client, mutateAsync, queryClient]);
+    if (expectedEnvironmentId === null) {
+      getConditionPollEpisodeCoordinator(queryClient).resetQueryByKey(
+        hostQueryKeys.method<HostRpcRegistry, "providers.list">(
+          hostId,
+          "providers.list",
+          { native: null },
+        ),
+      );
+      await mutateAsync({ forceAuthRefresh: true, native: null });
+      return;
+    }
+    await mutateAsync({
+      forceAuthRefresh: true,
+      native: null,
+      expectedEnvironmentId,
+    });
+  }, [client, expectedEnvironmentId, mutateAsync, queryClient]);
+
+  return { refresh, isRefreshing: mutation.isPending };
 }

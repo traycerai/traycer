@@ -1,5 +1,10 @@
 import { cleanup, renderHook, waitFor } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  QueryClient,
+  QueryClientProvider,
+  queryOptions,
+  useQuery,
+} from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { JSX, ReactNode } from "react";
 
@@ -56,6 +61,8 @@ import {
   versionManagerPanelIsMounted,
 } from "@/components/settings/panels/provider-pack-version-manager-presence";
 import { useProvidersUsePackVersion } from "@/hooks/providers/use-providers-use-pack-version-mutation";
+import { useProvidersSetPackPolicy } from "@/hooks/providers/use-providers-set-pack-policy-mutation";
+import { hostQueryKeys } from "@/lib/query-keys";
 import { useProvidersRemovePackVersion } from "@/hooks/providers/use-providers-remove-pack-version-mutation";
 import { useProvidersInstallPackVersion } from "@/hooks/providers/use-providers-install-pack-version-mutation";
 
@@ -85,6 +92,121 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   resetVersionManagerPanelPresence();
+});
+
+const LIST_KEY = hostQueryKeys.method(HOST_ID, "providers.list", {
+  native: null,
+});
+
+/**
+ * A `providers.list` read whose second answer the test holds: the panel
+ * builds its next save from that list.
+ */
+function heldListReread() {
+  const held = Promise.withResolvers<string>();
+  const queryFn = vi
+    .fn<() => Promise<string>>()
+    .mockResolvedValueOnce("before the save")
+    .mockReturnValueOnce(held.promise);
+  return {
+    queryFn,
+    options: queryOptions({ queryKey: LIST_KEY, queryFn }),
+    answer: (): void => held.resolve("after the save"),
+  };
+}
+
+describe("pack policy saves and the list the next save is built from", () => {
+  it("keeps a pin save pending until the list is read again", async () => {
+    mocks.request.mockResolvedValue({
+      result: { ok: true, pinnedVersion: "2.0.0" },
+    });
+    const list = heldListReread();
+    const { result } = renderHook(
+      () => ({
+        list: useQuery(list.options),
+        save: useProvidersUsePackVersion(null),
+      }),
+      { wrapper: wrapper() },
+    );
+    await waitFor(() => {
+      expect(result.current.list.data).toBe("before the save");
+    });
+
+    result.current.save.mutate({
+      packId: "opencode",
+      version: "2.0.0",
+      policy: null,
+    });
+    await waitFor(() => {
+      expect(mocks.toastSuccess).toHaveBeenCalled();
+    });
+    expect(result.current.save.isPending).toBe(true);
+
+    list.answer();
+    await waitFor(() => {
+      expect(result.current.save.isSuccess).toBe(true);
+    });
+    expect(result.current.list.data).toBe("after the save");
+  });
+
+  it("ends a refused pin at once, with the list still being read", async () => {
+    mocks.request.mockResolvedValue({
+      result: { ok: false, code: "below-security-floor", detail: null },
+    });
+    const list = heldListReread();
+    const { result } = renderHook(
+      () => ({
+        list: useQuery(list.options),
+        save: useProvidersUsePackVersion(null),
+      }),
+      { wrapper: wrapper() },
+    );
+    await waitFor(() => {
+      expect(result.current.list.data).toBe("before the save");
+    });
+
+    result.current.save.mutate({
+      packId: "opencode",
+      version: "2.0.0",
+      policy: null,
+    });
+
+    await waitFor(() => {
+      expect(result.current.save.isSuccess).toBe(true);
+    });
+    expect(result.current.list.isFetching).toBe(true);
+  });
+
+  it("keeps an auto-download save pending until the list is read again", async () => {
+    mocks.request.mockResolvedValue({ autoDownload: false });
+    const list = heldListReread();
+    const { result } = renderHook(
+      () => ({
+        list: useQuery(list.options),
+        save: useProvidersSetPackPolicy(),
+      }),
+      { wrapper: wrapper() },
+    );
+    await waitFor(() => {
+      expect(result.current.list.data).toBe("before the save");
+    });
+
+    result.current.save.mutate({
+      packId: "opencode",
+      autoDownload: false,
+      policy: null,
+    });
+    await waitFor(() => {
+      expect(list.queryFn).toHaveBeenCalledTimes(2);
+    });
+    expect(result.current.save.isPending).toBe(true);
+
+    list.answer();
+    await waitFor(() => {
+      expect(result.current.save.isSuccess).toBe(true);
+    });
+    expect(result.current.list.data).toBe("after the save");
+  });
 });
 
 describe("usePackVersion outcome delivery", () => {

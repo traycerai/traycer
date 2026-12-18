@@ -292,8 +292,8 @@ function ProfileScopedSectionMessages(props: {
  *
  * The card's one verb is `Add a profile`: Personal carries every profile it
  * holds to each computer running it. The page header's Refresh re-probes every
- * profile's sign-in, and usage re-reads on open and after each turn, so the
- * card carries no refresh of its own.
+ * profile's sign-in, and the embedded Rate limits section carries its own
+ * Refresh control for the selected profile's usage limits.
  */
 export function ProviderProfileScopedSection(
   props: ProviderProfileScopedSectionProps,

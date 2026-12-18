@@ -918,16 +918,19 @@ Host-source panels preserve their existing behavior.
 
 Providers uses one searchable rail, provider header and section bar for
 Local, Personal and teams. A filter only changes which rows the rail shows.
-The selected computer supplies enablement and supported sections. An unknown
+The selected computer supplies enablement and supported sections, plus the
+header's global refresh (`All providers · Checked …` + Refresh). An unknown
 enablement state appears under All only. Environment profiles, keys, variables
-and MCP remain available without a connected computer. **CLI & Args** includes
-the saved pack policy when the selected computer reports a pack; the
-computer's own version menu is hidden there, since a computer refuses a pack
-change its environment holds. The header does not link to Secrets.
+and MCP remain available without a connected computer. **CLI & Args** uses the
+same candidate table and **Managed** row version-manager popover across Local,
+Personal and teams (no separate text-input pack policy box); on Personal and
+teams, version pins and auto-download changes save to the environment's
+`pack_policy` item and hand over to the viewed computer, while viewers can
+still open the version menu read-only with write controls disabled. The header
+does not link to Secrets.
 The rail reads **off** when the provider is off on the selected computer, and
-that computer's own sections (Permissions, Plugins, Skills, Model Providers,
-and the computer's part of CLI & Args) are dimmed and inert until it is turned
-on; the environment's pack setting in CLI & Args stays live. Otherwise a subtitle
+that computer's own sections (CLI & Args, Permissions, Plugins, Skills, Model
+Providers) are dimmed and inert until it is turned on. Otherwise a subtitle
 reads **key** when a live key is set, and with no profiles or linked plan
 **local sign-in** or **not signed in** from the computers' answers.
 Admins and editors change the selected computer's own sections (including
@@ -936,12 +939,12 @@ refuses a person once it no longer serves that team. Antigravity's Plugins and
 Skills tabs carry the selected computer's account picker so they list and act
 on the chosen account.
 Viewers can navigate every section, inspect profiles (including disabled ones),
-open skill details, search and filter lists without changing anything.
-Write controls stay disabled or hidden, and off-provider hints omit "Turn it on"
-when the person cannot enable the provider. The Account
-tab shows key status without an editable field for team viewers. Sign-ins run
-on the person's session, so a computer that serves the window read-only does
-not withhold them.
+open the Managed version menu and skill details, search and filter lists
+without changing anything. Write controls stay disabled or hidden, and
+off-provider hints omit "Turn it on" when the person cannot enable the
+provider. The Account tab shows key status without an editable field for team
+viewers. Sign-ins run on the person's session, so a computer that serves the
+window read-only does not withhold them.
 
 Environment controls use the persisted configuration. MCP rows expose the
 server id and tool toggles; declarations and Add are absent. Provider Details
@@ -949,11 +952,11 @@ uses the persisted kind and key. Personal rows offer it only when applied-item
 metadata proves the address.
 
 The profile picker and the selected profile's config, actions and embedded rate
-limits share one **Profiles** card (matching the host panel), scoped only to
-the chosen profile. The provider header holds the viewing-host selector
-(`as reported by <host> · Use another host`) rather than a separate Rate limits
-box, and **Profiles & Limits** omits the next-run executable line (which lives
-on **CLI & Args**). The picker lists environment profiles first, with the names of the
+limits (with its own Refresh usage limits control) share one **Profiles** card
+(matching the host panel), scoped only to the chosen profile. The provider
+header holds the viewing-host selector (`as reported by <host> · Use another
+host`) rather than a separate Rate limits box, and **Profiles & Limits** omits
+the next-run executable line (which lives on **CLI & Args**). The picker lists environment profiles first, with the names of the
 computers that use each account as their local sign-in. Other local sign-ins
 appear below. A confirmed signed-out computer shows **Sign in on <computer>**
 when it has no enabled profile covering it. The action starts browser or
