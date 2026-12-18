@@ -800,8 +800,8 @@ export function waitingRowsFor(
           )));
     if (!included) continue;
     const ordered = orderedWaitingChanges(skill.waiting);
+    if (ordered.length === 0) continue;
     const [first, ...rest] = ordered;
-    if (first === undefined) continue;
     const changes: readonly [WaitingChange, ...WaitingChange[]] = [
       first,
       ...rest,

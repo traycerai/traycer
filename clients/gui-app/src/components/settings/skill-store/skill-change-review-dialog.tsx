@@ -119,9 +119,8 @@ export function SkillChangeReviewDialog(props: {
   }, [skillKey]);
 
   const ordered = orderedWaitingChanges(props.skill.waiting);
-  const [firstOrdered, ...restOrdered] = ordered;
   const waitingChanges: readonly [WaitingChange, ...WaitingChange[]] =
-    firstOrdered === undefined ? [props.change] : [firstOrdered, ...restOrdered];
+    ordered.length === 0 ? [props.change] : [ordered[0], ...ordered.slice(1)];
   const competing = waitingChanges.length > 1;
   const customized = isCustomizedSourcedSkill(props.skill);
   const singleSource = competing ? null : sourceUpdateName(props.change);
@@ -145,6 +144,26 @@ export function SkillChangeReviewDialog(props: {
     headerByline = `Update from ${singleSource} · ${age}`;
   } else {
     headerByline = `${changeFrom(authorName(props.change.by), isNewSkill(props.skill))} · ${age}`;
+  }
+
+  let reviewBody: ReactNode;
+  if (competing) {
+    reviewBody = (
+      <CompetingReview
+        key={skillKey}
+        environmentId={props.environmentId}
+        environmentName={props.environmentName}
+        skill={props.skill}
+        changes={waitingChanges}
+        initialVersion={props.change.version}
+        onDecided={props.onDecided}
+        onClose={props.onClose}
+      />
+    );
+  } else if (isNewSkill(props.skill)) {
+    reviewBody = <NewSkillReview key={changeKey} {...body} />;
+  } else {
+    reviewBody = <ChangeReview key={changeKey} {...body} />;
   }
 
   return (
@@ -225,22 +244,7 @@ export function SkillChangeReviewDialog(props: {
         </div>
         {/* Each skill or change is read and drawn afresh. The header stays, so
             a step leaves focus on the stepper. */}
-        {competing ? (
-          <CompetingReview
-            key={skillKey}
-            environmentId={props.environmentId}
-            environmentName={props.environmentName}
-            skill={props.skill}
-            changes={waitingChanges}
-            initialVersion={props.change.version}
-            onDecided={props.onDecided}
-            onClose={props.onClose}
-          />
-        ) : isNewSkill(props.skill) ? (
-          <NewSkillReview key={changeKey} {...body} />
-        ) : (
-          <ChangeReview key={changeKey} {...body} />
-        )}
+        {reviewBody}
       </DialogContent>
     </Dialog>
   );
@@ -617,6 +621,18 @@ function CompetingFooter(props: {
   );
 }
 
+function changeReviewHeadings(
+  source: string | null,
+  traycerChanges: boolean,
+): { readonly before: string; readonly after: string } {
+  if (source === null) return REVIEW_DIFF_HEADINGS;
+  if (traycerChanges) return { before: "Before", after: "Now" };
+  return {
+    before: "Yours",
+    after: source === "Traycer" ? "Traycer's" : source,
+  };
+}
+
 /** A change against the skill's shared copy: Now on the left, Proposed on the right. */
 function ChangeReview(props: {
   readonly environmentId: string;
@@ -630,6 +646,10 @@ function ChangeReview(props: {
   const source = sourceUpdateName(props.change);
   const customizedSourceUpdate =
     source !== null && isCustomizedSourcedSkill(props.skill);
+  const showTraycerToggle =
+    customizedSourceUpdate &&
+    props.change.by.traycer &&
+    props.skill.builtIn !== null;
   const beforeVersion = traycerChanges
     ? (props.skill.builtIn?.settled ?? null)
     : props.skill.shared;
@@ -655,15 +675,7 @@ function ChangeReview(props: {
   }
   // A re-read that fails replaces the comparison drawn before it.
   const shown = drawnPair === pair && versions.kind === "read";
-  let headings = REVIEW_DIFF_HEADINGS;
-  if (source !== null) {
-    headings = traycerChanges
-      ? { before: "Before", after: "Now" }
-      : {
-          before: "Yours",
-          after: source === "Traycer" ? "Traycer's" : source,
-        };
-  }
+  const headings = changeReviewHeadings(source, traycerChanges);
   return (
     <>
       <div className="flex shrink-0 flex-col gap-1 px-4 pb-3">
@@ -674,9 +686,7 @@ function ChangeReview(props: {
         />
       </div>
       <div className="flex min-h-0 flex-1 flex-col px-4 pb-4">
-        {customizedSourceUpdate &&
-        props.change.by.traycer &&
-        props.skill.builtIn !== null ? (
+        {showTraycerToggle ? (
           <TraycerCompare
             traycerChanges={traycerChanges}
             onChange={(next) => {
