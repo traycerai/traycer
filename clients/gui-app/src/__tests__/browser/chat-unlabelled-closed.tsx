@@ -314,6 +314,7 @@ function listChat(chatKind: "bot" | "thread" | null, revision: number): void {
         head: null,
         evicted: false,
         pendingMove: false,
+        ownerEpoch: 0,
         ...(chatKind === null ? {} : { chatKind }),
       },
     ],

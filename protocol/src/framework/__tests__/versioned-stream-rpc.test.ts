@@ -158,10 +158,11 @@ describe("validateVersionedStreamRpcRegistry", () => {
     // @1.1 carries the resume cursor that lets a reconnect skip the catch-up.
     expect(hostStreamRpcRegistry["worktree.changed"][1].latestMinor).toBe(1);
     // @1.10 adds the bot's description and @1.11 the external conversation
-    // of a thread to chat-record rows, optional keys an older reader strips.
+    // of a thread to chat-record rows; @1.12 states each row's transfer
+    // watermark and has every `remove` name the whole chat identity.
     expect(
       hostStreamRpcRegistry["host.chatRecords.subscribe"][1].latestMinor,
-    ).toBe(11);
+    ).toBe(12);
     // @1.1 adds optional creator attribution to environment-owned chat rows.
     expect(
       hostStreamRpcRegistry["environment.chats.subscribe"][1].latestMinor,

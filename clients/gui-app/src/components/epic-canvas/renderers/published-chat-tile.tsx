@@ -480,6 +480,7 @@ function useQualifiedCloudCopy(
   const recordHead = useEpicChatRecordHead(
     epicId,
     node.ownerUserId,
+    node.ownerHostId,
     node.chatId,
   );
   const state = useCloudChatTranscript({

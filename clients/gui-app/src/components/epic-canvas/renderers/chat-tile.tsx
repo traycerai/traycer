@@ -4721,6 +4721,7 @@ function useChatTileSessionViewModel(
   const initialPermissionMode = useEpicChatInitialPermissionMode(
     currentEpicId,
     state.chat?.userId ?? null,
+    chatHostId,
     node.id,
   );
   const {
@@ -5716,6 +5717,7 @@ function useChatTileSessionViewModel(
   const recordedStarter = useEpicChatStarter(
     currentEpicId,
     state.chat?.userId ?? null,
+    chatHostId,
     node.id,
   );
   const teamEnvironments = useEnvironmentListQuery(isAtRest);

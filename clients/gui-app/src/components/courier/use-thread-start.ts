@@ -165,6 +165,7 @@ function useThreadStartReply(input: {
   const botHead = useEpicChatRecordHead(
     taskId,
     thread.botUserId,
+    thread.botHostId ?? thread.hostId,
     thread.botChatId,
   );
   const params: ReadThreadStartsRequest = {

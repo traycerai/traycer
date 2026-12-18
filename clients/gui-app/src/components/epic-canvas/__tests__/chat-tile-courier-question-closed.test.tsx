@@ -13,8 +13,7 @@ import type {
 } from "@traycer/protocol/host/agent/gui/chat-subscribe-access-publication";
 import type {
   ChatKind,
-  ChatRecordSummaryV17,
-  ChatRecordSummaryV110,
+  CompatibleChatRecordSummary,
 } from "@traycer/protocol/host/epic/chat-records";
 import {
   __getOpenEpicRegistryForTests,
@@ -66,28 +65,28 @@ function publishBot(): void {
   const handle = __getOpenEpicRegistryForTests().get(EPIC_ID);
   if (handle === null) throw new Error("expected live epic handle");
   const kind: ChatKind = "bot";
-  const record: ChatRecordSummaryV17 & Pick<ChatRecordSummaryV110, "chatKind"> =
-    {
-      chatId: CHAT_ARTIFACT.id,
-      ownerUserId: "owner-1",
-      originHostId: laneHostId(),
-      title: CHAT_ARTIFACT.name,
-      isTitleEditedByUser: false,
-      parentChatId: null,
-      createdAt: 0,
-      updatedAt: 0,
-      archived: false,
-      archivedAt: null,
-      runSettingsSummary: null,
-      revision: 2,
-      visibility: "private",
-      origin: "own",
-      docResident: false,
-      head: null,
-      evicted: false,
-      pendingMove: false,
-      chatKind: kind,
-    };
+  const record: CompatibleChatRecordSummary = {
+    chatId: CHAT_ARTIFACT.id,
+    ownerUserId: "owner-1",
+    originHostId: laneHostId(),
+    title: CHAT_ARTIFACT.name,
+    isTitleEditedByUser: false,
+    parentChatId: null,
+    createdAt: 0,
+    updatedAt: 0,
+    archived: false,
+    archivedAt: null,
+    runSettingsSummary: null,
+    revision: 2,
+    visibility: "private",
+    origin: "own",
+    docResident: false,
+    head: null,
+    evicted: false,
+    pendingMove: false,
+    ownerEpoch: 0,
+    chatKind: kind,
+  };
   act(() => {
     handle.store.getState().applyChatRecords([record], null);
   });

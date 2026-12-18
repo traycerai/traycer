@@ -262,13 +262,14 @@ export function listedChatRecord(
     pendingMove: false,
     head: null,
   };
-  if (!spec.docResident) return { ...row, publicId: null };
+  if (!spec.docResident) return { ...row, publicId: null, ownerEpoch: 0 };
   return {
     ...row,
     // The host's rule for a chat with no creator fact: the owner started it,
     // or the host did when no owner is named.
     starterUserId: spec.ownerUserId.length > 0 ? spec.ownerUserId : "system",
     publicId: null,
+    ownerEpoch: 0,
   };
 }
 

@@ -12,7 +12,7 @@ import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import {
   CHAT_RECORD_PUBLIC_ID_LIST_MINOR,
-  type ChatRecordSummaryV18,
+  type ChatRecordSummaryV113,
 } from "@traycer/protocol/host/epic/chat-records";
 import type {
   RecordListRecencyPatch,
@@ -131,7 +131,7 @@ interface ChatRecordListAnswer {
   readonly publicationRedirectRevisionSupported: boolean;
   readonly answerSequence: number;
   /**
-   * The `@1.8` row, NOT the base one and not an older minor's. A narrower row
+   * The `@1.13` row, NOT the base one and not an older minor's. A narrower row
    * is assignable to this in the wrong direction, so typing it down is a
    * silent narrowing rather than a type error, and each dropped field fails
    * somewhere different:
@@ -151,15 +151,17 @@ interface ChatRecordListAnswer {
    *    computer never says who started it.
    *  - without `pendingMove` (the `@1.7` field), a terminal agent the host is
    *    still converting into a chat opens as one before it can be.
-   *  - without the bot facts and `publicId` (the `@1.8` fields), a thread
-   *    draws as a bot, a mascot change waits for a reload, and an agent chip
-   *    cannot match the chat by the id an agent was given.
+   *  - without the bot facts and `publicId` (the `@1.8`..`@1.12` fields), a
+   *    thread draws as a bot, a mascot change waits for a reload, and an agent
+   *    chip cannot match the chat by the id an agent was given.
+   *  - without `ownerEpoch` (the `@1.13` field), the record table cannot order
+   *    transfers or recognize a host that states no watermark.
    *
    * `null` means the answer carried NO rows to apply - the `@1.3`
    * `unchanged` arm. Distinct from `[]`, which is the positive claim that
    * this epic has no chats and retracts everything the fence allows.
    */
-  readonly chats: readonly ChatRecordSummaryV18[] | null;
+  readonly chats: readonly ChatRecordSummaryV113[] | null;
   /**
    * What the `unchanged` arm carried instead of rows: the recency facts a
    * QUIET write moved since the stamp this request sent. Empty on the
@@ -604,13 +606,15 @@ export function useEpicSyncChatRecords(
         answer.chats === null
           ? null
           : answer.chats
-              .filter((row) =>
-                isChatVisibleToUser(
-                  row.origin,
-                  row.ownerUserId,
-                  viewerUserId,
-                  viewerUserId,
-                ),
+              .filter(
+                (row) =>
+                  row.ownerEpoch !== null &&
+                  isChatVisibleToUser(
+                    row.origin,
+                    row.ownerUserId,
+                    viewerUserId,
+                    viewerUserId,
+                  ),
               )
               .map((row) => row.chatId),
       );

@@ -8,6 +8,7 @@ import {
 } from "@/lib/host/host-name";
 import { getEpicSessionHostId } from "@/lib/registries/epic-session-registry";
 import {
+  getNegotiatedHostMethodVersion,
   getNegotiatedHostMethods,
   subscribeNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
@@ -29,17 +30,25 @@ const FULL_HANDSHAKE_METHOD = "epic.listChatRecords";
 const CHAT_LABELS_METHOD = "epic.retryChatMigration";
 
 /**
+ * The record listing's first minor that states each chat's transfer
+ * watermark. A host that serves it serves the record stream's `@1.12` too.
+ */
+const WATERMARKED_LIST_MINOR = 13;
+
+/**
  * Whether `hostId`'s last complete handshake in this app run showed a Traycer
- * that does not label its chats: an older one. `false` while nothing is known
- * of it, or when what is known is not a complete handshake.
+ * that does not label its chats, or does not state their transfer watermarks,
+ * without which this app records none of them: an older one. `false` while
+ * nothing is known of it, or when what is known is not a complete handshake.
  */
 export function hostRunsOlderTraycer(hostId: string): boolean {
   if (hostId === POOL_HOST_ID) return false;
   const methods = getNegotiatedHostMethods(hostId);
+  if (methods === null || !methods.has(FULL_HANDSHAKE_METHOD)) return false;
+  if (!methods.has(CHAT_LABELS_METHOD)) return true;
+  const list = getNegotiatedHostMethodVersion(hostId, FULL_HANDSHAKE_METHOD);
   return (
-    methods !== null &&
-    methods.has(FULL_HANDSHAKE_METHOD) &&
-    !methods.has(CHAT_LABELS_METHOD)
+    list !== null && list.major === 1 && list.minor < WATERMARKED_LIST_MINOR
   );
 }
 
