@@ -236,7 +236,7 @@ describe("createManagedHostRequest", () => {
     );
   });
 
-  it("keeps a model list a read when the connection drops after the request", async () => {
+  it("reports a dropped model-list answer as unreadable and safe to retry", async () => {
     const request = createManagedHostRequest()(
       "agent.listHarnessModels",
       {
@@ -269,8 +269,7 @@ describe("createManagedHostRequest", () => {
 
     await expect(request).rejects.toMatchObject({
       code: CLI_ERROR_CODES.HOST_REQUEST_OUTCOME_UNKNOWN,
-      message:
-        "The model list is taking longer than expected. Try again in a moment.",
+      message: "The model list could not be read. Try again in a moment.",
     });
   });
 

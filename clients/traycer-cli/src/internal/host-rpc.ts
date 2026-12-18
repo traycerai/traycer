@@ -12,6 +12,7 @@ import {
   managedSignInRefusal,
   managedAnswerLate,
   managedHostStopped,
+  managedModelListLost,
   managedWaiting,
   managedUnavailable,
   readManagedHostCredential,
@@ -1179,11 +1180,13 @@ function managedCallFailure(
     requestWritten &&
     refusal instanceof HostTransportFailureError &&
     mayHaveReachedHost(refusal)
-  )
-    return isResponseTimeoutMessage(refusal.message) ||
-      method === "agent.listHarnessModels"
-      ? managedAnswerLate(method)
+  ) {
+    if (isResponseTimeoutMessage(refusal.message))
+      return managedAnswerLate(method);
+    return method === "agent.listHarnessModels"
+      ? managedModelListLost()
       : requestOutcomeUnknownCliError(refusal.message);
+  }
   if (refusal instanceof HostTransportFailureError)
     return managedUnavailable(true);
   if (refusal instanceof HostRpcError && refusal.code === "UNAUTHORIZED")

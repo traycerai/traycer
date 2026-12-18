@@ -317,6 +317,19 @@ export function managedAnswerLate(method: string): CliError {
   });
 }
 
+/**
+ * The model list's answer was lost with its connection after the door let the
+ * request through. It is a read, so repeating it is safe.
+ */
+export function managedModelListLost(): CliError {
+  return cliError({
+    code: CLI_ERROR_CODES.HOST_REQUEST_OUTCOME_UNKNOWN,
+    message: "The model list could not be read. Try again in a moment.",
+    details: null,
+    exitCode: 1,
+  });
+}
+
 export function managedWaiting(): CliError {
   return cliError({
     code: CLI_ERROR_CODES.HOST_UNREACHABLE,
