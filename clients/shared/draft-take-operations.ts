@@ -1,10 +1,24 @@
 import { z } from "zod";
+import { parseStampedDraftKey } from "./draft-entry-operations";
 
 const id = z.string().min(1).max(256);
 
+/** A draft key's own length, before any owner stamp. */
+const DRAFT_KEY_MAX = 1024;
+/** `@<encoded account id>/`: an account id is at most 256 characters, each encoded as at most 3. */
+const OWNER_STAMP_MAX = 3 * 256 + 2;
+
 export const draftTakeAddressSchema = z.strictObject({
   kind: z.enum(["chat-composer", "new-chat"]),
-  key: z.string().min(1).max(1024),
+  // The bound is on the key without its owner stamp, so every key a store
+  // stamps from an admitted key reads back after a restart.
+  key: z
+    .string()
+    .min(1)
+    .max(DRAFT_KEY_MAX + OWNER_STAMP_MAX)
+    .refine(
+      (key) => (parseStampedDraftKey(key)?.key ?? key).length <= DRAFT_KEY_MAX,
+    ),
 });
 
 export type DraftTakeAddress = z.infer<typeof draftTakeAddressSchema>;

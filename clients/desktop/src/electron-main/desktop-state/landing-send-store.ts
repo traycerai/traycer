@@ -1,6 +1,7 @@
 import { chatDraftKey } from "@traycer-clients/shared/chat-draft-address";
 import {
   isStampedDraftKey,
+  parseStampedDraftKey,
   stampDraftKey,
 } from "@traycer-clients/shared/draft-entry-operations";
 import type { LandingRecoveryUpgrade } from "@traycer-clients/shared/landing-draft-projection";
@@ -1098,11 +1099,10 @@ export class LandingSendStore {
   ): LandingSendsAnswer {
     if (request.kind === "author-draft") {
       const { edit, accountId } = request;
-      const normalizedEdit = {
-        ...edit,
-        address: stampedDraftAddress(accountId, edit.address),
-      };
+      const address = requestDraftAddress(accountId, edit.address);
+      const normalizedEdit = address === null ? null : { ...edit, address };
       const authored =
+        normalizedEdit === null ||
         !this.isCurrentDraftAccount(accountId) ||
         this.isRetiredAccount(accountId) ||
         (this.retiredState(normalizedEdit.draftId) !== "retired" &&
@@ -1141,23 +1141,24 @@ export class LandingSendStore {
     if (request.kind === "read-chat-draft-return")
       return this.readChatDraftReturn(request);
     if (request.kind === "occupy-draft-slot") {
+      const address = requestDraftAddress(request.accountId, request.address);
       if (
+        address !== null &&
         this.isCurrentDraftAccount(request.accountId) &&
         !this.isRetiredAccount(request.accountId)
       )
-        this.options.ledger.occupyDraftSlot?.(
-          stampedDraftAddress(request.accountId, request.address),
-          request.clearRevision,
-        );
+        this.options.ledger.occupyDraftSlot?.(address, request.clearRevision);
       return unchanged({ kind: "chat-draft-send-settled" });
     }
     if (request.kind === "release-draft-slot") {
+      const address = requestDraftAddress(request.accountId, request.address);
       if (
+        address !== null &&
         this.isCurrentDraftAccount(request.accountId) &&
         !this.isRetiredAccount(request.accountId)
       )
         this.options.ledger.releaseDraftSlot?.(
-          stampedDraftAddress(request.accountId, request.address),
+          address,
           request.draftId,
           request.clearRevision,
         );
@@ -1316,14 +1317,13 @@ export class LandingSendStore {
     request: Extract<LandingSendsRequest, { kind: "restore-draft" }>,
   ): LandingSendsAnswer {
     const { accountId, expected, claim } = request;
-    const edit = {
-      ...request.edit,
-      address: stampedDraftAddress(accountId, request.edit.address),
-    };
     const refused = unchanged({
       kind: "unavailable",
       reason: "draft restore refused",
     });
+    const address = requestDraftAddress(accountId, request.edit.address);
+    if (address === null) return refused;
+    const edit = { ...request.edit, address };
     if (
       !this.isCurrentDraftAccount(accountId) ||
       this.isRetiredAccount(accountId) ||
@@ -1489,16 +1489,17 @@ export class LandingSendStore {
       (draft) => draft.take !== undefined,
     )?.take;
     if (tracked === undefined || take === undefined) {
-      const known =
+      const knownAddress =
         request.returnedTo === undefined
+          ? null
+          : requestDraftAddress(
+              request.scope.accountId,
+              request.returnedTo.address,
+            );
+      const known =
+        request.returnedTo === undefined || knownAddress === null
           ? undefined
-          : {
-              ...request.returnedTo,
-              address: stampedDraftAddress(
-                request.scope.accountId,
-                request.returnedTo.address,
-              ),
-            };
+          : { ...request.returnedTo, address: knownAddress };
       return unchanged({
         kind: "chat-draft-return",
         returned: "gone",
@@ -3743,6 +3744,20 @@ function stampedDraftAddress(
   return isStampedDraftKey(address.key)
     ? address
     : { kind: address.kind, key: stampDraftKey(accountId, address.key) };
+}
+
+/**
+ * The address a request names, stamped for the request's account, or `null`
+ * when its stamp names another account: a request reaches only its own
+ * account's slots.
+ */
+function requestDraftAddress(
+  accountId: string,
+  address: DraftTakeAddress,
+): DraftTakeAddress | null {
+  const stamp = parseStampedDraftKey(address.key);
+  if (stamp !== null && stamp.owner !== accountId) return null;
+  return stampedDraftAddress(accountId, address);
 }
 
 function stampedDraftTake(accountId: string, take: DraftTake): DraftTake {

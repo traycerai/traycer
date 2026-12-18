@@ -185,6 +185,31 @@ function byHashImageDoc(text: string): JsonContent {
   };
 }
 
+function imageDocWithHash(text: string, hash: string): JsonContent {
+  return {
+    type: "doc",
+    content: [
+      {
+        type: "paragraph",
+        content: [
+          {
+            type: "imageAttachment",
+            attrs: {
+              id: "img-1",
+              fileName: "shot.png",
+              mimeType: "image/png",
+              size: 4,
+              byHashEligible: true,
+              hash,
+            },
+          },
+          { type: "text", text },
+        ],
+      },
+    ],
+  };
+}
+
 function byHashManyImagesDoc(count: number): JsonContent {
   const imageNodes: JsonContent[] = [];
   for (let i = 0; i < count; i++) {
@@ -1735,9 +1760,20 @@ describe("new-conversation modal: an account change during the image read", () =
   });
 
   it("creates nothing as B, shows B's stored draft, and the next press goes out as B once", async () => {
-    const aDoc = byHashImageDoc("pressed as A");
-    const bDoc = byHashImageDoc("pressed as B");
+    // A and B hold different images: distinct bytes, distinct hashes.
+    const hashA = BY_HASH_SHA256;
+    const hashB = `${BY_HASH_SHA256.slice(0, 62)}ff`;
+    const bytesB = new Uint8Array([1, 2, 3, 4]);
+    const aDoc = imageDocWithHash("pressed as A", hashA);
+    const bDoc = imageDocWithHash("pressed as B", hashB);
     const placed = await pressAsAThenSwitchToB(aDoc, bDoc);
+    const bytesByHash = new Map([
+      [hashA, IMAGE_BYTES],
+      [hashB, bytesB],
+    ]);
+    imageStoreMocks.getImageBytes.mockImplementation((hash) =>
+      Promise.resolve(bytesByHash.get(hash)),
+    );
 
     expect(testState.createRequests).toHaveLength(0);
     expect(placed.host.sent()).toEqual([]);
@@ -1761,7 +1797,16 @@ describe("new-conversation modal: an account change during the image read", () =
     const content = sentInitialMessage(testState.createRequests[0]).content;
     expect(JSON.stringify(content)).toContain("pressed as B");
     expect(JSON.stringify(content)).not.toContain("pressed as A");
-    expect(collectImageAtoms(content)).toHaveLength(1);
+    const atoms = collectImageAtoms(content);
+    expect(atoms).toHaveLength(1);
+    expect(atoms[0]?.hash).toBe(hashB);
+    expect(JSON.stringify(content)).not.toContain(hashA);
+    const uploadedHashes = placed.host.messenger.calls
+      .filter((call) => call.method === "drafts.putBlob")
+      .map((call) => JSON.stringify(call.params));
+    expect(uploadedHashes).toHaveLength(1);
+    expect(uploadedHashes[0]).toContain(hashB);
+    expect(uploadedHashes[0]).not.toContain(hashA);
     await act(async () => {
       await placed.signIn.switchTo("user-a");
     });

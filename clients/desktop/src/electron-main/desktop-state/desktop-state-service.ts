@@ -4440,14 +4440,22 @@ export class DesktopStateService {
     },
     earlierEditIds: ReadonlySet<string>,
   ): "present" | "reinstalled" | "superseded" {
-    const current =
-      this.draftTakeSlot(restored.address) ??
-      this.unstampedPreClaimSlot(restored.address);
+    const stamped = this.draftTakeSlot(restored.address);
+    // Before the claim, the row may still sit at its unstamped key. When it is
+    // this receipt's restore, or an earlier one, it moves under the receipt's
+    // account here, so no other account's claim can take it.
+    const preClaim =
+      stamped === null ? this.unstampedPreClaimSlot(restored.address) : null;
+    const current = stamped ?? preClaim;
     if (current !== null && current.row !== null) {
       if (current.draftId !== restored.draftId) return "superseded";
-      if (current.editId === restored.editId) return "present";
+      if (current.editId === restored.editId && preClaim === null)
+        return "present";
       // Only an earlier restore of this row landed; anything else is newer.
-      if (current.editId === null || !earlierEditIds.has(current.editId))
+      if (
+        current.editId !== restored.editId &&
+        (current.editId === null || !earlierEditIds.has(current.editId))
+      )
         return "superseded";
     }
     this.installDraftTakeSlot(
@@ -4462,7 +4470,7 @@ export class DesktopStateService {
           current.draftId === restored.draftId &&
           current.leased,
       },
-      null,
+      preClaim === null ? null : preClaim.draftId,
     );
     return "reinstalled";
   }

@@ -186,6 +186,16 @@ function isPendingImageIngestOwnerCurrent(
   );
 }
 
+/** Lets the node be ingested again when an account change ended its job. */
+function releaseNodeAfterOwnerChange(
+  ownerLifetime: DraftOwnerLifetime | null,
+  ownerEpoch: number,
+  releaseNode: () => void,
+): void {
+  if (!isPendingImageIngestOwnerCurrent(ownerLifetime, ownerEpoch))
+    releaseNode();
+}
+
 function canCommitPendingImageRewrite(
   signal: AbortSignal,
   ownerLifetime: DraftOwnerLifetime | null,
@@ -212,6 +222,8 @@ async function runPendingImageIngestJob(args: {
   readonly preparationSession: ImagePreparationSession;
   readonly ownerLifetime: DraftOwnerLifetime | null;
   readonly ownerEpoch: number;
+  /** Lets the node be ingested again: its job ended for an account change. */
+  readonly releaseNode: () => void;
 }): Promise<void> {
   const {
     signal,
@@ -223,6 +235,7 @@ async function runPendingImageIngestJob(args: {
     preparationSession,
     ownerLifetime,
     ownerEpoch,
+    releaseNode,
   } = args;
   // The job's lifetime: a clear adopted while it prepares refuses its write.
   const write = startImageWrite();
@@ -258,6 +271,7 @@ async function runPendingImageIngestJob(args: {
       options.mimeType,
     );
     if (!isPendingImageIngestOwnerCurrent(ownerLifetime, ownerEpoch)) {
+      releaseNode();
       scheduleLandingImageReconcile();
       return;
     }
@@ -302,6 +316,7 @@ async function runPendingImageIngestJob(args: {
     if (
       !canCommitPendingImageRewrite(signal, ownerLifetime, ownerEpoch, handle)
     ) {
+      releaseNodeAfterOwnerChange(ownerLifetime, ownerEpoch, releaseNode);
       // The editor went away mid-job, so the pending node is gone from
       // THIS mount and the just-stored bytes have no root. A remount that
       // still holds the b64 node re-ingests and re-roots the same hash
@@ -355,6 +370,7 @@ async function runPendingImageIngestJob(args: {
       signal.aborted ||
       !isPendingImageIngestOwnerCurrent(ownerLifetime, ownerEpoch)
     ) {
+      releaseNodeAfterOwnerChange(ownerLifetime, ownerEpoch, releaseNode);
       // The surface was left mid-job; a successor mount re-ingests. No
       // toast for a composer the user has already navigated away from.
       scheduleLandingImageReconcile();
@@ -393,7 +409,9 @@ export function useComposerPendingImageIngest(args: {
    *
    * Recorded at job START, synchronously and before any await, because two
    * content changes in one tick would otherwise both see the node unstarted.
-   * Never cleared while the mount lives, and never consulted across mounts:
+   * Never cleared while the mount lives, except for a node whose job an
+   * account change discarded: that node comes back with its account's draft
+   * and is ingested again. Never consulted across mounts:
    * that scoping is deliberate, because upstream's budget-refusal branch
    * leaves the node inline on the stated grounds that a full budget is
    * recoverable and "every mount retries". A mount-scoped guard keeps exactly
@@ -433,6 +451,9 @@ export function useComposerPendingImageIngest(args: {
           preparationSession,
           ownerLifetime,
           ownerEpoch,
+          releaseNode: () => {
+            startedNodeIdsRef.current.delete(id);
+          },
         }),
       );
     },

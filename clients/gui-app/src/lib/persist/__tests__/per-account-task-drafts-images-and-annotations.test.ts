@@ -699,6 +699,7 @@ describe("per-account task drafts: phone image GC roots and async annotation/ima
         },
       );
 
+      let firstNodeId = "";
       act(() => {
         const outcomes = result.current.ingestPastedComposerImages([
           {
@@ -707,7 +708,9 @@ describe("per-account task drafts: phone image GC roots and async annotation/ima
             b64content: PNG_BASE64,
           },
         ]);
-        expect(outcomes[0]?.kind).toBe("accepted");
+        const first = outcomes[0];
+        expect(first.kind).toBe("accepted");
+        if (first.kind === "accepted") firstNodeId = first.id;
       });
 
       await idbEntered.promise;
@@ -736,6 +739,40 @@ describe("per-account task drafts: phone image GC roots and async annotation/ima
       await Promise.all(pendingJobs.splice(0));
 
       expect(rewriteImageAttachmentHashById).toHaveBeenCalledTimes(1);
+
+      // The discarded job released its node: Account A's restored draft shows
+      // the node inline again in this same mount, and a second job ingests it.
+      expect(firstNodeId).not.toBe("");
+      act(() => {
+        result.current.noteContentImages({
+          type: "doc",
+          content: [
+            {
+              type: "paragraph",
+              content: [
+                {
+                  type: "imageAttachment",
+                  attrs: {
+                    id: firstNodeId,
+                    fileName: "a-paste.png",
+                    b64content: PNG_BASE64,
+                    hash: null,
+                    mimeType: "image/png",
+                    size: 12,
+                    byHashEligible: true,
+                  },
+                },
+              ],
+            },
+          ],
+        });
+      });
+      await Promise.all(pendingJobs.splice(0));
+
+      expect(rewriteImageAttachmentHashById).toHaveBeenCalledTimes(2);
+      expect(rewriteImageAttachmentHashById.mock.calls[1]?.[0]).toBe(
+        firstNodeId,
+      );
     } finally {
       cleanup();
     }
