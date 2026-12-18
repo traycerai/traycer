@@ -136,7 +136,7 @@ export function AddSkillDialog(props: {
   );
   const list = useSkillListQuery(environment.environmentId);
   const defaultNewSkillMode: SkillMode =
-    (list.data?.newSkillsFrozen ?? true) ? "frozen" : "self-evolving";
+    (list.data?.newSkillsFrozen ?? true) ? "frozen" : "self_evolving";
   const reviewer = list.data?.reviewer ?? environment.personal;
   const [repoMode, setRepoMode] = useState<SkillMode | null>(null);
 
@@ -279,7 +279,9 @@ export function AddSkillDialog(props: {
           scanError={scanError}
           selectedNames={selectedNames}
           repoAppliesTo={repoAppliesTo}
-          repoMode={reviewer ? (repoMode ?? defaultNewSkillMode) : defaultNewSkillMode}
+          repoMode={
+            reviewer ? (repoMode ?? defaultNewSkillMode) : defaultNewSkillMode
+          }
           memberReadOnly={!reviewer}
           importing={repoImport.isPending}
           onReadDrop={show}
@@ -389,7 +391,10 @@ function AddSkillDialogBody(props: {
   }
   return (
     <div className="flex flex-col gap-4 px-5 py-4">
-      <DropArea notASkill={props.drop?.label ?? null} onRead={props.onReadDrop} />
+      <DropArea
+        notASkill={props.drop?.label ?? null}
+        onRead={props.onReadDrop}
+      />
       <div className="flex items-center gap-3 text-ui-xs text-muted-foreground">
         <div className="h-px flex-1 bg-border/60" />
         <span>or</span>
@@ -667,8 +672,7 @@ function RepositoryImportForm(props: {
   const selectedCount = props.skills.filter((skill) =>
     props.selected.has(skill.name),
   ).length;
-  const followSourceLabel =
-    source.refKind === "branch" ? source.label : null;
+  const followSourceLabel = source.refKind === "branch" ? source.label : null;
   return (
     <>
       <div className="flex min-w-0 flex-col gap-4 px-5 py-4">

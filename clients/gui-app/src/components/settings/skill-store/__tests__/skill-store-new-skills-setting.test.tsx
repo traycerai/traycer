@@ -836,7 +836,7 @@ describe("the review of a new skill waiting for approval", () => {
           result: { version: "w-new" },
           reason: "Accepted",
           frozen: false,
-          mode: "self-evolving",
+          mode: "self_evolving",
         },
       ]);
     });

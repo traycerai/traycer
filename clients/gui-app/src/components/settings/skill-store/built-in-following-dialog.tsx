@@ -91,7 +91,7 @@ export function BuiltInFollowingDialog(
   const waitingCount = props.skill?.waiting.length ?? 0;
   const mode: SkillMode =
     props.skill === null ? "follows" : skillModeOf(props.skill);
-  const frozen = mode !== "self-evolving";
+  const frozen = mode !== "self_evolving";
   const settingMode = action.isPending && action.variables.kind === "set-mode";
   return (
     <SkillDialogView

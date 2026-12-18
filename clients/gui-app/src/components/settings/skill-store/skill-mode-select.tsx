@@ -17,10 +17,10 @@ import {
 
 const THREE_MODES: readonly SkillMode[] = [
   "follows",
-  "self-evolving",
+  "self_evolving",
   "frozen",
 ];
-const TWO_MODES: readonly SkillMode[] = ["self-evolving", "frozen"];
+const TWO_MODES: readonly SkillMode[] = ["self_evolving", "frozen"];
 
 /**
  * Dropdown for a skill's change setting: two choices (`Self-evolving`,
@@ -61,7 +61,7 @@ export function SkillModeSelect(props: {
         onValueChange={(next) => {
           if (
             next === "follows" ||
-            next === "self-evolving" ||
+            next === "self_evolving" ||
             next === "frozen"
           ) {
             if (next !== effectiveValue) props.onChange(next);
@@ -88,7 +88,11 @@ export function SkillModeSelect(props: {
                   {skillModeLabel(mode, props.sourceLabel)}
                 </span>
                 <span className="text-ui-xs whitespace-normal text-muted-foreground">
-                  {skillModeDescription(mode, props.sourceLabel, props.personal)}
+                  {skillModeDescription(
+                    mode,
+                    props.sourceLabel,
+                    props.personal,
+                  )}
                 </span>
               </div>
             </SelectItem>

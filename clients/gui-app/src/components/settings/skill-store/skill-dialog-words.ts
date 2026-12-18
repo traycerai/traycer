@@ -63,7 +63,7 @@ export function skillModeLabel(
   switch (mode) {
     case "follows":
       return `Follows ${sourceLabel ?? "Traycer"}`;
-    case "self-evolving":
+    case "self_evolving":
       return SELF_EVOLVING;
     case "frozen":
       return FROZEN;
@@ -81,7 +81,7 @@ export function skillModeDescription(
       return sourceLabel === "Traycer"
         ? `Always Traycer's version. An agent's change waits for ${approver}.`
         : `Always the repository's version. An agent's change waits for ${approver}.`;
-    case "self-evolving":
+    case "self_evolving":
       return sourceLabel === null
         ? "Agents change it at once."
         : `Agents change it at once. Updates from ${sourceLabel} apply until it is changed here.`;

@@ -262,7 +262,7 @@ function changedNotice(
   };
 }
 
-/** Three-value skill setting: `follows`, `self-evolving`, or `frozen`. Offered to the skill's reviewer. */
+/** Three-value skill setting: `follows`, `self_evolving`, or `frozen`. Offered to the skill's reviewer. */
 export function useSkillSetMode(
   environmentId: string,
   skill: ListedSkill,
@@ -285,7 +285,9 @@ export function useSkillSetMode(
           : (mode, answer) =>
               onWritten(
                 mode,
-                answer.outcome === "mode_set" ? answer.reset : false,
+                answer.outcome === "mode_set"
+                  ? answer.resetFromCustomized
+                  : false,
               ),
     },
   );
@@ -473,7 +475,7 @@ export function useSkillSettle(
             reason: accept ? "Accepted" : "Declined",
             frozen:
               accept && settlement.mode !== null
-                ? settlement.mode !== "self-evolving"
+                ? settlement.mode !== "self_evolving"
                 : null,
             mode: accept ? settlement.mode : null,
           },
@@ -673,8 +675,7 @@ export function useSkillRepositoryScan(
       failedOnPress(write, "skills.repository.scan", null, async () => {
         if (writePressEnded(write))
           throw pressEndedError(write, "skills.repository.scan", null, null);
-        if (auth === null || userId === null)
-          throw new Error("Sign in again.");
+        if (auth === null || userId === null) throw new Error("Sign in again.");
         return sendOnPress(write, "skills.repository.scan", null, () =>
           scanSkillRepository({ auth, environmentId, userId }, input),
         );
@@ -721,8 +722,7 @@ export function useSkillRepositoryImport(
       failedOnPress(write, "skills.repository.import", null, async () => {
         if (writePressEnded(write))
           throw pressEndedError(write, "skills.repository.import", null, null);
-        if (auth === null || userId === null)
-          throw new Error("Sign in again.");
+        if (auth === null || userId === null) throw new Error("Sign in again.");
         return sendOnPress(write, "skills.repository.import", null, () =>
           importSkillRepository(
             { auth, environmentId, userId },
@@ -746,7 +746,9 @@ export function useSkillRepositoryImport(
         toast.success("Sent for approval");
       } else {
         toast.success(
-          count === 1 ? "Imported 1 skill." : `Imported ${String(count)} skills.`,
+          count === 1
+            ? "Imported 1 skill."
+            : `Imported ${String(count)} skills.`,
         );
       }
     },

@@ -135,8 +135,8 @@ describe("built-ins on the Skills tab", () => {
         : answered({
             outcome: "mode_set",
             skillId: "copy-review",
-            mode: "self-evolving",
-            reset: false,
+            mode: "self_evolving",
+            resetFromCustomized: false,
             held: [],
             released: [],
           });
@@ -183,7 +183,7 @@ describe("built-ins on the Skills tab", () => {
         expect.objectContaining({
           kind: "set_mode",
           skillId: "copy-review",
-          mode: "self-evolving",
+          mode: "self_evolving",
         }),
       ),
     );
@@ -240,13 +240,13 @@ describe("built-ins on the Skills tab", () => {
       shell.skills = shell.skills.map((skill) => ({
         ...skill,
         frozen: false,
-        mode: "self-evolving",
+        mode: "self_evolving",
       }));
       return answered({
         outcome: "mode_set",
         skillId: "copy-new",
-        mode: "self-evolving",
-        reset: false,
+        mode: "self_evolving",
+        resetFromCustomized: false,
         held: [],
         released: [],
       });
@@ -270,7 +270,7 @@ describe("built-ins on the Skills tab", () => {
     });
     expect(shell.writes()[1]).toMatchObject({
       skillId: "copy-new",
-      mode: "self-evolving",
+      mode: "self_evolving",
       reason: "Set to Self-evolving",
     });
     await waitFor(() => {
@@ -332,13 +332,13 @@ describe("built-ins on the Skills tab", () => {
       shell.skills = shell.skills.map((skill) => ({
         ...skill,
         frozen: false,
-        mode: "self-evolving",
+        mode: "self_evolving",
       }));
       return answered({
         outcome: "mode_set",
         skillId: "copy-new",
-        mode: "self-evolving",
-        reset: false,
+        mode: "self_evolving",
+        resetFromCustomized: false,
         held: [],
         released: [],
       });
@@ -367,7 +367,7 @@ describe("built-ins on the Skills tab", () => {
     expect(shell.writes()[1]).toMatchObject({
       kind: "set_mode",
       skillId: "copy-new",
-      mode: "self-evolving",
+      mode: "self_evolving",
       reason: "Set to Self-evolving",
     });
     await waitFor(() => {
@@ -437,7 +437,7 @@ describe("built-ins on the Skills tab", () => {
         outcome: "mode_set",
         skillId: "copy-new",
         mode: "frozen",
-        reset: false,
+        resetFromCustomized: false,
         held: [],
         released: [],
       });
@@ -986,7 +986,7 @@ describe("built-ins on the Skills tab", () => {
           outcome: "mode_set",
           skillId: "copy-changed",
           mode: "follows",
-          reset: true,
+          resetFromCustomized: true,
           held: [],
           released: [],
         });
@@ -1080,7 +1080,7 @@ describe("built-ins on the Skills tab", () => {
         outcome: "mode_set",
         skillId: "copy-changed",
         mode: "follows",
-        reset: true,
+        resetFromCustomized: true,
         held: [],
         released: [],
       });

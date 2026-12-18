@@ -148,7 +148,7 @@ describe("freezing", () => {
         outcome: "mode_set",
         skillId: "notes",
         mode: "frozen",
-        reset: false,
+        resetFromCustomized: false,
         held: [],
         released: [],
       });
@@ -179,12 +179,12 @@ describe("freezing", () => {
   it("sends Self-evolving with its reason, and says Set to Self-evolving", async () => {
     const shell = shellWith(notes({ frozen: true, mode: "frozen" }));
     shell.onWrite = () => {
-      shell.skills = [notes({ frozen: false, mode: "self-evolving" })];
+      shell.skills = [notes({ frozen: false, mode: "self_evolving" })];
       return answered({
         outcome: "mode_set",
         skillId: "notes",
-        mode: "self-evolving",
-        reset: false,
+        mode: "self_evolving",
+        resetFromCustomized: false,
         held: [],
         released: [],
       });
@@ -200,14 +200,14 @@ describe("freezing", () => {
       {
         kind: "set_mode",
         skillId: "notes",
-        mode: "self-evolving",
+        mode: "self_evolving",
         reason: "Set to Self-evolving",
       },
     ]);
   });
 
   it("leaves the setting where it was and says it could not change it when the server refuses", async () => {
-    const shell = shellWith(notes({ frozen: false, mode: "self-evolving" }));
+    const shell = shellWith(notes({ frozen: false, mode: "self_evolving" }));
     shell.onWrite = () => ({ status: 500, body: { code: "internal" } });
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();

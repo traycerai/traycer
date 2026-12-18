@@ -32,7 +32,7 @@ export type SavedByAgent = z.infer<typeof savedByAgentSchema>;
  * above the agent that did: its chat, null from a server from before it was
  * sent, and its name and saved look, null for a bot this person cannot open.
  */
-export const skillModeSchema = z.enum(["follows", "self-evolving", "frozen"]);
+export const skillModeSchema = z.enum(["follows", "self_evolving", "frozen"]);
 export type SkillMode = z.infer<typeof skillModeSchema>;
 
 export const skillSourceRefKindSchema = z.enum(["branch", "pinned"]);
@@ -392,7 +392,7 @@ export const skillWrittenSchema = z.discriminatedUnion("outcome", [
     outcome: z.literal("mode_set"),
     skillId: z.string(),
     mode: skillModeSchema,
-    reset: z.boolean().default(false),
+    resetFromCustomized: z.boolean().default(false),
     held: z.array(z.unknown()).default([]),
     released: z.array(z.unknown()).default([]),
   }),
@@ -491,7 +491,7 @@ export function skillModeOf(skill: ListedSkill): SkillMode {
   if (skill.builtIn !== null && skill.inUse === null && skill.frozen) {
     return "follows";
   }
-  return skill.frozen ? "frozen" : "self-evolving";
+  return skill.frozen ? "frozen" : "self_evolving";
 }
 
 /** Whether a sourced skill has local text edits relative to its source marker. */

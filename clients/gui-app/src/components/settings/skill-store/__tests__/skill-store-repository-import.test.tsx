@@ -129,14 +129,14 @@ function importedSkill(fields: {
   readonly skillId: string;
   readonly name: string;
   readonly version: string;
-  readonly mode: "follows" | "self-evolving" | "frozen";
+  readonly mode: "follows" | "self_evolving" | "frozen";
   readonly customized: boolean;
   readonly source: SkillSourceRef;
   readonly waiting: ListedSkill["waiting"];
 }): ListedSkill {
   return listedSkill({
     skillId: fields.skillId,
-    frozen: fields.mode !== "self-evolving",
+    frozen: fields.mode !== "self_evolving",
     mode: fields.mode,
     customized: fields.customized,
     source: fields.source,
@@ -332,9 +332,7 @@ describe("Add skill from a repository", () => {
     expect(
       await screen.findByRole("option", { name: /^Follows acme\/skills/ }),
     ).toBeTruthy();
-    expect(
-      screen.getByRole("option", { name: /^Self-evolving/ }),
-    ).toBeTruthy();
+    expect(screen.getByRole("option", { name: /^Self-evolving/ })).toBeTruthy();
     expect(screen.getByRole("option", { name: /^Frozen/ })).toBeTruthy();
     await user.click(
       screen.getByRole("option", { name: /^Follows acme\/skills/ }),
@@ -402,7 +400,7 @@ describe("Add skill from a repository", () => {
           skillId: "imp-pinned",
           name: "pinned-lint",
           version: "imp-pinned-v1",
-          mode: "self-evolving",
+          mode: "self_evolving",
           customized: false,
           source: pinnedSkillSource("imp-pinned-v1"),
           waiting: [],
@@ -446,9 +444,7 @@ describe("Add skill from a repository", () => {
     await user.click(importChanges);
     expect(screen.getAllByRole("option")).toHaveLength(2);
     expect(screen.queryByRole("option", { name: /^Follows/ })).toBeNull();
-    expect(
-      screen.getByRole("option", { name: /^Self-evolving/ }),
-    ).toBeTruthy();
+    expect(screen.getByRole("option", { name: /^Self-evolving/ })).toBeTruthy();
     expect(screen.getByRole("option", { name: /^Frozen/ })).toBeTruthy();
     await user.keyboard("{Escape}");
 
@@ -602,20 +598,17 @@ describe("Add skill from a repository", () => {
       answer: { outcome: "unsupported_host" },
       message: "Only GitHub repositories are supported right now.",
     },
-  ])(
-    "shows the inline error for $name",
-    async ({ input, answer, message }) => {
-      const shell = new SkillStoreShell();
-      shell.onRepositoryScan = () => answered(answer);
-      mountSkillsPage(shell, "team", "admin");
-      const user = userEvent.setup();
-      const dialog = await openAddSkillDialog(user);
+  ])("shows the inline error for $name", async ({ input, answer, message }) => {
+    const shell = new SkillStoreShell();
+    shell.onRepositoryScan = () => answered(answer);
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const dialog = await openAddSkillDialog(user);
 
-      await submitRepoInput(user, dialog, input);
+    await submitRepoInput(user, dialog, input);
 
-      expect(await within(dialog).findByText(message)).toBeTruthy();
-    },
-  );
+    expect(await within(dialog).findByText(message)).toBeTruthy();
+  });
 });
 
 describe("imported skill mode transitions and history restore confirmations", () => {
@@ -661,7 +654,7 @@ describe("imported skill mode transitions and history restore confirmations", ()
         outcome: "mode_set",
         skillId,
         mode: "follows",
-        reset: skillId === "imp-custom",
+        resetFromCustomized: skillId === "imp-custom",
         held: [],
         released: [],
       });
@@ -858,9 +851,7 @@ describe("SkillChangeReviewDialog for repository updates and competing changes",
     await user.click(within(strip).getByRole("button", { name: "Review" }));
     const review = await screen.findByRole("dialog", { name: "deploy-checks" });
 
-    expect(
-      within(review).getByText(/Update from acme\/skills/),
-    ).toBeTruthy();
+    expect(within(review).getByText(/Update from acme\/skills/)).toBeTruthy();
     await waitFor(() => {
       expect(diffLines()).toEqual({
         removed: ["old upstream line"],
@@ -871,9 +862,7 @@ describe("SkillChangeReviewDialog for repository updates and competing changes",
       within(review).getByRole("button", { name: "Decline" }),
     ).toBeTruthy();
     expect(within(review).getByRole("button", { name: "Accept" })).toBeTruthy();
-    expect(
-      within(review).queryByRole("group", { name: "Compare" }),
-    ).toBeNull();
+    expect(within(review).queryByRole("group", { name: "Compare" })).toBeNull();
     expect(
       within(review).queryByRole("button", { name: "Merge with an agent" }),
     ).toBeNull();
@@ -1066,9 +1055,7 @@ describe("SkillChangeReviewDialog for repository updates and competing changes",
     expect(
       within(review).getByRole("button", { name: "Accept acme/skills's" }),
     ).toBeTruthy();
-    expect(
-      within(review).getByRole("group", { name: "Compare" }),
-    ).toBeTruthy();
+    expect(within(review).getByRole("group", { name: "Compare" })).toBeTruthy();
     await waitFor(() => {
       expect(diffLines()).toEqual({
         removed: ["our version"],

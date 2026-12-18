@@ -133,7 +133,7 @@ export type ListedSkill = {
   readonly skillId: string;
   readonly owner: Owner;
   readonly frozen: boolean;
-  readonly mode?: "follows" | "self-evolving" | "frozen";
+  readonly mode?: "follows" | "self_evolving" | "frozen";
   readonly customized?: boolean;
   readonly reviewer: boolean;
   readonly shared: string | null;

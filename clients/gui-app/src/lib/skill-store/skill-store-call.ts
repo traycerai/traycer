@@ -280,7 +280,7 @@ export async function importSkillRepository(
     };
     readonly skillNames: readonly string[];
     readonly appliesTo: object;
-    readonly mode: "follows" | "self-evolving" | "frozen";
+    readonly mode: "follows" | "self_evolving" | "frozen";
   },
 ): Promise<SkillRepositoryImportAnswer> {
   const answer = await callSkillStore(

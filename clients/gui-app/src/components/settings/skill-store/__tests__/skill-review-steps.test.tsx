@@ -210,9 +210,9 @@ async function newSkillReviewShowing(skillId: string): Promise<HTMLElement> {
 }
 
 /** Which setting a new skill's "Once accepted" dropdown currently shows. */
-function onceAccepted(review: HTMLElement): "frozen" | "self-evolving" {
+function onceAccepted(review: HTMLElement): "frozen" | "self_evolving" {
   const value = modeValue(modeSelectOf(review, "Once accepted"));
-  return value === "Frozen" ? "frozen" : "self-evolving";
+  return value === "Frozen" ? "frozen" : "self_evolving";
 }
 
 function stepButton(
@@ -726,7 +726,7 @@ describe("a review of a new skill", () => {
     let review = await newSkillReviewShowing("new-a");
     expect(onceAccepted(review)).toBe("frozen");
     await chooseMode(user, review, "Once accepted", "Self-evolving");
-    expect(onceAccepted(review)).toBe("self-evolving");
+    expect(onceAccepted(review)).toBe("self_evolving");
 
     await decide(user, review, "Accept");
 
@@ -745,7 +745,7 @@ describe("a review of a new skill", () => {
         result: { version: "new-a-w" },
         reason: "Accepted",
         frozen: false,
-        mode: "self-evolving",
+        mode: "self_evolving",
       },
       {
         kind: "reconcile",
@@ -770,7 +770,7 @@ describe("a review of a new skill", () => {
     await openReviewAt(user, 0);
     let review = await newSkillReviewShowing("new-a");
     await chooseMode(user, review, "Once accepted", "Self-evolving");
-    expect(onceAccepted(review)).toBe("self-evolving");
+    expect(onceAccepted(review)).toBe("self_evolving");
 
     await user.click(stepButton(review, "Next change"));
     review = await newSkillReviewShowing("new-b");

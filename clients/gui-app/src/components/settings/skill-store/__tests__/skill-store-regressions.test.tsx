@@ -102,7 +102,7 @@ function notesHistory(): SkillStoreShell {
           skillId:
             typeof operation.skillId === "string" ? operation.skillId : "other",
           mode: typeof operation.mode === "string" ? operation.mode : "frozen",
-          reset: false,
+          resetFromCustomized: false,
           held: [],
           released: [],
         })
