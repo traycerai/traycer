@@ -4288,21 +4288,30 @@ describe("R12 - what forces a snapshot instead of the held stamp, and what an ol
         expect(chatCalls(fixture.messenger)).toHaveLength(3);
       });
       openLink();
-      answerSnapshots(null);
+      fixture.chatHandler.impl = () => ({
+        kind: "snapshot",
+        publicationRedirectRevision: null,
+        listStamp: STAMP,
+        chats: [chatRow({ chatId: "chat-recovered", publicId: null })],
+      });
 
       await quietWindowAfter(
         () => {
           held.reject(listUnsupported());
         },
         () => {
-          expect(chatCalls(fixture.messenger)).toHaveLength(4);
+          expect(fixture.handle.store.getState().chats.allIds).toContain(
+            "chat-recovered",
+          );
           expect(fixture.queryClient.isFetching()).toBe(0);
         },
       );
 
       expect(chatCalls(fixture.messenger)).toHaveLength(4);
       expect(chatCalls(fixture.messenger)[3]?.knownRevision).toBeNull();
-      expect(fixture.handle.store.getState().chats.allIds).toContain("chat-1");
+      expect(fixture.handle.store.getState().chats.allIds).toContain(
+        "chat-recovered",
+      );
       for (const view of views) view.unmount();
     });
 
