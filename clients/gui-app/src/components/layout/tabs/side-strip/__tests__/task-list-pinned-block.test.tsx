@@ -26,6 +26,11 @@ import { TestRouterProvider } from "@/__tests__/with-test-router";
 import { organizationViewSource } from "@/__tests__/organization-view-source";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
+  NotificationIndicatorsContext,
+  createNotificationIndicatorsStore,
+} from "@/components/notifications/notification-indicator-context";
+import { EMPTY_NOTIFICATION_INDICATOR_STATE } from "@/stores/notifications/notification-indicator-state";
+import {
   OrganizationContext,
   type OrganizationContextValue,
 } from "@/hooks/organization/organization-context";
@@ -77,6 +82,11 @@ vi.mock("sonner", () => {
       dismiss: vi.fn(),
     }),
   };
+});
+
+const indicatorStore = createNotificationIndicatorsStore({
+  epics: {},
+  chats: {},
 });
 
 const queryClient = new QueryClient({
@@ -264,13 +274,15 @@ function Mount(props: {
     <TestRouterProvider>
       <QueryClientProvider client={queryClient}>
         <NotificationFeedModeContext.Provider value="cloud">
-          <OrganizationContext.Provider value={props.organization}>
-            <TooltipProvider>
-              <StrictMode>
-                <TaskList controller={controller()} edge="left" />
-              </StrictMode>
-            </TooltipProvider>
-          </OrganizationContext.Provider>
+          <NotificationIndicatorsContext.Provider value={indicatorStore}>
+            <OrganizationContext.Provider value={props.organization}>
+              <TooltipProvider>
+                <StrictMode>
+                  <TaskList controller={controller()} edge="left" />
+                </StrictMode>
+              </TooltipProvider>
+            </OrganizationContext.Provider>
+          </NotificationIndicatorsContext.Provider>
         </NotificationFeedModeContext.Provider>
       </QueryClientProvider>
     </TestRouterProvider>
@@ -330,6 +342,7 @@ function setPinned(
 beforeEach(() => {
   vi.clearAllMocks();
   resetWorld();
+  indicatorStore.setState({ epics: {}, chats: {} });
   pinnedState.data = undefined;
   pinnedState.isPlaceholderData = false;
   pinnedState.error = null;
@@ -343,6 +356,7 @@ afterEach(() => {
   coolAllEpics();
   __resetAgentActivityStoreForTests();
   queryClient.clear();
+  indicatorStore.setState({ epics: {}, chats: {} });
   useTabVisualOrderStore.setState({ keys: null });
   vi.useRealTimers();
 });
@@ -406,6 +420,52 @@ describe("TaskList Pinned block", () => {
     expect(within(card).getByText("p-split")).toBeTruthy();
     expect(within(card).queryByTestId("task-hover-card-status")).toBeNull();
     expect(within(card).queryByRole("button", { name: /^Close/ })).toBeNull();
+  });
+
+  it("keeps a split-only pin and its split row in sync as the task reply is read", async () => {
+    const splitPin = mine("p-split");
+    const partner = mine("partner");
+    const pair = splitOf(epicTab("p-split"), epicTab("partner"));
+    openItems([pair], [splitPin, partner], pair.id);
+    warmEpic("p-split", []);
+    setPinned([splitPin], { isPlaceholderData: false, version: "1" });
+    indicatorStore.setState({
+      epics: {
+        "p-split": {
+          ...EMPTY_NOTIFICATION_INDICATOR_STATE,
+          unreadDone: true,
+          unreadCount: 0,
+        },
+      },
+      chats: {},
+    });
+
+    const { rerender } = await renderList(createOrganization(() => undefined));
+    const pinnedTitle = (): HTMLElement => {
+      const title = screen
+        .getByTestId("pinned-task-row-p-split")
+        .querySelector<HTMLElement>('[data-testid="task-list-row-name"]');
+      if (title === null) throw new Error("pinned task title is missing");
+      return title;
+    };
+    const splitTitle = (): HTMLElement =>
+      within(screen.getByTestId("tab-epic-p-split")).getByTestId(
+        "side-tab-title",
+      );
+
+    expect(pinnedTitle().textContent).toContain(", unread");
+    expect(splitTitle().textContent).toContain(", unread");
+    expect(pinnedTitle().className).toContain("font-semibold");
+    expect(splitTitle().className).toContain("font-semibold");
+
+    act(() => {
+      indicatorStore.setState({ epics: {}, chats: {} });
+    });
+    rerender();
+    expect(pinnedTitle().textContent).not.toContain(", unread");
+    expect(splitTitle().textContent).not.toContain(", unread");
+    expect(pinnedTitle().className).not.toContain("font-semibold");
+    expect(splitTitle().className).not.toContain("font-semibold");
   });
 
   it("shows people mark and environment name on closed pinned rows even under Environment grouping, and registers only cloud closed pins with organization context", async () => {
@@ -624,6 +684,15 @@ describe("TaskList Pinned block", () => {
     expect(sectionKeys()).toEqual([TASK_LIST_PINNED_KEY, "all"]);
 
     const closedRow = screen.getByTestId("pinned-task-row-p-last");
+    expect(
+      closedRow.querySelector('[data-testid="task-list-row-name"]')
+        ?.textContent,
+    ).not.toContain(", unread");
+    expect(
+      closedRow
+        .querySelector('[data-testid="task-list-row-name"]')
+        ?.classList.contains("font-semibold"),
+    ).toBe(false);
     fireEvent.contextMenu(closedRow);
     const unpinItem = await screen.findByTestId("pinned-row-unpin-p-last");
     fireEvent.click(unpinItem);

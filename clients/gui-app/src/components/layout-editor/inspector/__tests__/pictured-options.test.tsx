@@ -13,6 +13,7 @@ const AGENT: StripAgent = {
   status: "turn",
   kind: "running",
   since: 0,
+  unread: false,
 };
 
 function renderOptions(onChange: (id: string) => void): void {
