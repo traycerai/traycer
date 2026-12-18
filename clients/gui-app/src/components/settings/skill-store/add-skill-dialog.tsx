@@ -56,6 +56,43 @@ import { SkillModeSelect } from "./skill-mode-select";
 
 const MAX_IMPORT_SELECTION = 64;
 
+function initialSelectedRepositorySkills(
+  skills: readonly ScannedRepositorySkill[],
+): ReadonlySet<string> {
+  const initial = new Set<string>();
+  for (const skill of skills) {
+    if (
+      !skill.alreadyHere &&
+      !skill.reserved &&
+      initial.size < MAX_IMPORT_SELECTION
+    ) {
+      initial.add(skill.name);
+    }
+  }
+  return initial;
+}
+
+function toggleRepositorySkillSelection(
+  current: ReadonlySet<string>,
+  name: string,
+): ReadonlySet<string> {
+  const next = new Set(current);
+  if (next.has(name)) next.delete(name);
+  else if (next.size < MAX_IMPORT_SELECTION) next.add(name);
+  return next;
+}
+
+function githubConnectUrl(
+  signInUrl: string,
+  personal: boolean,
+  teamHandle: string | null,
+): string {
+  if (!personal && teamHandle !== null) {
+    return teamGithubDashboardUrl(signInUrl, teamHandle);
+  }
+  return `${resolvePlatformBaseUrl(signInUrl)}/settings`;
+}
+
 /**
  * Add skill: either a skill folder, a .zip or a SKILL.md dropped or chosen,
  * or importing skills from a GitHub repository (`owner/repo`, repo URL,
@@ -120,17 +157,7 @@ export function AddSkillDialog(props: {
       onSuccess: (answer) => {
         setScanResult(answer);
         if (answer.outcome === "ok") {
-          const initial = new Set<string>();
-          for (const skill of answer.skills) {
-            if (
-              !skill.alreadyHere &&
-              !skill.reserved &&
-              initial.size < MAX_IMPORT_SELECTION
-            ) {
-              initial.add(skill.name);
-            }
-          }
-          setSelectedNames(initial);
+          setSelectedNames(initialSelectedRepositorySkills(answer.skills));
           setRepoAppliesTo({ kind: "environment" });
           setRepoMode(newSkillsFrozen ? "frozen" : "self-evolving");
         }
@@ -143,11 +170,11 @@ export function AddSkillDialog(props: {
   };
 
   const handleConnectGithub = (): void => {
-    const signInUrl = runner?.signInUrl ?? "";
-    const url =
-      !environment.personal && props.teamHandle !== null
-        ? teamGithubDashboardUrl(signInUrl, props.teamHandle)
-        : `${resolvePlatformBaseUrl(signInUrl)}/settings`;
+    const url = githubConnectUrl(
+      runner?.signInUrl ?? "",
+      environment.personal,
+      props.teamHandle,
+    );
     void openLink(url, "account", null);
   };
 
@@ -197,14 +224,11 @@ export function AddSkillDialog(props: {
         mode={effectiveRepoMode}
         memberFrozenReadOnly={!reviewer && newSkillsFrozen}
         pending={repoImport.isPending}
-        onToggle={(name) => {
-          setSelectedNames((current) => {
-            const next = new Set(current);
-            if (next.has(name)) next.delete(name);
-            else if (next.size < MAX_IMPORT_SELECTION) next.add(name);
-            return next;
-          });
-        }}
+        onToggle={(name) =>
+          setSelectedNames((current) =>
+            toggleRepositorySkillSelection(current, name),
+          )
+        }
         onAppliesTo={setRepoAppliesTo}
         onMode={setRepoMode}
         onChangeSource={() => {

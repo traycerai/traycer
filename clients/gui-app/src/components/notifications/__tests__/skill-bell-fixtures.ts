@@ -45,12 +45,14 @@ export function waitingSkillRequest(
       person: null,
       bot: { chatId: "chat-scribe", name: "Scribe", appearance: null },
       traycer: false,
+      source: null,
       agent: null,
     },
     reason: "",
     at: 1_000,
     places: [],
     changes: { text: true, places: false },
+    sourceCommitSha: null,
   };
   return {
     configurationId: "env-team",
@@ -63,6 +65,7 @@ export function waitingSkillRequest(
       reviewer: true,
       builtIn: null,
       followsBuiltIn: null,
+      source: null,
       usedInstead: null,
       shared: `${skillId}-v1`,
       inUse: {
