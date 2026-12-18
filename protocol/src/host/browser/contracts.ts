@@ -4013,6 +4013,26 @@ export const browserScreencastServerFrameV27Schema = lazySchema(() =>
   z.discriminatedUnion("kind", browserScreencastV27ServerSchemas()),
 );
 
+/**
+ * The longest clipboard text on the wire: a copy's answer (`clipboardText`)
+ * and a paste's text (`touchMenuAction`). It is a bound against memory and
+ * abuse, never a transport limit: above it the host answers a copy with
+ * `null` and the app sends no paste. Counted as the schema counts, in string
+ * length (UTF-16 code units). The worst case on the wire is 6 bytes per unit
+ * (a `\u00XX` escape in the frame's JSON), 48 MiB; ordinary text is 1 to 3.
+ *
+ * - The mux carries that whole: it splits every logical message into chunk
+ *   frames of `BULK_CHUNK_SIZE_BYTES` (64 KiB, `host-transport/chunking.ts:75`)
+ *   under the relay's 1 MiB `MAX_MUX_FRAME_BYTES` (`host-transport/mux.ts:52`),
+ *   and reassembles up to `MAX_MUX_MESSAGE_BYTES` (512 MiB, `mux.ts:91`).
+ * - The `input-reliable` data channel carries only 262,144 bytes per message:
+ *   the SCTP `max-message-size` Chromium offers and negotiates (measured in
+ *   Chrome 153; neither peer sets one). The bound is not lowered to fit it: a
+ *   frame larger than one channel message never goes on the channel and
+ *   rides the socket instead, in order with the input around it.
+ */
+export const BROWSER_CLIPBOARD_TEXT_MAX_LENGTH = 8 * 1024 * 1024;
+
 // The page view a 2.8 touch frame describes: the viewport epoch whose geometry
 // its rects and points are measured in, and the document it read them from
 // (`textFocus.documentRevision`'s counter). A viewer drops a frame naming a
@@ -4030,17 +4050,23 @@ export const browserScreencastServerFrameSchema = lazySchema(() =>
     ...browserScreencastV27ServerSchemas(),
     z
       .object({
-        // A long press the page did not cancel with `contextmenu`. `rect` is
+        // A long press the page did not cancel with `contextmenu`: `rect` is
         // the pressed element's box; `href` and `linkText` are set on a link,
-        // `src` on an image.
+        // `src` on an image. `null` clears the menu, stamped and dropped when
+        // stale like any other.
         kind: z.literal("touchContextMenu"),
         ...textFrameFields,
         ...browserScreencastTouchViewFields,
-        target: z.enum(["link", "image", "text", "editable"]),
-        href: z.string().nullable(),
-        linkText: z.string().nullable(),
-        src: z.string().nullable(),
-        rect: browserFieldRectSchema,
+        menu: z
+          .object({
+            target: z.enum(["link", "image", "text", "editable"]),
+            href: z.string().nullable(),
+            linkText: z.string().nullable(),
+            src: z.string().nullable(),
+            rect: browserFieldRectSchema,
+          })
+          .strict()
+          .nullable(),
       })
       .strict(),
     z
@@ -4087,7 +4113,7 @@ export const browserScreencastServerFrameSchema = lazySchema(() =>
         ...textFrameFields,
         armEpoch: z.number().int().nonnegative(),
         seq: z.number().int().nonnegative(),
-        text: z.string().nullable(),
+        text: z.string().max(BROWSER_CLIPBOARD_TEXT_MAX_LENGTH).nullable(),
       })
       .strict(),
   ]),
@@ -4562,15 +4588,20 @@ export const browserScreencastClientFrameSchema = lazySchema(() =>
     z
       .object({
         // The finger moving one selection handle; the host moves that end of
-        // the page's selection there. The point is aimed as a pointer frame's
-        // is: normalized against the painted frame (`castSequence`) or the
-        // viewport epoch (`viewportEpoch`), exactly one of them, so the host
-        // maps it through that view's geometry and refuses it once the page
-        // has left that view.
+        // the page's selection there. `phase` bounds the drag: `start` as the
+        // finger lands on the handle (the host records the finger's offset to
+        // the caret and the selection's fixed end), `move` as it moves, `end`
+        // as it lifts. A `move` or `end` with no `start` seen is dropped. The
+        // point is aimed as a pointer frame's is: normalized against the
+        // painted frame (`castSequence`) or the viewport epoch
+        // (`viewportEpoch`), exactly one of them, so the host maps it through
+        // that view's geometry and refuses it once the page has left that
+        // view.
         kind: z.literal("touchSelectionHandle"),
         ...textFrameFields,
         ...browserScreencastControlIdentitySchema,
         which: z.enum(["start", "end"]),
+        phase: z.enum(["start", "move", "end"]),
         castSequence: z.number().int().nonnegative().nullable(),
         viewportEpoch: z.number().int().nonnegative().nullable(),
         normalizedX: z.number(),
@@ -4609,7 +4640,7 @@ export const browserScreencastClientFrameSchema = lazySchema(() =>
           "clearSelection",
           "openLink",
         ]),
-        text: z.string().nullable(),
+        text: z.string().max(BROWSER_CLIPBOARD_TEXT_MAX_LENGTH).nullable(),
       })
       .strict()
       .refine((frame) => (frame.action === "paste") === (frame.text !== null), {
