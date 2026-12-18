@@ -130,8 +130,6 @@ import {
   HostOverviewUpdateAction,
   type HostOverviewVersionAnswer,
 } from "@/components/settings/panels/host-overview-updates";
-import { HostOverviewUpdatesTab } from "@/components/settings/panels/host-overview-updates-tab";
-import type { VersionPickerProps } from "@/components/settings/panels/host-overview-version-picker";
 import { describeCliFloorRemedy } from "@/components/settings/panels/host-overview-cli-floor-remedy";
 import { HostOverviewOperationCard } from "@/components/settings/panels/host-overview-operation-card";
 import { HostBusyForceDeferDialog } from "@/components/host/host-busy-force-defer-dialog";
@@ -355,50 +353,6 @@ describe("<HostOverviewAnswerCard/> draws only an answer with something to say, 
     return answerWith({});
   }
 
-  function pickerProps(): VersionPickerProps {
-    return {
-      rows: [],
-      storeFloorNotice: false,
-      totalCount: 0,
-      showAll: false,
-      onToggleShowAll: vi.fn(),
-      includePreReleases: false,
-      onIncludePreReleasesChange: vi.fn(),
-      includePreReleasesExplanation: null,
-      installingVersion: null,
-      disabled: false,
-      writable: true,
-      foregroundUpdateLine: null,
-      onInstall: vi.fn(),
-      awaitingFirstCheck: false,
-      checking: false,
-      onCheck: vi.fn(),
-      failureDescription: null,
-    };
-  }
-
-  /**
-   * The Updates tab as the panel composes it: the answer card and the version
-   * picker, both fed the SAME in-flight fact, which is what makes Update now
-   * (on the card) and Check now (on the picker's heading) go quiet together.
-   */
-  function renderTab(inFlight: boolean): void {
-    render(
-      <HostOverviewUpdatesTab
-        answerCard={{
-          version: "1.5.0",
-          answer: answerWithUpdatable(),
-          inFlight,
-        }}
-        updateRow={null}
-        autoUpdate={null}
-        versions={pickerProps()}
-        inFlight={inFlight}
-        versionFallback={null}
-      />,
-    );
-  }
-
   it.each([["latest"], ["checking"]] as const)(
     "draws nothing at all for the quiet %s answer",
     (answerKind) => {
@@ -595,12 +549,6 @@ describe("<HostOverviewAnswerCard/> draws only an answer with something to say, 
     },
   );
 
-  it("keeps Check now in the Updates tab while nothing is in flight", () => {
-    renderTab(false);
-    expect(screen.queryByTestId("host-overview-update-now")).toBeNull();
-    expect(screen.getByTestId("host-overview-update-check")).not.toBeNull();
-  });
-
   it("renders a due Update now once in the header and not in the answer card", () => {
     const answer = answerWithUpdatable();
     render(
@@ -632,15 +580,6 @@ describe("<HostOverviewAnswerCard/> draws only an answer with something to say, 
     );
 
     expect(screen.queryByTestId("host-overview-update-now")).toBeNull();
-  });
-
-  it("hides both the moment inFlight is true, though the same updatable version is on offer", () => {
-    renderTab(true);
-    expect(screen.queryByTestId("host-overview-answer-card")).toBeNull();
-    expect(screen.queryByTestId("host-overview-update-now")).toBeNull();
-    expect(screen.queryByTestId("host-overview-update-check")).toBeNull();
-    // The list itself is not part of what goes quiet.
-    expect(screen.getByTestId("host-overview-version-picker")).not.toBeNull();
   });
 
   it("keeps the command-line-tools fix on screen while an update is in flight, and still withholds Update now", () => {
@@ -929,7 +868,7 @@ describe("<HostAutoUpdateRow/> smoke (not the subject here, mounted only to prov
         }}
         mutation={policyMutationFixture()}
         writable
-        statusLine={null}
+        facts={null}
         className=""
       />,
     );

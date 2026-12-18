@@ -9,6 +9,7 @@ import type { HostBusyBreakdown } from "@traycer/protocol/host/status/index";
 import { busyWorkPhrase } from "@/components/host/host-restart-copy";
 import { deriveUpdateAffordance } from "@/components/settings/panels/my-hosts-model";
 import { HOST_UPDATE_PENDING_LABEL } from "@/lib/host/version-skew-copy";
+import type { HostRowVersionFacts } from "@/components/settings/hosts/hosts-page-model";
 
 /**
  * The auto-update policy switch.
@@ -44,26 +45,32 @@ export function HostAutoUpdateRow(props: {
    */
   readonly writable: boolean;
   /**
-   * The Hosts page's version line for this host, shown in place of the
-   * pending tag; `null` keeps the tag.
+   * The Hosts page's update facts for this host, from its environment host
+   * list record, which every update answer writes in its own turn: the
+   * switch, the version line and the pending tag all read them. `null` reads
+   * the registry item instead.
    */
-  readonly statusLine: string | null;
+  readonly facts: HostRowVersionFacts | null;
   /** Row chrome is the caller's, since the two rows now sit in different boxes. */
   readonly className: string;
 }): ReactNode {
-  const { item, mutation } = props;
-  const isAuto = item.updatePolicy === "auto";
+  const { item, mutation, facts } = props;
+  const isAuto =
+    facts === null ? item.updatePolicy === "auto" : facts.autoUpdate;
+  const updateAsked =
+    facts === null ? item.status.updateState === "pending" : facts.updateAsked;
+  const line = facts === null ? null : facts.line;
   let status: ReactNode = null;
-  if (props.statusLine !== null) {
+  if (line !== null) {
     status = (
       <span
         className="shrink-0 text-ui-xs text-muted-foreground"
         data-testid={`host-update-line-${item.hostId}`}
       >
-        {props.statusLine}
+        {line}
       </span>
     );
-  } else if (item.status.updateState === "pending") {
+  } else if (updateAsked) {
     status = (
       <span
         className="shrink-0 rounded-sm border border-warning/30 bg-warning/10 px-1.5 py-px text-ui-xs text-warning-foreground"

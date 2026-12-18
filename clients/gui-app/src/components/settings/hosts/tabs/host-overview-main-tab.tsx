@@ -37,7 +37,7 @@ import {
   HostOverrideCountBadge,
 } from "@/components/settings/panels/host-overview-tabs";
 import { HostOverviewAnswerCard } from "@/components/settings/panels/host-overview-updates";
-import type { HostOverviewUpdatesTabProps } from "@/components/settings/panels/host-overview-updates-tab";
+import type { HostRowVersionFacts } from "@/components/settings/hosts/hosts-page-model";
 import {
   VersionPicker,
   type VersionPickerProps,
@@ -54,6 +54,16 @@ import { Button } from "@/components/ui/button";
 import type { HostOverrideSummaryEntry } from "@/hooks/environment/use-host-overrides-summary-query";
 import { useHostsPageStore } from "@/stores/settings/hosts-page-store";
 import { openMoveDialog } from "@/stores/settings/one-plan-move-store";
+
+/**
+ * Why the version list is withheld; the Auto-update switch stays. `null` when
+ * it is not withheld, and when updates are not manageable here: the answer
+ * card states that reason itself, directly above.
+ */
+export type HostVersionFallback =
+  | { readonly kind: "connecting"; readonly hostName: string }
+  | { readonly kind: "unreachable"; readonly hostName: string }
+  | null;
 
 export interface HostOverviewMainTabProps {
   readonly scope: HostScope;
@@ -77,11 +87,11 @@ export interface HostOverviewMainTabProps {
     readonly item: HostListItem;
     readonly mutation: UpdateHostVersionPolicyMutation;
     readonly writable: boolean;
-    readonly statusLine: string | null;
+    readonly facts: HostRowVersionFacts | null;
   } | null;
   readonly versions: VersionPickerProps | null;
   readonly inFlight: boolean;
-  readonly versionFallback: HostOverviewUpdatesTabProps["versionFallback"];
+  readonly versionFallback: HostVersionFallback;
   readonly sandbox: HostScopeSandbox | null;
   readonly inventoryBinding: EnvironmentHostBinding | null;
   readonly about: HostOverviewAboutSource | null;
@@ -245,7 +255,7 @@ function HostOverviewUpdatesGroup(props: {
   readonly autoUpdate: HostOverviewMainTabProps["autoUpdate"];
   readonly versions: VersionPickerProps | null;
   readonly inFlight: boolean;
-  readonly versionFallback: HostOverviewUpdatesTabProps["versionFallback"];
+  readonly versionFallback: HostVersionFallback;
 }): ReactNode {
   return (
     <div
@@ -265,7 +275,7 @@ function HostOverviewUpdatesGroup(props: {
             item={props.autoUpdate.item}
             mutation={props.autoUpdate.mutation}
             writable={props.autoUpdate.writable}
-            statusLine={props.autoUpdate.statusLine}
+            facts={props.autoUpdate.facts}
             className=""
           />
         </div>

@@ -9,7 +9,7 @@ import type {
 } from "@traycer/protocol/host/host-status";
 import type { HostDirectoryService } from "@/lib/host";
 import { authQueryKeys, hostQueryKeys } from "@/lib/query-keys";
-import { useAuthStore } from "@/stores/auth/auth-store";
+import { clearOnAccountChange } from "@/stores/auth/clear-on-account-change";
 
 type AnsweredDestroyState = Extract<
   HostSandboxState,
@@ -23,7 +23,6 @@ interface AnsweredDestroyMark {
 
 const answeredDestroyMarks = new Map<string, AnsweredDestroyMark>();
 let sandboxListReadOrder = 0;
-let clearsOnAccountChange = false;
 
 /**
  * The destroy answer still standing for this host. Only a sandbox-list read
@@ -34,24 +33,9 @@ export function answeredDestroyState(hostId: string): HostSandboxState | null {
   return answeredDestroyMarks.get(hostId)?.state ?? null;
 }
 
-/** Drops every mark so one test cannot pin the next. */
-export function clearAnsweredDestroyStates(): void {
-  answeredDestroyMarks.clear();
-}
-
 /** A mark belongs to the account that pressed: a sign-out or a switch drops them all. */
-function clearOnAccountChange(): void {
-  if (clearsOnAccountChange) return;
-  clearsOnAccountChange = true;
-  useAuthStore.subscribe((next, previous) => {
-    if (
-      next.contextMetadata?.userId !== previous.contextMetadata?.userId ||
-      next.status === "signed-out" ||
-      next.status === "signing-in"
-    ) {
-      answeredDestroyMarks.clear();
-    }
-  });
+function clearAnsweredDestroyMarks(): void {
+  answeredDestroyMarks.clear();
 }
 
 function isAnsweredDestroyState(
@@ -105,7 +89,7 @@ export function recordAnsweredDestroyState(
 ): void {
   if (!isCurrentAccount()) return;
   if (isAnsweredDestroyState(row.state)) {
-    clearOnAccountChange();
+    clearOnAccountChange(clearAnsweredDestroyMarks);
     answeredDestroyMarks.set(row.hostId, {
       state: row.state,
       readOrder: sandboxListReadOrder,

@@ -902,9 +902,16 @@ export function SandboxDestroyAllIdleDialog(props: {
     <SandboxDestroyAllIdleConfirmation
       mode="idle"
       targets={props.targets}
+      shortIds={null}
       onOpenChange={props.onOpenChange}
     />
   ) : null;
+}
+
+/** An offline sandbox offered for removal, with the short id its Hosts row shows. */
+export interface RemovableOfflineSandbox {
+  readonly sandbox: SandboxSummary;
+  readonly shortId: string;
 }
 
 /**
@@ -915,14 +922,19 @@ export function SandboxDestroyAllIdleDialog(props: {
  * offline non-automation sandboxes (`guard: "offline"`).
  */
 export function SandboxRemoveOfflineDialog(props: {
-  readonly targets: readonly SandboxSummary[];
+  readonly targets: readonly RemovableOfflineSandbox[];
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
 }): ReactNode {
   return props.open ? (
     <SandboxDestroyAllIdleConfirmation
       mode="offline"
-      targets={props.targets}
+      targets={props.targets.map((target) => target.sandbox)}
+      shortIds={
+        new Map(
+          props.targets.map((target) => [target.sandbox.id, target.shortId]),
+        )
+      }
       onOpenChange={props.onOpenChange}
     />
   ) : null;
@@ -941,11 +953,14 @@ function batchPrimaryLabel(
 function SandboxDestroyAllIdleConfirmation(props: {
   readonly mode: "idle" | "offline";
   readonly targets: readonly SandboxSummary[];
+  /** Each target's short id by sandbox id, so two of one name can be told apart; `null` lists names only. */
+  readonly shortIds: ReadonlyMap<string, string> | null;
   readonly onOpenChange: (open: boolean) => void;
 }): ReactNode {
   const [targets] = useState(() =>
     props.targets.filter((target) => target.kind !== "automation"),
   );
+  const [shortIds] = useState(() => props.shortIds);
   const [results, setResults] = useState<readonly SandboxBatchResult[] | null>(
     null,
   );
@@ -1006,9 +1021,24 @@ function SandboxDestroyAllIdleConfirmation(props: {
             data-testid="sandbox-destroy-all-idle-targets"
             className="flex max-h-60 flex-col overflow-y-auto"
           >
-            {targets.map((target) => (
-              <span key={target.id}>{target.displayName}</span>
-            ))}
+            {targets.map((target) => {
+              const shortId = shortIds?.get(target.id) ?? null;
+              return (
+                <span
+                  key={target.id}
+                  className="flex min-w-0 items-center gap-2"
+                >
+                  <span className="min-w-0 flex-1 truncate">
+                    {target.displayName}
+                  </span>
+                  {shortId === null ? null : (
+                    <span className="shrink-0 font-mono text-muted-foreground">
+                      {shortId}
+                    </span>
+                  )}
+                </span>
+              );
+            })}
           </span>
           Files on these sandboxes cannot be recovered; published conversations
           stay readable.

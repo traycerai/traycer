@@ -1,5 +1,6 @@
 import { createContext, useContext } from "react";
 import type { HostOverrideSummaryEntry } from "@/hooks/environment/use-host-overrides-summary-query";
+import type { HostRowVersionFacts } from "@/components/settings/hosts/hosts-page-model";
 
 export interface HostOverviewPageContextValue {
   /** Authoritative cloud environment ID, or `null` when the host's settings are local (`Local` pick or `Still local` computer). */
@@ -11,8 +12,8 @@ export interface HostOverviewPageContextValue {
   readonly isStillLocalViewedFromPersonal: boolean;
   readonly onOpenStillLocalSettings: (() => void) | null;
   readonly duplicateShortId: string | null;
-  /** The selected row's version line, shown on its Auto-update row. */
-  readonly versionLine: string | null;
+  /** The selected row's update facts, which its Auto-update row reads. */
+  readonly versionFacts: HostRowVersionFacts | null;
   readonly overrideEntries: readonly HostOverrideSummaryEntry[];
 }
 

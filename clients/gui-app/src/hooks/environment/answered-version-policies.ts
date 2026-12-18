@@ -1,37 +1,27 @@
 import type { QueryClient } from "@tanstack/react-query";
+import type { HostVersionPolicyResult } from "@traycer-clients/shared/host-client/host-version-policy-fetcher";
 import type { EnvironmentHostListResponseV13 } from "@traycer/protocol/host/environment/contracts";
 import { hostQueryKeys } from "@/lib/query-keys";
-import { useAuthStore } from "@/stores/auth/auth-store";
+import { clearOnAccountChange } from "@/stores/auth/clear-on-account-change";
 
 const HOST_LIST_METHOD = "environment.host.list";
 
-interface AnsweredDesiredVersion {
-  readonly version: string;
+/** What a version-policy write's answer says the host now holds. */
+export type AnsweredVersionPolicy = Pick<
+  HostVersionPolicyResult,
+  "updatePolicy" | "desiredVersion"
+>;
+
+interface AnsweredPolicyMark extends AnsweredVersionPolicy {
   readonly readOrder: number;
 }
 
-const answeredDesiredVersions = new Map<string, AnsweredDesiredVersion>();
+const answeredPolicies = new Map<string, AnsweredPolicyMark>();
 let hostListReadOrder = 0;
-let clearsOnAccountChange = false;
 
 /** An answer belongs to the account that pressed: a sign-out or a switch drops them all. */
-function clearOnAccountChange(): void {
-  if (clearsOnAccountChange) return;
-  clearsOnAccountChange = true;
-  useAuthStore.subscribe((next, previous) => {
-    if (
-      next.contextMetadata?.userId !== previous.contextMetadata?.userId ||
-      next.status === "signed-out" ||
-      next.status === "signing-in"
-    ) {
-      answeredDesiredVersions.clear();
-    }
-  });
-}
-
-/** Drops every answer so one test cannot pin the next. */
-export function clearAnsweredDesiredVersions(): void {
-  answeredDesiredVersions.clear();
+function clearAnsweredPolicies(): void {
+  answeredPolicies.clear();
 }
 
 /**
@@ -49,41 +39,42 @@ export function noteHostListReadStarted(): number {
  * was sent written on top of it. A read sent after an answer speaks for that
  * host and retires the answer.
  */
-export function withAnsweredDesiredVersions(
+export function withAnsweredVersionPolicies(
   response: EnvironmentHostListResponseV13,
   readOrder: number,
 ): EnvironmentHostListResponseV13 {
-  if (answeredDesiredVersions.size === 0) return response;
+  if (answeredPolicies.size === 0) return response;
   return withHosts(
     response,
     response.hosts.map((host) => {
-      const answered = answeredDesiredVersions.get(host.hostId);
+      const answered = answeredPolicies.get(host.hostId);
       if (answered === undefined) return host;
       if (readOrder > answered.readOrder) {
-        answeredDesiredVersions.delete(host.hostId);
+        answeredPolicies.delete(host.hostId);
         return host;
       }
-      if (host.desiredVersion === answered.version) return host;
-      return { ...host, desiredVersion: answered.version };
+      return withPolicy(host, answered);
     }),
   );
 }
 
 /**
  * A version-policy write's answer, written onto every cached host list in
- * the turn it lands, so the row and the Update count change with the answer.
- * A host-list read sent before it cannot bring the old desired version back.
+ * the turn it lands, so the row, its Auto-update switch and the Update count
+ * change with the answer. A host-list read sent before it cannot bring the
+ * old policy back.
  */
-export function recordAnsweredDesiredVersion(
+export function recordAnsweredVersionPolicy(
   client: QueryClient,
   hostId: string,
-  version: string,
+  policy: AnsweredVersionPolicy,
   isCurrentAccount: () => boolean,
 ): void {
   if (!isCurrentAccount()) return;
-  clearOnAccountChange();
-  answeredDesiredVersions.set(hostId, {
-    version,
+  clearOnAccountChange(clearAnsweredPolicies);
+  answeredPolicies.set(hostId, {
+    updatePolicy: policy.updatePolicy,
+    desiredVersion: policy.desiredVersion,
     readOrder: hostListReadOrder,
   });
   for (const query of client.getQueryCache().findAll()) {
@@ -91,24 +82,30 @@ export function recordAnsweredDesiredVersion(
       continue;
     const data: unknown = query.state.data;
     if (!isHostListResponse(data)) continue;
-    const next = withDesiredVersion(data, hostId, version);
+    const next = withHosts(
+      data,
+      data.hosts.map((host) =>
+        host.hostId === hostId ? withPolicy(host, policy) : host,
+      ),
+    );
     if (next !== data) client.setQueryData(query.queryKey, next);
   }
 }
 
-function withDesiredVersion(
-  response: EnvironmentHostListResponseV13,
-  hostId: string,
-  version: string,
-): EnvironmentHostListResponseV13 {
-  return withHosts(
-    response,
-    response.hosts.map((host) =>
-      host.hostId !== hostId || host.desiredVersion === version
-        ? host
-        : { ...host, desiredVersion: version },
-    ),
-  );
+function withPolicy<
+  Host extends EnvironmentHostListResponseV13["hosts"][number],
+>(host: Host, policy: AnsweredVersionPolicy): Host {
+  if (
+    host.updatePolicy === policy.updatePolicy &&
+    host.desiredVersion === policy.desiredVersion
+  ) {
+    return host;
+  }
+  return {
+    ...host,
+    updatePolicy: policy.updatePolicy,
+    desiredVersion: policy.desiredVersion,
+  };
 }
 
 /** The response with these hosts; the same response when none changed, so the cache keeps it. */

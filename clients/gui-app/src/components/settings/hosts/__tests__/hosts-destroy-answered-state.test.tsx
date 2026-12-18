@@ -39,10 +39,7 @@ import {
   type SandboxBatchResult,
   type SandboxDestroyBatchRequest,
 } from "@/hooks/sandboxes/use-sandbox-destroy-batch-mutation";
-import {
-  answeredDestroyState,
-  clearAnsweredDestroyStates,
-} from "@/hooks/sandboxes/record-answered-destroy-state";
+import { answeredDestroyState } from "@/hooks/sandboxes/record-answered-destroy-state";
 import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { registerHostPickerDirectory } from "@/hooks/host/use-host-picker-list";
 import { createFakeSandboxBinding } from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
@@ -64,6 +61,7 @@ import type {
   SandboxSummary,
   UserSandboxCost,
 } from "@traycer/protocol/host/sandbox-control";
+import { installListLayout } from "./hosts-list-layout";
 
 const HOST = "sandbox-host";
 const OTHER = "other-sandbox";
@@ -850,62 +848,6 @@ async function runRelease(): Promise<void> {
   expect(headingCount("Offline")).toBe("· 1");
 }
 
-function paneHeight(element: Element): number {
-  return element.getAttribute("data-testid") === "hosts-virtual-scroll"
-    ? 640
-    : 36;
-}
-
-function restoreProperty(
-  target: object,
-  key: "getBoundingClientRect" | "offsetHeight" | "clientHeight",
-  previous: PropertyDescriptor | undefined,
-): void {
-  if (previous === undefined) {
-    Reflect.deleteProperty(target, key);
-    return;
-  }
-  Object.defineProperty(target, key, previous);
-}
-
-function installListLayout(): () => void {
-  const previousRect = Object.getOwnPropertyDescriptor(
-    Element.prototype,
-    "getBoundingClientRect",
-  );
-  const previousOffset = Object.getOwnPropertyDescriptor(
-    HTMLElement.prototype,
-    "offsetHeight",
-  );
-  const previousClient = Object.getOwnPropertyDescriptor(
-    HTMLElement.prototype,
-    "clientHeight",
-  );
-  Object.defineProperty(Element.prototype, "getBoundingClientRect", {
-    configurable: true,
-    value(this: Element): DOMRect {
-      return new DOMRect(0, 0, 280, paneHeight(this));
-    },
-  });
-  Object.defineProperty(HTMLElement.prototype, "offsetHeight", {
-    configurable: true,
-    get(this: HTMLElement): number {
-      return paneHeight(this);
-    },
-  });
-  Object.defineProperty(HTMLElement.prototype, "clientHeight", {
-    configurable: true,
-    get(this: HTMLElement): number {
-      return paneHeight(this);
-    },
-  });
-  return () => {
-    restoreProperty(Element.prototype, "getBoundingClientRect", previousRect);
-    restoreProperty(HTMLElement.prototype, "offsetHeight", previousOffset);
-    restoreProperty(HTMLElement.prototype, "clientHeight", previousClient);
-  };
-}
-
 describe("a destroy answer keeps the host list and the directory on one state", () => {
   beforeEach(() => {
     notifyManager.setScheduler(queueMicrotask);
@@ -934,7 +876,6 @@ describe("a destroy answer keeps the host list and the directory on one state", 
     restoreListLayout = null;
     useAuthStore.setState(useAuthStore.getInitialState(), true);
     useEndedSandboxHostsStore.setState({ byHostId: {} });
-    clearAnsweredDestroyStates();
   });
 
   it("drops the row at once when the omitting list read lands before the stale directory read", async () => {
@@ -986,6 +927,33 @@ describe("a destroy answer keeps the host list and the directory on one state", 
       });
     });
     expect(answeredDestroyState(HOST)).toBeNull();
+  });
+
+  it("drops the answered destroys on sign-out", async () => {
+    const harness = await paint("single");
+    const omitting = harness.lists.hold();
+    expect(
+      await pressAndAnswer(harness, "single", destroyAnswer("destroyed")),
+    ).toBe(true);
+    await omitting.sent;
+    omitting.answer(emptyList());
+    await settle(harness.client, harness.listKey);
+    expect(answeredDestroyState(HOST)).toBe("destroyed");
+    act(() => {
+      useAuthStore.setState({ status: "signed-out", contextMetadata: null });
+    });
+    expect(answeredDestroyState(HOST)).toBeNull();
+  });
+
+  it("an answer whose row is in another state sets no mark", async () => {
+    const harness = await paint("single");
+    await pressAndAnswer(harness, "single", {
+      kind: "ok",
+      settled: false,
+      sandbox: testRow("failed"),
+    });
+    expect(answeredDestroyState(HOST)).toBeNull();
+    expect(screen.getByTestId(ROW_ID)).toBeTruthy();
   });
 
   it("a directory refresh sent before the note commits under it; one sent after replaces it", async () => {

@@ -151,12 +151,15 @@ function assertPresentation(envHosts: readonly HostListRowItem[]): void {
   );
   expect(headings).toEqual(["Awake", "Suspended", "Offline"]);
   expect(
-    presentation.removableOfflineSandboxes.map((sandbox) => sandbox.id).sort(),
+    presentation.removableOfflineSandboxes
+      .map((target) => target.sandbox.id)
+      .sort(),
   ).toEqual(["sbx-failed-agent", "sbx-stopped-agent"]);
   expect(
     presentation.removableOfflineSandboxes.some(
-      (sandbox) =>
-        sandbox.state === "suspended" || sandbox.kind === "automation",
+      (target) =>
+        target.sandbox.state === "suspended" ||
+        target.sandbox.kind === "automation",
     ),
   ).toBe(false);
 }

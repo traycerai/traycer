@@ -72,7 +72,6 @@ import {
   inFlightUpdateKind,
 } from "@/components/settings/panels/host-overview-status-model";
 import { useHostUpdateCompletion } from "@/hooks/host/use-host-update-completion";
-import type { HostOverviewUpdatesTabProps } from "@/components/settings/panels/host-overview-updates-tab";
 import {
   HostOverviewPortsCount,
   HostOverviewPortsTab,
@@ -91,7 +90,10 @@ import {
 import { useConfigurationName } from "@/components/settings/environment/team-pick-label";
 import { useHostOverviewPageContext } from "@/components/settings/hosts/host-overview-page-context";
 import { countOverridesByHostTab } from "@/components/settings/hosts/hosts-page-model";
-import { HostOverviewMainTab } from "@/components/settings/hosts/tabs/host-overview-main-tab";
+import {
+  HostOverviewMainTab,
+  type HostVersionFallback,
+} from "@/components/settings/hosts/tabs/host-overview-main-tab";
 import { HostProvidersTab } from "@/components/settings/hosts/tabs/host-providers-tab";
 import { HostVariablesTab } from "@/components/settings/hosts/tabs/host-variables-tab";
 import { HostDiagnosticsTab } from "@/components/settings/panels/diagnostics-settings-panel";
@@ -2038,7 +2040,7 @@ export function HostOverviewPanel(props: {
   // a usable host whose own operation is restarting, reconnecting, or verifying.
   const connecting =
     scope.status === "connecting" || host.health.state === "restarting";
-  let versionFallback: HostOverviewUpdatesTabProps["versionFallback"] = null;
+  let versionFallback: HostVersionFallback = null;
   if (!connecting && versionConnecting) {
     versionFallback = { kind: "connecting", hostName: displayName };
   } else if (!connecting && !usable) {
@@ -2102,7 +2104,7 @@ export function HostOverviewPanel(props: {
               item: registryItem,
               mutation: policyMutation,
               writable: policyWritable,
-              statusLine: pageCtx?.versionLine ?? null,
+              facts: pageCtx?.versionFacts ?? null,
             }
       }
       versions={

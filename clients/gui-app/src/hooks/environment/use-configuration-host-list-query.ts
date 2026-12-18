@@ -8,10 +8,6 @@ import type { EnvironmentHostListResponseV13 } from "@traycer/protocol/host/envi
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import {
-  noteHostListReadStarted,
-  withAnsweredDesiredVersions,
-} from "@/hooks/environment/answered-desired-versions";
-import {
   environmentCloudQuery,
   useEnvironmentCloud,
   useEnvironmentCloudAnswers,
@@ -46,11 +42,7 @@ export function useConfigurationHostListQuery(args: {
     queryOptions<EnvironmentHostListResponseV13, HostRpcError>({
       ...tablePolling,
       ...environmentCloudQuery(METHOD, { environmentId }, viewerId, []),
-      queryFn: async () => {
-        const readOrder = noteHostListReadStarted();
-        const answer = await answers().hostList(environmentId);
-        return withAnsweredDesiredVersions(answer, readOrder);
-      },
+      queryFn: () => answers().hostList(environmentId),
       ...(args.gcTime === undefined ? {} : { gcTime: args.gcTime }),
       enabled:
         args.enabled && cloud !== null && viewerId.length > 0 && authorized,

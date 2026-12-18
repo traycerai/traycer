@@ -11,7 +11,10 @@ import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import { AuthService } from "@/lib/auth/auth-service";
 import { HostRuntimeTestProvider } from "@/lib/host/__tests__/host-runtime-test-provider";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
-import { SandboxRemoveOfflineDialog } from "@/components/hosts/sandbox-confirm-dialogs";
+import {
+  SandboxRemoveOfflineDialog,
+  type RemovableOfflineSandbox,
+} from "@/components/hosts/sandbox-confirm-dialogs";
 
 function row(
   id: string,
@@ -28,8 +31,12 @@ function row(
   });
 }
 
+function offered(sandbox: SandboxSummary): RemovableOfflineSandbox {
+  return { sandbox, shortId: sandbox.hostId.slice(-4) };
+}
+
 function renderDialog(
-  targets: readonly SandboxSummary[],
+  targets: readonly RemovableOfflineSandbox[],
   onOpenChange: (open: boolean) => void,
 ): void {
   const client = new QueryClient({
@@ -68,7 +75,7 @@ describe("Remove N offline sandboxes", () => {
       .spyOn(AuthService.prototype, "destroySandbox")
       .mockResolvedValue({ kind: "ok", settled: true });
 
-    renderDialog(listed, () => undefined);
+    renderDialog(listed.map(offered), () => undefined);
     const names = screen.getByTestId("sandbox-destroy-all-idle-targets");
     expect(names.textContent).toContain("failed-box");
     expect(names.textContent).toContain("stopped-box");
@@ -100,6 +107,28 @@ describe("Remove N offline sandboxes", () => {
     expect([...destroyedIds].sort()).toEqual(["failed-box", "stopped-box"]);
   });
 
+  it("tells two sandboxes of one name apart by the short id each row shows", () => {
+    const first = {
+      ...row("venue-a", "stopped", "agent"),
+      displayName: "Venue",
+    };
+    const second = {
+      ...row("venue-b", "failed", "agent"),
+      displayName: "Venue",
+    };
+    renderDialog(
+      [
+        { sandbox: first, shortId: "a1b2" },
+        { sandbox: second, shortId: "c3d4" },
+      ],
+      () => undefined,
+    );
+    const lines = [
+      ...screen.getByTestId("sandbox-destroy-all-idle-targets").children,
+    ].map((line) => line.textContent);
+    expect(lines).toEqual(["Venuea1b2", "Venuec3d4"]);
+  });
+
   it("does not list or destroy when Cancel is pressed", async () => {
     const stopped = row("stopped-box", "stopped", "agent");
     const listSandboxes = vi
@@ -109,7 +138,7 @@ describe("Remove N offline sandboxes", () => {
       .spyOn(AuthService.prototype, "destroySandbox")
       .mockResolvedValue({ kind: "ok", settled: true });
     const onOpenChange = vi.fn();
-    renderDialog([stopped], onOpenChange);
+    renderDialog([offered(stopped)], onOpenChange);
     await act(() => {
       fireEvent.click(screen.getByTestId("confirm-cancel"));
       return Promise.resolve();

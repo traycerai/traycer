@@ -1,5 +1,6 @@
 import { vi } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { createElement } from "react";
 import { afterEach, describe, expect, it } from "vitest";
 import { mockRemoteHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
@@ -93,11 +94,12 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", async (original) => ({
   useCloudChatViewerId: () => "user-me",
 }));
 
-registerSweepHarness("phone");
+registerSweepHarness("desktop");
 afterEach(cleanup);
 
 describe("settings cloud sweep, a computer below the minimum host version: served by Traycer cloud", () => {
-  it("diagnostics holds its body hidden behind the update notice, and the hidden body's reads stay out of the report", async () => {
+  it("the host's Diagnostics and Worktrees tabs hold their bodies hidden behind the update notice, and the hidden bodies' reads stay out of the report", async () => {
+    const user = userEvent.setup();
     selectComputerScope("host-group", STUDIO_ID, "Studio");
     const { SettingsPanelForSection } =
       await import("@/components/settings/settings-modal-content");
@@ -108,9 +110,23 @@ describe("settings cloud sweep, a computer below the minimum host version: serve
     );
     await settle();
 
-    expect(screen.getByTestId("host-scope-update-needed")).toBeTruthy();
+    // The Hosts page opens Studio's detail on its Diagnostics tab.
+    expect(
+      within(
+        screen.getByTestId("host-overview-tab-panel-diagnostics"),
+      ).getByTestId("host-scope-update-needed"),
+    ).toBeTruthy();
     // The hidden body did read with no computer, so the filter has work to do.
     expect(concealedNullBoundReads()).toEqual(["diagnostics.logs.list@none"]);
+    expect(refusalReport()).toEqual([]);
+
+    await user.click(screen.getByTestId("host-overview-tab-worktrees"));
+    await settle();
+    expect(
+      within(
+        screen.getByTestId("host-overview-tab-panel-worktrees"),
+      ).getByTestId("host-scope-update-needed"),
+    ).toBeTruthy();
     expect(refusalReport()).toEqual([]);
   });
 });

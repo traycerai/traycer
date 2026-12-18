@@ -37,6 +37,10 @@ import type {
 } from "@traycer/protocol/host/environment/configuration-contracts";
 import type { EnvironmentHostListResponseV13 } from "@traycer/protocol/host/environment/contracts";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
+import {
+  noteHostListReadStarted,
+  withAnsweredVersionPolicies,
+} from "@/hooks/environment/answered-version-policies";
 import { useSaveNotice } from "@/hooks/environment/use-save-notice";
 import type { HostScopedMutationContext } from "@/hooks/host/use-host-scoped-mutation";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
@@ -318,10 +322,17 @@ export function beginEnvironmentCloudAnswers(
 ): EnvironmentCloudAnswers {
   const cloud = source === null ? null : source();
   return {
-    hostList: (environmentId) =>
-      readOnOperation(cloud, "environment.host.list", (bound) =>
-        readConfigurationHostList(bound, environmentId),
-      ),
+    // Every reader of a host list sends it here, so each read is ordered
+    // against version-policy answers whichever query observer sent it.
+    hostList: async (environmentId) => {
+      const readOrder = noteHostListReadStarted();
+      const answer = await readOnOperation(
+        cloud,
+        "environment.host.list",
+        (bound) => readConfigurationHostList(bound, environmentId),
+      );
+      return withAnsweredVersionPolicies(answer, readOrder);
+    },
     history: (request) =>
       readOnOperation(cloud, "environment.history", (bound) =>
         readConfigurationHistory(bound, request),

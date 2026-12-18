@@ -22,6 +22,12 @@ import {
   sandboxHostListItemFixture,
   sandboxSummaryFixture,
 } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import {
+  noteHostListReadStarted,
+  recordAnsweredVersionPolicy,
+  withAnsweredVersionPolicies,
+} from "@/hooks/environment/answered-version-policies";
+import { useAuthStore } from "@/stores/auth/auth-store";
 
 const LATEST = "2.0.1";
 const BEHIND = "2.0.0";
@@ -113,24 +119,33 @@ function AutoUpdateRow(props: {
       item={props.item}
       mutation={mutation}
       writable
-      statusLine={props.row.versionLine}
+      facts={props.row.versionFacts}
       className=""
     />
   );
 }
 
-function renderRow(hostId: string, state: HostState): void {
+/** The row as the host list holds `listed`, beside a registry row holding `registered`. */
+function renderRowBeside(
+  hostId: string,
+  listed: HostState,
+  registered: HostState,
+): void {
   const client = new QueryClient({
     defaultOptions: { mutations: { retry: false } },
   });
   render(
     <QueryClientProvider client={client}>
       <AutoUpdateRow
-        item={registryRow(hostId, state)}
-        row={rowFor(hostId, state)}
+        item={registryRow(hostId, registered)}
+        row={rowFor(hostId, listed)}
       />
     </QueryClientProvider>,
   );
+}
+
+function renderRow(hostId: string, state: HostState): void {
+  renderRowBeside(hostId, state, state);
 }
 
 const ONLINE_BEHIND: HostState = {
@@ -179,6 +194,11 @@ describe("a host's version line on the Hosts page", () => {
       "Updates when it resumes",
     ],
     [
+      "an online computer asked for the newest version",
+      { ...ONLINE_BEHIND, desiredVersion: "latest:01press" },
+      "Updating to 2.0.1",
+    ],
+    [
       "an offline computer with Auto-update on",
       { ...ONLINE_BEHIND, reachable: false, updatePolicy: "auto" as const },
       "Updates when it is next online",
@@ -205,5 +225,54 @@ describe("a host's version line on the Hosts page", () => {
     });
     expect(screen.queryByTestId("host-update-line-host-1")).toBeNull();
     expect(screen.getByTestId("host-update-pill-host-1")).toBeTruthy();
+  });
+
+  it("reads Auto-update and the asked version from the host list, not the registry row beside it", () => {
+    renderRowBeside(
+      "host-1",
+      { ...ONLINE_BEHIND, updatePolicy: "auto" },
+      ONLINE_BEHIND,
+    );
+    expect(
+      screen
+        .getByTestId("host-auto-update-host-1")
+        .getAttribute("aria-checked"),
+    ).toBe("true");
+    expect(screen.getByTestId("host-update-line-host-1").textContent).toBe(
+      "2.0.1 installs on its own",
+    );
+  });
+});
+
+describe("an answered version policy across an account change", () => {
+  afterEach(() => {
+    useAuthStore.setState(useAuthStore.getInitialState(), true);
+  });
+
+  it("another person signing in drops it, so a host-list read sent before it reads as it was sent", () => {
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "user-a", username: "A" },
+    });
+    const readOrder = noteHostListReadStarted();
+    recordAnsweredVersionPolicy(
+      new QueryClient(),
+      "host-1",
+      { updatePolicy: "auto", desiredVersion: LATEST },
+      () => true,
+    );
+    const sent = { hosts: [record("host-1", ONLINE_BEHIND)] };
+    expect(withAnsweredVersionPolicies(sent, readOrder).hosts[0]).toMatchObject(
+      {
+        updatePolicy: "auto",
+        desiredVersion: LATEST,
+      },
+    );
+
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "user-b", username: "B" },
+    });
+    expect(withAnsweredVersionPolicies(sent, readOrder)).toBe(sent);
   });
 });

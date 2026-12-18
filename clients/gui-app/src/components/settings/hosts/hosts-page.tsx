@@ -71,7 +71,6 @@ import {
 import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { ORDERED_PROVIDERS } from "@/lib/provider-ordering";
-import { listedSandboxRows } from "@/lib/sandboxes/listed-sandbox-rows";
 import {
   configurationOf,
   type EnvironmentPick,
@@ -285,10 +284,7 @@ function useHostsPageInventory(
     [overridesSummaryQuery.data],
   );
   const sandboxList = useSandboxList().data ?? null;
-  const listedSandboxes = useMemo(
-    () => (sandboxList === null ? null : listedSandboxRows(sandboxList)),
-    [sandboxList],
-  );
+  const listedSandboxes = sandboxList === null ? null : sandboxList.sandboxes;
 
   const envName = resolvePageEnvironmentName({
     pick,
@@ -379,12 +375,15 @@ function findActiveStillLocalRow(input: {
 function resolveSelectedHostId(input: {
   readonly activeStillLocalRow: HostListRowItem | null;
   readonly scopeHostId: string | null;
+  /** A saved computer that left this configuration: no row is open while it shows. */
+  readonly selectionVanished: boolean;
   readonly rowById: ReadonlyMap<string, HostListRowItem>;
   readonly candidateRows: readonly HostListRowItem[];
 }): string | null {
   if (input.activeStillLocalRow !== null) {
     return input.activeStillLocalRow.hostId;
   }
+  if (input.selectionVanished) return null;
   if (input.scopeHostId !== null && input.rowById.has(input.scopeHostId)) {
     return input.scopeHostId;
   }
@@ -478,6 +477,7 @@ function useHostsSelectionAndDetailScope(input: {
   const selectedHostId = resolveSelectedHostId({
     activeStillLocalRow,
     scopeHostId: scope.hostId,
+    selectionVanished: scope.vanishedSelection !== null,
     rowById,
     candidateRows,
   });
@@ -710,14 +710,14 @@ function selectedRowDetail(
   row: HostListRowItem | null,
 ): Pick<
   HostOverviewPageContextValue,
-  "duplicateShortId" | "versionLine" | "overrideEntries"
+  "duplicateShortId" | "versionFacts" | "overrideEntries"
 > {
   if (row === null) {
-    return { duplicateShortId: null, versionLine: null, overrideEntries: [] };
+    return { duplicateShortId: null, versionFacts: null, overrideEntries: [] };
   }
   return {
     duplicateShortId: row.isDuplicateName ? row.shortId : null,
-    versionLine: row.versionLine,
+    versionFacts: row.versionFacts,
     overrideEntries: row.overrideEntries,
   };
 }

@@ -5,6 +5,8 @@ import {
   type HostSandboxState,
 } from "@traycer/protocol/host/host-status";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
+import { HOST_DESIRED_VERSION_LATEST } from "@traycer/protocol/host/version";
+import type { RemovableOfflineSandbox } from "@/components/hosts/sandbox-confirm-dialogs";
 import {
   buildShortHostIds,
   formatHostsCountWord,
@@ -177,14 +179,29 @@ export interface HostListRowItem {
   /** True when this host can be updated now (or queued while suspended) and caller has a valid write route. */
   readonly canUpdate: boolean;
   readonly isQueuedForUpdate: boolean;
-  /** The host's version line on its Overview; `null` says nothing. */
-  readonly versionLine: string | null;
+  /**
+   * What the environment host list says about this host's updates, the one
+   * source its Overview's version line, Auto-update switch and pending tag
+   * read. `null` when the list carries no record for it.
+   */
+  readonly versionFacts: HostRowVersionFacts | null;
   readonly overrideEntries: readonly HostOverrideSummaryEntry[];
   readonly hasDifferences: boolean;
 }
 
 export const SUSPENDED_SANDBOXES_INITIAL_LIMIT = 4;
 export const SEARCH_FIELD_VISIBLE_ROW_THRESHOLD = 8;
+
+function isUpdateAsked(
+  currentVersion: string | null,
+  desiredVersion: string | null,
+): boolean {
+  return (
+    currentVersion !== null &&
+    desiredVersion !== null &&
+    (compareSemver(currentVersion, desiredVersion) ?? 0) < 0
+  );
+}
 
 function isDesiredUpdateQueued(
   currentNorm: string | null,
@@ -243,6 +260,15 @@ export function computeHostUpdateEligibility(input: {
     return { canUpdate: cmp !== null && cmp < 0, isQueuedForUpdate: false };
   }
   return { canUpdate: input.scopeUpdateAvailable, isQueuedForUpdate: false };
+}
+
+/** One host's update facts, all read from its environment host list record. */
+export interface HostRowVersionFacts {
+  /** The version line; `null` says nothing. */
+  readonly line: string | null;
+  readonly autoUpdate: boolean;
+  /** An update was asked and the host does not run it yet. */
+  readonly updateAsked: boolean;
 }
 
 /** An awake or online host whose asked update is not applied yet. */
@@ -329,6 +355,11 @@ export interface BuildHostsPageRowsInput {
     readonly name: string;
   }>;
   readonly scopeHosts: readonly HostScopeOption[];
+  /**
+   * The server's sandbox list as it answered, destroyed rows included: it
+   * owns a sandbox's lifecycle, so its destroy outranks the older state the
+   * directory and the host list mirror. `null` until it answers.
+   */
   readonly listedSandboxes: readonly SandboxSummary[] | null;
   readonly summaryByHostId: ReadonlyMap<
     string,
@@ -492,15 +523,17 @@ function resolveSandboxStateAndBucket(
   scopeHost: HostScopeOption | undefined,
   sbSummary: SandboxSummary | null,
   record: EnvironmentHostRecordV13 | undefined,
+  serverDestroy: HostSandboxState | null,
 ): {
   readonly sandboxState: HostSandboxState;
   readonly sandboxBucket: HostSandboxBucket;
 } {
-  const answered = preferredAnsweredDestroy(scopeHost, sbSummary, record);
-  if (answered !== null) {
+  const destroy =
+    preferredAnsweredDestroy(scopeHost, sbSummary, record) ?? serverDestroy;
+  if (destroy !== null) {
     return {
-      sandboxState: answered,
-      sandboxBucket: classifySandboxBucket(answered),
+      sandboxState: destroy,
+      sandboxBucket: classifySandboxBucket(destroy),
     };
   }
   const recordState = isHostSandboxState(record?.sandboxState)
@@ -606,7 +639,11 @@ interface ShortHostIdEntry {
 interface RowBuildContext {
   readonly input: BuildHostsPageRowsInput;
   readonly scopeById: ReadonlyMap<string, HostScopeOption>;
+  /** The server's rows that are not destroyed, or `null` until it answers. */
+  readonly liveSandboxes: readonly SandboxSummary[] | null;
   readonly sandboxByHostId: ReadonlyMap<string, SandboxSummary>;
+  /** Hosts whose only server row is destroyed. */
+  readonly destroyedSandboxHostIds: ReadonlySet<string>;
   readonly recordById: ReadonlyMap<string, EnvironmentHostRecordV13>;
   readonly fallbackNameById: ReadonlyMap<string, string>;
   readonly fallbackThisMacIds: ReadonlySet<string>;
@@ -628,8 +665,20 @@ function detectIsSandboxRow(
     record?.kind === "sandbox" ||
     ctx.fallbackSandboxIds.has(hostId) ||
     (scopeHost !== undefined && scopeHost.sandbox !== null) ||
-    sbSummary !== null
+    sbSummary !== null ||
+    ctx.destroyedSandboxHostIds.has(hostId)
   );
+}
+
+/** The server's destroy for this host, which no older mirrored state undoes. */
+function serverDestroyState(
+  ctx: RowBuildContext,
+  hostId: string,
+): HostSandboxState | null {
+  if (ctx.destroyedSandboxHostIds.has(hostId)) return "destroyed";
+  return ctx.sandboxByHostId.get(hostId)?.state === "destroying"
+    ? "destroying"
+    : null;
 }
 
 function resolveRowIdentity(input: {
@@ -684,15 +733,37 @@ function resolveRowVersions(
   readonly latestAvailableVersion: string | null;
   readonly updatesExternallyManaged: boolean;
 } {
+  const latestAvailableVersion =
+    normalizeSemver(record?.latestAvailableVersion) ?? ctx.highestLatest;
   return {
     currentVersion:
       normalizeSemver(scopeHost?.version) ??
       normalizeSemver(record?.appVersion),
-    desiredVersion: normalizeSemver(record?.desiredVersion),
-    latestAvailableVersion:
-      normalizeSemver(record?.latestAvailableVersion) ?? ctx.highestLatest,
+    desiredVersion: askedVersion(
+      record?.desiredVersion ?? null,
+      latestAvailableVersion,
+    ),
+    latestAvailableVersion,
     updatesExternallyManaged: record?.updatesExternallyManaged ?? false,
   };
+}
+
+/**
+ * The version a stored desired version asks for. A request for the newest
+ * (`latest`, stored as `latest:<press>`) asks for the latest release.
+ */
+function askedVersion(
+  desiredVersion: string | null,
+  latestAvailableVersion: string | null,
+): string | null {
+  if (
+    desiredVersion !== null &&
+    desiredVersion.split(":")[0] === HOST_DESIRED_VERSION_LATEST &&
+    !desiredVersion.includes(".")
+  ) {
+    return latestAvailableVersion;
+  }
+  return normalizeSemver(desiredVersion);
 }
 
 function resolveRowPolicyRoute(
@@ -707,7 +778,7 @@ function resolveRowPolicyRoute(
   return resolveHostPolicyWriteRoute({
     hostId,
     isTeamSandbox,
-    listedSandboxes: ctx.input.listedSandboxes,
+    listedSandboxes: ctx.liveSandboxes,
   });
 }
 
@@ -777,7 +848,12 @@ function buildSingleHostRow(
   const isSandbox = detectIsSandboxRow(ctx, hostId, isStillLocal, sbSummary);
 
   const sandboxResolved = isSandbox
-    ? resolveSandboxStateAndBucket(scopeHost, sbSummary, record)
+    ? resolveSandboxStateAndBucket(
+        scopeHost,
+        sbSummary,
+        record,
+        serverDestroyState(ctx, hostId),
+      )
     : null;
   if (
     sandboxResolved !== null &&
@@ -827,16 +903,26 @@ function buildSingleHostRow(
     policyRoute,
   });
 
-  const versionLine = hostVersionLine({
-    kind,
-    isOnline: displayStatus.isOnline,
-    sandboxBucket,
-    currentVersion: versions.currentVersion,
-    desiredVersion: versions.desiredVersion,
-    latestAvailableVersion: versions.latestAvailableVersion,
-    updatesExternallyManaged: versions.updatesExternallyManaged,
-    autoUpdate: record?.updatePolicy === "auto",
-  });
+  const versionFacts =
+    record === undefined
+      ? null
+      : {
+          line: hostVersionLine({
+            kind,
+            isOnline: displayStatus.isOnline,
+            sandboxBucket,
+            currentVersion: versions.currentVersion,
+            desiredVersion: versions.desiredVersion,
+            latestAvailableVersion: versions.latestAvailableVersion,
+            updatesExternallyManaged: versions.updatesExternallyManaged,
+            autoUpdate: record.updatePolicy === "auto",
+          }),
+          autoUpdate: record.updatePolicy === "auto",
+          updateAsked: isUpdateAsked(
+            versions.currentVersion,
+            versions.desiredVersion,
+          ),
+        };
 
   const { overrideEntries, hasDifferences } = resolveHostDifferences({
     isStillLocal,
@@ -862,7 +948,7 @@ function buildSingleHostRow(
     policyRoute,
     canUpdate,
     isQueuedForUpdate,
-    versionLine,
+    versionFacts,
     overrideEntries,
     hasDifferences,
   };
@@ -874,8 +960,19 @@ export function buildHostsPageRows(input: BuildHostsPageRowsInput): {
   readonly latestVersion: string | null;
 } {
   const scopeById = new Map(input.scopeHosts.map((h) => [h.hostId, h]));
+  const liveSandboxes =
+    input.listedSandboxes === null
+      ? null
+      : input.listedSandboxes.filter((sb) => sb.state !== "destroyed");
   const sandboxByHostId = new Map(
-    (input.listedSandboxes ?? []).map((sb) => [sb.hostId, sb]),
+    (liveSandboxes ?? []).map((sb) => [sb.hostId, sb]),
+  );
+  const destroyedSandboxHostIds = new Set(
+    (input.listedSandboxes ?? []).flatMap((sb) =>
+      sb.state === "destroyed" && !sandboxByHostId.has(sb.hostId)
+        ? [sb.hostId]
+        : [],
+    ),
   );
   const recordById = new Map(input.envRecords.map((r) => [r.hostId, r]));
 
@@ -897,7 +994,9 @@ export function buildHostsPageRows(input: BuildHostsPageRowsInput): {
   const ctx: RowBuildContext = {
     input,
     scopeById,
+    liveSandboxes,
     sandboxByHostId,
+    destroyedSandboxHostIds,
     recordById,
     fallbackNameById,
     fallbackThisMacIds,
@@ -1011,7 +1110,7 @@ export interface HostsListPresentation {
   /** The host rows currently matching a search or Differs filter, or `null` when unfiltered. */
   readonly filteredRows: readonly HostListRowItem[] | null;
   readonly virtualItems: readonly HostsVirtualItem[];
-  readonly removableOfflineSandboxes: readonly SandboxSummary[];
+  readonly removableOfflineSandboxes: readonly RemovableOfflineSandbox[];
 }
 
 function appendPlainHostItems(
@@ -1356,7 +1455,7 @@ export function buildHostsListPresentation(
   );
   const removableOfflineSandboxes = offlineSandboxes.flatMap((row) =>
     isRemovableOfflineSandboxRow(row) && row.sandboxSummary !== null
-      ? [row.sandboxSummary]
+      ? [{ sandbox: row.sandboxSummary, shortId: row.shortId }]
       : [],
   );
 
