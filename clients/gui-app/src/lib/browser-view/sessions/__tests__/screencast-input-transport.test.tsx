@@ -1158,7 +1158,7 @@ describe("screencast input transport", () => {
     expect(pointerFrames.map(frameSeq)).toEqual([0, 1, 2, 3, 4, 5, 6]);
   });
 
-  it("sends a final changed touch location after an already-dragged native gesture", () => {
+  it("ends an already-dragged native gesture at the lift's own point without an extra move", () => {
     const mounted = mountController({
       readHostIsMac: () => null,
       readNativeTouch: () => true,
@@ -1197,21 +1197,15 @@ describe("screencast input transport", () => {
     expect(kinds(pointerFrames)).toEqual([
       "pointer:touchStart",
       "pointer:touchMove",
-      "pointer:touchMove",
       "pointer:touchEnd",
     ]);
-    expect(pointerFrames.map(frameSeq)).toEqual([0, 1, 2, 3]);
+    expect(pointerFrames.map(frameSeq)).toEqual([0, 1, 2]);
     expect(pointerFrames[1]).toMatchObject({
       type: "touchMove",
       normalizedX: 0.25,
       normalizedY: 340 / 600,
     });
     expect(pointerFrames[2]).toMatchObject({
-      type: "touchMove",
-      normalizedX: 0.2275,
-      normalizedY: 0.6,
-    });
-    expect(pointerFrames[3]).toMatchObject({
       type: "touchEnd",
       normalizedX: 0.2275,
       normalizedY: 0.6,
