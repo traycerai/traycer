@@ -202,7 +202,7 @@ function FollowingAppliesTo(props: {
       base={props.skill?.shared ?? null}
       othersKeepTraycers={false}
       disabled={!offered || following.writing}
-      waiting={props.canRead && (props.skill?.waiting.length ?? 0) > 0}
+      waiting={(props.skill?.waiting.length ?? 0) > 0 && props.canRead}
       pending={apply.isPending}
       onApply={(appliesTo, opened) =>
         apply.mutate({ kind: "applies-to", appliesTo, ...opened })

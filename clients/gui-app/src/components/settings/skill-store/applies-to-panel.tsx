@@ -86,7 +86,7 @@ export function AppliesToPopover({
   return (
     <span className="flex max-w-full min-w-0 items-center gap-1.5">
       <Popover
-        open={props.open && props.unavailable === null}
+        open={props.unavailable === null && props.open}
         onOpenChange={(open) => {
           if (!open || props.unavailable === null) props.onOpenChange(open);
         }}
@@ -103,7 +103,7 @@ export function AppliesToPopover({
               type="button"
               variant="outline"
               size={place === "header" ? "xs" : "sm"}
-              disabled={props.disabled && props.unavailable === null}
+              disabled={props.unavailable === null && props.disabled}
               aria-disabled={props.unavailable !== null || undefined}
               aria-labelledby={
                 place === "header"
