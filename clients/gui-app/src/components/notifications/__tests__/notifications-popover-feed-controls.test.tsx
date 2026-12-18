@@ -312,6 +312,14 @@ function notificationIds(rows: ReadonlyArray<HTMLElement>) {
   return rows.map((row) => row.dataset.notificationId);
 }
 
+// A skill row's id sits on its group, around the body button the test id
+// names and the tick beside it; a notification's row carries both itself.
+function feedRowOf(element: HTMLElement): HTMLElement {
+  const row = element.closest<HTMLElement>("[data-notification-id]");
+  if (row === null) throw new Error("not inside a feed row");
+  return row;
+}
+
 function resetPopoverFilters(): void {
   useNotificationsPopoverStore.setState({
     open: false,
@@ -2260,11 +2268,13 @@ describe("NotificationsPopover feed controls (T05)", () => {
 
       await screen.findByText("Needs attention");
       const shell = screen.getByTestId("notifications-popover");
-      const ids = screen
-        .getAllByTestId(
-          /^(skill-review-environment-item|skill-review-item|notification-entry)$/,
-        )
-        .map((row) => row.dataset.notificationId);
+      const ids = notificationIds(
+        screen
+          .getAllByTestId(
+            /^(skill-review-environment-item|skill-review-item|notification-entry)$/,
+          )
+          .map(feedRowOf),
+      );
       expect(ids).toHaveLength(6);
       expect(ids.slice(0, 3)).toEqual([
         "skill-review-environment:env-team",
@@ -2419,6 +2429,76 @@ describe("NotificationsPopover feed controls (T05)", () => {
       });
     });
 
+    describe("on a waiting skill row", () => {
+      /** An unread row among Needs attention's and a read one among Recent's, each beside notifications. */
+      async function renderWaitingRowsBesideNotifications(): Promise<{
+        readonly shell: HTMLElement;
+        readonly unread: HTMLElement;
+      }> {
+        applyHostSnapshot({
+          entries: [
+            hostPrompt("prompt", 400),
+            hostDone("newer", 250, null),
+            hostDone("older", 150, null),
+          ],
+          summary: { unreadCount: 3, attentionCount: 1 },
+          recentCursor: null,
+          attentionCursor: null,
+        });
+        signInUserA();
+        useSkillReviewRequestsStore.setState({
+          userId: "user-a",
+          requests: [
+            waitingRequestOf("notes", 300),
+            personalWaitingRequestOf("journal", 200),
+          ],
+          seenUpTo: new Map([["env-personal", 200]]),
+        });
+        renderPopover();
+        const attention = sectionLabelled(
+          await screen.findByText("Needs attention"),
+        );
+        return {
+          shell: screen.getByTestId("notifications-popover"),
+          unread: feedRowOf(within(attention).getByTestId("skill-review-item")),
+        };
+      }
+
+      it("lands on an unread row among Needs attention's and a read one among Recent's, in the order drawn, and back", async () => {
+        const { shell } = await renderWaitingRowsBesideNotifications();
+        const order = [
+          "host:prompt",
+          "skill-review:notes:notes-w",
+          "host:newer",
+          "skill-review:journal:journal-w",
+          "host:older",
+        ];
+
+        for (const id of order) {
+          fireEvent.keyDown(shell, { key: "ArrowDown" });
+          expect(focusedRowId()).toBe(id);
+        }
+        for (const id of order.slice(0, -1).reverse()) {
+          fireEvent.keyDown(shell, { key: "ArrowUp" });
+          expect(focusedRowId()).toBe(id);
+        }
+      });
+
+      it("steps on from its tick, Down to the row below and Up to the one above", async () => {
+        const { shell, unread } = await renderWaitingRowsBesideNotifications();
+        const tick = within(unread).getByTestId("skill-review-item-mark-read");
+
+        tick.focus();
+        expect(document.activeElement).toBe(tick);
+        fireEvent.keyDown(shell, { key: "ArrowDown" });
+        expect(focusedRowId()).toBe("host:newer");
+
+        tick.focus();
+        fireEvent.keyDown(shell, { key: "ArrowUp" });
+        expect(focusedRowId()).toBe("host:prompt");
+      });
+    });
+
     it("leaves modified arrows to the rest of the app", async () => {
       seedTraversalFeed();
       renderPopover();
@@ -2455,9 +2535,9 @@ describe("NotificationsPopover feed controls (T05)", () => {
       const attention = sectionLabelled(
         await screen.findByText("Needs attention"),
       );
-      const rows = within(attention).getAllByTestId(
-        /^(skill-review-item|notification-entry)$/,
-      );
+      const rows = within(attention)
+        .getAllByTestId(/^(skill-review-item|notification-entry)$/)
+        .map(feedRowOf);
       expect(notificationIds(rows)).toEqual([
         "host:newer-prompt",
         "skill-review:notes:notes-w",
@@ -2491,9 +2571,130 @@ describe("NotificationsPopover feed controls (T05)", () => {
       // The team's two skills are one row, under Updates.
       const updates = sectionLabelled(screen.getByText("Updates"));
       expect(
-        notificationIds(within(updates).getAllByTestId(/^skill-review/)),
+        notificationIds(
+          within(updates)
+            .getAllByTestId(/^skill-review(-environment)?-item$/)
+            .map(feedRowOf),
+        ),
       ).toEqual(["skill-review-environment:env-team"]);
     });
+  });
+
+  describe("waiting skill rows the person has read", () => {
+    const UNREAD_ID = "skill-review:notes:notes-w";
+    const READ_ID = "skill-review:journal:journal-w";
+
+    /** notes waits in the team with no seen moment, journal in Personal asked for at the moment itself. */
+    function seedUnreadAndReadRows(): void {
+      signInUserA();
+      useSkillReviewRequestsStore.setState({
+        userId: "user-a",
+        requests: [
+          waitingRequestOf("notes", 300),
+          personalWaitingRequestOf("journal", 200),
+        ],
+        seenUpTo: new Map([["env-personal", 200]]),
+      });
+    }
+
+    function waitingRowIds(): Array<string | undefined> {
+      return notificationIds(
+        screen
+          .queryAllByTestId(/^skill-review(-environment)?-item$/)
+          .map(feedRowOf),
+      );
+    }
+
+    it("draws a read row among Recent activity's rows by its time, in the read look with no tick, and an unread one among Needs attention's with its tick", async () => {
+      applyHostSnapshot({
+        entries: [hostDone("newer", 250, null), hostDone("older", 150, null)],
+        summary: { unreadCount: 2, attentionCount: 0 },
+        recentCursor: null,
+        attentionCursor: null,
+      });
+      seedUnreadAndReadRows();
+      renderPopover();
+
+      const attention = sectionLabelled(
+        await screen.findByText("Needs attention"),
+      );
+      const unread = within(attention).getByTestId("skill-review-item");
+      expect(lookOf(unread, "notes")).toEqual({
+        dot: "shown",
+        title: "medium",
+      });
+      expect(
+        within(feedRowOf(unread)).getByTestId("skill-review-item-mark-read"),
+      ).toBeTruthy();
+      const recent = sectionLabelled(
+        await screen.findByText("Recent activity"),
+      );
+      const rows = within(recent).getAllByTestId(
+        /^(notification-entry|skill-review-item)$/,
+      );
+      expect(notificationIds(rows.map(feedRowOf))).toEqual([
+        "host:newer",
+        READ_ID,
+        "host:older",
+      ]);
+      const read = within(recent).getByTestId("skill-review-item");
+      expect(lookOf(read, "journal")).toEqual({
+        dot: "hidden",
+        title: "normal",
+      });
+      expect(
+        within(feedRowOf(read)).queryByTestId("skill-review-item-mark-read"),
+      ).toBeNull();
+    });
+
+    it.each([
+      {
+        filter: "Unread only",
+        turnOn: () =>
+          useNotificationsPopoverStore.setState({ unreadOnly: true }),
+        turnOff: () =>
+          useNotificationsPopoverStore.setState({ unreadOnly: false }),
+      },
+      {
+        filter: "Collaboration off",
+        turnOn: () =>
+          useNotificationsPopoverStore.setState({
+            categories: new Set(
+              [...ALL_NOTIFICATION_CATEGORIES].filter(
+                (category) => category !== "collaboration",
+              ),
+            ),
+          }),
+        turnOff: () =>
+          useNotificationsPopoverStore.setState({
+            categories: ALL_NOTIFICATION_CATEGORIES,
+          }),
+      },
+    ])(
+      "hides a read row under $filter, and draws it again once the filter is off",
+      async ({ turnOn, turnOff }) => {
+        // An unread task notification stays under either filter: it says the feed is drawn.
+        applyHostSnapshot({
+          entries: [hostDone("anchor", 250, null)],
+          summary: { unreadCount: 1, attentionCount: 0 },
+          recentCursor: null,
+          attentionCursor: null,
+        });
+        seedUnreadAndReadRows();
+        turnOn();
+        renderPopover();
+
+        await screen.findByTestId("notification-entry");
+        expect(waitingRowIds()).not.toContain(READ_ID);
+
+        act(() => {
+          turnOff();
+        });
+
+        await waitFor(() => expect(waitingRowIds()).toContain(READ_ID));
+        expect(waitingRowIds()).toContain(UNREAD_ID);
+      },
+    );
   });
 
   describe("changed-without-approval lines among Recent activity's rows", () => {
@@ -2692,6 +2893,26 @@ describe("NotificationsPopover feed controls (T05)", () => {
       },
     );
 
+    it("opens Review on Enter on the row, and not on Enter on its tick", async () => {
+      useSkillReviewRequestsStore.setState({
+        userId: "user-a",
+        requests: [waitingRequestOf("notes", 300)],
+      });
+      renderPopover();
+      const row = feedRowOf(await screen.findByTestId("skill-review-item"));
+
+      fireEvent.keyDown(
+        within(row).getByTestId("skill-review-item-mark-read"),
+        { key: "Enter" },
+      );
+      expect(settings.openSettings).not.toHaveBeenCalled();
+
+      fireEvent.keyDown(row, { key: "Enter" });
+      expect(settings.openSettings).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ section: "skills" }),
+      );
+    });
+
     it("opens Settings on the team's Skills from the grouped row, with no review asked, and asks for its Needs approval list", async () => {
       useSkillReviewRequestsStore.setState({
         userId: "user-a",
@@ -2738,6 +2959,37 @@ function waitingRequestOf(skillId: string, at: number): SkillReviewRequest {
     ...request,
     skill: { ...request.skill, waiting: [change] },
     change,
+  };
+}
+
+/** `waitingRequestOf` in Personal, a different environment from the team's, so the two have their own seen moments. */
+function personalWaitingRequestOf(
+  skillId: string,
+  at: number,
+): SkillReviewRequest {
+  return {
+    ...waitingRequestOf(skillId, at),
+    configurationId: PERSONAL_CONFIGURATION_ID,
+    environmentId: "env-personal",
+    environmentName: "Personal",
+  };
+}
+
+/** A waiting row's dot and the weight of its title, which say whether the person has read it. */
+function lookOf(
+  body: HTMLElement,
+  title: string,
+): {
+  readonly dot: "shown" | "hidden";
+  readonly title: "normal" | "medium";
+} {
+  const dot = body.querySelector(".bg-info");
+  if (dot === null) throw new Error("A waiting row has no dot");
+  return {
+    dot: dot.classList.contains("invisible") ? "hidden" : "shown",
+    title: within(body).getByText(title).classList.contains("font-normal")
+      ? "normal"
+      : "medium",
   };
 }
 

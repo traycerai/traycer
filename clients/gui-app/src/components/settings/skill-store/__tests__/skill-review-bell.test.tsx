@@ -340,7 +340,13 @@ function ReviewBell(props: {
             key={skillReviewFeedId(request)}
             aria-label={`${skillName(request.skill)} ${request.change.version} ${request.configurationId}`}
           >
-            <SkillReviewItem request={request} onReview={() => undefined} />
+            <SkillReviewItem
+              request={request}
+              read={false}
+              isMarkingRead={false}
+              onMarkRead={() => undefined}
+              onReview={() => undefined}
+            />
           </li>
         ))}
       </ul>
@@ -414,7 +420,10 @@ afterEach(() => {
   __setBrowserDocumentHiddenForTests(false);
   __resetDocumentVisibilitySubscribersForTests();
   viewer.current = "";
-  useSkillReviewRequestsStore.setState({ userId: null, requests: [] });
+  useSkillReviewRequestsStore.setState(
+    useSkillReviewRequestsStore.getInitialState(),
+    true,
+  );
   useSkillChangeLinesStore.setState({ userId: null, lines: [] });
   signOut();
 });
