@@ -238,11 +238,12 @@ describe("useEpicTabDisplayTitle maps a saved untitled name to its kind's", () =
     if (setup.recordedOwners !== undefined) {
       const byKey = Object.fromEntries(
         setup.recordedOwners.map((owner) => [
-          chatRecordKey(owner, CHAT_ID),
+          chatRecordKey(owner, mockLocalHostEntry.hostId, CHAT_ID),
           {
             chatId: CHAT_ID,
             ownerUserId: owner,
             hostId: mockLocalHostEntry.hostId,
+            ownerEpoch: 0,
             title: "",
             publicId: null,
             pendingMove: false,

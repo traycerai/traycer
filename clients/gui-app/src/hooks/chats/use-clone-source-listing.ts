@@ -65,9 +65,10 @@ export function useCloneSourceListing(
   const { epicId, chatId, sourceHostId, sourceOwnerUserId, published } = input;
   const handle = useMaybeOpenEpicHandle();
   const store = handle?.epicId === epicId ? handle.store : null;
-  const key = sourceOwnerUserId
-    ? chatRecordKey(sourceOwnerUserId, chatId)
-    : null;
+  const key =
+    sourceOwnerUserId && sourceHostId.length > 0
+      ? chatRecordKey(sourceOwnerUserId, sourceHostId, chatId)
+      : null;
   const subscribe = useCallback(
     (onChange: () => void) => store?.subscribe(onChange) ?? (() => undefined),
     [store],

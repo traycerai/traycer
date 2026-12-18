@@ -214,6 +214,8 @@ function createChatHarness(): {
             },
             sameTurnSteeringProtocolSupported: () => true,
             queuedWorktreeIntentProtocolSupported: () => true,
+            accessPublicationProtocolSupported: () =>
+              hostState.accessPublicationSupported,
             draftBlobBridgeSupported: () => true,
             requestTranscriptRange: () => undefined,
             requestResnapshot: () => undefined,
@@ -270,6 +272,8 @@ export const hostState: {
   begunQueuedMessageIds: ReadonlyArray<string>;
   /** Whether the host has parked the queue, as Stop, a sign-out or a restart leaves it. */
   queuePaused: boolean;
+  /** Whether the connected host negotiates `chat.subscribe@1.63` access verdicts. */
+  accessPublicationSupported: boolean;
 } = {
   turnRunning: true,
   shells: [],
@@ -279,6 +283,7 @@ export const hostState: {
   folderless: false,
   begunQueuedMessageIds: [],
   queuePaused: false,
+  accessPublicationSupported: true,
 };
 
 export function emitChatSnapshot(
@@ -347,6 +352,16 @@ export function emitChatSnapshot(
         ownerUserId: hostState.sessionOwnerUserId,
         canAct: access === "owner",
       },
+      ...(hostState.accessPublicationSupported
+        ? {
+            chatRole: { kind: "bot" as const },
+            accessVerdict:
+              access === "owner"
+                ? ({ kind: "allowed" } as const)
+                : ({ kind: "refused", code: "not-owner" } as const),
+            publication: { kind: "published" as const },
+          }
+        : {}),
       queue: {
         status: hostState.queuePaused ? "paused" : "idle",
         items: [...queueItems],
@@ -537,6 +552,7 @@ export function resetQueueEditTileTest(): void {
   hostState.shells = [];
   hostState.begunQueuedMessageIds = [];
   hostState.queuePaused = false;
+  hostState.accessPublicationSupported = true;
   classicChat.forced = false;
   useWorktreeIntentStagingStore.getState().resetForTests();
   hostState.turnRunning = true;

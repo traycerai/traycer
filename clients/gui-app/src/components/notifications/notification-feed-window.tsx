@@ -301,7 +301,8 @@ function NotificationFeedRowSlot(props: {
 
 /**
  * A row that is not a notification, measured and numbered as one is, with the
- * same divider. Its section draws what is inside.
+ * same divider. Its section draws what is inside, edge to edge as a
+ * notification row is.
  */
 function NotificationFeedOtherSlot(props: {
   readonly index: number;
@@ -323,7 +324,7 @@ function NotificationFeedOtherSlot(props: {
       data-index={props.index}
       aria-posinset={props.posInSet}
       aria-setsize={props.setSize}
-      className="border-b border-border/60 px-2 py-1 last:border-b-0"
+      className="border-b border-border/60 last:border-b-0"
     >
       {props.children}
     </li>

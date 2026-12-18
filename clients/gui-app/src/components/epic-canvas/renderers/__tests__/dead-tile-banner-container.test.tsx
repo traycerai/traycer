@@ -81,7 +81,7 @@ import {
   EpicSessionHostClientContext,
 } from "@/lib/registries/epic-session-registry";
 import type { EnvironmentListResponse } from "@traycer/protocol/host/environment/contracts";
-import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
+import type { CompatibleChatRecordSummary } from "@traycer/protocol/host/epic/chat-records";
 import type { ChatContinueHereResponse } from "@traycer/protocol/host/chat-serving/index";
 import type { TileOpenIntent } from "@/lib/canvas/tile-open/intent";
 import {
@@ -994,7 +994,7 @@ describe("ChatDeadTileBannerContainer - ownership resolution", () => {
     lanes.serve(
       laneTask({ title: "Ownership epic", permissionRole: "editor" }),
     );
-    const creatorRow: ChatRecordSummaryV17 = {
+    const creatorRow: CompatibleChatRecordSummary = {
       chatId: CHAT_ID,
       ownerUserId: "team-env",
       originHostId: "owner-host-1",
@@ -1013,6 +1013,7 @@ describe("ChatDeadTileBannerContainer - ownership resolution", () => {
       evicted: false,
       pendingMove: false,
       initialPermissionMode: null,
+      ownerEpoch: 0,
     };
     accountSwitchSession.store.getState().applyChatRecords([creatorRow], null);
     expect(
@@ -1537,6 +1538,7 @@ describe("ChatDeadTileBannerContainer - the clone's run settings", () => {
             chatId: CHAT_ID,
             ownerUserId: VIEWER_USER_ID,
             originHostId: SOURCE_HOST_ID,
+            ownerEpoch: 0,
             title: "Personal",
             pendingMove: false,
             runSettingsSummary: "codex",
@@ -1545,6 +1547,7 @@ describe("ChatDeadTileBannerContainer - the clone's run settings", () => {
             chatId: CHAT_ID,
             ownerUserId: COLLABORATOR_USER_ID,
             originHostId: SOURCE_HOST_ID,
+            ownerEpoch: 0,
             title: "Collaborator",
             pendingMove: false,
             runSettingsSummary: "traycer",

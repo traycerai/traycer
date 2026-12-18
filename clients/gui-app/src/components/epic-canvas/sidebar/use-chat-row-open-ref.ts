@@ -53,7 +53,12 @@ export function useChatRowOpenRef(args: {
   const ownerSandboxOpensLive = useOwnerSandboxOpensLive(ownerHostId);
   const ownerIsUnreachable =
     ownerReachability.status === "unreachable" && !ownerSandboxOpensLive;
-  const recordHead = useEpicChatRecordHead(epicId, ownerUserId, nodeId);
+  const recordHead = useEpicChatRecordHead(
+    epicId,
+    ownerUserId,
+    ownerHostId,
+    nodeId,
+  );
   const ownerPoolState = useChatOwnerPoolState(
     ownerUserId !== null && recordHead !== null ? ownerHostId : null,
   );

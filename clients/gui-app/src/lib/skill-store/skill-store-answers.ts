@@ -97,6 +97,14 @@ const waitingChangeSchema = z.object({
   at: z.number(),
   /** Where the change would apply here. A server from before it was sent leaves it out. */
   places: z.array(placeSchema).default([]),
+  /**
+   * What taking it would change of the shared version: its name or files
+   * (`text`), and where it applies, anywhere (`places`). A server from before
+   * it was sent leaves it out, which reads as a change of its text.
+   */
+  changes: z
+    .object({ text: z.boolean(), places: z.boolean() })
+    .default({ text: true, places: false }),
 });
 export type WaitingChange = z.infer<typeof waitingChangeSchema>;
 

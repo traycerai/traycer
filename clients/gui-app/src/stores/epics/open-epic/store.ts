@@ -53,17 +53,20 @@ import type {
 } from "@traycer/protocol/host/epic/subscribe";
 import type {
   ChatRecordHeadStamp,
-  ChatRecordRemovalReason,
   CompatibleChatRecordSummary,
 } from "@traycer/protocol/host/epic/chat-records";
 import {
   EMPTY_CHAT_RECORD_HEADS,
   applyChatRecordHeadRows,
-  dropChatRecordEntriesForChat,
+  chatRecordKey,
+  chatRecordWatermarkRank,
+  dropChatRecordEntry,
+  type ChatRecordHeadBearingRow,
 } from "./chat-record-head";
 import {
   EMPTY_CHAT_RECORD_STARTERS,
   applyChatRecordStarterRows,
+  type ChatRecordStarterRow,
 } from "./chat-record-starters";
 import {
   applyChatRecordRefRemoval,
@@ -77,13 +80,16 @@ import {
 import {
   applyChatRecordInitialPermissionModeRows,
   EMPTY_CHAT_RECORD_INITIAL_PERMISSION_MODES,
+  type ChatRecordInitialPermissionModeRow,
 } from "./chat-record-initial-permission-modes";
 import type { PermissionMode } from "@traycer/protocol/persistence/epic/foundation";
 import {
   EMPTY_EVICTED_CHAT_IDS,
   evictedChatIdsOfSnapshot,
   type ChatRecordEvictionRow,
+  type ChatRecordEvictionWatermarks,
 } from "./chat-record-evictions";
+import { sessionKeyOf } from "@traycer-clients/shared/replica-runtime";
 import type { RecordListRecencyPatch } from "@traycer/protocol/host/epic/record-list-revision";
 import type { ChatRecordDelta } from "@traycer-clients/shared/host-transport/chat-records-stream-client";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
@@ -101,6 +107,7 @@ import {
   hasUnprovenArtifactBody,
   type ArtifactsSlice,
   type ArtifactRoomsSlice,
+  type ChatRetractions,
   type ChatsSlice,
   type RecordStandIns,
   type CommentThreadsSlice,
@@ -501,7 +508,7 @@ export interface OpenEpicState {
   readonly chatRecords: ChatsSlice;
   /**
    * The cloud publication HEAD for each chat this session has heard about,
-   * keyed by `chatRecordKey(ownerUserId, chatId)` (see `./chat-record-head`).
+   * keyed by `chatRecordKey(ownerUserId, originHostId, chatId)` (see `./chat-record-head`).
    * Chats with no publication - and every row from a host that predates
    * `epic.listChatRecords@1.2` / `host.chatRecords.subscribe@1.3` - are
    * absent.
@@ -599,8 +606,10 @@ export interface OpenEpicState {
    * with you". The record table alone cannot: a row that left for either
    * reason is simply a row that is gone.
    *
-   * ABSORBING for the life of the session: an id in here is filtered out of
-   * every later record answer, poll included, so an in-flight
+   * ABSORBING for the life of the session at and below the removal's
+   * watermark: a chat in here is filtered out of every later record answer,
+   * poll included, unless a later copy of it comes back (a chat moved away and
+   * back), which also takes it out of here. So an in-flight
    * `epic.listChatRecords` that was issued before the retraction cannot
    * resurrect the row seconds after the tab announced it was gone. The cost is
    * the re-share case - a chat unshared and then shared again stays hidden
@@ -610,7 +619,7 @@ export interface OpenEpicState {
    * strictly preferable to a tile that flickers back to life after saying it
    * was revoked.
    */
-  readonly chatRetractions: Readonly<Record<string, ChatRecordRemovalReason>>;
+  readonly chatRetractions: ChatRetractions;
   /** Projected - see `EpicRecordsProjection.holdsPendingChatCreations`. */
   readonly holdsPendingChatCreations: boolean;
   /** Projected - see `EpicRecordsProjection.recordStandIns`. */
@@ -5829,6 +5838,182 @@ export function createOpenEpicStore(
     persist(
       (set, get, api) => {
         storeApi = api;
+        const mainThreadRowWatermarks = new Map<string, number>();
+        const mainThreadRemovalWatermarks = new Map<string, number>();
+        const mainThreadOwnerChatWatermarks = new Map<string, number>();
+        let mainThreadEvictedByKey = new Map<
+          string,
+          {
+            readonly ownerUserId: string;
+            readonly chatId: string;
+            readonly rank: number;
+          }
+        >();
+        const syncAdmittedEvictedChatIds = (): void => {
+          const next =
+            mainThreadEvictedByKey.size === 0
+              ? EMPTY_EVICTED_CHAT_IDS
+              : new Set(
+                  [...mainThreadEvictedByKey.values()].map(
+                    (entry) => entry.chatId,
+                  ),
+                );
+          const held = get().evictedChatIds;
+          if (
+            next.size === held.size &&
+            [...next].every((id) => held.has(id))
+          ) {
+            return;
+          }
+          set({ evictedChatIds: next });
+        };
+        const retireSupersededEvictions = (
+          ownerUserId: string,
+          chatId: string,
+          rank: number,
+        ): void => {
+          let dropped = false;
+          for (const [evictedKey, entry] of mainThreadEvictedByKey) {
+            if (
+              entry.ownerUserId === ownerUserId &&
+              entry.chatId === chatId &&
+              rank > entry.rank
+            ) {
+              mainThreadEvictedByKey.delete(evictedKey);
+              dropped = true;
+            }
+          }
+          if (dropped) syncAdmittedEvictedChatIds();
+        };
+        const noteMainThreadOwnerChatWatermark = (
+          ownerUserId: string,
+          chatId: string,
+          rank: number,
+        ): void => {
+          const ownerChatKey = sessionKeyOf([ownerUserId, chatId]);
+          const current = mainThreadOwnerChatWatermarks.get(ownerChatKey);
+          if (current === undefined || rank > current) {
+            mainThreadOwnerChatWatermarks.set(ownerChatKey, rank);
+          }
+          retireSupersededEvictions(ownerUserId, chatId, rank);
+        };
+        const evictionWatermarks: ChatRecordEvictionWatermarks = {
+          rowRank: (key) => mainThreadRowWatermarks.get(key),
+          removalRank: (key) => mainThreadRemovalWatermarks.get(key),
+          latestChatRank: (ownerUserId, chatId) =>
+            mainThreadOwnerChatWatermarks.get(
+              sessionKeyOf([ownerUserId, chatId]),
+            ),
+          heldEvictedRank: (key) => mainThreadEvictedByKey.get(key)?.rank,
+          noteAdmittedRow: (ownerUserId, originHostId, chatId, rank) => {
+            const key = chatRecordKey(ownerUserId, originHostId, chatId);
+            const current = mainThreadRowWatermarks.get(key);
+            if (current === undefined || rank > current) {
+              mainThreadRowWatermarks.set(key, rank);
+            }
+            noteMainThreadOwnerChatWatermark(ownerUserId, chatId, rank);
+          },
+          recordAdmittedEvictions: (admitted) => {
+            mainThreadEvictedByKey = new Map(admitted);
+          },
+        };
+        const admitMainThreadRecordRow = <
+          TRow extends {
+            readonly ownerUserId: string;
+            readonly originHostId: string;
+            readonly chatId: string;
+            readonly ownerEpoch: CompatibleChatRecordSummary["ownerEpoch"];
+          },
+        >(
+          row: TRow,
+        ): {
+          readonly row: TRow;
+          readonly key: string;
+          readonly replacedCopy: boolean;
+        } | null => {
+          if (row.ownerEpoch === null) return null;
+          const key = chatRecordKey(
+            row.ownerUserId,
+            row.originHostId,
+            row.chatId,
+          );
+          const rank = chatRecordWatermarkRank(row.ownerEpoch);
+          const removedRank = mainThreadRemovalWatermarks.get(key);
+          if (removedRank !== undefined && rank <= removedRank) return null;
+          const heldRank = mainThreadRowWatermarks.get(key);
+          if (heldRank !== undefined && rank < heldRank) return null;
+          mainThreadRowWatermarks.set(key, rank);
+          noteMainThreadOwnerChatWatermark(row.ownerUserId, row.chatId, rank);
+          return {
+            row,
+            key,
+            replacedCopy: heldRank !== undefined && rank > heldRank,
+          };
+        };
+        const admitMainThreadRemoval = (removal: {
+          readonly ownerUserId: string;
+          readonly originHostId: string;
+          readonly chatId: string;
+          readonly ownerEpoch: Exclude<
+            CompatibleChatRecordSummary["ownerEpoch"],
+            null
+          >;
+        }): string | null => {
+          const key = chatRecordKey(
+            removal.ownerUserId,
+            removal.originHostId,
+            removal.chatId,
+          );
+          const rank = chatRecordWatermarkRank(removal.ownerEpoch);
+          const removedRank = mainThreadRemovalWatermarks.get(key);
+          if (removedRank !== undefined && rank < removedRank) return null;
+          const heldRank = mainThreadRowWatermarks.get(key);
+          if (heldRank !== undefined && rank < heldRank) return null;
+          mainThreadRemovalWatermarks.set(key, rank);
+          mainThreadRowWatermarks.delete(key);
+          const droppedEvicted = mainThreadEvictedByKey.delete(key);
+          noteMainThreadOwnerChatWatermark(
+            removal.ownerUserId,
+            removal.chatId,
+            rank,
+          );
+          if (droppedEvicted) syncAdmittedEvictedChatIds();
+          return key;
+        };
+        const applyAdmittedMainThreadRows = (
+          admitted: readonly {
+            readonly row: ChatRecordHeadBearingRow &
+              ChatRecordStarterRow &
+              ChatRecordInitialPermissionModeRow;
+            readonly key: string;
+            readonly replacedCopy: boolean;
+          }[],
+        ): void => {
+          if (admitted.length === 0) return;
+          let heldHeads = get().chatRecordHeads;
+          let heldStarters = get().chatRecordStarters;
+          let heldModes = get().chatRecordInitialPermissionModes;
+          for (const entry of admitted) {
+            if (!entry.replacedCopy) continue;
+            heldHeads = dropChatRecordEntry(heldHeads, entry.key);
+            heldStarters = dropChatRecordEntry(heldStarters, entry.key);
+            heldModes = dropChatRecordEntry(heldModes, entry.key);
+          }
+          const rows = admitted.map((entry) => entry.row);
+          const heads = applyChatRecordHeadRows(heldHeads, rows);
+          if (heads !== get().chatRecordHeads) set({ chatRecordHeads: heads });
+          const starters = applyChatRecordStarterRows(heldStarters, rows);
+          if (starters !== get().chatRecordStarters) {
+            set({ chatRecordStarters: starters });
+          }
+          const modes = applyChatRecordInitialPermissionModeRows(
+            heldModes,
+            rows,
+          );
+          if (modes !== get().chatRecordInitialPermissionModes) {
+            set({ chatRecordInitialPermissionModes: modes });
+          }
+        };
         return {
           epicId,
           // The React remount token starts where the runtime's binding epoch
@@ -6216,28 +6401,15 @@ export function createOpenEpicStore(
           },
 
           applyChatRecords: (records, issuedAtSeq) => {
-            // The head plane, folded in HERE rather than in the worker - see
+            // The head, starter and initial-permission-mode planes, folded in
+            // HERE rather than in the worker - see
             // `OpenEpicState.chatRecordHeads`. Identity-preserving when the
-            // answer re-serves heads this session already holds, which is the
-            // 20s poll's steady state, so a quiet epic publishes nothing.
-            const heads = applyChatRecordHeadRows(
-              get().chatRecordHeads,
-              records,
-            );
-            if (heads !== get().chatRecordHeads)
-              set({ chatRecordHeads: heads });
-            const starters = applyChatRecordStarterRows(
-              get().chatRecordStarters,
-              records,
-            );
-            if (starters !== get().chatRecordStarters)
-              set({ chatRecordStarters: starters });
-            const modes = applyChatRecordInitialPermissionModeRows(
-              get().chatRecordInitialPermissionModes,
-              records,
-            );
-            if (modes !== get().chatRecordInitialPermissionModes)
-              set({ chatRecordInitialPermissionModes: modes });
+            // answer re-serves facts this session already holds, so a quiet
+            // epic publishes nothing.
+            const admitted = records
+              .map((record) => admitMainThreadRecordRow(record))
+              .filter((entry) => entry !== null);
+            applyAdmittedMainThreadRows(admitted);
             chatCreationInputSeq += 1;
             runtime.command({
               kind: "apply-chat-records",
@@ -6246,7 +6418,11 @@ export function createOpenEpicStore(
           },
           applyChatRecordEvictions: (rows) => {
             const held = get().evictedChatIds;
-            const next = evictedChatIdsOfSnapshot(held, rows);
+            const next = evictedChatIdsOfSnapshot(
+              held,
+              rows,
+              evictionWatermarks,
+            );
             if (next !== held) set({ evictedChatIds: next });
           },
           applyChatRecordRefs: (
@@ -6349,53 +6525,41 @@ export function createOpenEpicStore(
             if (answeredForViewer === null || answeredForViewer !== viewer) {
               return;
             }
-            set({
-              chatRecordRefs:
-                delta.kind === "upsert"
-                  ? applyChatRecordRefUpsert(
-                      get().chatRecordRefs,
-                      delta.record,
-                      Object.hasOwn(delta.record, "publicId"),
-                    )
-                  : applyChatRecordRefRemoval(
-                      get().chatRecordRefs,
-                      delta.chatId,
-                    ),
-            });
+            const heldRefs = get().chatRecordRefs;
+            const nextRefs =
+              delta.kind === "upsert"
+                ? applyChatRecordRefUpsert(
+                    heldRefs,
+                    delta.record,
+                    Object.hasOwn(delta.record, "publicId"),
+                  )
+                : applyChatRecordRefRemoval(heldRefs, delta);
+            if (nextRefs !== heldRefs) set({ chatRecordRefs: nextRefs });
           },
           applyChatRecordDelta: (delta) => {
-            // The head plane's push half. An `upsert` folds its stamp in on
-            // `publishedAt`, INDEPENDENTLY of the record table's revision
-            // guard below - which is the whole point: a turn published with
-            // nothing renamed arrives at an unchanged revision, and that
-            // guard drops the row (correctly, its metadata is not newer)
-            // while the head still has to land.
-            //
-            // A `remove` drops the entry: removal is terminal and absorbing
-            // for the head exactly as it is for the row, and it is the only
-            // thing that ever retracts a stamp.
-            const held = get().chatRecordHeads;
-            const heads =
-              delta.kind === "upsert"
-                ? applyChatRecordHeadRows(held, [delta.record])
-                : dropChatRecordEntriesForChat(held, delta.chatId);
-            if (heads !== held) set({ chatRecordHeads: heads });
-            const heldStarters = get().chatRecordStarters;
-            const starters =
-              delta.kind === "upsert"
-                ? applyChatRecordStarterRows(heldStarters, [delta.record])
-                : dropChatRecordEntriesForChat(heldStarters, delta.chatId);
-            if (starters !== heldStarters)
-              set({ chatRecordStarters: starters });
-            const heldModes = get().chatRecordInitialPermissionModes;
-            const modes =
-              delta.kind === "upsert"
-                ? applyChatRecordInitialPermissionModeRows(heldModes, [
-                    delta.record,
-                  ])
-                : dropChatRecordEntriesForChat(heldModes, delta.chatId);
-            if (modes !== heldModes)
-              set({ chatRecordInitialPermissionModes: modes });
+            // The main-thread caches' push half, scoped by `ChatRef` and
+            // ordered by transfer watermark before each plane's own rule.
+            if (delta.kind === "upsert") {
+              const admitted = admitMainThreadRecordRow(delta.record);
+              if (admitted !== null) applyAdmittedMainThreadRows([admitted]);
+            } else {
+              const removedKey = admitMainThreadRemoval(delta);
+              if (removedKey !== null) {
+                const held = get().chatRecordHeads;
+                const heads = dropChatRecordEntry(held, removedKey);
+                if (heads !== held) set({ chatRecordHeads: heads });
+                const heldStarters = get().chatRecordStarters;
+                const starters = dropChatRecordEntry(heldStarters, removedKey);
+                if (starters !== heldStarters) {
+                  set({ chatRecordStarters: starters });
+                }
+                const heldModes = get().chatRecordInitialPermissionModes;
+                const modes = dropChatRecordEntry(heldModes, removedKey);
+                if (modes !== heldModes) {
+                  set({ chatRecordInitialPermissionModes: modes });
+                }
+              }
+            }
             chatCreationInputSeq += 1;
             runtime.command({
               kind: "apply-chat-record-delta",

@@ -8,18 +8,22 @@
  * because the reconciliation this pins lives entirely in the table layer.
  */
 import { describe, expect, it } from "vitest";
-import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
+import type {
+  ChatRecordSummaryStreamV112,
+  ChatRecordSummaryV17,
+} from "@traycer/protocol/host/epic/chat-records";
 import type { RecordListRecencyPatch } from "@traycer/protocol/host/epic/record-list-revision";
 import { createChatRecordTable } from "../runtime/chat-record-table";
+
+type ListedRow = ChatRecordSummaryV17 &
+  Pick<ChatRecordSummaryStreamV112, "ownerEpoch">;
 
 const EPIC_ID = "epic-recency";
 const OWNER_A = "user-a";
 const OWNER_B = "user-b";
 
 /** Mirrors `chat-record-key-collision.test.ts`'s `record()` fixture. */
-function chatRow(
-  overrides: Partial<ChatRecordSummaryV17>,
-): ChatRecordSummaryV17 {
+function chatRow(overrides: Partial<ListedRow>): ListedRow {
   return {
     chatId: "chat-1",
     ownerUserId: OWNER_A,
@@ -38,6 +42,7 @@ function chatRow(
     docResident: false,
     evicted: false,
     pendingMove: false,
+    ownerEpoch: 0,
     ...overrides,
   };
 }
@@ -131,6 +136,9 @@ describe("applyTouches - a patch naming no held row is dropped (T3)", () => {
       kind: "remove",
       epicId: EPIC_ID,
       chatId: "c2",
+      ownerUserId: OWNER_A,
+      originHostId: "host-1",
+      ownerEpoch: 0,
       reason: "deleted",
     });
     expect(table.current().allIds).not.toContain("c2");
@@ -236,5 +244,39 @@ describe("applyTouches does not advance the snapshot fence (T6)", () => {
 
     expect(table.current().byId.c1.updatedAt).toBe(50);
     expect(table.current().allIds).toContain("c1");
+  });
+});
+
+describe("applyTouches - ambiguous multi-host patch withholds the list stamp (T7)", () => {
+  it("bumps snapshotIncompleteSeq without mutating either copy when two hosts hold the same (ownerUserId, chatId)", () => {
+    const table = freshChatTable();
+    table.applyRecords(
+      [
+        chatRow({
+          chatId: "c1",
+          originHostId: "host-1",
+          ownerEpoch: 0,
+          revision: 5,
+          updatedAt: 10,
+        }),
+        chatRow({
+          chatId: "c1",
+          originHostId: "host-2",
+          ownerEpoch: 1,
+          revision: 5,
+          updatedAt: 20,
+        }),
+      ],
+      null,
+    );
+    const incompleteBefore = table.snapshotIncompleteSeq();
+
+    const publication = table.applyTouches([
+      { id: "c1", ownerUserId: OWNER_A, updatedAt: 99, revision: 6 },
+    ]);
+
+    expect(publication).toBeNull();
+    expect(table.current().byId.c1.updatedAt).toBe(20);
+    expect(table.snapshotIncompleteSeq()).toBe(incompleteBefore + 1);
   });
 });

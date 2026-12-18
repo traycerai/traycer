@@ -1590,7 +1590,6 @@ export const HOST_METHOD_POLL_TABLE = {
   },
   // An MCP App's reads answer from the harness's live server, on demand; the
   // app asks again when it wants a fresher answer, so nothing polls.
-  "chat.mcpApp.describeTool": { ...LATEST_SCHEDULING, poll: null },
   "chat.mcpApp.readResource": { ...LATEST_SCHEDULING, poll: null },
   // A tool call and a model-context update change something: each one runs,
   // in order.
@@ -2259,12 +2258,6 @@ export const HOST_METHOD_POLL_TABLE = {
     ...LATEST_SCHEDULING,
     poll: null,
   },
-  // Cancelling an in-flight MCP auth tears down host-side pending state.
-  "providers.cancelMcpAuth": {
-    mode: "fifo",
-    joinResponseTimeoutMs: null,
-    poll: null,
-  },
   // Reading the upstream LLM provider catalog for a provider - a pure read, so
   // `latest`. `poll: null`: the catalog only changes as a result of an auth
   // mutation on this same surface, which invalidates the query directly.
@@ -2525,7 +2518,6 @@ export const HOST_METHOD_POLL_TABLE = {
   // pool, members and the retrospective sheet. Reads take the latest answer;
   // every write is ordered and never joined.
   "environment.move.plan": { ...LATEST_SCHEDULING, poll: null },
-  "environment.move.outcome": { ...LATEST_SCHEDULING, poll: null },
   "environment.move.stopPreview": { ...LATEST_SCHEDULING, poll: null },
   "environment.configuration.revision": {
     ...LATEST_SCHEDULING,
@@ -2861,11 +2853,6 @@ export const HOST_METHOD_POLL_TABLE = {
   "environment.list": { ...LATEST_SCHEDULING, poll: null },
   "environment.host.read": { ...LATEST_SCHEDULING, poll: null },
   "environment.binding.read": { ...LATEST_SCHEDULING, poll: null },
-  "environment.host.bind": {
-    mode: "fifo",
-    joinResponseTimeoutMs: null,
-    poll: null,
-  },
   "environment.host.list": {
     ...LATEST_SCHEDULING,
     poll: CONFIGURATION_READ_POLL,

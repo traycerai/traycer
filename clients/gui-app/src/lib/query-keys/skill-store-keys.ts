@@ -133,8 +133,11 @@ export const skillStoreMutationKeys = {
   onSkill: (skillId: string | null) => ["skillStore.write", skillId] as const,
   write: (skillId: string, action: string) =>
     [...skillStoreMutationKeys.onSkill(skillId), action] as const,
-  /** A move of the person's seen moment, in any environment. */
-  seen: () => ["skillStore.seen"] as const,
+  /** Every move of this person's seen moment, in any environment, whichever control sent it. */
+  seenBy: (userId: string | null) => ["skillStore.seen", userId] as const,
+  /** A move of this person's seen moment by one control, which shows its own as on their way, across a close and reopen. */
+  seen: (userId: string | null, from: string) =>
+    [...skillStoreMutationKeys.seenBy(userId), from] as const,
   /** A change of how new skills start, by this person in this environment: the menu holds its choices while one is on its way, across a close and reopen. */
   newSkills: (userId: string | null, environmentId: string) =>
     ["skillStore.newSkills", userId, environmentId] as const,

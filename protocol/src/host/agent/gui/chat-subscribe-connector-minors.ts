@@ -16,3 +16,10 @@ export const CHAT_SUBSCRIBE_SKILL_CHANGE_MINOR = 61;
 
 /** The first chat line that can display a host-stamped trigger proposal. */
 export const CHAT_SUBSCRIBE_TRIGGER_PROPOSAL_MINOR = 62;
+
+/**
+ * The snapshot carries the chat's revisioned live history fact (`history`),
+ * `chatHistoryChanged` publishes transitions, and the client may send
+ * `retryHistoryBackfill` while history is `pending`.
+ */
+export const CHAT_SUBSCRIBE_HISTORY_FACT_MINOR = 64;

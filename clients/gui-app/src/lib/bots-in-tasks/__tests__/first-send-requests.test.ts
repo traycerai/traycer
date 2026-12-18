@@ -176,6 +176,7 @@ describe("the first Send of a thread draft", () => {
         sourceOwnerUserId: null,
       },
       worktreeIntent: null,
+      titlePrefix: null,
     };
     const created1 = await r.store.createChatDraft(
       { ...THREAD_TARGET, fork },
@@ -205,6 +206,7 @@ describe("the first Send of a thread draft", () => {
             sourceOwnerUserId: null,
           },
           worktreeIntent,
+          titlePrefix: null,
         },
       },
       null,
@@ -215,6 +217,48 @@ describe("the first Send of a thread draft", () => {
     await sendOf(r, draft, dispatch);
 
     expect(dispatch.mock.calls[0][0].worktreeIntent).toEqual(worktreeIntent);
+  });
+
+  it("prefixes the create title from the first visible line when fork.titlePrefix is set", async () => {
+    const r = await rig();
+    const fork = {
+      forkSource: {
+        boundary: "assistantMessage" as const,
+        sourceChatId: BOT,
+        assistantMessageId: "a-1",
+        interviewBlockId: "b-1",
+        carriedInterviews: "settled" as const,
+        sourceOwnerUserId: null,
+      },
+      worktreeIntent: null,
+      titlePrefix: "Cross Question",
+    };
+    const quote = {
+      type: "blockquote",
+      content: [
+        {
+          type: "paragraph",
+          content: [{ type: "text", text: "Staging: Enable caching?" }],
+        },
+      ],
+    };
+    const withQuote = await stored(
+      r,
+      await r.store.createChatDraft({ ...THREAD_TARGET, fork }, quote),
+    );
+    const dispatchQuoted = vi.fn<Dispatch>(created(withQuote));
+    await sendOf(r, withQuote, dispatchQuoted);
+    expect(dispatchQuoted.mock.calls[0][0].title).toBe(
+      "Cross Question - Staging: Enable caching?",
+    );
+
+    const blank = await stored(
+      r,
+      await r.store.createChatDraft({ ...THREAD_TARGET, fork }, null),
+    );
+    const dispatchBlank = vi.fn<Dispatch>(created(blank));
+    await sendOf(r, blank, dispatchBlank);
+    expect(dispatchBlank.mock.calls[0][0].title).toBe("Cross Question");
   });
 });
 

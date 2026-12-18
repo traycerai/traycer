@@ -278,6 +278,7 @@ describe("a thread forked from its bot or from a thread of it", () => {
       sourceOwnerUserId: null,
     },
     worktreeIntent: null,
+    titlePrefix: null,
   };
 
   const THREAD_INTENT: WorktreeIntent = {
@@ -318,6 +319,7 @@ describe("a thread forked from its bot or from a thread of it", () => {
     const fork: ThreadFork = {
       forkSource: { ...BOT_FORK.forkSource, sourceChatId: "sibling-thread" },
       worktreeIntent: THREAD_INTENT,
+      titlePrefix: "Cross Question",
     };
 
     app.startForkedThread(null, fork);
@@ -326,6 +328,31 @@ describe("a thread forked from its bot or from a thread of it", () => {
     const draft = await app.storedDraft(tab.ref.id);
     expect(draft?.thread?.anchorMessageId).toBeNull();
     expect(draft?.fork).toEqual(fork);
+    expect(tab.ref.name).toBe("Cross Question");
+  });
+
+  it("prefixes the draft tab name from the quote when titlePrefix is set", async () => {
+    const app = await boot();
+    app.putRows([(hostId) => chatRow(BOT_ID, {}, hostId)]);
+
+    app.startThreadWithDraft(
+      { messageId: "block-1", text: "Enable caching?" },
+      {
+        draft: {
+          type: "blockquote",
+          content: [
+            {
+              type: "paragraph",
+              content: [{ type: "text", text: "Staging: Enable caching?" }],
+            },
+          ],
+        },
+        fork: { ...BOT_FORK, titlePrefix: "Cross Question" },
+      },
+    );
+    const [tab] = await app.draftTabsOpen(1);
+
+    expect(tab.ref.name).toBe("Cross Question - Staging: Enable caching?");
   });
 
   it("keeps no fork source from the bot's thread plus or a message's thread", async () => {

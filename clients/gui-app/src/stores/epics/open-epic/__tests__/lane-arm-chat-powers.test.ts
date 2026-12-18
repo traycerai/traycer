@@ -5,6 +5,7 @@
  */
 import { describe, expect, it } from "vitest";
 import type {
+  ChatRecordSummaryStreamV112,
   ChatRecordSummaryV17,
   ChatRecordSummaryV110,
 } from "@traycer/protocol/host/epic/chat-records";
@@ -20,7 +21,8 @@ type ChatMigrationResultFrame = Extract<
 >;
 
 type KindedRecord = ChatRecordSummaryV17 &
-  Pick<ChatRecordSummaryV110, "chatKind">;
+  Pick<ChatRecordSummaryV110, "chatKind"> &
+  Pick<ChatRecordSummaryStreamV112, "ownerEpoch">;
 
 const HOST = "host-of-the-lane";
 const OWNER = "owner-1";
@@ -73,6 +75,7 @@ function kindless(chatId: string): KindedRecord {
     head: null,
     evicted: false,
     pendingMove: false,
+    ownerEpoch: 0,
   };
 }
 

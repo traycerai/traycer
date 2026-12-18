@@ -37,7 +37,6 @@ import type {
   EnvironmentMoveStageRequest,
   EnvironmentMoveStartRequest,
   EnvironmentMovePlanRequestV20,
-  EnvironmentMoveOutcomeRequest,
 } from "@traycer/protocol/host/environment/move-contracts";
 import type { EnvironmentDirectoryResult } from "@traycer-clients/shared/host-client/environment-directory";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -255,7 +254,6 @@ interface GiveCalls {
   readonly plans: EnvironmentMovePlanRequestV20[];
   readonly stages: EnvironmentMoveStageRequest[];
   readonly starts: EnvironmentMoveStartRequest[];
-  readonly outcomes: EnvironmentMoveOutcomeRequest[];
   readonly localFacts: EnvironmentPreviewLocalFactsRequest[];
 }
 
@@ -284,10 +282,6 @@ function giveHandlers(
       };
     },
     "environment.status": () => readStatus(),
-    "environment.move.outcome": (request) => {
-      calls.outcomes.push(request);
-      throw new Error("The give must not poll environment.move.outcome.");
-    },
     "environment.previewLocalFacts": (request) => {
       calls.localFacts.push(
         environmentPreviewLocalFactsRequestSchema.parse(request),
@@ -298,7 +292,7 @@ function giveHandlers(
 }
 
 function giveCalls(): GiveCalls {
-  return { plans: [], stages: [], starts: [], outcomes: [], localFacts: [] };
+  return { plans: [], stages: [], starts: [], localFacts: [] };
 }
 
 async function openAdminGiveDialog(
@@ -443,11 +437,9 @@ function renderCardWithBinding(
     "environment.review.record": { major: 1, minor: 0 },
     "environment.move.stopPreview": { major: 1, minor: 0 },
     "environment.move.stop": { major: 1, minor: 0 },
-    "environment.host.bind": { major: 1, minor: 1 },
     "environment.move.plan": { major: 2, minor: 0 },
     "environment.move.stage": { major: 1, minor: 0 },
     "environment.move.start": { major: 1, minor: 0 },
-    "environment.move.outcome": { major: 1, minor: 0 },
     "environment.setup.attempts": { major: 1, minor: 0 },
     ...(options.previewLocalFactsSupported === true
       ? { "environment.previewLocalFacts": { major: 1, minor: 0 } }
@@ -837,7 +829,6 @@ describe("<HostOverviewSettingsCard />", () => {
         acceptanceId: GIVE_ACCEPTANCE_ID,
       },
     ]);
-    expect(calls.outcomes).toEqual([]);
     expect(queryClient.getQueryState(ownershipKey)?.isInvalidated).toBe(true);
     expect(hostBindingMock.current?.directory.refresh).toHaveBeenCalledOnce();
   });
@@ -860,7 +851,6 @@ describe("<HostOverviewSettingsCard />", () => {
     expect(
       (await screen.findByTestId("team-give-not-finished")).textContent,
     ).toBe("Giving this computer to Admin team was not finished.");
-    expect(calls.outcomes).toEqual([]);
   });
 
   it.each(["other owner", "failed read"] as const)(
@@ -923,7 +913,6 @@ describe("<HostOverviewSettingsCard />", () => {
       } else {
         expect(screen.queryByTestId("team-give-not-finished")).toBeNull();
       }
-      expect(calls.outcomes).toEqual([]);
     },
   );
 
@@ -961,7 +950,6 @@ describe("<HostOverviewSettingsCard />", () => {
       ).toBeTruthy();
       expect(screen.queryByTestId("team-give-not-finished")).toBeNull();
     });
-    expect(calls.outcomes).toEqual([]);
   });
 
   it("stays silent when sign-in changes while the give acceptance is pending", async () => {
@@ -1015,7 +1003,6 @@ describe("<HostOverviewSettingsCard />", () => {
       expect(screen.queryByText(/now belongs to Admin team/)).toBeNull();
       expect(calls.starts).toEqual([]);
     });
-    expect(calls.outcomes).toEqual([]);
   });
 
   it("offers Retry when the team list read fails", async () => {

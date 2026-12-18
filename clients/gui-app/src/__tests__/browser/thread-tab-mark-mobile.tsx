@@ -104,22 +104,31 @@ function chat(
 
 const FRONT = new URLSearchParams(window.location.search).get("front");
 
+const NEW_HISTORY = { version: 1, state: "new" } as const;
+
 const CHATS: ReadonlyArray<ChatProjection> = [
-  chat("bot", "Builder", { chatKind: "bot" }),
-  chat("thread-live", "Live thread", { chatKind: "thread", threadOf: "bot" }),
+  chat("bot", "Builder", { chatKind: "bot", oldHistory: NEW_HISTORY }),
+  chat("thread-live", "Live thread", {
+    chatKind: "thread",
+    threadOf: "bot",
+    oldHistory: NEW_HISTORY,
+  }),
   chat("thread-archived", "Archived thread", {
     chatKind: "thread",
     threadOf: "bot",
     archivedAt: NOW - 1_000,
+    oldHistory: NEW_HISTORY,
   }),
   chat("thread-orphan", "Orphan thread", {
     chatKind: "thread",
     threadOf: "bot-gone",
+    oldHistory: NEW_HISTORY,
   }),
   chat("thread-legacy", "Legacy thread", { threadOf: "bot" }),
   chat("thread-published", "Published thread", {
     chatKind: "thread",
     threadOf: "bot",
+    oldHistory: NEW_HISTORY,
   }),
   // An archived chat that states no kind, kept by a team computer: a
   // conversation by that alone, which the open-tabs menu lists beside the

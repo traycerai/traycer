@@ -1,4 +1,7 @@
-import type { ChatRecordHeadStamp } from "@traycer/protocol/host/epic/chat-records";
+import type {
+  ChatRecordHeadStamp,
+  ChatRecordWatermark,
+} from "@traycer/protocol/host/epic/chat-records";
 
 /**
  * The chat record's TWO independently ordered facts, and why the head is a
@@ -45,19 +48,28 @@ import type { ChatRecordHeadStamp } from "@traycer/protocol/host/epic/chat-recor
 const KEY_SEPARATOR = "\u001f";
 
 /**
- * The record identity, `(ownerUserId, chatId)`, as one map key.
+ * The record identity, `(ownerUserId, originHostId, chatId)`, as one map key.
  *
- * `chatId` alone is host-minted and not unique under a task, so a key on it
- * would let a collaborator's row evict the viewer's own same-id chat. The
- * separator is a control character no id can contain, which is also what makes
- * {@link chatRecordKeyNamesChat}'s suffix test exact.
+ * `chatId` is host-minted, so two users or two hosts can legitimately hold the
+ * same one under a task.
  */
-export function chatRecordKey(ownerUserId: string, chatId: string): string {
-  return `${ownerUserId}${KEY_SEPARATOR}${chatId}`;
+export function chatRecordKey(
+  ownerUserId: string,
+  originHostId: string,
+  chatId: string,
+): string {
+  return `${ownerUserId}${KEY_SEPARATOR}${originHostId}${KEY_SEPARATOR}${chatId}`;
 }
 
-export function chatRecordKeyNamesChat(key: string, chatId: string): boolean {
-  return key.endsWith(`${KEY_SEPARATOR}${chatId}`);
+/**
+ * The rank a transfer watermark orders copies of one chat identity by.
+ * `"unstated"` (a replica stored before watermarks) ranks below every stated
+ * owner epoch.
+ */
+export function chatRecordWatermarkRank(
+  watermark: ChatRecordWatermark,
+): number {
+  return watermark === "unstated" ? -1 : watermark;
 }
 
 /**
@@ -71,6 +83,7 @@ export function chatRecordKeyNamesChat(key: string, chatId: string): boolean {
  */
 export interface ChatRecordHeadBearingRow {
   readonly ownerUserId: string;
+  readonly originHostId: string;
   readonly chatId: string;
   readonly head?: ChatRecordHeadStamp | null;
 }
@@ -131,7 +144,7 @@ export function applyChatRecordHeadRows(
     // Absent and `null` are both "this row states no publication", and neither
     // retracts a held stamp - see the module header.
     if (incoming === null) continue;
-    const key = chatRecordKey(row.ownerUserId, row.chatId);
+    const key = chatRecordKey(row.ownerUserId, row.originHostId, row.chatId);
     const current = next ?? held;
     const existing = Object.hasOwn(current, key) ? current[key] : null;
     if (existing !== null && incoming.publishedAt <= existing.publishedAt) {
@@ -144,24 +157,14 @@ export function applyChatRecordHeadRows(
 }
 
 /**
- * The table with every entry for `chatId` dropped, or the SAME table when it
- * held none. Serves every plane keyed by {@link chatRecordKey}.
- *
- * Keyed by `chatId` ALONE, matching how a `remove` frame is addressed: it
- * carries `(epicId, chatId, reason)` and no owner, so the frame is COARSER
- * than a record identity and retracts every retained entry with that id - the
- * same coarseness, and the same bound, as the record table's own retraction
- * map.
+ * The table with `key` dropped, or the SAME table when it held none. Serves
+ * every plane keyed by {@link chatRecordKey}.
  */
-export function dropChatRecordEntriesForChat<T>(
+export function dropChatRecordEntry<T>(
   held: Readonly<Record<string, T>>,
-  chatId: string,
+  key: string,
 ): Readonly<Record<string, T>> {
-  const surviving = Object.keys(held).filter(
-    (key) => !chatRecordKeyNamesChat(key, chatId),
-  );
-  if (surviving.length === Object.keys(held).length) return held;
-  const next: Record<string, T> = {};
-  for (const key of surviving) next[key] = held[key];
+  if (!Object.hasOwn(held, key)) return held;
+  const { [key]: _dropped, ...next } = held;
   return next;
 }

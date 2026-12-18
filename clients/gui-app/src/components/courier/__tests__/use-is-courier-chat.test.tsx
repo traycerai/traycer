@@ -228,6 +228,7 @@ describe("useIsCourierChat", () => {
               head: null,
               evicted: false,
               pendingMove: false,
+              ownerEpoch: 0,
               chatKind: "agent",
             },
           ],

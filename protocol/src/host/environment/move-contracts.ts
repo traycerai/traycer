@@ -595,32 +595,12 @@ export type EnvironmentMoveStartRequest = z.infer<
 >;
 
 /**
- * Answers at once what `outcome` would. The same triple again answers the recorded
- * outcome and restarts nothing.
+ * Repeating the same triple returns the recorded outcome without restarting the move.
  */
 export const environmentMoveStartV10 = defineRpcContract({
   method: "environment.move.start",
   schemaVersion: { major: 1, minor: 0 } as const,
   requestSchema: environmentMoveStartRequestSchema,
-  responseSchema: environmentMoveOutcomeAnswerSchema,
-});
-
-/**
- * `attemptId` is bounded loosely, not as a uuid, so that any id the host does
- * not hold reaches it and is answered `not_found`.
- */
-export const environmentMoveOutcomeRequestSchema = lazySchema(() =>
-  z.object({ attemptId: z.string().min(1) }),
-);
-export type EnvironmentMoveOutcomeRequest = z.infer<
-  typeof environmentMoveOutcomeRequestSchema
->;
-
-/** Kept across a host restart until the next stage. */
-export const environmentMoveOutcomeV10 = defineRpcContract({
-  method: "environment.move.outcome",
-  schemaVersion: { major: 1, minor: 0 } as const,
-  requestSchema: environmentMoveOutcomeRequestSchema,
   responseSchema: environmentMoveOutcomeAnswerSchema,
 });
 

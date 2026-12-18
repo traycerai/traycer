@@ -23,6 +23,7 @@ import {
   TERMINAL_FAILURE_TONE,
 } from "@/components/notifications/notification-indicator-tones";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { FeedbackDraftSendControl } from "@/components/notifications/feedback-draft-send-control";
 import {
   NotificationChatMark,
@@ -434,6 +435,8 @@ function NotificationRowTrailingControl(
           : "notification-acknowledge"
       }
       onClick={() => props.onAcknowledge(props.row)}
+      // The feed's read mutations keep no pending state per row to show here.
+      isPending={false}
     />
   );
 }
@@ -442,13 +445,15 @@ interface NotificationRowControlButtonProps {
   readonly label: string;
   readonly testId: string;
   readonly onClick: () => void;
+  /** Its press is on its way: the tick is disabled and shows dots. */
+  readonly isPending: boolean;
 }
 
 /** The shared right-edge tick button. Mark-as-read and acknowledge use the
  * same affordance visually. It is a sibling of the
  * navigable body button, never nested inside it, so a click can't activate the
  * row. */
-function NotificationRowControlButton(
+export function NotificationRowControlButton(
   props: NotificationRowControlButtonProps,
 ): ReactNode {
   return (
@@ -461,11 +466,21 @@ function NotificationRowControlButton(
       <button
         type="button"
         onClick={props.onClick}
+        disabled={props.isPending}
+        aria-busy={props.isPending}
         aria-label={props.label}
         data-testid={props.testId}
-        className="inline-flex size-5 items-center justify-center rounded-sm text-muted-foreground hover:bg-foreground/8 hover:text-foreground active:press-scrim focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+        className="inline-flex size-5 items-center justify-center rounded-sm text-muted-foreground hover:bg-foreground/8 hover:text-foreground active:press-scrim focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50"
       >
-        <Check className="size-3.5" aria-hidden />
+        {props.isPending ? (
+          <AgentSpinningDots
+            className="size-3.5"
+            testId={`${props.testId}-spinner`}
+            variant={undefined}
+          />
+        ) : (
+          <Check className="size-3.5" aria-hidden />
+        )}
       </button>
     </TooltipWrapper>
   );
@@ -549,7 +564,9 @@ interface NotificationTimestampProps {
 // Isolated leaf so the shared 60s clock only re-renders this span - the
 // surrounding row, glyph, and button subtree stay still between ticks (and,
 // critically, never touch the frozen outer shell dimensions).
-function NotificationTimestamp(props: NotificationTimestampProps): ReactNode {
+export function NotificationTimestamp(
+  props: NotificationTimestampProps,
+): ReactNode {
   const label = useRelativeTimestamp(props.createdAt);
   return (
     <span

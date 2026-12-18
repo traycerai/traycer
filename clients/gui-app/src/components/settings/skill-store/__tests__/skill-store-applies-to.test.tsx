@@ -22,6 +22,8 @@ import {
   mountSkillsPage,
   mountSkillsPageWithHandlers,
   taskRow,
+  tooltipOf,
+  UNAVAILABLE_WHILE_WAITING,
   unmountSkillsPage,
   waitingChange,
   type ListedSkill,
@@ -425,7 +427,7 @@ describe("Applies to in an opened skill", () => {
     },
   );
 
-  it("disables Applies to while a visible change waits", async () => {
+  it("draws Applies to off, saying why, while a visible change waits, and opens no panel when it is pressed", async () => {
     const shell = shellWithSkill(
       teamSkill({
         skillId: "notes",
@@ -443,7 +445,14 @@ describe("Applies to in an opened skill", () => {
     const dialog = await screen.findByRole("dialog", { name: "notes" });
     const trigger = appliesToButton(dialog, "All of Acme");
 
-    expect(trigger.hasAttribute("disabled")).toBe(true);
+    expect(trigger.getAttribute("aria-disabled")).toBe("true");
+    expect(trigger.hasAttribute("disabled")).toBe(false);
+    expect(trigger.getAttribute("aria-description")).toBe(
+      UNAVAILABLE_WHILE_WAITING,
+    );
+    expect(await tooltipOf(trigger)).toBe(UNAVAILABLE_WHILE_WAITING);
+    await user.click(trigger);
+    expect(screen.queryByRole("dialog", { name: "Applies to" })).toBeNull();
   });
 });
 

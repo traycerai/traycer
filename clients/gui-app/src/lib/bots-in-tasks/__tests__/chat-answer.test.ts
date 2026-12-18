@@ -171,10 +171,10 @@ describe("a kind-less chat the lane does not speak for", () => {
     ).toBe("full");
   });
 
-  it("row 12: a row with no host keeps a stated kind, and a kind-less one is neutral", () => {
+  it("row 12: a hostless chat or row carries no host identity and is neutral", () => {
     expect(
       answer({ hostId: null, row: { hostId: null, chatKind: "bot" } }),
-    ).toBe("full");
+    ).toBe("unknown");
     expect(answer({ hostId: null, row: { hostId: null } })).toBe("unknown");
   });
 

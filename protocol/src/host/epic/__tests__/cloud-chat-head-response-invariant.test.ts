@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { hostRpcRegistry, hostStreamRpcRegistry } from "../../registry";
+import { epicResolveCloudChatHeadUpgradeV12ToV13 } from "../contracts";
 import {
   resolveCloudChatHeadResponseSchema,
   type CloudChatSummary,
@@ -153,7 +154,7 @@ describe("cloud chat creator attribution on the read surfaces", () => {
         }),
     );
 
-    expect(line.latestMinor).toBe(2);
+    expect(line.latestMinor).toBe(3);
     expect(responses.map((response) => response.chat?.creatorUserId)).toEqual([
       "creator-1",
       null,
@@ -246,5 +247,37 @@ describe("epic.listCloudChats 1.3 rows state what each chat is", () => {
     });
 
     expect(parsed.success).toBe(false);
+  });
+  it("keeps chatKind, threadOf and oldHistory on epic.resolveCloudChatHead 1.3 and strips them on 1.2", () => {
+    const line = hostRpcRegistry["epic.resolveCloudChatHead"][1];
+    const payload = {
+      chat: {
+        ...THREAD_ROW,
+        oldHistory: { version: 1, state: "unfolded" },
+      },
+      outcome: { status: "unpublished" },
+    };
+
+    const current = line.versions[3].contract.responseSchema.parse(payload);
+    expect(current.chat).toMatchObject({
+      chatKind: "thread",
+      threadOf: "bot-1",
+      oldHistory: { version: 1, state: "unfolded" },
+    });
+
+    const older = line.versions[2].contract.responseSchema.parse(payload);
+    expect(older.chat).not.toHaveProperty("chatKind");
+    expect(older.chat).not.toHaveProperty("threadOf");
+    expect(older.chat).not.toHaveProperty("oldHistory");
+
+    expect(
+      epicResolveCloudChatHeadUpgradeV12ToV13.upgradeResponse({
+        chat: SUMMARY,
+        outcome: { status: "unpublished" },
+      }),
+    ).toEqual({
+      chat: SUMMARY,
+      outcome: { status: "unpublished" },
+    });
   });
 });

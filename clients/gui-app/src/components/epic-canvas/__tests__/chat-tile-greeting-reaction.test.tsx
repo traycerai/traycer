@@ -163,7 +163,7 @@ async function openWithReaction(
   detailed: boolean,
 ): Promise<void> {
   setCourierDetailedView(CHAT_ARTIFACT.id, detailed);
-  await openTile(undefined, PLAIN);
+  await openTile({ version: 1, state: "new" }, PLAIN);
   emitMessages([
     greetingInstruction(),
     botTurn("greeted", 2, null),

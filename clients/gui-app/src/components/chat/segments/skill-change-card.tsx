@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { matchQuery, useQueries, useQueryClient } from "@tanstack/react-query";
-import { Sparkles } from "lucide-react";
+import { ChevronRight, Sparkles } from "lucide-react";
 import type { EnvironmentListResponseV11 } from "@traycer/protocol/host/environment/contracts";
 import type { ToolCallSkillChange } from "@traycer/protocol/persistence/epic/content-blocks";
 import { openSkill } from "@/components/settings/skill-store/open-skills-page";
@@ -16,6 +16,7 @@ import {
 } from "@/hooks/skill-store/use-skill-store-reads";
 import { skillOperationVerb } from "@/lib/chat/artifact-operation-verb";
 import { skillStoreQueryKeys } from "@/lib/query-keys";
+import { cn } from "@/lib/utils";
 import {
   skillName,
   type ListedSkill,
@@ -23,6 +24,7 @@ import {
 import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
 import type { SkillOpened } from "@/stores/tabs/settings-open-intent-store";
 import { ObjectCardFrame } from "./artifact-card-segment";
+import "@/components/layout/shell/mobile-shell-touch-targets.css";
 
 const SKILL_KIND = "Skill";
 
@@ -60,6 +62,11 @@ interface SkillHome {
 export function SkillChangeCard(props: {
   readonly change: ToolCallSkillChange;
   readonly findUnitId: string | null;
+  /**
+   * How the change is drawn: the card, or the bot view's quiet centred line,
+   * as its documents and messages lines are.
+   */
+  readonly look: SkillChangeLook;
 }): ReactNode {
   const home = useSkillHome(props.change);
   // Another home is a fresh start of the card's reads.
@@ -69,14 +76,18 @@ export function SkillChangeCard(props: {
       change={props.change}
       home={home}
       findUnitId={props.findUnitId}
+      look={props.look}
     />
   );
 }
+
+type SkillChangeLook = "card" | "line";
 
 function SkillChangeCardAt(props: {
   readonly change: ToolCallSkillChange;
   readonly home: SkillHome | null;
   readonly findUnitId: string | null;
+  readonly look: SkillChangeLook;
 }): ReactNode {
   const { change, home } = props;
   const skills = useListAnsweredSinceShown(
@@ -90,6 +101,7 @@ function SkillChangeCardAt(props: {
         home={home}
         state={state}
         findUnitId={props.findUnitId}
+        look={props.look}
       />
     );
   return (
@@ -99,6 +111,7 @@ function SkillChangeCardAt(props: {
       state={state}
       declined={false}
       findUnitId={props.findUnitId}
+      look={props.look}
     />
   );
 }
@@ -116,6 +129,7 @@ function DecidedSkillCard(props: {
   readonly home: SkillHome;
   readonly state: SkillCardState;
   readonly findUnitId: string | null;
+  readonly look: SkillChangeLook;
 }): ReactNode {
   const { change, state } = props;
   const history = useSkillHistoryQuery(
@@ -136,6 +150,7 @@ function DecidedSkillCard(props: {
       state={{ ...state, gone: tookEffect, unknown: entry === undefined }}
       declined={entry?.decided === "declined"}
       findUnitId={props.findUnitId}
+      look={props.look}
     />
   );
 }
@@ -147,9 +162,31 @@ function SkillCardFrame(props: {
   /** An admin settled the change's wait on something else. */
   readonly declined: boolean;
   readonly findUnitId: string | null;
+  readonly look: SkillChangeLook;
 }): ReactNode {
   const { change, home, state } = props;
   const opens = cardOpens(change, state, props.declined);
+  const onOpen =
+    home === null || opens === null
+      ? null
+      : () => openSkill(home.environment, change.skillId, opens);
+  const onReview =
+    home === null || !state.waiting || !state.reviewer
+      ? null
+      : () =>
+          openSkill(home.environment, change.skillId, {
+            kind: "review",
+            version: change.version,
+          });
+  if (props.look === "line")
+    return (
+      <SkillChangeLine
+        name={state.name}
+        words={lineWords(change, state, props.declined)}
+        onOpen={onOpen}
+        onReview={onReview}
+      />
+    );
   return (
     <ObjectCardFrame
       tone="skill"
@@ -158,24 +195,15 @@ function SkillCardFrame(props: {
       title={state.name}
       struck={false}
       kindLine={kindLine(state, props.declined)}
-      onOpen={
-        home === null || opens === null
-          ? null
-          : () => openSkill(home.environment, change.skillId, opens)
-      }
+      onOpen={onOpen}
       action={
-        home === null || !state.waiting || !state.reviewer ? null : (
+        onReview === null ? null : (
           <Button
             type="button"
             variant="outline"
             size="xs"
             className="shrink-0"
-            onClick={() =>
-              openSkill(home.environment, change.skillId, {
-                kind: "review",
-                version: change.version,
-              })
-            }
+            onClick={onReview}
           >
             Review
           </Button>
@@ -194,6 +222,91 @@ function SkillCardFrame(props: {
       }
     />
   );
+}
+
+/**
+ * The bot view's line for a skill change: one quiet centred line, as the
+ * documents line is, naming the skill by its mark and name: "Created skill
+ * X", "Proposed a change to skill X", "Declined a change to skill X". The
+ * line is itself a button, behind its words, opening what the card's title
+ * opens; its chevron says so. An admin's Review sits after the name. The
+ * line never wraps: the name shortens instead.
+ */
+function SkillChangeLine(props: {
+  readonly name: string;
+  readonly words: string;
+  readonly onOpen: (() => void) | null;
+  readonly onReview: (() => void) | null;
+}): ReactNode {
+  const { onOpen, onReview } = props;
+  return (
+    <div
+      data-courier-skill-line=""
+      // On touch Review gets a finger-sized hit area, the line's height
+      // unchanged.
+      data-mobile-shell-touch-scope=""
+      // On touch Review's taller hit area reaches past the line into the
+      // bubble drawn after it, so the line stands above that bubble there.
+      className="relative flex w-full justify-center px-4 py-1.5 pointer-coarse:z-10"
+    >
+      <div className="relative flex max-w-full min-w-0">
+        {onOpen === null ? null : (
+          <Button
+            type="button"
+            variant="plain-link"
+            size="inline"
+            onClick={onOpen}
+            aria-label={`Open ${props.name}`}
+            className="absolute inset-0"
+          />
+        )}
+        <p
+          className={cn(
+            "m-0 flex max-w-full min-w-0 items-center justify-center gap-x-1 text-center text-ui-xs whitespace-nowrap text-muted-foreground",
+            onOpen !== null && "pointer-events-none",
+          )}
+        >
+          <span className="shrink-0">{props.words}</span>
+          <span className="inline-flex max-w-80 min-w-0 shrink items-center gap-1">
+            <Sparkles className="size-3.5 shrink-0" aria-hidden />
+            <span className="min-w-0 truncate text-foreground/75">
+              {props.name}
+            </span>
+          </span>
+          {onReview === null ? null : (
+            <>
+              <span className="shrink-0" aria-hidden>
+                ·
+              </span>
+              <Button
+                type="button"
+                variant="plain-link"
+                size="inline-xs"
+                onClick={onReview}
+                className="pointer-events-auto relative shrink-0"
+              >
+                Review
+              </Button>
+            </>
+          )}
+          {onOpen === null ? null : (
+            <ChevronRight className="size-3 shrink-0" aria-hidden />
+          )}
+        </p>
+      </div>
+    </div>
+  );
+}
+
+/** What a skill line says before the skill's name, as the card's kind line and badge say. */
+function lineWords(
+  change: ToolCallSkillChange,
+  state: SkillCardState,
+  declined: boolean,
+): string {
+  if (state.waiting) return "Proposed a change to skill";
+  if (declined) return "Declined a change to skill";
+  return `${skillOperationVerb(change.operation)} skill`;
 }
 
 function kindLine(state: SkillCardState, declined: boolean): string {

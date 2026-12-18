@@ -600,6 +600,9 @@ function seedOpenRequests(count: number): void {
     snapshotLoaded: true,
     connectionStatus: "open",
     access: { role: "owner", canAct: true, ownerUserId: "owner-lower-dock" },
+    chatRole: { kind: "bot" },
+    accessVerdict: { kind: "allowed" },
+    publication: { kind: "published" },
     requestsProtocolSupported: true,
     pendingRequests: [...openQuestionRequests(count)],
   });
@@ -661,6 +664,9 @@ function seedChildRequests(count: number): void {
     snapshotLoaded: true,
     connectionStatus: "open",
     access: { role: "owner", canAct: true, ownerUserId: "owner-lower-dock" },
+    chatRole: { kind: "bot" },
+    accessVerdict: { kind: "allowed" },
+    publication: { kind: "published" },
     requestsProtocolSupported: true,
     pendingRequests: requests,
   });
@@ -705,6 +711,8 @@ function surfaceProps(state: DockState): ChatLowerInteractionSurfacesProps {
       canAct: true,
       readOnlyNotice: null,
       messageInput: true,
+      accessPending: false,
+      onRetryAccess: undefined,
     },
     turn: {
       activeTurnStatus: running ? "running" : null,

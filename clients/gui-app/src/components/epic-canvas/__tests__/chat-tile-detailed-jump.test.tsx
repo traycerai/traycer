@@ -123,7 +123,7 @@ async function openBotTile(sends: number): Promise<void> {
     ).toBeNull();
   });
   await screen.findByText("Host chat content");
-  publishBot(undefined, 2);
+  publishBot({ version: 1, state: "new" }, 2);
   act(() => {
     forgetChatCreatedHere(CHAT_ARTIFACT.id);
   });

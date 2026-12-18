@@ -30,7 +30,10 @@
  * binary).
  */
 import { describe, expect, it } from "vitest";
-import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
+import type {
+  ChatRecordSummaryStreamV112,
+  ChatRecordSummaryV17,
+} from "@traycer/protocol/host/epic/chat-records";
 import type { ChatRecordDelta } from "@traycer-clients/shared/host-transport/chat-records-stream-client";
 import {
   createChatRecordTable,
@@ -40,10 +43,11 @@ import type { PendingChatCreation } from "../pending-chat-creations";
 
 const EPIC_ID = "epic-collision";
 
+type ListedRow = ChatRecordSummaryV17 &
+  Pick<ChatRecordSummaryStreamV112, "publicId" | "ownerEpoch">;
+
 /** Mirrors `chat-records-union.test.ts`'s `record()` fixture. */
-function record(
-  overrides: Partial<ChatRecordSummaryV17>,
-): ChatRecordSummaryV17 {
+function record(overrides: Partial<ListedRow>): ListedRow {
   return {
     chatId: "chat-1",
     ownerUserId: "user-a",
@@ -62,6 +66,8 @@ function record(
     docResident: false,
     evicted: false,
     pendingMove: false,
+    publicId: null,
+    ownerEpoch: 0,
     ...overrides,
   };
 }
@@ -150,6 +156,9 @@ describe("createChatRecordTable - recordKey collision resistance", () => {
       kind: "remove",
       epicId: EPIC_ID,
       chatId: CHAT_ID_A,
+      ownerUserId: OWNER_A,
+      originHostId: "host-1",
+      ownerEpoch: 0,
       reason: "deleted",
     };
     const afterRemoval = table.applyDelta(removeDelta);

@@ -162,6 +162,8 @@ export const CHAT_STATE_FIELD_ACCOUNTING = {
   queuePauseReasonProtocolSupported:
     "small scalar included in the fixed store charge",
   managedCommandsOpenOnly: "small scalar included in the fixed store charge",
+  historyFactProtocolSupported:
+    "small scalar included in the fixed store charge",
   turnInProgress: "boolean included in the fixed store charge",
   pendingApprovals: "charged by chatWholeSetSliceBytes",
   pendingFileEditApprovals: "charged by chatWholeSetSliceBytes",
@@ -190,6 +192,14 @@ export const CHAT_STATE_FIELD_ACCOUNTING = {
   heldUpdates: true,
   portForwards: true,
   personWrite: true,
+  chatRole: true,
+  accessVerdict: true,
+  publication: true,
+  accessVerdictEpoch:
+    "epoch number or null, included in the fixed store charge",
+  history: true,
+  retryingHistoryFromRevision:
+    "small scalar included in the fixed store charge",
   pendingBackgroundStops: true,
   pendingBackgroundStopAll: true,
   pendingBackgroundSessionStop: true,

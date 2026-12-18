@@ -8,7 +8,10 @@ import {
   sideConversationOf,
   type ThreadFork,
 } from "@/lib/bots-in-tasks/start-thread";
-import { chatForkSource } from "@/lib/chats/chat-fork-source";
+import {
+  chatForkSource,
+  forkModeTitlePrefix,
+} from "@/lib/chats/chat-fork-source";
 import { crossQuestionQuote } from "@/lib/chats/cross-question-quote";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 
@@ -81,6 +84,7 @@ export function crossQuestionInThread(input: {
     ),
     worktreeIntent:
       side.botChatId === input.chatId ? null : input.worktreeIntent,
+    titlePrefix: forkModeTitlePrefix("cross-question"),
   };
   if (draft === null) {
     createBotThread(input.taskId, side.botChatId, anchor, fork);

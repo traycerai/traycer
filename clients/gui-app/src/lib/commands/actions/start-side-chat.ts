@@ -76,8 +76,8 @@ import {
  * Asked in a bot's or a thread's chat (`thread` set), the side conversation
  * is a new thread of that bot that is also the fork: the same create and
  * handoff, with `thread` beside `forkSource`. It works in the source's
- * folders as any fork does, is named by its host from the question, and opens
- * in the task's side pane like any other thread. Its recovery is a thread
+ * folders as any fork does, takes the same prefixed `Side - ` / `BTW - ` title
+ * (`sideChatTitle`), and opens in the task's side pane like any other thread. Its recovery is a thread
  * with none of the conversation.
  */
 export interface StartSideChatArgs {
@@ -116,9 +116,9 @@ export interface StartSideChatArgs {
 export interface SideChatThread {
   readonly botChatId: string;
   /** Opens the thread `chatId`'s tab as it is asked, marked as being created. */
-  readonly open: (chatId: string) => void;
+  readonly open: (chatId: string, name: string) => void;
   /** Opens the thread `chatId` of a bare `/btw` once the host has made it. */
-  readonly openCreated: (chatId: string) => void;
+  readonly openCreated: (chatId: string, name: string) => void;
 }
 
 /** A side chat that was asked for. */
@@ -144,14 +144,11 @@ export function startSideChat(args: StartSideChatArgs): StartedSideChat | null {
   const now = Date.now();
   const hasMessage = contentIsSubmittable(args.content);
   const thread = args.thread;
-  const title =
-    thread === null
-      ? sideChatTitle(
-          args.command,
-          extractPlainTextFromComposerJSONContent(args.content),
-          args.sourceChatTitle,
-        )
-      : "";
+  const title = sideChatTitle(
+    args.command,
+    extractPlainTextFromComposerJSONContent(args.content),
+    args.sourceChatTitle,
+  );
   const worktreeIntent = args.worktreeIntent;
   const scope = {
     hostId: args.hostId,
@@ -198,7 +195,7 @@ export function startSideChat(args: StartSideChatArgs): StartedSideChat | null {
     }
     // Opened now, as the handoff would open a fork's tab, but where threads
     // open; the handoff finds it open and leaves it there.
-    if (thread !== null) thread.open(chatId);
+    if (thread !== null) thread.open(chatId, title);
   }
   const initialMessage: CreateChatInitialMessageV15 | null = hasMessage
     ? {
@@ -307,7 +304,7 @@ export function startSideChat(args: StartSideChatArgs): StartedSideChat | null {
           recordDesktopDraftDeliveries(args.draftDeliveries);
           if (cancelled) return;
           if (thread !== null) {
-            thread.openCreated(result.chatId);
+            thread.openCreated(result.chatId, title);
             return;
           }
           projectionCancel = openCreatedChatWhenProjected(

@@ -38,8 +38,8 @@ interface ChatPowersAddress {
  * status lane bound to `laneHostId`.
  *
  * The task's rows hold one chat per id, so a chat with the same id on another
- * host can hold that slot; its kind and reason are not this chat's. For an
- * owner-qualified address, a hostless row belongs to the task session's host.
+ * host can hold that slot; its kind and reason are not this chat's. Nor are a
+ * row's that states no host: it names no chat on `hostId`.
  *
  * A new task's first chat this window made on that host in this task
  * (`new-task-bot.ts`) has no row yet and counts as created here until its row
@@ -52,7 +52,7 @@ export function chatPowersIn(
   facts: ChatPowersFacts,
 ): ChatPowers {
   const { chatId, hostId } = chat;
-  const row = chatRowOn(state, chat, laneHostId);
+  const row = chatRowOn(state, chat);
   const ownerUserId = chat.ownerUserId ?? row?.userId ?? null;
   const record =
     row === null && ownerUserId === null
@@ -73,32 +73,35 @@ export function chatPowersIn(
 }
 
 /**
- * The task's row of `chatId` as the chat on `hostId`: a row on that host, or
- * one with no host. A chat with the same id on another host is not this chat.
+ * The task's row of `chatId` as the chat on `hostId`: a row on that host. A
+ * chat with the same id on another host is not this chat.
  */
 function chatRowOn(
   state: Pick<OpenEpicState, "chats">,
   chat: ChatPowersAddress,
-  laneHostId: string | null,
 ): ChatProjection | null {
   const { chatId, hostId, ownerUserId } = chat;
+  if (hostId === null) return null;
   const chats = state.chats.byId;
   if (!Object.hasOwn(chats, chatId)) return null;
   const row = chats[chatId];
-  if (row.hostId !== null && row.hostId !== hostId) return null;
-  if (ownerUserId === undefined || ownerUserId === null) return row;
-  if (row.userId !== ownerUserId) return null;
-  return row.hostId !== null || (hostId !== null && hostId === laneHostId)
-    ? row
-    : null;
+  if (row.hostId !== hostId) return null;
+  if (
+    ownerUserId !== undefined &&
+    ownerUserId !== null &&
+    row.userId !== ownerUserId
+  ) {
+    return null;
+  }
+  return row;
 }
 
 export function statedKindOn(
   state: Pick<OpenEpicState, "chats">,
   chat: ChatPowersAddress,
-  laneHostId: string | null,
+  _laneHostId: string | null,
 ): ChatKind | null {
-  return chatRowOn(state, chat, laneHostId)?.chatKind ?? null;
+  return chatRowOn(state, chat)?.chatKind ?? null;
 }
 
 /** The facts {@link chatPowersIn} takes, read now. */
