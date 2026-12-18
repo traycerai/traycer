@@ -92,6 +92,7 @@ import {
 export function SkillsForPick(props: {
   readonly pick: SkillsPick;
   readonly onPick: (pick: SkillsPick) => void;
+  readonly onChangeNewSkills: () => void;
 }): ReactNode {
   const { environmentId } = props.pick.environment;
   const list = useSkillListQuery(environmentId);
@@ -210,6 +211,7 @@ export function SkillsForPick(props: {
             search={search}
             onSearch={setSearch}
             onPick={props.onPick}
+            onChangeNewSkills={props.onChangeNewSkills}
             onOpen={openManually}
             onOpenSkill={openSkill}
           />

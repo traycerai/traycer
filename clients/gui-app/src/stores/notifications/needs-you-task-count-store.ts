@@ -7,8 +7,8 @@ import {
 } from "@/stores/notifications/merged-notifications";
 import { useSkillChangeLines } from "@/stores/notifications/skill-change-lines-store";
 import {
-  skillReviewRows,
-  useSkillReviewRequests,
+  useBellSkillReviewRows,
+  WAITING_ROWS_IN_RECENT,
 } from "@/stores/notifications/skill-review-requests-store";
 
 /**
@@ -21,47 +21,41 @@ export const useNeedsYouTaskCountStore = create<{ readonly count: number }>(
 );
 
 /**
- * The notification surfaces' amber count: the tasks needing the person, and
- * the changed-without-approval lines, which no task holds. None while Needs
- * action is switched off on this device.
+ * The notification surfaces' amber count: the tasks needing the person. None
+ * while Needs action is switched off on this device.
  */
 export function useNotificationsNeedsYouCount(): number {
   const counted = useCountedNotificationSeverities().needs_action;
   const count = useNeedsYouTaskCountStore((state) => state.count);
-  const lines = useChangedWithoutApprovalCount();
-  return (counted ? count : 0) + lines;
+  return counted ? count : 0;
 }
 
 /**
- * The changed-without-approval lines, once each however many skills one sums
- * up. The bell counts them in amber, though they need no decision: its spoken
- * label names them apart from what needs the person. The phone's bell counts
- * them alone in amber; it has never counted tasks there, as its app icon,
- * which the server also sets while the app is closed, carries the red count
- * alone. None while Needs action is switched off on this device.
- */
-export function useChangedWithoutApprovalCount(): number {
-  const counted = useCountedNotificationSeverities().needs_action;
-  const lines = useSkillChangeLines().length;
-  return counted ? lines : 0;
-}
-
-/**
- * The bell's state with the skill decisions in it. Each of their rows, an
- * environment's several skills or one skill's change, is one of Needs
- * attention's rows, so it adds one to the red count, as a notification there
- * does. Counted only while Needs action is switched on on this device, as
- * they always were. While the feed's own state is unknown the bell stays
- * unknown: a count with the skills alone would read as exact.
+ * The bell's state with the skill news in it. The changed-without-approval
+ * lines and the unread waiting rows are unread activity like any other Recent
+ * row: the quiet dot, in no number. Waiting rows stay decisions, so they light
+ * it only while Needs action is switched on on this device. With
+ * `WAITING_ROWS_IN_RECENT` off, an unread waiting row is one of Needs
+ * attention's rows instead, an environment's several skills or one skill's
+ * change, and adds one to the red count, as a notification there does. While
+ * the feed's own state is unknown the bell stays unknown: a mark from the
+ * skills alone would read as exact.
  */
 export function useBellState(): NotificationBellState {
   const state = useNotificationBellState();
   const counted = useCountedNotificationSeverities().needs_action;
-  const requests = useSkillReviewRequests();
-  const skillRows = counted ? skillReviewRows(requests).length : 0;
+  const unreadRows = useBellSkillReviewRows().unread.length;
+  const lines = useSkillChangeLines().length;
+  const attentionRows = WAITING_ROWS_IN_RECENT || !counted ? 0 : unreadRows;
+  const quietNews =
+    lines + (WAITING_ROWS_IN_RECENT && counted ? unreadRows : 0);
   return useMemo(() => {
-    if (skillRows === 0 || state.kind === "unknown") return state;
-    const notifications = state.kind === "attention" ? state.count : 0;
-    return { kind: "attention", count: notifications + skillRows };
-  }, [state, skillRows]);
+    if (state.kind === "unknown") return state;
+    if (attentionRows > 0) {
+      const notifications = state.kind === "attention" ? state.count : 0;
+      return { kind: "attention", count: notifications + attentionRows };
+    }
+    if (state.kind === "clear" && quietNews > 0) return { kind: "quietDot" };
+    return state;
+  }, [state, attentionRows, quietNews]);
 }

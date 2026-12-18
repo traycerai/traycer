@@ -107,7 +107,7 @@ describe("hostChoiceConsequence", () => {
     expect(hostChoiceWakeTermsKey(unavailable)).toBeNull();
   });
 
-  it("shows an unpriced wake with unknown ownership, and treats user automation as free", () => {
+  it("shows an unpriced wake with unknown ownership, and treats an unpriced user automation as free", () => {
     const unknown = sandboxOption({
       summary: sandboxSummaryFixture({
         hostId: "sandbox-host",
@@ -121,6 +121,7 @@ describe("hostChoiceConsequence", () => {
         hostId: "sandbox-host",
         state: "suspended",
         kind: "automation",
+        priceMcPerHour: null,
       }),
       owner: { kind: "user", id: "user-a" },
     });
@@ -130,6 +131,21 @@ describe("hostChoiceConsequence", () => {
     );
     expect(hostChoiceConsequence(automation, "transfer")).toBe(
       "Wakes on selection · No charge",
+    );
+  });
+
+  it("names the person as payer of a priced personal automation", () => {
+    const priced = sandboxOption({
+      summary: sandboxSummaryFixture({
+        hostId: "sandbox-host",
+        state: "suspended",
+        kind: "automation",
+      }),
+      owner: { kind: "user", id: "user-a" },
+    });
+
+    expect(hostChoiceConsequence(priced, "transfer")).toBe(
+      "Wakes on selection · $0.12 an hour while awake · uses your credits",
     );
   });
 

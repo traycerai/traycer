@@ -104,15 +104,14 @@ export function SkillsPicker(props: {
         setOpen(next);
       }}
     >
-      {/* The page lays its parts out in a column, which would stretch the
-          button into a bar: it keeps to its name, at the left, and a long
-          name truncates at the page's width. */}
+      {/* Keeps to its name, at the left of the picker row, and truncates a
+          long name at the row's width. */}
       <PopoverTrigger asChild>
         <Button
           ref={triggerRef}
           type="button"
           variant="outline"
-          className="max-w-full min-w-0 self-start"
+          className="max-w-full min-w-0"
         >
           <PickedPlace pick={props.pick} />
           <ChevronDown
