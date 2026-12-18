@@ -3,8 +3,9 @@
  * on a task read through the index lane. The artifact's own folder is asked of
  * `epic.index.resolvePaths` on the computer serving the task, raced in order
  * against the workspace candidates; the legacy `epic.resolveArtifactByPath`
- * is never asked. Only the workspace reads and the tab's source chain (its
- * host, client, worktrees and folder chain) are mocked.
+ * is never asked. The artifact's own place is read from its pin on the lane.
+ * Only the workspace reads and the tab's source chain (its host, client and
+ * worktrees) are mocked.
  */
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import { useEffect, type ReactNode } from "react";
@@ -13,6 +14,14 @@ import type { HostClient } from "@traycer-clients/shared/host-client/host-client
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import type { EpicIndexResolvedPath } from "@traycer/protocol/host/epic/index-questions";
+import {
+  entryOf,
+  markerOf,
+} from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
+import {
+  FakeEpicIndexLane,
+  type FakeIndexEntry,
+} from "@traycer-clients/shared/epic-lanes/__testing__/fake-epic-index-lane";
 import type { OpenableArtifactLink } from "@/editor-core";
 import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
 import type { EpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
@@ -30,6 +39,13 @@ import {
   getEpicSessionHandleHostId,
 } from "@/lib/registries/epic-session-registry";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
+import {
+  ArtifactIndexSessionContext,
+  useArtifactIndexSession,
+} from "@/stores/epics/artifact-index/artifact-index-session-context";
+import { readArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
+import { indexSessionOnLane } from "@/stores/epics/artifact-index/test-support/index-session-on-lane";
 import { useArtifactLinkOpener } from "../use-artifact-link-opener";
 
 const EPIC_ID = "epic-opener-link";
@@ -75,6 +91,7 @@ const workspace = vi.hoisted(() => {
 
 const spies = vi.hoisted(() => ({
   openTile: vi.fn<EpicTileNavigation["openTile"]>(() => null),
+  openUrl: vi.fn<(url: string) => Promise<void>>(() => Promise.resolve()),
   toast: vi.fn<(message: string) => void>(),
   hostClient: null as HostClient<import("@/lib/host").HostRpcRegistry> | null,
   // The tab's own source chain: its host and client (`null` is a tab with no
@@ -112,7 +129,7 @@ vi.mock("@/lib/links/open-link", () => ({
   useOpenLink: () => vi.fn(() => Promise.resolve()),
   useOpenLinkWithPending: () => ({
     isPending: false,
-    openLink: vi.fn(() => Promise.resolve()),
+    openLink: spies.openUrl,
   }),
 }));
 vi.mock("@/lib/host", async (importOriginal) => ({
@@ -155,10 +172,6 @@ vi.mock("@/hooks/host/use-tab-host-client", () => ({
 }));
 vi.mock("@/hooks/worktree/use-worktree-list-bindings-for-epic-query", () => ({
   useWorktreeListBindingsForEpicForClient: spies.worktrees,
-}));
-vi.mock("@/lib/epic-selectors", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/lib/epic-selectors")>()),
-  useArtifactFolderChain: () => ["root-artifact"],
 }));
 vi.mock("@/lib/host/probe-workspace-file-exists", () => ({
   fetchWorkspaceFileExists: (args: {
@@ -216,14 +229,33 @@ function WhenSessionOpen(props: { readonly children: ReactNode }): ReactNode {
   return useMaybeOpenEpicHandle() === null ? null : props.children;
 }
 
+/** The index session a case swaps in under the artifact, in place of the task's own. */
+const replacement: { session: ArtifactIndexSession | null } = { session: null };
+
+function SessionOverride(props: { readonly children: ReactNode }): ReactNode {
+  const own = useArtifactIndexSession();
+  return (
+    <ArtifactIndexSessionContext value={replacement.session ?? own}>
+      {props.children}
+    </ArtifactIndexSessionContext>
+  );
+}
+
 function ui(props: ViewProps): ReactNode {
   return (
     <WhenSessionOpen>
-      <PaneVisibilityContext value={props.visible}>
-        <Harness {...props} />
-      </PaneVisibilityContext>
+      <SessionOverride>
+        <PaneVisibilityContext value={props.visible}>
+          <Harness {...props} />
+        </PaneVisibilityContext>
+      </SessionOverride>
     </WhenSessionOpen>
   );
+}
+
+/** The same view with the artifact not mounted yet, so its pin is asked later. */
+function uiBeforeArtifact(): ReactNode {
+  return <WhenSessionOpen>{null}</WhenSessionOpen>;
 }
 
 function servingHostId(): string | null {
@@ -231,7 +263,77 @@ function servingHostId(): string | null {
   return handle === null ? null : getEpicSessionHandleHostId(handle);
 }
 
-async function confirmedSession(): Promise<string> {
+const SOURCE_ID = "artifact-self";
+
+/** The task's own index session, once the app has opened it. */
+function taskSession(): ArtifactIndexSession {
+  const session = getEpicSessionController().readArtifactIndexSession(EPIC_ID);
+  if (session === null) throw new Error("the task has no index session");
+  return session;
+}
+
+/** The source artifact's pin on `session` has an answer. */
+async function sourceAnswered(session: ArtifactIndexSession): Promise<void> {
+  await waitFor(() => {
+    expect(readArtifactPin(session, SOURCE_ID, "row").state).not.toBe(
+      "pending",
+    );
+  });
+}
+
+/** The source's row on `session` sits under `parentId` (its first ancestor's id), titled `title`. */
+async function sourceMovedTo(
+  session: ArtifactIndexSession,
+  parentId: string,
+  title: string,
+): Promise<void> {
+  await waitFor(() => {
+    const pin = readArtifactPin(session, SOURCE_ID, "row");
+    if (pin.state !== "live") throw new Error("the source is not answered");
+    const first = pin.row.ancestors.at(0);
+    expect(first?.step === "artifact" ? first.id : null).toBe(parentId);
+    expect(pin.row.artifact.title).toBe(title);
+  });
+}
+
+/** The source artifact as the fake lane holds it: a folder-layout spec. */
+function sourceEntry(
+  fields: Partial<{
+    readonly parentId: string | null;
+    readonly relativePath: string | null;
+    readonly folderName: string;
+    readonly layout: "folder" | "file";
+    readonly title: string;
+  }>,
+): FakeIndexEntry {
+  const base = entryOf(SOURCE_ID, {
+    parentId: fields.parentId ?? null,
+    relativePath: fields.relativePath ?? null,
+    title: fields.title ?? SOURCE_ID,
+  });
+  return {
+    ...base,
+    artifact: {
+      ...base.artifact,
+      folderName: fields.folderName ?? SELF_FOLDER,
+      layout: fields.layout ?? "folder",
+    },
+  };
+}
+
+function sourceEntryTitled(
+  entry: FakeIndexEntry,
+  title: string,
+): FakeIndexEntry {
+  return { ...entry, artifact: { ...entry.artifact, title } };
+}
+
+function folderEntry(id: string): FakeIndexEntry {
+  const base = entryOf(id, {});
+  return { ...base, artifact: { ...base.artifact, layout: "folder" } };
+}
+
+async function confirmedIndex(): Promise<string> {
   return waitFor(() => {
     const readiness = readHostReadiness(rig.questions.hostClient);
     if (!readiness.canExecute)
@@ -250,6 +352,13 @@ async function confirmedSession(): Promise<string> {
     if (confirmation === null) throw new Error("no confirmed index session");
     return confirmation;
   });
+}
+
+/** The task's index is confirmed, and the source's pin is answered. */
+async function confirmedSession(): Promise<string> {
+  const confirmation = await confirmedIndex();
+  await sourceAnswered(taskSession());
+  return confirmation;
 }
 
 async function mountView(view: ViewProps) {
@@ -378,12 +487,17 @@ beforeEach(() => {
     },
     isError: false,
   });
+  spies.openUrl.mockClear();
+  replacement.session = null;
   rig = createIndexLaneRig({ epicId: EPIC_ID, tabId: TAB_ID, lane: true });
+  rig.lane.upsert([sourceEntry({})]);
   spies.hostClient = rig.questions.hostClient;
 });
 
 afterEach(() => {
   cleanup();
+  replacement.session?.dispose();
+  replacement.session = null;
   disposeIndexLaneRig();
   spies.hostClient = null;
 });
@@ -720,6 +834,323 @@ describe("a relative link in a markdown artifact, on a task read through the ind
       expect(spies.probes.calls).toEqual([]);
       expect(spies.openTile).not.toHaveBeenCalled();
       expect(spies.toast).not.toHaveBeenCalled();
+    });
+  });
+});
+
+/** A relative link at `path`, clicked as the Markdown body would. */
+function clickPath(path: string): void {
+  if (opener.open === null) throw new Error("the opener never rendered");
+  opener.open({ kind: "file", path, line: null, col: null }, CLICK);
+}
+
+const askOf = (path: string): unknown => ({ epicId: EPIC_ID, paths: [path] });
+
+/** The source under `parentId`, in the plain folder `docs`. */
+function sourceUnder(parentId: string): FakeIndexEntry {
+  return sourceEntry({
+    parentId,
+    relativePath: "docs/self-folder",
+    folderName: "self-folder",
+  });
+}
+
+describe("a relative link, on the lane, read from the source's own pin", () => {
+  it.each([
+    {
+      name: "a plain folder",
+      relativePath: "docs/self-folder",
+      ask: "parent/docs/sibling",
+    },
+    {
+      name: "two plain folders",
+      relativePath: "docs/deep/self-folder",
+      ask: "parent/docs/deep/sibling",
+    },
+  ])(
+    "asks the tree path of the link's folder for a source under $name, with an empty projection",
+    async ({ relativePath, ask }) => {
+      rig.lane.upsert([
+        folderEntry("parent"),
+        sourceEntry({
+          parentId: "parent",
+          relativePath,
+          folderName: "self-folder",
+        }),
+      ]);
+      answerPaths({ [ask]: artifactAt("sibling-spec") });
+      await mountView(FIRST_VIEW);
+
+      clickPath("../sibling/");
+
+      await waitFor(() => {
+        expect(spies.openTile).toHaveBeenCalledTimes(1);
+      });
+      expect(openedNode()).toMatchObject({
+        id: "sibling-spec",
+        hostId: servingHostId(),
+      });
+      expect(rig.questions.allRequests()).toEqual([askOf(ask)]);
+    },
+  );
+
+  describe("a file-layout source reads its links from the folder its file sits in", () => {
+    it.each([
+      {
+        name: "notes/plan.md under parent",
+        entry: sourceEntry({
+          parentId: "parent",
+          relativePath: "notes/plan.md",
+          folderName: "plan",
+          layout: "file",
+        }),
+        link: "./sibling/",
+        ask: "parent/notes/sibling",
+      },
+      {
+        name: "notes/plan.md under parent, one folder up",
+        entry: sourceEntry({
+          parentId: "parent",
+          relativePath: "notes/plan.md",
+          folderName: "plan",
+          layout: "file",
+        }),
+        link: "../x/",
+        ask: "parent/x",
+      },
+      {
+        name: "docs/guide.md under parent",
+        entry: sourceEntry({
+          parentId: "parent",
+          relativePath: "docs/guide.md",
+          folderName: "guide",
+          layout: "file",
+        }),
+        link: "./sibling/",
+        ask: "parent/docs/sibling",
+      },
+      {
+        name: "guide.md at the root",
+        entry: sourceEntry({
+          parentId: null,
+          relativePath: "guide.md",
+          folderName: "guide",
+          layout: "file",
+        }),
+        link: "./sibling/",
+        ask: "sibling",
+      },
+    ])("asks $ask for $link of $name", async ({ entry, link, ask }) => {
+      rig.lane.upsert([folderEntry("parent"), entry]);
+      answerPaths({ [ask]: artifactAt("sibling-spec") });
+      await mountView(FIRST_VIEW);
+
+      clickPath(link);
+
+      await waitFor(() => {
+        expect(spies.openTile).toHaveBeenCalledTimes(1);
+      });
+      expect(rig.questions.allRequests()).toEqual([askOf(ask)]);
+    });
+  });
+
+  describe.each([
+    {
+      name: "deleted",
+      remove: () => rig.lane.remove([markerOf(SOURCE_ID)]),
+    },
+    {
+      name: "unknown to the index",
+      remove: () => rig.lane.forget([SOURCE_ID]),
+    },
+  ])("a source that is $name", ({ remove }) => {
+    it("asks the index nothing, and still opens a workspace file that exists", async () => {
+      remove();
+      answerWith(artifactAt("child-spec"));
+      render(ui(FIRST_VIEW), { wrapper: rig.Wrapper });
+      await confirmedIndex();
+      await sourceAnswered(taskSession());
+      await waitFor(() => {
+        expect(opener.open).not.toBeNull();
+      });
+
+      click();
+      await settleProbe(PROBE_A, true);
+
+      await waitFor(() => {
+        expect(spies.openTile).toHaveBeenCalledTimes(1);
+      });
+      expect(openedNode()).toMatchObject({
+        hostId: TAB_HOST_ID,
+        workspacePath: "/work/a",
+        filePath: "child/index.md",
+      });
+      expect(rig.questions.allRequests()).toEqual([]);
+    });
+  });
+
+  describe("while the source's pin is unanswered", () => {
+    /** The artifact mounts under a held lane, so its pin stays unanswered. */
+    async function mountPending(): Promise<void> {
+      const view = render(uiBeforeArtifact(), { wrapper: rig.Wrapper });
+      await confirmedIndex();
+      rig.lane.session.hold();
+      view.rerender(ui(FIRST_VIEW));
+      await waitFor(() => {
+        expect(opener.open).not.toBeNull();
+      });
+    }
+
+    it("says folder links are loading and asks and probes nothing, goes on with an external link, and asks from the base once the pin answers", async () => {
+      await mountPending();
+
+      click();
+      expect(spies.toast).toHaveBeenCalledTimes(1);
+      expect(spies.toast).toHaveBeenCalledWith(
+        "Folder links are still loading",
+      );
+      expect(rig.questions.allRequests()).toEqual([]);
+      expect(spies.probes.calls).toEqual([]);
+
+      opener.open?.({ kind: "external", url: "https://example.com/a" }, CLICK);
+      expect(spies.openUrl).toHaveBeenCalledTimes(1);
+
+      act(() => rig.lane.session.resume());
+      await sourceAnswered(taskSession());
+      answerWith(artifactAt("child-spec"));
+      click();
+
+      await waitFor(() => {
+        expect(spies.openTile).toHaveBeenCalledTimes(1);
+      });
+      expect(rig.questions.allRequests()).toEqual([folderAsk()]);
+    });
+
+    it("drops an absolute link's held ask when a newer relative click reports that folder links are loading", async () => {
+      await mountPending();
+      const held = rig.questions.holdNext("resolvePaths");
+
+      clickPath(`epics/${EPIC_ID}/artifacts/some-spec/index.md`);
+      await requestsSeen(1);
+      click();
+      expect(spies.toast).toHaveBeenCalledWith(
+        "Folder links are still loading",
+      );
+      const [asked] = rig.questions.requests("resolvePaths");
+      held.release({
+        kind: "answer",
+        paths: asked.paths.map((path) => ({
+          path,
+          resolved: artifactAt("absolute-spec"),
+        })),
+      });
+      await settled();
+
+      expect(spies.openTile).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("a click that is still in flight when its source moves", () => {
+    /** Clicks the link and holds the ask, with the source under `parent`. */
+    async function clickAndHold() {
+      rig.lane.upsert([
+        folderEntry("parent"),
+        folderEntry("parent2"),
+        sourceUnder("parent"),
+      ]);
+      answerWith(artifactAt("child-spec"));
+      const held = rig.questions.holdNext("resolvePaths");
+      const view = await mountView(FIRST_VIEW);
+      click();
+      await requestsSeen(1);
+      return { held, view };
+    }
+
+    const heldAnswer = (path: string) => ({
+      kind: "answer" as const,
+      paths: [{ path, resolved: artifactAt("stale-spec") }],
+    });
+
+    it("opens nothing from the held answer once the source sits under another parent, and asks from the new base on a new click", async () => {
+      const { held } = await clickAndHold();
+
+      act(() => rig.lane.upsert([sourceUnder("parent2")]));
+      await sourceMovedTo(taskSession(), "parent2", SOURCE_ID);
+      held.release(heldAnswer("parent/docs/self-folder/child"));
+      await settled();
+
+      expect(spies.openTile).not.toHaveBeenCalled();
+      expect(spies.toast).not.toHaveBeenCalled();
+
+      click();
+      await waitFor(() => {
+        expect(spies.openTile).toHaveBeenCalledTimes(1);
+      });
+      expect(openedNode()).toMatchObject({ id: "child-spec" });
+      expect(rig.questions.allRequests()).toEqual([
+        askOf("parent/docs/self-folder/child"),
+        askOf("parent2/docs/self-folder/child"),
+      ]);
+    });
+
+    it("opens nothing from the held answer once the source has moved away and back to the same place", async () => {
+      const { held } = await clickAndHold();
+      const session = taskSession();
+
+      act(() => rig.lane.upsert([sourceUnder("parent2")]));
+      await sourceMovedTo(session, "parent2", SOURCE_ID);
+      act(() => rig.lane.upsert([sourceUnder("parent")]));
+      await sourceMovedTo(session, "parent", SOURCE_ID);
+      held.release(heldAnswer("parent/docs/self-folder/child"));
+      await settled();
+
+      expect(spies.openTile).not.toHaveBeenCalled();
+      expect(spies.toast).not.toHaveBeenCalled();
+    });
+
+    it("still opens the held answer when the pin answers again with the source in the same place", async () => {
+      const { held } = await clickAndHold();
+
+      act(() =>
+        rig.lane.upsert([sourceEntryTitled(sourceUnder("parent"), "Renamed")]),
+      );
+      await sourceMovedTo(taskSession(), "parent", "Renamed");
+      held.release({
+        kind: "answer",
+        paths: [
+          {
+            path: "parent/docs/self-folder/child",
+            resolved: artifactAt("child-spec"),
+          },
+        ],
+      });
+
+      await waitFor(() => {
+        expect(spies.openTile).toHaveBeenCalledTimes(1);
+      });
+      expect(openedNode()).toMatchObject({ id: "child-spec" });
+    });
+
+    it("opens nothing from the held answer once another index session holds the source, and says folder links are loading while its pin is unanswered", async () => {
+      const { held, view } = await clickAndHold();
+      replacement.session = indexSessionOnLane(
+        EPIC_ID,
+        new FakeEpicIndexLane({ autoConnect: false, mode: "sync" }),
+      );
+      act(() => {
+        view.rerender(ui(FIRST_VIEW));
+      });
+      await settled();
+
+      held.release(heldAnswer("parent/docs/self-folder/child"));
+      await settled();
+      expect(spies.openTile).not.toHaveBeenCalled();
+
+      click();
+      expect(spies.toast).toHaveBeenCalledWith(
+        "Folder links are still loading",
+      );
+      expect(rig.questions.allRequests()).toHaveLength(1);
     });
   });
 });

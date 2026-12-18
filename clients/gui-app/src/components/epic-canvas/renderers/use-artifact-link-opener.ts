@@ -1,6 +1,13 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { toast } from "sonner";
 import {
   buildChatLinkPolicy,
@@ -24,6 +31,7 @@ import { useIndexedArtifactLinkView } from "@/hooks/epic/use-indexed-artifact-li
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import { useWorktreeListBindingsForEpicForClient } from "@/hooks/worktree/use-worktree-list-bindings-for-epic-query";
+import { indexArtifactLinkFolderChain } from "@/lib/artifacts/index-artifact-paths";
 import { useArtifactFolderChain } from "@/lib/epic-selectors";
 import { fetchResolveArtifactByPath } from "@/lib/host/resolve-artifact-by-path";
 import type { IndexArtifactPathSource } from "@/lib/host/resolve-index-artifact-path";
@@ -36,6 +44,8 @@ import { artifactEpicIdFromLinkPath } from "@/markdown/links/artifact-link-path"
 import type { MarkdownFileLink } from "@/markdown/links/markdown-link-context";
 import { resolveArtifactRelativeLinkPath } from "@/markdown/links/resolve-artifact-relative-link";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
+import { useArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
 
 export interface ArtifactLinkOpener {
   readonly openLink: (
@@ -242,15 +252,30 @@ function probeRelativeWorkspaceLinks(deps: ChatLinkPolicyDeps, path: string) {
 }
 
 /**
- * Opens a link authored somewhere in the artifacts tree. A relative href
- * resolves against `folderChain`, the root-to-leaf folder names of the place
- * it was written; `null` gives it no folder candidate, as for an artifact
- * whose chain cannot be rebuilt.
+ * Where a link was authored. `pending` while the index lane has not answered
+ * where its artifact sits. Otherwise `chain` is the root-to-leaf folder names
+ * a relative href resolves against; `null` gives it no folder candidate, as
+ * for an artifact whose chain cannot be rebuilt.
+ */
+type LinkSourceFolder =
+  | { readonly kind: "pending" }
+  | { readonly kind: "read"; readonly chain: readonly string[] | null };
+
+const PENDING_SOURCE_FOLDER: LinkSourceFolder = { kind: "pending" };
+
+/**
+ * Opens a link authored somewhere in the artifacts tree, in `source.folder`.
+ * On the index lane a relative href's click stays current only while
+ * `source.isCurrent()`, that is while its artifact still sits where the click
+ * read it.
  */
 type ArtifactTreeLinkOpener = (
   link: OpenableArtifactLink,
   event: LinkClickEvent,
-  folderChain: readonly string[] | null,
+  source: {
+    readonly folder: LinkSourceFolder;
+    readonly isCurrent: () => boolean;
+  },
 ) => void;
 
 /**
@@ -268,7 +293,11 @@ export function useArtifactLinkOpener(args: {
   readonly artifactId: string;
   readonly viewTabId: string;
 }): ArtifactLinkOpener {
-  const selfFolderChain = useArtifactFolderChain(args.artifactId);
+  const folder = useLinkSourceFolder(args.artifactId);
+  const committedFolder = useRef(folder);
+  useLayoutEffect(() => {
+    committedFolder.current = folder;
+  }, [folder]);
   const openTreeLink = useArtifactTreeLinkOpener({
     artifactId: args.artifactId,
     epicId: args.epicId,
@@ -276,10 +305,51 @@ export function useArtifactLinkOpener(args: {
   });
   const openLink = useCallback(
     (link: OpenableArtifactLink, event: LinkClickEvent): void =>
-      openTreeLink(link, event, selfFolderChain),
-    [openTreeLink, selfFolderChain],
+      openTreeLink(link, event, {
+        folder,
+        isCurrent: () => committedFolder.current === folder,
+      }),
+    [openTreeLink, folder],
   );
   return { openLink };
+}
+
+/**
+ * The folder a Markdown artifact's links were authored in: from its pin on
+ * the index lane, else from the projection. Each place the pin answers is a
+ * new value, even one it sat at before, and an answer that keeps the place
+ * keeps the value.
+ */
+function useLinkSourceFolder(artifactId: string): LinkSourceFolder {
+  const indexed = useArtifactIndexSession() !== null;
+  const pin = useArtifactPin(indexed ? artifactId : null, "row");
+  const projected = useArtifactFolderChain(artifactId);
+  const pinned = useSameChain(
+    pin?.state === "live" ? indexArtifactLinkFolderChain(pin.row) : null,
+  );
+  const pending = pin?.state === "pending";
+  const chain = indexed ? pinned : projected;
+  return useMemo(
+    () => (pending ? PENDING_SOURCE_FOLDER : { kind: "read", chain }),
+    [pending, chain],
+  );
+}
+
+/** `chain`, as the array last returned while its names stay the same. */
+function useSameChain(
+  chain: readonly string[] | null,
+): readonly string[] | null {
+  const [held, setHeld] = useState(chain);
+  if (
+    held === chain ||
+    (held !== null &&
+      chain !== null &&
+      held.length === chain.length &&
+      held.every((name, index) => name === chain[index]))
+  )
+    return held;
+  setHeld(chain);
+  return chain;
 }
 
 /** What both openers share: the tab's deps and the latest-click-wins lifecycle. */
@@ -466,7 +536,10 @@ function useArtifactTreeLinkOpener(args: {
     (
       link: OpenableArtifactLink,
       event: LinkClickEvent,
-      folderChain: readonly string[] | null,
+      source: {
+        readonly folder: LinkSourceFolder;
+        readonly isCurrent: () => boolean;
+      },
     ): void => {
       if (!isCurrentView()) return;
       if (link.kind === "external") {
@@ -499,19 +572,29 @@ function useArtifactTreeLinkOpener(args: {
         if (!openFile(fileLink, lifecycle)) toast("Couldn't open link");
         return;
       }
-      const source = chatDeps.indexPathSource ?? null;
-      if (source !== null) {
+      const { folder } = source;
+      if (folder.kind === "pending") {
+        supersedePending();
+        toast("Folder links are still loading");
+        return;
+      }
+      const indexPathSource = chatDeps.indexPathSource ?? null;
+      if (indexPathSource !== null) {
         void resolveAndOpenIndexedRelativeHref(
-          { ...chatDeps, indexPathSource: source },
-          lifecycle,
+          { ...chatDeps, indexPathSource },
+          {
+            ...lifecycle,
+            isCurrent: (token) =>
+              lifecycle.isCurrent(token) && source.isCurrent(),
+          },
           fileLink,
-          folderChain,
+          folder.chain,
         );
         return;
       }
       void resolveAndOpenArtifactRelativeHref(chatDeps, lifecycle, fileLink, {
         epicId: args.epicId,
-        selfFolderChain: folderChain,
+        selfFolderChain: folder.chain,
         workspaceFiles: true,
       });
     },
