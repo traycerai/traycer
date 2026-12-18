@@ -54,6 +54,7 @@ import {
   moveSideStripLongListTask,
   seedSideStripLongList,
   seedSideStripMarks,
+  seedSideStripPings,
   seedSideStripPairs,
   seedSideStripSections,
   seedSideStripTabs,
@@ -168,6 +169,9 @@ const WAITING_AGENTS =
 /** `?tasks=marks`: the task list with every combination of marks a row holds. */
 const MARKS =
   new URLSearchParams(window.location.search).get("tasks") === "marks";
+/** `?tasks=pings`: the task list's needs-you and failed counts. */
+const PINGS =
+  new URLSearchParams(window.location.search).get("tasks") === "pings";
 /** `?theme=dark` draws the page dark. */
 /** `?names=1` adds rows of a short name and of long ones to the marks list. */
 const MARK_NAMES =
@@ -214,6 +218,7 @@ function seedScene(): void {
   }
   if (PAIRS) seedSideStripPairs();
   else if (MARKS) seedSideStripMarks(MARK_NAMES);
+  else if (PINGS) seedSideStripPings();
   else if (!SECTIONS_SCENE) seedSideStripTabs(false);
   else if (LONG_LIST) seedSideStripLongList();
   else seedSideStripSections(LONG_TITLES);
@@ -391,7 +396,7 @@ export function StripFixture(): ReactNode {
     </div>
   );
   // The sections scene's prompts and finished tasks are cloud-feed rows.
-  return SECTIONS_SCENE || MARKS ? (
+  return SECTIONS_SCENE || MARKS || PINGS ? (
     <NotificationFeedModeContext.Provider value="cloud">
       {shell}
     </NotificationFeedModeContext.Provider>

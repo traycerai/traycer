@@ -694,3 +694,101 @@ export function seedSideStripMarks(named: boolean): void {
     });
   }
 }
+
+/**
+ * `feedRow`'s row for the task's `n`th chat, so one task can hold several
+ * chats' rows: each its own entry, its own chat.
+ */
+function feedRowInChat(
+  n: number,
+  input: Parameters<typeof feedRow>[0],
+): HostNotificationsCloudFeedRowV17 {
+  const { epicId } = input;
+  const text = JSON.stringify(feedRow(input))
+    .replaceAll(`${epicId}-row`, `${epicId}-row-${String(n)}`)
+    .replaceAll(`${epicId}-chat`, `${epicId}-chat-${String(n)}`);
+  const row: HostNotificationsCloudFeedRowV17 = JSON.parse(text);
+  return row;
+}
+
+/**
+ * The count pings preview: a task waiting on one conversation, one on three,
+ * one failed, one waiting on two and failed, one with an unread reply, a
+ * plain one, and the selected one waiting on one.
+ */
+export function seedSideStripPings(): void {
+  const one = epicRef("Fix login redirect");
+  const three = epicRef("Migrate billing to v2");
+  const failed = epicRef("Nightly e2e run");
+  const both = epicRef("Release 4.2 notes");
+  const unread = epicRef("Search ranking tweaks");
+  const plain = epicRef("Docs cleanup");
+  const selected = epicRef("Onboarding flow copy");
+  const refs = [one, three, failed, both, unread, plain, selected];
+  useTabsStore.setState({
+    version: 2,
+    items: refs.map(loneItem),
+    activeItemId: tabItemId(selected),
+    stripOrder: refs,
+    systemTabs: { history: null, settings: null },
+  });
+  __setAgentActivityStateForTests(
+    {
+      "fixture-migrate": { working: ["m-t0", "m-t1"], turn: ["m-t0", "m-t1"] },
+    },
+    "local",
+    "connected",
+  );
+  const approval = (agentTitle: string) =>
+    ({ prompt: "approval", agentTitle }) as const;
+  const rows = [
+    feedRowInChat(1, {
+      epicId: "fixture-fix",
+      minutesAgo: 3,
+      kind: approval("Auth agent"),
+    }),
+    ...[1, 2, 3].map((n) =>
+      feedRowInChat(n, {
+        epicId: "fixture-migrate",
+        minutesAgo: 4 + n,
+        kind: approval(`Billing agent ${String(n)}`),
+      }),
+    ),
+    feedRowInChat(1, {
+      epicId: "fixture-nightly",
+      minutesAgo: 12,
+      kind: { stopped: "failed" },
+    }),
+    ...[1, 2].map((n) =>
+      feedRowInChat(n, {
+        epicId: "fixture-release",
+        minutesAgo: 8 + n,
+        kind: approval(`Notes agent ${String(n)}`),
+      }),
+    ),
+    feedRowInChat(3, {
+      epicId: "fixture-release",
+      minutesAgo: 15,
+      kind: { stopped: "failed" },
+    }),
+    feedRowInChat(1, {
+      epicId: "fixture-search",
+      minutesAgo: 20,
+      kind: { stopped: "done" },
+    }),
+    feedRowInChat(1, {
+      epicId: "fixture-onboarding",
+      minutesAgo: 6,
+      kind: approval("Copy agent"),
+    }),
+  ];
+  useCloudNotificationsStore.getState().applySnapshot({
+    rows,
+    summary: {
+      totalCount: rows.length,
+      unreadCount: rows.length,
+      attentionCount: rows.length - 1,
+    },
+    version: 1,
+  });
+}
