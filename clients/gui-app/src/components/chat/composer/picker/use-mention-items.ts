@@ -883,21 +883,6 @@ export function useMentionItems(params: UseMentionItemsParams): void {
   }, [dismissForNoMatches, opening, pickerStore, query, sessionId]);
 }
 
-/**
- * Whether the root keeps the list it published while the workspace lane
- * refetches over rows it already had, instead of publishing the rows it has
- * now. Only an accepted setItems publication earns that; openPicker and
- * setStep clear the store's stamp, and a render attempt publishes nothing.
- *
- * In an opening of the menu where no chat title search has stood in for the
- * held chat rows, the list is held as it always was. Once one has, only a list
- * built for an earlier query is held, and only until the search answers this
- * text. The store refuses to commit from an earlier query's list, while a
- * list held for this same query could be one the search made, and would stay
- * committable after the search's rows it shows were taken back; and the
- * search's matches, failure and retry are never held behind another query's
- * list.
- */
 /** The held chat rows the menu lists: none while a title search stands in. */
 function heldChatRows(
   held: HeldTaskChats | null,
@@ -937,6 +922,21 @@ function useSearchedInOpening(
   return opening !== null && searched.opening === opening;
 }
 
+/**
+ * Whether the root keeps the list it published while the workspace lane
+ * refetches over rows it already had, instead of publishing the rows it has
+ * now. Only an accepted setItems publication earns that; openPicker and
+ * setStep clear the store's stamp, and a render attempt publishes nothing.
+ *
+ * In an opening of the menu where no chat title search has stood in for the
+ * held chat rows, the list is held as it always was. Once one has, only a list
+ * built for an earlier query is held, and only until the search answers this
+ * text. The store refuses to commit from an earlier query's list, while a
+ * list held for this same query could be one the search made, and would stay
+ * committable after the search's rows it shows were taken back; and the
+ * search's matches, failure and retry are never held behind another query's
+ * list.
+ */
 function holdsPublishedList(input: {
   readonly hasPublishedItems: boolean;
   /** The published list was built for the current query. */

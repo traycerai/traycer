@@ -174,9 +174,10 @@ export interface HeldTaskChats {
  * still converting, named as a held chat is. A teammate's is left out until
  * the task holds it.
  *
- * The box's own chat and its bot are never offered. Its bot is read from the
- * held chats and the search's own rows together (see
- * `possibleOwningBotIds`).
+ * The box's own chat is never offered, nor any bot it descends from as far
+ * as the held chats and the search's own rows together show its ancestry
+ * (see `possibleOwningBotIds`). A bot reached only through a chat neither
+ * shows can still be offered.
  */
 export function chatTitleMentionHits(input: {
   readonly held: HeldTaskChats;
@@ -340,11 +341,12 @@ export function owningBotId(
 }
 
 /**
- * Every bot `chatId` can belong to by any reading of `sources`. A chat names
- * its parent, and the box its chat, by id alone, and two sources can read one
- * id as two chats, so each step of the walk follows every source's reading:
- * leaving out each bot found never offers the box its own, whichever reading
- * is the box's.
+ * Every bot `chatId` can belong to by any reading of `sources`, as far as they
+ * show its ancestry: a parent no source holds ends the walk there. A chat
+ * names its parent, and the box its chat, by id alone, and two sources can
+ * read one id as two chats, so each step of the walk follows every source's
+ * reading: leaving out each bot found offers the box none of the bots these
+ * sources show it may belong to, whichever reading is the box's.
  */
 function possibleOwningBotIds(
   chatId: string,
