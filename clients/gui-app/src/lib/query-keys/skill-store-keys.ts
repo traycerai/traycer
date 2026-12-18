@@ -129,8 +129,11 @@ export function isSkillActivityOf(
 }
 
 export const skillStoreMutationKeys = {
+  /** Prefix matching any in-flight single-skill write across skills. */
+  anyWrite: () => ["skillStore.write"] as const,
   /** Every write on one skill, whichever control sent it: how the page knows one is on its way. */
-  onSkill: (skillId: string | null) => ["skillStore.write", skillId] as const,
+  onSkill: (skillId: string | null) =>
+    [...skillStoreMutationKeys.anyWrite(), skillId] as const,
   write: (skillId: string, action: string) =>
     [...skillStoreMutationKeys.onSkill(skillId), action] as const,
   /** Prefix matching any in-flight bulk Accept/Decline across environments. */

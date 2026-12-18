@@ -218,7 +218,7 @@ export function useSkillStoreWrite<TVariables>(
         mutationKey: skillStoreMutationKeys.onSkill(skillId),
       }) !== 0 ||
       queryClient.isMutating({
-        mutationKey: skillStoreMutationKeys.bulkSettle(environmentId),
+        mutationKey: skillStoreMutationKeys.anyBulkSettle(),
       }) !== 0 ||
       (otherSkillId !== null &&
         queryClient.isMutating({
@@ -682,13 +682,13 @@ export function useSkillBulkSettle(
         sayChangedWhileLooking();
         return;
       }
-      if (settled.length === 0 && firstError !== null) {
-        toastFromAuthError(
-          firstError,
+      if (settled.length === 0 && failed > 0) {
+        const fallback =
           choice === "accept"
             ? "Couldn't accept the selected changes."
-            : "Couldn't decline the selected changes.",
-        );
+            : "Couldn't decline the selected changes.";
+        if (firstError !== null) toastFromAuthError(firstError, fallback);
+        else toast.error(fallback);
         return;
       }
       const verb = choice === "accept" ? "Accepted" : "Declined";
@@ -739,18 +739,13 @@ export function useSkillBulkSettle(
     Error,
     SkillBulkSettleInput
   > = (variables, options) => {
-    if (queryClient.isMutating({ mutationKey }) !== 0) return;
-    const targetIds =
-      variables.choice === "accept"
-        ? variables.targets.map((target) => target.skill.skillId)
-        : variables.skills.map((skill) => skill.skillId);
     if (
-      targetIds.some(
-        (id) =>
-          queryClient.isMutating({
-            mutationKey: skillStoreMutationKeys.onSkill(id),
-          }) !== 0,
-      )
+      queryClient.isMutating({
+        mutationKey: skillStoreMutationKeys.anyBulkSettle(),
+      }) !== 0 ||
+      queryClient.isMutating({
+        mutationKey: skillStoreMutationKeys.anyWrite(),
+      }) !== 0
     )
       return;
     written.mutate(variables, options);
@@ -758,13 +753,14 @@ export function useSkillBulkSettle(
   return { ...written, mutate };
 }
 
-/** Whether a bulk Accept or Decline write is in flight for `environmentId`. */
-export function useSkillBulkSettlePending(environmentId: string): boolean {
-  return (
-    useIsMutatingOf({
-      mutationKey: skillStoreMutationKeys.bulkSettle(environmentId),
-    }) > 0
-  );
+/** Whether any single-skill or bulk skill-store write is in flight. */
+export function useSkillAnyWriteOnItsWay(): boolean {
+  const single =
+    useIsMutatingOf({ mutationKey: skillStoreMutationKeys.anyWrite() }) > 0;
+  const bulk =
+    useIsMutatingOf({ mutationKey: skillStoreMutationKeys.anyBulkSettle() }) >
+    0;
+  return single || bulk;
 }
 
 function withoutSettled(

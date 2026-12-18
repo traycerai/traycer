@@ -15,8 +15,8 @@ import {
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useSkillAgentReview } from "@/hooks/skill-store/use-skill-agent-review";
 import {
+  useSkillAnyWriteOnItsWay,
   useSkillBulkSettle,
-  useSkillBulkSettlePending,
   type SkillBulkSettleInput,
 } from "@/hooks/skill-store/use-skill-store-writes";
 import { useCompactRelativeTime } from "@/lib/relative-time";
@@ -242,10 +242,8 @@ function AdminNeedsApproval(props: {
     null,
   );
   const bulkSettle = useSkillBulkSettle(environment.environmentId);
-  const bulkPendingElsewhere = useSkillBulkSettlePending(
-    environment.environmentId,
-  );
-  const bulkBusy = bulkSettle.isPending || bulkPendingElsewhere;
+  const anyWritePending = useSkillAnyWriteOnItsWay();
+  const bulkBusy = bulkSettle.isPending || anyWritePending;
   const agentReview = useSkillAgentReview();
 
   const selectableIdsKey = selectableRows

@@ -127,10 +127,14 @@ export function SkillChangeReviewDialog(props: {
   const showSourceChips =
     competing || (singleSource !== null && customized);
 
+  const skillEnvironmentName =
+    props.skill.owner.kind === "user"
+      ? "Personal"
+      : (props.skill.owner.name ?? props.environmentName);
   const changeKey = `${props.skill.skillId}:${props.change.version}`;
   const body = {
     environmentId: props.environmentId,
-    environmentName: props.environmentName,
+    environmentName: skillEnvironmentName,
     skill: props.skill,
     change: props.change,
     onDecided: props.onDecided,
@@ -152,7 +156,7 @@ export function SkillChangeReviewDialog(props: {
       <CompetingReview
         key={skillKey}
         environmentId={props.environmentId}
-        environmentName={props.environmentName}
+        environmentName={skillEnvironmentName}
         skill={props.skill}
         changes={waitingChanges}
         initialVersion={props.change.version}
@@ -442,24 +446,35 @@ function CompetingDiffReview(props: {
     keepPlaces: sourceUpdateName(props.change) !== null,
     builtInCopy: props.skill.builtIn !== null,
   });
+  const activeVersion = props.change.version;
   const [drawnVersion, setDrawnVersion] = useState<string | null>(null);
-  const failedReadKey =
-    versions.kind === "failed" ? props.change.version : null;
+  const [trackedVersion, setTrackedVersion] = useState(activeVersion);
+  if (trackedVersion !== activeVersion) {
+    setTrackedVersion(activeVersion);
+    setDrawnVersion(null);
+  }
+  const failedReadKey = versions.kind === "failed" ? activeVersion : null;
   const [trackedFailedKey, setTrackedFailedKey] = useState<string | null>(null);
   if (failedReadKey !== trackedFailedKey) {
     setTrackedFailedKey(failedReadKey);
-    if (trackedFailedKey === props.change.version) setDrawnVersion(null);
+    if (trackedFailedKey !== null) setDrawnVersion(null);
   }
-  const shown =
-    drawnVersion === props.change.version && versions.kind === "read";
+  const shown = drawnVersion === activeVersion && versions.kind === "read";
   return (
     <>
       <TabsContent
-        value={props.change.version}
+        value={activeVersion}
         className="flex min-h-0 flex-1 flex-col px-4 pb-4"
       >
+        <div className="flex shrink-0 flex-col gap-1 pb-3 empty:hidden">
+          <ChangeSummary
+            skill={props.skill}
+            change={props.change}
+            compared={versions.kind === "read" ? versions.change : null}
+          />
+        </div>
         <SkillVersionComparison
-          key={props.change.version}
+          key={activeVersion}
           environmentId={props.environmentId}
           skill={props.skill}
           compared={versions}
@@ -468,7 +483,7 @@ function CompetingDiffReview(props: {
           readFailed={READ_CHANGE_FAILED}
           action={null}
           entryFileWhole={false}
-          onDrawn={() => setDrawnVersion(props.change.version)}
+          onDrawn={() => setDrawnVersion(activeVersion)}
         />
       </TabsContent>
       <CompetingFooter
@@ -513,6 +528,10 @@ function CompetingNewSkillReview(props: {
       : { version: props.change.version, sha256: entry.sha256 },
   );
   const shown = version.isSuccess && entryText.isSuccess;
+  const description =
+    typeof entryText.data === "string"
+      ? parseSkillMarkdown(entryText.data).description
+      : null;
   const places = version.data?.places ?? [];
   return (
     <>
@@ -521,9 +540,19 @@ function CompetingNewSkillReview(props: {
         className="flex min-h-0 flex-1 flex-col"
       >
         <div className="flex shrink-0 flex-col gap-1 px-4 pb-3">
+          {description === null ? null : (
+            <p className="wrap-anywhere whitespace-pre-wrap">{description}</p>
+          )}
           <p className="max-h-[16dvh] overflow-y-auto text-muted-foreground wrap-anywhere whitespace-pre-wrap">
             {whyLine(props.change.reason)}
           </p>
+          {props.skill.reviewer ? (
+            <DecisionNotes
+              change={props.change}
+              inUseWhereMade={!props.skill.frozen}
+              restores={false}
+            />
+          ) : null}
           <div className="flex flex-wrap items-center gap-x-4 gap-y-2 pt-1">
             {places.length === 0 ? null : (
               <span className="flex min-w-0 items-center gap-1.5">

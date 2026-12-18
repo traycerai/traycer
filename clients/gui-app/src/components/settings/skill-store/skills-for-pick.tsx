@@ -759,25 +759,17 @@ function useHeldReview(
   // Keep the review body and footer stable while its own decision is in flight,
   // even if a background refetch adds or removes a sibling waiting change.
   if (writing && reviewOf(lastShown, open)) return lastShown;
-  if (review !== null && !sameChange(review, lastShown)) setLastShown(review);
+  if (
+    review !== null &&
+    (lastShown === null ||
+      review.skill !== lastShown.skill ||
+      review.change !== lastShown.change)
+  ) {
+    setLastShown(review);
+  }
   if (review !== null) return null;
   if (decided !== null) return decided;
   return null;
-}
-
-function sameChange(review: ReviewShown, other: ReviewShown | null): boolean {
-  if (other === null) return false;
-  if (
-    review.skill.skillId !== other.skill.skillId ||
-    review.change.version !== other.change.version
-  )
-    return false;
-  const a = review.skill.waiting;
-  const b = other.skill.waiting;
-  return (
-    a.length === b.length &&
-    a.every((entry, index) => entry.version === b[index].version)
-  );
 }
 
 function reviewOf(
