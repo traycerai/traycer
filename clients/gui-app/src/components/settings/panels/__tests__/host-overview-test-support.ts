@@ -604,16 +604,20 @@ export function updateCheckManifest(version: string): HostAvailableManifest {
   };
 }
 
-/** The slice of a host binding's directory the Overview's hooks read. */
+/**
+ * The slice of a host binding's directory the Overview's hooks read. The
+ * entry reads answer nothing and the lists are empty: the shapes the suites'
+ * own binding mocks declare, so the fixture slots into each of them.
+ */
 export interface OverviewHostDirectory {
   readonly findById: (hostId: string) => HostDirectoryEntry | null;
-  readonly getLocalEntry: () => HostDirectoryEntry | null;
+  readonly getLocalEntry: () => null;
   readonly getLocalHostId: () => string | null;
-  readonly list: () => Promise<readonly HostDirectoryEntry[]>;
+  readonly list: () => Promise<readonly []>;
   readonly onChange: (listener: () => void) => {
     readonly dispose: () => void;
   };
-  readonly refresh: () => Promise<readonly HostDirectoryEntry[]>;
+  readonly refresh: () => Promise<readonly []>;
 }
 
 export function overviewHostDirectoryFixture(): OverviewHostDirectory {
