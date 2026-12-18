@@ -7036,21 +7036,27 @@ set-state-in-effect` forbids the effect form, and an effect would also
       points at its Show installation help), and the page's 30 s floor
       recheck runs for as long as a floor applies, which is only honest while
       the fix it is for is on screen.
-    - **A refused or failed attempt** (`failureDescription`, clearing on the
-      next try) is a red footer under whichever answer shows, or - under a
-      quiet answer or in flight - a destructive card of its own
-      (`data-answer="failed-attempt"`). It is not the
-      answer too: `describeCheckState` lost its failure-first arm, so the
+    - **A refused or failed update attempt** (`attemptFailureDescription`,
+      covering a store-format refusal, `forceRefusal`, or `installFailure` and
+      clearing on the next try) is a red footer under whichever answer shows
+      (via `failureDescription`), or - under a quiet answer or in flight - a
+      destructive card of its own (`data-answer="failed-attempt"`). It is not
+      the answer too: `describeCheckState` lost its failure-first arm, so the
       answer beside it is what the catalog still says. It is not held to the
       in-flight rule: a refused Force update… is answered during the very
       park that counts as in flight, and its dialog closes on the refusal
-      expecting this card to say why.
+      expecting this card to say why. A catalog check failure (`check.transient`)
+      is not an update attempt and is withheld with the rest of the catalog
+      answer while an update is in flight (never promoted into a standalone
+      `failed-attempt` card).
     - **A check that settled with no catalog** (the host's CLI failed, or
       answered in a format this app can't read) is "Update check failed" over
-      "Couldn't check for updates on build-box.", with the reason in the
-      footer like any other failure. The footer is never promoted to the
-      card's line: `failureDescription` is the last ATTEMPT's failure
-      (`installFailure ?? check.transient`, or a store-format refusal), so an
+      "Couldn't check for updates on build-box." while nothing is in flight,
+      with the reason in the footer like any other failure; while an update is
+      in flight it is withheld with the rest of the catalog answer. The footer
+      is never promoted to the card's line: `failureDescription` is
+      `attemptFailureDescription ?? checkFailureDescription` (a store-format
+      refusal, `forceRefusal`, `installFailure`, or `check.transient`), so an
       earlier install's error would read as what the check reported. It never
       falls through to "Checking for updates…", which is the first load's
       alone and draws no card.

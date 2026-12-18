@@ -334,7 +334,6 @@ export function useHostOverviewUpdates(input: {
     checkDegrade: input.checkDegrade,
     installDegrade: input.installDegrade,
   });
-  const transientFailure = installFailure ?? check.transient;
   // `isFetching`, not `isPending`: a forced Check now over an answer already in
   // hand leaves `isPending` false, and the button would never show it was busy.
   const checking = checkQuery.isFetching;
@@ -444,6 +443,13 @@ export function useHostOverviewUpdates(input: {
     hostName,
     retire: () => setForceRefusal(null),
   });
+  const attemptFallbackFailure = describeUpdateFailure({
+    refusal: forceRefusal,
+    manifest: actionableManifest,
+    platformKey: input.platformKey,
+    failure: installFailure,
+    hostName,
+  });
   const storeFloor = useHostInstallStoreFloor({
     hostId: input.hostId,
     installSupportsStoreFloor: versionSupportsStoreFloor(installVersion),
@@ -452,15 +458,18 @@ export function useHostOverviewUpdates(input: {
     storeFormats: input.storeFormats,
     install: input.install,
     manifest: actionableManifest,
-    fallbackFailure: describeUpdateFailure({
-      refusal: forceRefusal,
-      manifest: actionableManifest,
-      platformKey: input.platformKey,
-      failure: transientFailure,
-      hostName,
-    }),
+    fallbackFailure: attemptFallbackFailure,
   });
-  const { failureDescription } = storeFloor;
+  const attemptFailureDescription = storeFloor.failureDescription;
+  const checkFailureDescription = describeUpdateFailure({
+    refusal: null,
+    manifest: actionableManifest,
+    platformKey: input.platformKey,
+    failure: check.transient,
+    hostName,
+  });
+  const failureDescription =
+    attemptFailureDescription ?? checkFailureDescription;
   // The best STRICTLY NEWER version this catalog offers, before the yanked and
   // platform-asset gates - what the sentence is about, where
   // `updatableVersion` below is what the button can act on.
@@ -658,6 +667,7 @@ export function useHostOverviewUpdates(input: {
       description: answer.text,
       answerKind: answer.kind,
       failureDescription,
+      attemptFailureDescription,
       remedy,
       checking,
       // Offered only for a latest that is BOTH known and not already installed,
@@ -1079,8 +1089,17 @@ export interface HostOverviewUpdatesSummary {
   readonly description: string;
   /** Which answer `description` gives; the answer card's look reads it. */
   readonly answerKind: HostOverviewAnswerKind;
-  /** A refused or failed attempt, drawn as one line under the answer. */
+  /**
+   * A refused or failed attempt, or a catalog check failure, drawn as one line
+   * under a shown answer (`attemptFailureDescription ?? checkFailureDescription`).
+   */
   readonly failureDescription: string | null;
+  /**
+   * A refused or failed update attempt (`storeFloor` refusal, `forceRefusal`,
+   * or `installFailure`), never a catalog check failure. Survives while an
+   * update is in flight or under a quiet answer.
+   */
+  readonly attemptFailureDescription: string | null;
   readonly remedy: CliFloorRemedy | null;
   readonly checking: boolean;
   readonly updatableVersion: string | null;
