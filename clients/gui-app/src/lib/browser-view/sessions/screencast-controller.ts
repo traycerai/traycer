@@ -1840,9 +1840,9 @@ export function createScreencastController(options: {
 
   let touchGestures = NO_TOUCH_GESTURES;
   /**
-   * The newest document revision a touch frame or `textFocus` has named. A
-   * frame of an older document is stale; a newer one retires what the older
-   * document showed.
+   * The newest document revision a touch frame has named. A touch frame of an
+   * older document is stale; a newer one retires what the older document
+   * showed. Staleness against the view is the viewport epoch's to judge.
    */
   let touchDocument: number | null = null;
   /**
@@ -2044,6 +2044,22 @@ export function createScreencastController(options: {
     });
   };
 
+  /**
+   * A choice acts on the field as typed: behind typing still queued for it,
+   * it waits in the field's queue and leaves after that typing, as a native
+   * paste lands after the keys typed before it.
+   */
+  const sendTouchMenuAction = (
+    frame: Extract<
+      ScreencastTouchGestureInput,
+      { readonly kind: "touchMenuAction" }
+    >,
+  ): void => {
+    if (fieldQueueHolds())
+      heldFieldActions.push({ kind: "input", input: frame });
+    else sendInput(frame);
+  };
+
   const chooseTouchMenuAction = (action: ScreencastTouchMenuAction): void => {
     if (!readTouchGestures()) return;
     publishTouchGestures({ ...touchGestures, menu: null });
@@ -2054,14 +2070,14 @@ export function createScreencastController(options: {
         (text) => {
           // Native Paste offers nothing to paste from an empty clipboard.
           if (text === "") return;
-          sendInput({ kind: "touchMenuAction", action, text });
+          sendTouchMenuAction({ kind: "touchMenuAction", action, text });
         },
         () => toast.error("Could not read the clipboard."),
       );
       return;
     }
     if (TOUCH_MENU_COPIES.has(action)) startCopy();
-    sendInput({ kind: "touchMenuAction", action, text: null });
+    sendTouchMenuAction({ kind: "touchMenuAction", action, text: null });
   };
 
   const releaseWaitsForDown = (input: ControllerInput): boolean => {
@@ -4643,7 +4659,6 @@ export function createScreencastController(options: {
         resetTextFocus();
       }
       textFocusDocument = frame.documentRevision;
-      noteTouchDocument(frame.documentRevision);
     }
     if (frame.editable !== null) textFocusEditable = frame.editable;
     const tap = pendingFocusTap;
