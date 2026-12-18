@@ -2275,6 +2275,9 @@ describe("a send whose sandbox has no id yet", () => {
       // A terminal send holds no message to cancel.
       if (kind === "terminal") {
         expect(screen.queryByTestId("sandbox-setup-cancel")).toBeNull();
+        expect(
+          screen.getByTestId("sandbox-setup-line").textContent,
+        ).not.toContain("Your message waits until they apply.");
       } else {
         expect(screen.getByTestId("sandbox-setup-cancel")).toBeDefined();
       }

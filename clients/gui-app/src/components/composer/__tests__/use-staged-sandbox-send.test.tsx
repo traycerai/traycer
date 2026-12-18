@@ -19,7 +19,7 @@ import { registerActiveModelPicker } from "@/lib/commands/active-model-picker-re
 import type { NestedFocusProvenance } from "@/lib/epic-nested-focus-navigation";
 import type { SandboxVerbOutcome } from "@/hooks/sandboxes/use-sandbox-verb-mutation";
 import type { SandboxLifecycleVerb } from "@traycer/protocol/host/sandbox-control";
-import { sandboxMutationKeys } from "@/lib/query-keys";
+import { sandboxMutationKeys, sandboxQueryKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   afterEach,
@@ -60,7 +60,9 @@ import { hostQueryKeys } from "@/lib/query-keys";
 import type { HostRpcRegistry } from "@/lib/host";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import type { ChosenSignIn } from "@/lib/auth/auth-service";
 import type {
+  SandboxCancelWakeFetchResult,
   SandboxCreateFetchResult,
   SandboxListFetchResult,
 } from "@traycer-clients/shared/host-client/sandbox-control";
@@ -157,6 +159,15 @@ const mocks = vi.hoisted(() => ({
   findById: vi.fn<(hostId: string) => HostDirectoryEntry | null>(),
   repairHostIds: [] as string[],
   retrySupported: true,
+  /** Whether this client may cancel a sandbox's wait for room. */
+  capacityWaitSupported: false,
+  /** What reached the control plane's cancel-wake route, in order. */
+  cancelSandboxWake: vi.fn<
+    (
+      sandboxId: string,
+      operationId: string,
+    ) => Promise<SandboxCancelWakeFetchResult>
+  >(() => Promise.resolve({ kind: "ok" })),
   legacySupported: false,
   legacyHostIds: [] as string[],
   legacyMutate: vi.fn(),
@@ -226,20 +237,38 @@ vi.mock(
       hostId === null ? null : { hostId, cwd: "/home/sandbox" },
   }),
 );
-vi.mock("@/lib/host", () => ({
-  useHostBinding: () => ({
+// One binding for every render, as the real host keeps: the sandbox list's
+// query key carries its auth object.
+const hostBinding = vi.hoisted(() => {
+  const stagedAuth = {
+    getAccountGeneration: () => 0,
+    createSandbox: mocks.createSandbox,
+    listSandboxes: mocks.listSandboxes,
+    getSandboxCatalogue: mocks.getSandboxCatalogue,
+    getTeamEnvironment: () =>
+      Promise.reject(new Error("Unexpected team environment request")),
+    runSandboxVerb: () =>
+      Promise.reject(new Error("Unexpected sandbox lifecycle request")),
+  } satisfies StagedSandboxRunDeps["auth"];
+  return {
     auth: {
-      getAccountGeneration: () => 0,
-      createSandbox: mocks.createSandbox,
-      listSandboxes: mocks.listSandboxes,
-      getSandboxCatalogue: mocks.getSandboxCatalogue,
-      getTeamEnvironment: () =>
-        Promise.reject(new Error("Unexpected team environment request")),
-      runSandboxVerb: () =>
-        Promise.reject(new Error("Unexpected sandbox lifecycle request")),
-    } satisfies StagedSandboxRunDeps["auth"],
+      ...stagedAuth,
+      chosenSignIn: (): ChosenSignIn => ({
+        identityGeneration: 0,
+        accountGeneration: 0,
+        sessionFamily: null,
+        userId: useAuthStore.getState().contextMetadata?.userId ?? null,
+      }),
+      signInCurrent: (chosen: ChosenSignIn): boolean =>
+        chosen.identityGeneration === 0 && chosen.accountGeneration === 0,
+      supportsCapacityWait: (): boolean => mocks.capacityWaitSupported,
+      cancelSandboxWake: mocks.cancelSandboxWake,
+    },
     directory: { refresh: () => Promise.resolve(), findById: mocks.findById },
-  }),
+  };
+});
+vi.mock("@/lib/host", () => ({
+  useHostBinding: () => hostBinding,
 }));
 vi.mock("@/hooks/auth/use-auth-user-query", () => ({
   useAuthUser: () => ({ data: mocks.user }),
@@ -459,8 +488,19 @@ function mountOn(
     provenance: NestedFocusProvenance,
   ) => void,
 ): void {
+  mountWith(new QueryClient(), surfaceKey, openTerminal);
+}
+
+function mountWith(
+  client: QueryClient,
+  surfaceKey: string,
+  openTerminal: (
+    target: TerminalLaunchTarget,
+    provenance: NestedFocusProvenance,
+  ) => void,
+): void {
   render(
-    <QueryClientProvider client={new QueryClient()}>
+    <QueryClientProvider client={client}>
       <Harness surfaceKey={surfaceKey} openTerminal={openTerminal} />
     </QueryClientProvider>,
   );
@@ -509,6 +549,9 @@ beforeEach(() => {
   mocks.repairMutate.mockClear();
   mocks.repairHostIds.length = 0;
   mocks.retrySupported = true;
+  mocks.capacityWaitSupported = false;
+  mocks.cancelSandboxWake.mockReset();
+  mocks.cancelSandboxWake.mockResolvedValue({ kind: "ok" });
   mocks.legacySupported = false;
   mocks.legacyHostIds.length = 0;
   mocks.legacyMutate.mockReset();
@@ -1546,6 +1589,104 @@ describe("useStagedSandboxSend's setup line on a start that carries no message",
     expect(
       screen.queryByRole("button", { name: "Cancel and keep the draft" }),
     ).toBeNull();
+  });
+
+  describe("where the wait can be cancelled", () => {
+    const OPERATION_ID = "550e8400-e29b-41d4-a716-446655440000";
+
+    /** A signed-in window that can cancel the wait of the staged sandbox's queued wake. */
+    function mountQueued(start: "terminal" | "message"): void {
+      const previousAuth = useAuthStore.getState();
+      onTestFinished(() => {
+        useAuthStore.setState(previousAuth, true);
+      });
+      useAuthStore
+        .getState()
+        .setSignedIn(
+          { userId: "user-1", userName: "U", email: "u@example.com" },
+          { userId: "user-1", username: "U" },
+          [],
+        );
+      mocks.capacityWaitSupported = true;
+      stageExisting();
+      useStagedSandboxStore
+        .getState()
+        .report(
+          SURFACE,
+          start === "terminal" ? { openTerminal: true } : { sendTaken: true },
+        );
+      const queued = sandboxSummaryFixture({
+        id: "sbx-1",
+        hostId: NEW_HOST,
+        state: "resuming",
+        capacityWait: {
+          operationId: OPERATION_ID,
+          since: Date.now() - 240_000,
+        },
+        wakeOperationId: OPERATION_ID,
+        capacityWaitSupported: true,
+      });
+      mocks.sandboxes = [queued];
+      const client = new QueryClient();
+      // The cancel acts only on a wait its own account's list still shows.
+      client.setQueryData(sandboxQueryKeys.list(hostBinding.auth, "user-1"), {
+        sandboxes: [queued],
+      });
+      mountWith(client, SURFACE, vi.fn());
+    }
+
+    it("draws one Cancel, whose press cancels the wait and returns the start to staged", async () => {
+      mountQueued("terminal");
+
+      expect(screen.getAllByRole("button", { name: "Cancel" })).toHaveLength(1);
+      expect(screen.queryByTestId("sandbox-setup-cancel")).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+
+      await waitFor(() => {
+        expect(readStagedSandbox(SURFACE)).toMatchObject({ phase: "staged" });
+      });
+      expect(mocks.cancelSandboxWake).toHaveBeenCalledTimes(1);
+      expect(mocks.cancelSandboxWake).toHaveBeenCalledWith(
+        "sbx-1",
+        OPERATION_ID,
+      );
+    });
+
+    it("keeps the start and says so when the cancel is refused", async () => {
+      mocks.cancelSandboxWake.mockResolvedValue(refusal(500, "provider-error"));
+      mountQueued("terminal");
+
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+
+      expect((await screen.findByRole("alert")).textContent).toBe(
+        "Couldn't cancel the wait. Try again.",
+      );
+      expect(mocks.cancelSandboxWake).toHaveBeenCalledTimes(1);
+      expect(readStagedSandbox(SURFACE)).toMatchObject({ phase: "creating" });
+    });
+
+    it("keeps Cancel beside Cancel and keep the draft on a start that carries a message", async () => {
+      mountQueued("message");
+
+      expect(buttonNames()).toEqual(
+        expect.arrayContaining(["Cancel", "Cancel and keep the draft"]),
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      await waitFor(() => {
+        expect(mocks.cancelSandboxWake).toHaveBeenCalledTimes(1);
+      });
+      expect(mocks.cancelSandboxWake).toHaveBeenCalledWith(
+        "sbx-1",
+        OPERATION_ID,
+      );
+      expect(readStagedSandbox(SURFACE)).toMatchObject({ phase: "creating" });
+
+      fireEvent.click(
+        screen.getByRole("button", { name: "Cancel and keep the draft" }),
+      );
+      expect(readStagedSandbox(SURFACE)).toMatchObject({ phase: "staged" });
+      expect(mocks.cancelSandboxWake).toHaveBeenCalledTimes(1);
+    });
   });
 
   it("offers no Cancel the message after a credit refusal, and keeps the host choice", () => {

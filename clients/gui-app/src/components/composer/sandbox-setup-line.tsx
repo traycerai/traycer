@@ -7,7 +7,11 @@ import {
   sandboxSupportReference,
   type SandboxSummary,
 } from "@traycer/protocol/host/sandbox-control";
-import { SandboxCapacityWait } from "@/components/hosts/sandbox-capacity-wait";
+import {
+  SandboxCapacityWait,
+  SandboxStartCapacityWait,
+} from "@/components/hosts/sandbox-capacity-wait";
+import { useSandboxWaitCanceller } from "@/hooks/sandboxes/use-sandbox-wait-canceller";
 import { AlertCircle, Check, ChevronDown, ChevronRight } from "lucide-react";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
@@ -243,21 +247,13 @@ export function SandboxSetupLine(props: {
   const failure = stage.failure;
   if (props.facts.capacityWaitSummary !== undefined) {
     return (
-      <div
-        className="flex w-full min-w-0 flex-wrap items-center gap-2 text-ui-xs"
-        data-testid="sandbox-setup-line"
-      >
-        <span>{props.name}</span>
-        <SandboxCapacityWait summary={props.facts.capacityWaitSummary} />
-        <LineButton
-          label={capacityWaitCancelLabel(
-            props.facts.terminalOnly,
-            props.withdrawalAllowed,
-          )}
-          testId="sandbox-setup-cancel"
-          onClick={actions.onCancel}
-        />
-      </div>
+      <SandboxCapacityWaitLine
+        name={props.name}
+        summary={props.facts.capacityWaitSummary}
+        terminalOnly={props.facts.terminalOnly}
+        withdrawalAllowed={props.withdrawalAllowed}
+        onCancel={actions.onCancel}
+      />
     );
   }
   if (failure !== null && isRefusal(failure)) {
@@ -313,6 +309,48 @@ export function SandboxSetupLine(props: {
       facts={props.facts}
       actions={actions}
     />
+  );
+}
+
+/**
+ * A start waiting for room. One that only opens a terminal has one Cancel:
+ * the wait's own where this window can cancel the wait, which then also takes
+ * the start off its surface, else the line's. A start that carries a message
+ * keeps both, the wait's beside the one that keeps its draft or message.
+ */
+function SandboxCapacityWaitLine(props: {
+  readonly name: string;
+  readonly summary: SandboxSummary;
+  readonly terminalOnly: boolean;
+  readonly withdrawalAllowed: boolean | undefined;
+  readonly onCancel: (() => void) | null;
+}): ReactNode {
+  const waitCancels = useSandboxWaitCanceller() !== null;
+  return (
+    <div
+      className="flex w-full min-w-0 flex-wrap items-center gap-2 text-ui-xs"
+      data-testid="sandbox-setup-line"
+    >
+      <span>{props.name}</span>
+      {props.terminalOnly && waitCancels ? (
+        <SandboxStartCapacityWait
+          summary={props.summary}
+          onCancelled={props.onCancel}
+        />
+      ) : (
+        <>
+          <SandboxCapacityWait summary={props.summary} />
+          <LineButton
+            label={capacityWaitCancelLabel(
+              props.terminalOnly,
+              props.withdrawalAllowed,
+            )}
+            testId="sandbox-setup-cancel"
+            onClick={props.onCancel}
+          />
+        </>
+      )}
+    </div>
   );
 }
 

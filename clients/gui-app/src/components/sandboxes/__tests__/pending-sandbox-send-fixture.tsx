@@ -54,7 +54,10 @@ import type {
   SandboxSummary,
 } from "@traycer/protocol/host/sandbox-control";
 import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
-import type { SandboxWakeOutcome } from "@traycer-clients/shared/host-client/sandbox-control";
+import type {
+  SandboxCancelWakeFetchResult,
+  SandboxWakeOutcome,
+} from "@traycer-clients/shared/host-client/sandbox-control";
 import type { TeamEnvironmentFetchResult } from "@traycer-clients/shared/host-client/sandbox-secrets";
 import type { SandboxVerbGesture } from "@traycer/protocol/host/sandbox-control";
 import type { SandboxVerbOutcome } from "@/hooks/sandboxes/use-sandbox-verb-mutation";
@@ -95,7 +98,7 @@ import type { UseNavigateResult } from "@tanstack/react-router";
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import type { ChosenSignIn } from "@/lib/auth/auth-service";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { hostQueryKeys } from "@/lib/query-keys";
+import { hostQueryKeys, sandboxQueryKeys } from "@/lib/query-keys";
 
 import {
   readStagedSandbox,
@@ -434,6 +437,13 @@ const mocks = vi.hoisted(() => ({
   ),
   /** Whether this client may ask a lifecycle route to wait for capacity. */
   capacityWaitSupported: false,
+  /** What reached the control plane's cancel-wake route, in order. */
+  cancelSandboxWake: vi.fn<
+    (
+      sandboxId: string,
+      operationId: string,
+    ) => Promise<SandboxCancelWakeFetchResult>
+  >(() => Promise.resolve({ kind: "ok" })),
   /** What reached the sandbox's client, in order: puts, then the create. */
   wire: [] as string[],
   filePuts: [] as Array<{
@@ -886,6 +896,7 @@ const hostBinding = vi.hoisted(() => {
         chosen.identityGeneration === sandboxSession.generation &&
         chosen.accountGeneration === sandboxSession.generation,
       supportsCapacityWait: (): boolean => mocks.capacityWaitSupported,
+      cancelSandboxWake: mocks.cancelSandboxWake,
       environmentCloud: () => ({ onOriginSignIn: () => true }),
       readSandboxSetupBuildLog: mocks.readSetupLog,
     },
@@ -1337,9 +1348,33 @@ export function seed(options: SeedOptions): void {
 export const RUNNER_HOST = createFakeRunnerHost({});
 
 export function mount() {
+  return mountStripOn(
+    new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    }),
+  );
+}
+
+/**
+ * `mount`, with the rows the setup line shows also in the signed-in account's
+ * cached sandbox list, which is what a wait's Cancel checks its queue against.
+ */
+export function mountWithCachedSandboxList() {
   const client = new QueryClient({
-    defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    // No observer holds the seeded list, which a zero gcTime would drop.
+    defaultOptions: { queries: { retry: false, gcTime: Infinity } },
   });
+  client.setQueryData(
+    sandboxQueryKeys.list(
+      hostBinding.auth,
+      useAuthStore.getState().contextMetadata?.userId ?? null,
+    ),
+    { sandboxes: mocks.sandboxes },
+  );
+  return mountStripOn(client);
+}
+
+function mountStripOn(client: QueryClient) {
   return render(
     <RunnerHostContext.Provider value={RUNNER_HOST}>
       <QueryClientProvider client={client}>
@@ -1771,6 +1806,8 @@ beforeEach(() => {
   mocks.wake.mockResolvedValue({ kind: "awake" });
   mocks.realWake = false;
   mocks.capacityWaitSupported = false;
+  mocks.cancelSandboxWake.mockReset();
+  mocks.cancelSandboxWake.mockResolvedValue({ kind: "ok" });
   mocks.runSandboxVerb.mockReset();
   mocks.runSandboxVerb.mockImplementation(() =>
     Promise.reject(new Error("Unexpected sandbox lifecycle request")),

@@ -38,6 +38,7 @@ import {
   seed,
   RUNNER_HOST,
   mount,
+  mountWithCachedSandboxList,
   mountInChat,
   waitForCreateChats,
   createChatCalls,
@@ -2855,6 +2856,90 @@ describe("a send whose sandbox rests while it waits for the agent", () => {
     expect(
       screen.queryByRole("button", { name: "Cancel the message" }),
     ).toBeNull();
+  });
+
+  describe("where the wait can be cancelled", () => {
+    const OPERATION_ID = "550e8400-e29b-41d4-a716-446655440000";
+
+    async function mountQueued(
+      send: (typeof SEND_BY_KIND)[keyof typeof SEND_BY_KIND] | null,
+    ): Promise<void> {
+      mocks.capacityWaitSupported = true;
+      userSignedIn();
+      onTestFinished(installImmediateExclusiveLocks());
+      seed({
+        ...SEEDED,
+        target: RESUME_TARGET,
+        ...(send === null ? {} : { send }),
+        phase: "creating",
+        created: true,
+        elapsedSeconds: 240,
+      });
+      const queued = {
+        ...rowIn("resuming"),
+        capacityWait: {
+          operationId: OPERATION_ID,
+          since: Date.now() - 240_000,
+        },
+        wakeOperationId: OPERATION_ID,
+        capacityWaitSupported: true as const,
+      } satisfies SandboxSummary;
+      mocks.listReadAt = FRESH;
+      mocks.sandboxes = [queued];
+      mocks.listSandboxes.mockResolvedValue(listAnswers([queued]));
+      mountWithCachedSandboxList();
+      await waitFor(() => {
+        expect(readStagedSandbox(SURFACE)?.wakeOperationId).toBe(OPERATION_ID);
+      });
+    }
+
+    it("draws one Cancel for a pending terminal send, and its press cancels the wait and ends the send", async () => {
+      await mountQueued({ request: { kind: "terminal" }, text: "" });
+
+      expect(screen.getAllByRole("button", { name: "Cancel" })).toHaveLength(1);
+      expect(
+        screen.queryByRole("button", { name: "Cancel the message" }),
+      ).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+
+      await waitFor(() => {
+        expect(usePendingSandboxSendStore.getState().sends[SEND_ID]).toBe(
+          undefined,
+        );
+      });
+      expect(mocks.cancelSandboxWake).toHaveBeenCalledTimes(1);
+      expect(mocks.cancelSandboxWake).toHaveBeenCalledWith(
+        "sbx-1",
+        OPERATION_ID,
+      );
+    });
+
+    it("keeps a pending message send's Cancel the message beside the wait's Cancel, and only the wait's sends the cancel", async () => {
+      await mountQueued(null);
+
+      expect(screen.getAllByRole("button", { name: "Cancel" })).toHaveLength(1);
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      await waitFor(() => {
+        expect(mocks.cancelSandboxWake).toHaveBeenCalledTimes(1);
+      });
+      expect(mocks.cancelSandboxWake).toHaveBeenCalledWith(
+        "sbx-1",
+        OPERATION_ID,
+      );
+      expect(
+        usePendingSandboxSendStore.getState().sends[SEND_ID],
+      ).toBeDefined();
+
+      fireEvent.click(
+        screen.getByRole("button", { name: "Cancel the message" }),
+      );
+      await waitFor(() => {
+        expect(usePendingSandboxSendStore.getState().sends[SEND_ID]).toBe(
+          undefined,
+        );
+      });
+      expect(mocks.cancelSandboxWake).toHaveBeenCalledTimes(1);
+    });
   });
 
   it("holds a reloaded message on 'Wake cancelled' when its own saved wait was cancelled while the app was away, never sending it", async () => {
