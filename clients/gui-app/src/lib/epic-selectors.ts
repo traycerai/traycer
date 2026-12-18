@@ -2643,13 +2643,17 @@ export function useDescendantIds(nodeId: string): readonly string[] {
  * subscribing to the raw `tree`/`artifacts` slices directly: those slices get
  * a fresh top-level identity on ANY artifact edit anywhere in the epic, which
  * would otherwise re-render every link consumer even when THIS artifact's own
- * chain is unchanged.
+ * chain is unchanged. A `null` id reads neither slice and gives `null`.
  */
 export function useArtifactFolderChain(
-  artifactId: string,
+  artifactId: string | null,
 ): readonly string[] | null {
   return useEpicStore(
-    useShallow((s) => artifactFolderChain(s.tree, s.artifacts, artifactId)),
+    useShallow((s) =>
+      artifactId === null
+        ? null
+        : artifactFolderChain(s.tree, s.artifacts, artifactId),
+    ),
   );
 }
 

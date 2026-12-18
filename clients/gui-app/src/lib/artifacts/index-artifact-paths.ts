@@ -1,5 +1,5 @@
 import type { EpicIndexPinnedRow } from "@traycer/protocol/host/epic/index-subscribe";
-import { isArtifactPath } from "@/lib/sandbox/artifact-serving/artifact-address";
+import { artifactManifestPathSchema } from "@traycer/protocol/persistence/epic/artifacts";
 
 /**
  * The folder a pinned Markdown artifact's relative links are read from, as
@@ -8,7 +8,8 @@ import { isArtifactPath } from "@/lib/sandbox/artifact-serving/artifact-address"
  * root). It is read off the artifact's tree path as `epic.index.resolvePaths`
  * spells one: each ancestor artifact's folder name and each plain folder's
  * name, outermost first, then the artifact's own `relativePath` leaf, or its
- * `folderName` where it has none. `null` when that path cannot be spelled.
+ * `folderName` where it has none. `null` when that path is not one the index
+ * can name.
  */
 export function indexArtifactLinkFolderChain(
   row: EpicIndexPinnedRow,
@@ -22,6 +23,7 @@ export function indexArtifactLinkFolderChain(
       ? artifact.folderName
       : artifact.relativePath.slice(artifact.relativePath.lastIndexOf("/") + 1),
   );
-  if (!isArtifactPath(segments.join("/"))) return null;
+  if (!artifactManifestPathSchema.safeParse(segments.join("/")).success)
+    return null;
   return artifact.layout === "file" ? segments.slice(0, -1) : segments;
 }

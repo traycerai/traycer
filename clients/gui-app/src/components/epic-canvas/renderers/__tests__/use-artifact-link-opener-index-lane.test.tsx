@@ -92,6 +92,8 @@ const workspace = vi.hoisted(() => {
 const spies = vi.hoisted(() => ({
   openTile: vi.fn<EpicTileNavigation["openTile"]>(() => null),
   openUrl: vi.fn<(url: string) => Promise<void>>(() => Promise.resolve()),
+  // Each walk of the projection for an artifact's folder chain.
+  projectionWalks: vi.fn<() => void>(),
   toast: vi.fn<(message: string) => void>(),
   hostClient: null as HostClient<import("@/lib/host").HostRpcRegistry> | null,
   // The tab's own source chain: its host and client (`null` is a tab with no
@@ -173,6 +175,21 @@ vi.mock("@/hooks/host/use-tab-host-client", () => ({
 vi.mock("@/hooks/worktree/use-worktree-list-bindings-for-epic-query", () => ({
   useWorktreeListBindingsForEpicForClient: spies.worktrees,
 }));
+vi.mock("@/lib/artifacts/artifact-folder-chain", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/lib/artifacts/artifact-folder-chain")
+    >();
+  return {
+    ...actual,
+    artifactFolderChain: (
+      ...args: Parameters<typeof actual.artifactFolderChain>
+    ) => {
+      spies.projectionWalks();
+      return actual.artifactFolderChain(...args);
+    },
+  };
+});
 vi.mock("@/lib/host/probe-workspace-file-exists", () => ({
   fetchWorkspaceFileExists: (args: {
     readonly workspacePath: string;
@@ -200,6 +217,9 @@ const opener: {
   open: ((link: OpenableArtifactLink, event: LinkClickEvent) => void) | null;
 } = { open: null };
 
+/** Whether the tile may navigate now, as the body's own check says. */
+const navigable = { current: true };
+
 interface ViewProps {
   readonly epicId: string;
   readonly viewTabId: string;
@@ -217,6 +237,7 @@ function Harness(props: ViewProps): ReactNode {
     epicId: props.epicId,
     artifactId: "artifact-self",
     viewTabId: props.viewTabId,
+    canNavigate: () => navigable.current,
   });
   useEffect(() => {
     opener.open = openLink;
@@ -468,6 +489,7 @@ function expectNoLegacyAsk(): void {
 beforeEach(() => {
   window.localStorage.clear();
   opener.open = null;
+  navigable.current = true;
   spies.openTile.mockClear();
   spies.toast.mockClear();
   spies.tabHostId.current = TAB_HOST_ID;
@@ -488,6 +510,7 @@ beforeEach(() => {
     isError: false,
   });
   spies.openUrl.mockClear();
+  spies.projectionWalks.mockClear();
   replacement.session = null;
   rig = createIndexLaneRig({ epicId: EPIC_ID, tabId: TAB_ID, lane: true });
   rig.lane.upsert([sourceEntry({})]);
@@ -838,6 +861,17 @@ describe("a relative link in a markdown artifact, on a task read through the ind
   });
 });
 
+/** The artifact mounts under a held lane, so its pin stays unanswered. */
+async function mountPending(): Promise<void> {
+  const view = render(uiBeforeArtifact(), { wrapper: rig.Wrapper });
+  await confirmedIndex();
+  rig.lane.session.hold();
+  view.rerender(ui(FIRST_VIEW));
+  await waitFor(() => {
+    expect(opener.open).not.toBeNull();
+  });
+}
+
 /** A relative link at `path`, clicked as the Markdown body would. */
 function clickPath(path: string): void {
   if (opener.open === null) throw new Error("the opener never rendered");
@@ -990,17 +1024,6 @@ describe("a relative link, on the lane, read from the source's own pin", () => {
   });
 
   describe("while the source's pin is unanswered", () => {
-    /** The artifact mounts under a held lane, so its pin stays unanswered. */
-    async function mountPending(): Promise<void> {
-      const view = render(uiBeforeArtifact(), { wrapper: rig.Wrapper });
-      await confirmedIndex();
-      rig.lane.session.hold();
-      view.rerender(ui(FIRST_VIEW));
-      await waitFor(() => {
-        expect(opener.open).not.toBeNull();
-      });
-    }
-
     it("says folder links are loading and asks and probes nothing, goes on with an external link, and asks from the base once the pin answers", async () => {
       await mountPending();
 
@@ -1047,6 +1070,127 @@ describe("a relative link, on the lane, read from the source's own pin", () => {
       await settled();
 
       expect(spies.openTile).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("a file link the tile may not navigate now", () => {
+    const ROOTED = `epics/${EPIC_ID}/artifacts/some-spec/index.md`;
+
+    /**
+     * The pin is pending, answered, and pending again in a confirmed index,
+     * so the opener the first wait gave is not the current one. Returns that
+     * first opener.
+     */
+    async function keepOpenerFromEarlierWait(): Promise<
+      (link: OpenableArtifactLink, event: LinkClickEvent) => void
+    > {
+      await mountPending();
+      const kept = opener.open;
+      if (kept === null) throw new Error("the opener never rendered");
+      act(() => rig.lane.session.resume());
+      await sourceAnswered(taskSession());
+      expect(readArtifactPin(taskSession(), SOURCE_ID, "row").state).toBe(
+        "live",
+      );
+
+      // The subscription ends, and the next one confirms the index at once
+      // while its pin answers wait for a flush.
+      rig.lane.mode = "queued";
+      act(() => rig.lane.session.drop());
+      await waitFor(() => {
+        expect(readArtifactPin(taskSession(), SOURCE_ID, "row").state).toBe(
+          "pending",
+        );
+      });
+      act(() => rig.lane.session.connect());
+      await confirmedIndex();
+      expect(readArtifactPin(taskSession(), SOURCE_ID, "row").state).toBe(
+        "pending",
+      );
+      return kept;
+    }
+
+    it("says folder links are loading and retires an earlier click, for a relative link, while the source's pin is unanswered", async () => {
+      await mountPending();
+      const held = rig.questions.holdNext("resolvePaths");
+      clickPath(ROOTED);
+      await requestsSeen(1);
+      navigable.current = false;
+
+      click();
+
+      expect(spies.toast).toHaveBeenCalledTimes(1);
+      expect(spies.toast).toHaveBeenCalledWith(
+        "Folder links are still loading",
+      );
+      const [asked] = rig.questions.requests("resolvePaths");
+      held.release({
+        kind: "answer",
+        paths: asked.paths.map((path) => ({
+          path,
+          resolved: artifactAt("absolute-spec"),
+        })),
+      });
+      await settled();
+      expect(spies.openTile).not.toHaveBeenCalled();
+    });
+
+    it("never navigates a relative link once the pin is answered, and says and asks nothing", async () => {
+      answerWith(artifactAt("child-spec"));
+      await mountView(FIRST_VIEW);
+      navigable.current = false;
+
+      click();
+      await settled();
+
+      expect(spies.toast).not.toHaveBeenCalled();
+      expect(rig.questions.allRequests()).toEqual([]);
+      expect(spies.probes.calls).toEqual([]);
+      expect(spies.openTile).not.toHaveBeenCalled();
+    });
+
+    it("does nothing for an absolute or artifact-shaped link while the pin is unanswered", async () => {
+      await mountPending();
+      navigable.current = false;
+
+      clickPath(ROOTED);
+      clickPath("/work/a/notes.md");
+
+      expect(spies.toast).not.toHaveBeenCalled();
+      expect(rig.questions.allRequests()).toEqual([]);
+    });
+
+    it("does nothing from an opener kept from an earlier wait", async () => {
+      const kept = await keepOpenerFromEarlierWait();
+      navigable.current = false;
+
+      kept(LINK, CLICK);
+
+      expect(spies.toast).not.toHaveBeenCalled();
+    });
+
+    it("lets an opener kept from an earlier wait do nothing, so a newer click still opens", async () => {
+      answerWith(artifactAt("absolute-spec"));
+      const kept = await keepOpenerFromEarlierWait();
+      const held = rig.questions.holdNext("resolvePaths");
+      clickPath(ROOTED);
+      await requestsSeen(1);
+
+      kept(LINK, CLICK);
+
+      expect(spies.toast).not.toHaveBeenCalled();
+      const [asked] = rig.questions.requests("resolvePaths");
+      held.release({
+        kind: "answer",
+        paths: asked.paths.map((path) => ({
+          path,
+          resolved: artifactAt("absolute-spec"),
+        })),
+      });
+      await waitFor(() => {
+        expect(spies.openTile).toHaveBeenCalledTimes(1);
+      });
+      expect(rig.questions.allRequests()).toHaveLength(1);
     });
   });
 
@@ -1192,5 +1336,40 @@ describe("a relative link, on the lane, read from the source's own pin", () => {
       );
       expect(rig.questions.allRequests()).toHaveLength(1);
     });
+  });
+
+  it("never walks the projection for the source's folder chain", async () => {
+    await mountView(FIRST_VIEW);
+    answerWith(artifactAt("child-spec"));
+
+    click();
+    await waitFor(() => {
+      expect(spies.openTile).toHaveBeenCalledTimes(1);
+    });
+
+    expect(spies.projectionWalks).not.toHaveBeenCalled();
+  });
+
+  it("asks a short sibling of a source whose own tree path is over 1,024 code units long", async () => {
+    const folders = Array.from(
+      { length: 6 },
+      (_, index) => `${"f".repeat(195)}${String(index)}`,
+    );
+    rig.lane.upsert([
+      sourceEntry({
+        relativePath: `${folders.join("/")}/self-folder`,
+        folderName: "self-folder",
+      }),
+    ]);
+    answerPaths({ sibling: artifactAt("sibling-spec") });
+    await mountView(FIRST_VIEW);
+
+    clickPath(`${"../".repeat(7)}sibling/`);
+
+    await waitFor(() => {
+      expect(spies.openTile).toHaveBeenCalledTimes(1);
+    });
+    expect(rig.questions.allRequests()).toEqual([askOf("sibling")]);
+    expect(openedNode()).toMatchObject({ id: "sibling-spec" });
   });
 });

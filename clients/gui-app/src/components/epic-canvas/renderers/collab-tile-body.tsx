@@ -882,11 +882,6 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
   const editorRootRef = useRef<HTMLDivElement>(null);
   const headingMinimapRefreshRef = useRef<() => void>(() => undefined);
   const epicId = useOpenEpicId();
-  const { openLink: openLinkFromArtifact } = useArtifactLinkOpener({
-    epicId,
-    artifactId: node.id,
-    viewTabId,
-  });
   const commentArtifactKind = isMarkdownArtifactKind(node.type)
     ? node.type
     : null;
@@ -945,13 +940,12 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
     hasRole: activeRole !== null,
   });
   const preserveDraftDuringMove = isMovePending && !hasPositiveLoss;
-  const openArtifactLink = useCallback<typeof openLinkFromArtifact>(
-    (link, event) => {
-      if (link.kind === "file" && !canNavigateNow()) return;
-      openLinkFromArtifact(link, event);
-    },
-    [openLinkFromArtifact, canNavigateNow],
-  );
+  const { openLink: openArtifactLink } = useArtifactLinkOpener({
+    epicId,
+    artifactId: node.id,
+    viewTabId,
+    canNavigate: canNavigateNow,
+  });
   const mayUseCommentsRef = useRef(mayUseComments);
   useLayoutEffect(() => {
     mayUseCommentsRef.current = mayUseComments;
