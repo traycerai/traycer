@@ -311,7 +311,8 @@ function rowInUse(
         ? null
         : { id: builtInIdOf(skill.builtIn), customized: true },
     source,
-    customized: source !== null,
+    customized:
+      skill.builtIn !== null || (source !== null && skill.mode !== "follows"),
     mode: skill.mode,
     waiting: skill.waiting,
     lastChange: { by: inUse.by, at: inUse.changedAt },

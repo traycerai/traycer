@@ -169,6 +169,10 @@ const ALLOWED_COPY: ReadonlyArray<VocabularyAllowance> = [
     texts: [
       "Frozen",
       "Self-evolving: agents' changes apply at once. Frozen: they wait for approval.",
+      "Agents will use these edits again, and this skill will move to Frozen so future changes wait for your approval.",
+      "Agents will use these edits again, and this skill will move to Frozen so future changes wait for approval.",
+      "Accepting moves this skill to Frozen so future changes wait for your approval.",
+      "Accepting moves this skill to Frozen so future changes wait for approval.",
     ],
   },
   {

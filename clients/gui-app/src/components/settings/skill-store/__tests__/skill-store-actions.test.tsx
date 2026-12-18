@@ -16,14 +16,15 @@ import {
   SkillStoreShell,
   answered,
   byPerson,
+  chooseSkillMode,
   deletedSkill,
   findListRow,
   findNotice,
   historyVersion,
   listedSkill,
-  lockOf,
-  lockState,
   minutesAgo,
+  modeLabelOf,
+  modeSelectOf,
   mountSkillsPage,
   pageTab,
   searchBoxText,
@@ -138,129 +139,168 @@ async function confirmRemoval(
   await user.click(within(question).getByRole("button", { name: "Remove" }));
 }
 
-describe("freezing", () => {
-  it("sends Frozen with its reason, says Frozen, and the lock appears on the row once the server has taken it", async () => {
+describe("changing the skill setting", () => {
+  it("sends set_mode Frozen with its reason, says Set to Frozen., and the lock appears on the row once the server has taken it", async () => {
     const shell = shellWith(notes({ frozen: false }));
     shell.onWrite = () => {
-      shell.skills = [notes({ frozen: true })];
-      return answered({ outcome: "frozen", skillId: "notes", held: [] });
-    };
-    mountSkillsPage(shell, "team", "admin");
-    const user = userEvent.setup();
-    const dialog = await openSkill(user);
-
-    await user.click(lockOf(dialog).frozen);
-
-    await findNotice("Frozen");
-    expect(shell.writes()).toEqual([
-      { kind: "freeze", skillId: "notes", frozen: true, reason: "Frozen" },
-    ]);
-    await waitFor(() => {
-      expect(lockState(dialog)).toBe("frozen");
-    });
-    expect(
-      within(await findListRow("notes")).getByLabelText("Frozen"),
-    ).toBeTruthy();
-  });
-
-  it("sends Unfrozen with its reason, and says Unfrozen", async () => {
-    const shell = shellWith(notes({ frozen: true }));
-    shell.onWrite = () => {
-      shell.skills = [notes({ frozen: false })];
+      shell.skills = [notes({ frozen: true, mode: "frozen" })];
       return answered({
-        outcome: "unfrozen",
+        outcome: "mode_set",
         skillId: "notes",
+        mode: "frozen",
+        held: [],
         released: [],
-        stillWaiting: 0,
+        resetFromCustomized: false,
       });
     };
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
     const dialog = await openSkill(user);
 
-    await user.click(lockOf(dialog).selfEvolving);
+    chooseSkillMode(dialog, "frozen");
 
-    await findNotice("Unfrozen");
+    await findNotice("Set to Frozen.");
     expect(shell.writes()).toEqual([
-      { kind: "freeze", skillId: "notes", frozen: false, reason: "Unfrozen" },
+      {
+        kind: "set_mode",
+        skillId: "notes",
+        mode: "frozen",
+        reason: "Set to Frozen",
+      },
     ]);
+    await waitFor(() => {
+      expect(modeLabelOf(dialog)).toBe("Frozen");
+    });
+    expect(
+      within(await findListRow("notes")).getByLabelText("Frozen"),
+    ).toBeTruthy();
+  });
+
+  it("sends set_mode Self-evolving with its reason, and says Set to Self-evolving.", async () => {
+    const shell = shellWith(notes({ frozen: true }));
+    shell.onWrite = () => {
+      shell.skills = [notes({ frozen: false, mode: "self_evolving" })];
+      return answered({
+        outcome: "mode_set",
+        skillId: "notes",
+        mode: "self_evolving",
+        held: [],
+        released: [],
+        resetFromCustomized: false,
+      });
+    };
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const dialog = await openSkill(user);
+
+    chooseSkillMode(dialog, "self_evolving");
+
+    await findNotice("Set to Self-evolving.");
+    expect(shell.writes()).toEqual([
+      {
+        kind: "set_mode",
+        skillId: "notes",
+        mode: "self_evolving",
+        reason: "Set to Self-evolving",
+      },
+    ]);
+    await waitFor(() => {
+      expect(modeLabelOf(dialog)).toBe("Self-evolving");
+    });
   });
 
   it.each([
-    { held: 1, notice: "Frozen. A change that was in use now waits." },
-    { held: 2, notice: "Frozen. 2 changes that were in use now wait." },
+    {
+      held: 1,
+      notice: "Set to Frozen. A change that was in use now waits.",
+    },
+    {
+      held: 2,
+      notice: "Set to Frozen. 2 changes that were in use now wait.",
+    },
   ])(
-    "says what freezing took out of use when $held change(s) were in use",
+    "says what setting Frozen took out of use when $held change(s) were in use",
     async ({ held, notice }) => {
       const shell = shellWith(notes({ frozen: false, waiting: [CHANGE] }));
       shell.onWrite = () =>
         answered({
-          outcome: "frozen",
+          outcome: "mode_set",
           skillId: "notes",
+          mode: "frozen",
           held: Array.from({ length: held }, () => ({
             environmentName: "Acme",
           })),
+          released: [],
+          resetFromCustomized: false,
         });
       mountSkillsPage(shell, "team", "admin");
       const user = userEvent.setup();
       const dialog = await openSkill(user);
 
-      await user.click(lockOf(dialog).frozen);
+      chooseSkillMode(dialog, "frozen");
 
       await findNotice(notice);
     },
   );
 
   it.each([
-    { released: 1, notice: "Unfrozen. The waiting change is now in use." },
-    { released: 3, notice: "Unfrozen. 3 waiting changes are now in use." },
+    {
+      released: 1,
+      notice: "Set to Self-evolving. The waiting change is now in use.",
+    },
+    {
+      released: 3,
+      notice: "Set to Self-evolving. 3 waiting changes are now in use.",
+    },
   ])(
-    "says what unfreezing put into use when $released change(s) were waiting",
+    "says what setting Self-evolving put into use when $released change(s) were waiting",
     async ({ released, notice }) => {
       const shell = shellWith(notes({ frozen: true, waiting: [CHANGE] }));
       shell.onWrite = () =>
         answered({
-          outcome: "unfrozen",
+          outcome: "mode_set",
           skillId: "notes",
+          mode: "self_evolving",
+          held: [],
           released: Array.from({ length: released }, () => ({
             environmentName: "Acme",
           })),
-          stillWaiting: 0,
+          resetFromCustomized: false,
         });
       mountSkillsPage(shell, "team", "admin");
       const user = userEvent.setup();
       const dialog = await openSkill(user);
 
-      await user.click(lockOf(dialog).selfEvolving);
+      chooseSkillMode(dialog, "self_evolving");
 
       await findNotice(notice);
     },
   );
 
-  it("leaves the switch where it was and says it could not freeze when the server refuses", async () => {
+  it("leaves the setting where it was and says it could not update when the server refuses", async () => {
     const shell = shellWith(notes({ frozen: false }));
     shell.onWrite = () => ({ status: 500, body: { code: "internal" } });
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
     const dialog = await openSkill(user);
 
-    await user.click(lockOf(dialog).frozen);
+    chooseSkillMode(dialog, "frozen");
 
-    await findNotice("Couldn't freeze notes.");
-    expect(lockState(dialog)).toBe("self-evolving");
+    await findNotice("Couldn't update notes.");
+    expect(modeLabelOf(dialog)).toBe("Self-evolving");
   });
 
-  it("says it could not unfreeze when the unfreeze fails", async () => {
+  it("leaves Frozen selected and says it could not update when switching to Self-evolving fails", async () => {
     const shell = shellWith(notes({ frozen: true }));
     shell.onWrite = () => ({ status: 500, body: { code: "internal" } });
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
     const dialog = await openSkill(user);
 
-    await user.click(lockOf(dialog).selfEvolving);
+    chooseSkillMode(dialog, "self_evolving");
 
-    await findNotice("Couldn't unfreeze notes.");
-    expect(lockState(dialog)).toBe("frozen");
+    await findNotice("Couldn't update notes.");
+    expect(modeLabelOf(dialog)).toBe("Frozen");
   });
 });
 
@@ -687,9 +727,7 @@ describe("while a write is on its way", () => {
     await user.click(await findListRow("notes"));
     const dialog = await screen.findByRole("dialog");
 
-    const lock = lockOf(dialog);
-    expect(lock.frozen.hasAttribute("disabled")).toBe(true);
-    expect(lock.selfEvolving.hasAttribute("disabled")).toBe(true);
+    expect(modeSelectOf(dialog).hasAttribute("disabled")).toBe(true);
 
     release();
     await findNotice("Declined");

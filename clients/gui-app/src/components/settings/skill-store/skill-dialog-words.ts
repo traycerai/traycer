@@ -202,7 +202,7 @@ export const REMOVAL_WAITS = "Sends the removal to an admin for approval.";
  */
 export function removeDescription(skill: SkillWithCopy): string {
   if (!skill.reviewer) {
-    if (skill.frozen) return REMOVAL_WAITS;
+    if (skill.mode !== "self_evolving") return REMOVAL_WAITS;
     if (skill.inUse.places.some((place) => place.kind === "all_users"))
       return "Stops on these computers. An admin decides for the rest.";
   }

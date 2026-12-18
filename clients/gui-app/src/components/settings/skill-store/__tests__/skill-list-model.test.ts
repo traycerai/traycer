@@ -630,6 +630,98 @@ describe("where Traycer's built-ins are listed", () => {
 
     expect(rows.map((row) => row.key)).toEqual(["copy-review"]);
   });
+
+  it("starts an untouched shipped built-in as Follows Traycer, keeps a pinned Frozen built-in even when no longer shipped, and preserves repo source metadata", () => {
+    const pinnedFrozen = listedSkill({
+      skillId: "copy-retired-frozen",
+      owner: TEAM_OWNER,
+      builtIn: {
+        name: "traycer-retired",
+        settled: "s1",
+        places: [WHOLE_ENVIRONMENT],
+      },
+      shared: "s1",
+      mode: "frozen",
+      inUse: null,
+      waiting: [],
+    });
+    const repoSkill = {
+      ...skillOn(TEAM_OWNER, "deploy-checks", [WHOLE_ENVIRONMENT]),
+      mode: "frozen" as const,
+      source: { kind: "repo" as const, label: "acme/skills" },
+    };
+    const rows = listRows(
+      TEAM_ENVIRONMENT,
+      answered([pinnedFrozen, repoSkill]),
+      SHIPPED,
+      [],
+    );
+
+    const byName = new Map(rows.map((row) => [row.name, row]));
+    expect(byName.get("traycer-review")).toMatchObject({
+      mode: "follows",
+      source: { kind: "built_in" },
+      customized: false,
+    });
+    expect(byName.get("traycer-retired")).toMatchObject({
+      mode: "frozen",
+      source: { kind: "built_in" },
+      customized: false,
+    });
+    expect(byName.get("deploy-checks")).toMatchObject({
+      mode: "frozen",
+      source: { kind: "repo", label: "acme/skills" },
+      customized: true,
+    });
+  });
+
+  it("treats a pinned Frozen built-in at its stored environment level rather than app-folder level on a bot pick", () => {
+    const everywhere = skillWithCopy(TEAM_OWNER, "everywhere-review", {
+      name: "traycer-review",
+      places: [EVERYWHERE],
+    });
+    const pinnedFrozen = listedSkill({
+      skillId: "copy-frozen",
+      owner: TEAM_OWNER,
+      builtIn: {
+        name: "traycer-review",
+        settled: "s1",
+        places: [WHOLE_ENVIRONMENT],
+      },
+      shared: "s1",
+      mode: "frozen",
+      inUse: null,
+    });
+    const following = listedSkill({
+      skillId: "copy-follows",
+      owner: TEAM_OWNER,
+      builtIn: {
+        name: "traycer-review",
+        settled: "s1",
+        places: [WHOLE_ENVIRONMENT],
+      },
+      shared: "s1",
+      mode: "follows",
+      inUse: null,
+    });
+
+    const frozenList = listFor(RELEASE_BOT_PICK, [pinnedFrozen, everywhere]);
+    const frozenRows = listedRows(frozenList);
+    expect(
+      frozenRows.find((row) => row.skill?.skillId === "copy-frozen")?.notInUse,
+    ).toBeNull();
+    expect(
+      frozenRows.find((row) => row.skill?.skillId === "everywhere-review")
+        ?.notInUse?.usedInstead?.skillId,
+    ).toBe("copy-frozen");
+
+    const followingList = listFor(RELEASE_BOT_PICK, [following, everywhere]);
+    const followingRows = listedRows(followingList);
+    expect(
+      followingRows.find((row) => row.skill?.skillId === "copy-follows")
+        ?.notInUse?.usedInstead?.skillId,
+    ).toBe("everywhere-review");
+  });
 });
 
 describe("what Needs approval holds for a pick", () => {

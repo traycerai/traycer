@@ -117,10 +117,18 @@ export type WaitingChange = {
   };
 };
 
+export type SkillMode = "follows" | "self_evolving" | "frozen";
+
+export type SkillSource = { readonly kind: "repo"; readonly label: string };
+
 export type ListedSkill = {
   readonly skillId: string;
   readonly owner: Owner;
   readonly frozen: boolean;
+  /** Three-value setting; omitted by older servers. */
+  readonly mode?: SkillMode;
+  /** Optional external repo source metadata for imported skills. */
+  readonly source?: SkillSource | null;
   readonly reviewer: boolean;
   readonly shared: string | null;
   /** Set on this environment's copy of a skill Traycer ships; a server that predates built-ins leaves it out. */
@@ -420,9 +428,12 @@ export const BY_TRAYCER: Author = { person: null, bot: null, traycer: true };
 export function listedSkill(
   fields: Partial<ListedSkill> & { readonly skillId: string },
 ): ListedSkill {
+  const frozen =
+    fields.frozen ??
+    (fields.mode !== undefined ? fields.mode !== "self_evolving" : false);
   return {
     owner: { kind: "team", name: "Acme" },
-    frozen: false,
+    frozen,
     reviewer: true,
     shared: `${fields.skillId}-v1`,
     builtIn: null,
@@ -555,8 +566,19 @@ export class SkillStoreShell {
    * Null when one shell serves more than one environment.
    */
   environmentId: string | null = null;
-  onWrite: (operation: Record<string, unknown>) => ShellAnswer = () =>
-    answered({ outcome: "live", skillId: "any", version: "any" });
+  onWrite: (operation: Record<string, unknown>) => ShellAnswer = (operation) => {
+    if (operation.kind === "set_mode") {
+      return answered({
+        outcome: "mode_set",
+        skillId: String(operation.skillId),
+        mode: operation.mode,
+        held: [],
+        released: [],
+        resetFromCustomized: false,
+      });
+    }
+    return answered({ outcome: "live", skillId: "any", version: "any" });
+  };
   /**
    * What `activity` answers for one environment. The default is that nothing
    * changed. A case replaces it to answer the period, or the read after the
@@ -1013,10 +1035,6 @@ export function expectRemoveOffForWaiting(menu: HTMLElement): HTMLElement {
   return expectItemOffForWaiting(menu, "Remove");
 }
 
-export function expectResetOffForWaiting(menu: HTMLElement): HTMLElement {
-  return expectItemOffForWaiting(menu, "Reset to Traycer's");
-}
-
 /**
  * Mounts the Skills page as the app has it: the reader of the changes
  * waiting beside it, and the shell serving every environment of the person's.
@@ -1290,28 +1308,33 @@ export function placesInTwoEnvironments(): PlaceRow[] {
   ];
 }
 
-/**
- * The opened skill's "Self-evolving | Frozen" control: a group of two
- * buttons, the pressed one being the skill's state.
- */
-export function lockOf(dialog: HTMLElement): {
-  readonly selfEvolving: HTMLElement;
-  readonly frozen: HTMLElement;
-} {
-  const group = within(dialog).getByRole("group", {
-    name: "Agents' changes",
-  });
-  return {
-    selfEvolving: within(group).getByRole("button", { name: "Self-evolving" }),
-    frozen: within(group).getByRole("button", { name: "Frozen" }),
-  };
+/** The opened skill's setting dropdown trigger (`Skill setting`). */
+export function modeSelectOf(dialog: HTMLElement): HTMLElement {
+  return within(dialog).getByRole("combobox", { name: "Skill setting" });
 }
 
-/** Which word of the opened skill's lock is pressed. */
-export function lockState(dialog: HTMLElement): "self-evolving" | "frozen" {
-  const { selfEvolving, frozen } = lockOf(dialog);
-  if (frozen.getAttribute("aria-pressed") === "true") return "frozen";
-  if (selfEvolving.getAttribute("aria-pressed") === "true")
-    return "self-evolving";
-  throw new Error("neither word of the lock is pressed");
+/** The setting label currently shown on the opened skill's dropdown trigger. */
+export function modeLabelOf(dialog: HTMLElement): string {
+  return modeSelectOf(dialog).textContent.trim();
+}
+
+/** Opens the opened skill's setting dropdown via keyboard and returns its listbox. */
+export function openModeSelect(dialog: HTMLElement): HTMLElement {
+  const trigger = modeSelectOf(dialog);
+  trigger.focus();
+  fireEvent.keyDown(trigger, { key: "ArrowDown" });
+  return screen.getByRole("listbox");
+}
+
+/** Closes an open setting dropdown via Escape. */
+export function closeModeSelect(): void {
+  fireEvent.keyDown(screen.getByRole("listbox"), { key: "Escape" });
+}
+
+/** Opens the skill's setting dropdown and commits `mode` via keyboard. */
+export function chooseSkillMode(dialog: HTMLElement, mode: SkillMode): void {
+  const listbox = openModeSelect(dialog);
+  const option = within(listbox).getByTestId(`skill-mode-option-${mode}`);
+  fireEvent.focus(option);
+  fireEvent.keyDown(option, { key: "Enter" });
 }

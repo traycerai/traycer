@@ -433,7 +433,8 @@ describe("Traycer's update review", () => {
       expect(within(strip).getByText("new-ordinary")).toBeTruthy();
     });
     const retainedBuiltIn = await findListRow("traycer-review");
-    expect(within(retainedBuiltIn).getByLabelText("Frozen")).toBeTruthy();
+    expect(within(retainedBuiltIn).getByText("Built-in")).toBeTruthy();
+    expect(within(retainedBuiltIn).queryByLabelText("Frozen")).toBeNull();
     await user.click(retainedBuiltIn);
     const followingDetail = await screen.findByRole("dialog", {
       name: "traycer-review",
@@ -1014,6 +1015,229 @@ describe("Traycer's update review", () => {
     expect(merge.hasAttribute("disabled")).toBe(true);
     expect(useLandingDraftStore.getState().drafts).toEqual([]);
   });
+
+  it("uses two-choice Decline and Accept with Now/Traycer's headings and no merge or compare controls for a Traycer update on an uncustomized Frozen built-in", async () => {
+    // Reachable personal computer proves Merge with an agent is omitted because
+    // the built-in is uncustomized, not because no computer can open a chat.
+    reachPersonalComputer();
+    const uncustomizedFrozen = builtinSkill([traycerUpdate("traycer-v1")], {
+      mode: "frozen",
+      frozen: true,
+      shared: "app-v0",
+      inUse: null,
+    });
+    const shell = shellWith(uncustomizedFrozen);
+    shell.onWrite = () => {
+      shell.skills = [
+        builtinSkill([], {
+          builtIn: { name: "traycer-review", settled: "traycer-v1" },
+          mode: "frozen",
+          frozen: true,
+          shared: "traycer-v1",
+          inUse: null,
+        }),
+      ];
+      return answered({
+        outcome: "live",
+        skillId: "traycer-review",
+        version: "traycer-v1",
+      });
+    };
+    mountReviewPage(shell);
+    const user = userEvent.setup();
+    const review = await openReview(user, "traycer-review");
+
+    expect(await within(review).findByText("Now")).toBeTruthy();
+    expect(within(review).getByText("Traycer's")).toBeTruthy();
+    expect(within(review).queryByText("Yours")).toBeNull();
+    expect(
+      within(review).queryByRole("button", { name: "Against yours" }),
+    ).toBeNull();
+    expect(
+      within(review).queryByRole("button", { name: "Traycer's changes" }),
+    ).toBeNull();
+    expect(
+      within(review).queryByRole("button", { name: "Keep yours" }),
+    ).toBeNull();
+    expect(
+      within(review).queryByRole("button", { name: "Take Traycer's" }),
+    ).toBeNull();
+    expect(
+      within(review).queryByRole("button", { name: "Merge with an agent" }),
+    ).toBeNull();
+    await waitFor(() => {
+      expect(diffLines()).toEqual({
+        removed: ["the settled wording"],
+        added: ["traycer-v1 wording"],
+      });
+    });
+
+    const accept = within(review).getByRole("button", { name: "Accept" });
+    expect(within(review).getByRole("button", { name: "Decline" })).toBeTruthy();
+    await waitFor(() => expect(accept.hasAttribute("disabled")).toBe(false));
+    await user.click(accept);
+
+    await waitFor(() => {
+      expect(shell.writes()).toEqual([
+        {
+          kind: "reconcile",
+          skillId: "traycer-review",
+          base: "app-v0",
+          replaced: ["traycer-v1"],
+          result: { version: "traycer-v1" },
+          reason: "Accepted",
+          frozen: null,
+        },
+      ]);
+    });
+  });
+});
+
+describe("accepting an agent or member change on a Follows skill", () => {
+  const TEAM_NOTICE =
+    "Accepting moves this skill to Frozen so future changes wait for approval.";
+  const PERSONAL_NOTICE =
+    "Accepting moves this skill to Frozen so future changes wait for your approval.";
+
+  function followingBuiltIn(
+    change: WaitingChange,
+    fields: Partial<ListedSkill>,
+  ): SkillStoreShell {
+    const shell = shellWith(
+      builtinSkill([change], {
+        mode: "follows",
+        frozen: true,
+        shared: "app-v0",
+        inUse: null,
+        ...fields,
+      }),
+    );
+    shell.addVersion(
+      change.version,
+      change.gone
+        ? {}
+        : {
+            "SKILL.md":
+              change.changes?.text === false
+                ? "the settled wording\n"
+                : "agent edit\n",
+          },
+      {
+        name: "traycer-review",
+        gone: change.gone,
+        ...(change.changes?.text === false
+          ? {
+              places: [{ kind: "bot", chatId: "chat-scribe", name: "Scribe" }],
+            }
+          : {}),
+      },
+    );
+    return shell;
+  }
+
+  it("tells a team reviewer that accepting an agent text change moves the skill to Frozen", async () => {
+    const change = waitingChange({
+      version: "agent-v1",
+      name: "traycer-review",
+      by: byBot("Scribe"),
+      changes: { text: true, places: false },
+    });
+    mountReviewPage(followingBuiltIn(change, {}));
+    const review = await openReview(userEvent.setup(), "traycer-review");
+
+    expect(await within(review).findByText(TEAM_NOTICE)).toBeTruthy();
+  });
+
+  it("uses Personal wording when reviewing an agent text change on a Personal Follows skill", async () => {
+    const change = waitingChange({
+      version: "agent-v1",
+      name: "traycer-review",
+      environment: { kind: "user", name: null },
+      by: byBot("Scribe"),
+      changes: { text: true, places: false },
+    });
+    const shell = followingBuiltIn(change, {
+      owner: { kind: "user", name: null },
+    });
+    mountSkillsPageWithHandlers(shell, "personal", "owner", {
+      "environment.host.list": () => ({ hosts: [REVIEW_HOST] }),
+      "environment.builtInSkills.list": () => ({
+        outcome: "listed",
+        release: "app-v1",
+        skills: [
+          {
+            id: "traycer-review",
+            name: "traycer-review",
+            description: "Review instructions.",
+          },
+        ],
+      }),
+    });
+    const review = await openReview(userEvent.setup(), "traycer-review");
+
+    expect(await within(review).findByText(PERSONAL_NOTICE)).toBeTruthy();
+  });
+
+  it.each([
+    {
+      label: "a places-only change",
+      change: waitingChange({
+        version: "places-v1",
+        name: "traycer-review",
+        by: byBot("Scribe"),
+        changes: { text: false, places: true },
+      }),
+      reviewer: true,
+      role: "admin",
+    },
+    {
+      label: "a removal",
+      change: waitingChange({
+        version: "remove-v1",
+        name: "traycer-review",
+        by: byBot("Scribe"),
+        gone: true,
+        changes: { text: true, places: false },
+      }),
+      reviewer: true,
+      role: "admin",
+    },
+    {
+      label: "a non-reviewer viewing a text change",
+      change: waitingChange({
+        version: "member-v1",
+        name: "traycer-review",
+        by: byBot("Scribe"),
+        changes: { text: true, places: false },
+      }),
+      reviewer: false,
+      role: "editor",
+    },
+  ] as const)(
+    "omits the moves-to-Frozen notice for $label",
+    async ({ change, reviewer, role }) => {
+      const shell = followingBuiltIn(change, { reviewer });
+      mountSkillsPageWithHandlers(shell, "team", role, {
+        "environment.host.list": () => ({ hosts: [REVIEW_HOST] }),
+        "environment.builtInSkills.list": () => ({
+          outcome: "listed",
+          release: "app-v1",
+          skills: [
+            {
+              id: "traycer-review",
+              name: "traycer-review",
+              description: "Review instructions.",
+            },
+          ],
+        }),
+      });
+      const review = await openReview(userEvent.setup(), "traycer-review");
+      await within(review).findByText(/Change from Scribe/);
+
+      expect(within(review).queryByText(TEAM_NOTICE)).toBeNull();
+      expect(within(review).queryByText(PERSONAL_NOTICE)).toBeNull();
+    },
+  );
 });
 
 describe("the move line on a built-in's own copy", () => {

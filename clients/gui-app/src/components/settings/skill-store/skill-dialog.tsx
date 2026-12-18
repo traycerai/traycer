@@ -167,7 +167,9 @@ export function SkillDialog(props: {
       personal={skill.owner.kind === "user"}
       mode={skill.mode}
       source={source}
-      customized={source !== null}
+      customized={
+        skill.builtIn !== null || (source !== null && skill.mode !== "follows")
+      }
       waiting={skill.waiting.at(0)}
       pending={writing}
       modePending={setMode.isPending}
@@ -277,7 +279,9 @@ function copyMarks(
   const skillSource = skillSourceOf(skill);
   return {
     source: skillSource,
-    customized: skillSource !== null,
+    customized:
+      skill.builtIn !== null ||
+      (skillSource !== null && skill.mode !== "follows"),
     derivedFrom:
       source === null || label === null
         ? null
@@ -334,6 +338,7 @@ export function SkillDialogView(props: SkillDialogViewProps): ReactNode {
   const [confirmFollow, setConfirmFollow] = useState(false);
   const showConfirmFollow =
     confirmFollow &&
+    props.reviewer &&
     props.canAct &&
     props.customized &&
     props.source !== null;
@@ -583,7 +588,16 @@ function SkillMarksView(props: { readonly marks: SkillMarks }): ReactNode {
   return (
     <>
       {mark === null ? null : <SkillMark {...mark} />}
-      {customized ? <SkillMark {...CUSTOMIZED_MARK} /> : null}
+      {customized ? (
+        <SkillMark
+          label={CUSTOMIZED_MARK.label}
+          tooltip={
+            source?.kind === "repo"
+              ? `Updates from ${source.label} wait for approval.`
+              : CUSTOMIZED_MARK.tooltip
+          }
+        />
+      ) : null}
       {derivedFrom === null ? null : (
         <TooltipWrapper
           label={DERIVED_FROM_TOOLTIP}

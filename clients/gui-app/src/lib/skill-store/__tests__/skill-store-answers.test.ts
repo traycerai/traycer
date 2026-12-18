@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   deletedSkillsSchema,
   skillListSchema,
+  skillSourceOf,
   skillWrittenSchema,
   skillName,
 } from "../skill-store-answers";
@@ -173,6 +174,133 @@ describe("the write answer", () => {
         version: "v1",
       }),
     ).toEqual({ outcome: "adopted", skillId: "copy-1", version: "v1" });
+  });
+
+  it("parses mode_set answers and defaults resetFromCustomized to false", () => {
+    expect(
+      skillWrittenSchema.parse({
+        outcome: "mode_set",
+        mode: "frozen",
+        held: [{ environmentName: "Acme" }],
+        released: [],
+      }),
+    ).toEqual({
+      outcome: "mode_set",
+      mode: "frozen",
+      held: [{ environmentName: "Acme" }],
+      released: [],
+      resetFromCustomized: false,
+    });
+    expect(
+      skillWrittenSchema.parse({
+        outcome: "mode_set",
+        mode: "follows",
+        held: [],
+        released: [],
+        resetFromCustomized: true,
+      }),
+    ).toEqual({
+      outcome: "mode_set",
+      mode: "follows",
+      held: [],
+      released: [],
+      resetFromCustomized: true,
+    });
+  });
+});
+
+describe("the three-value mode and update source", () => {
+  it("keeps explicit mode and repo source metadata, defaulting omitted source to null", () => {
+    const parsed = skillListSchema.parse({
+      skills: [
+        wireSkill({
+          skillId: "repo-skill",
+          inUse: IN_USE,
+          frozen: true,
+          mode: "frozen",
+          source: { kind: "repo", label: "acme/skills" },
+        }),
+        wireSkill({
+          skillId: "plain-skill",
+          inUse: IN_USE,
+          frozen: false,
+          mode: "self_evolving",
+        }),
+      ],
+    });
+
+    const [repo, plain] = parsed.skills;
+    expect(repo.mode).toBe("frozen");
+    expect(repo.source).toEqual({ kind: "repo", label: "acme/skills" });
+    expect(skillSourceOf(repo)).toEqual({ kind: "repo", label: "acme/skills" });
+    expect(plain.mode).toBe("self_evolving");
+    expect(plain.source).toBeNull();
+    expect(skillSourceOf(plain)).toBeNull();
+  });
+
+  it("infers mode from frozen, builtIn and inUse when an older server omits mode", () => {
+    const parsed = skillListSchema.parse({
+      skills: [
+        wireSkill({
+          skillId: "ordinary-frozen",
+          inUse: IN_USE,
+          frozen: true,
+        }),
+        wireSkill({
+          skillId: "ordinary-self",
+          inUse: IN_USE,
+          frozen: false,
+        }),
+        wireSkill({
+          skillId: "built-in-following",
+          builtIn: { name: "bundled", settled: "app-1" },
+          inUse: null,
+          frozen: true,
+        }),
+        wireSkill({
+          skillId: "built-in-self",
+          builtIn: { name: "bundled-self", settled: "app-1" },
+          inUse: null,
+          frozen: false,
+        }),
+        wireSkill({
+          skillId: "built-in-customized-frozen",
+          builtIn: { name: "bundled-custom", settled: "app-1" },
+          inUse: IN_USE,
+          frozen: true,
+        }),
+      ],
+    });
+
+    expect(parsed.skills.map((skill) => [skill.skillId, skill.mode])).toEqual([
+      ["ordinary-frozen", "frozen"],
+      ["ordinary-self", "self_evolving"],
+      ["built-in-following", "follows"],
+      ["built-in-self", "self_evolving"],
+      ["built-in-customized-frozen", "frozen"],
+    ]);
+  });
+
+  it("returns built_in for built-ins and null for a derived copy of a built-in", () => {
+    const parsed = skillListSchema.parse({
+      skills: [
+        wireSkill({
+          skillId: "built-in",
+          builtIn: { name: "bundled", settled: "app-1" },
+          inUse: null,
+          mode: "follows",
+        }),
+        wireSkill({
+          skillId: "derived-copy",
+          followsBuiltIn: "bundled",
+          inUse: IN_USE,
+          mode: "frozen",
+        }),
+      ],
+    });
+
+    expect(skillSourceOf(parsed.skills[0])).toEqual({ kind: "built_in" });
+    expect(skillSourceOf(parsed.skills[1])).toBeNull();
   });
 });
 

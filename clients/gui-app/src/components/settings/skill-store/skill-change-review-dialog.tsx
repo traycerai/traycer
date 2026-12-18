@@ -442,7 +442,7 @@ function ChangeSummary(props: {
           change={props.change}
           otherCount={props.skill.waiting.length - 1 - (traycerWaiting ? 1 : 0)}
           inUseWhereMade={
-            !props.skill.frozen &&
+            props.skill.mode === "self_evolving" &&
             !props.change.by.traycer &&
             props.compared !== null &&
             !movesOnly(props.compared)
@@ -546,7 +546,7 @@ function NewSkillReview(props: {
           <DecisionNotes
             change={props.change}
             otherCount={props.skill.waiting.length - 1}
-            inUseWhereMade={!props.skill.frozen}
+            inUseWhereMade={props.skill.mode === "self_evolving"}
             restores={false}
             movesFollowsToFrozen={false}
             personal={props.skill.owner.kind === "user"}
