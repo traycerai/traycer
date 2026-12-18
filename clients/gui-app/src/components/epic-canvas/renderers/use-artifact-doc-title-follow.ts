@@ -347,6 +347,9 @@ export function useArtifactDocTitleFollow(params: {
      * rename this run owes, pending or deferred; `null` while it owes none
      * the rule took. While the artifact still reads it, later headings move
      * the rename on and it is sent; a read of any other title retires it.
+     * A heading deferred while this run's own rename settles is owed on the
+     * title that rename leaves: the one sent, or, once it is refused, the one
+     * it read. Any other title then, even the default, is somebody else's.
      */
     let acceptedTitle = owed.acceptedTitle;
     let persistTimer: number | null = null;
@@ -355,10 +358,8 @@ export function useArtifactDocTitleFollow(params: {
      * What the headings deferred unjudged are judged from, fixed when the
      * first was deferred: the heading the follow had judged then. A peer's
      * title seen before that moved the judged heading past the old one, so
-     * a title restored later is not taken for the follow's. While this run's
-     * own rename settles, the judged heading is the title it sent; if the
-     * rename is refused, it becomes the title the artifact read when it was
-     * sent. `null` while no heading is deferred unjudged.
+     * a title restored later is not taken for the follow's. `null` while no
+     * heading is deferred unjudged.
      */
     let unjudged = owed.unjudged;
     /** Whether this run's own rename is settling. */
@@ -402,8 +403,8 @@ export function useArtifactDocTitleFollow(params: {
       ownTitles = { from, to: title };
       const finish = (committed: boolean): void => {
         settling = false;
-        if (!committed && ownTitles !== null && unjudged !== null)
-          unjudged = { heading: ownTitles.from };
+        if (!committed && ownTitles !== null && acceptedTitle !== null)
+          acceptedTitle = ownTitles.from;
         ownTitles = null;
         if (committed) renameArtifactInTab(viewTabId, artifactId, title, null);
         checkDeferredHeading();
@@ -576,14 +577,16 @@ export function useArtifactDocTitleFollow(params: {
 
     /**
      * Whether the edit is dealt with here instead of by the rule now:
-     * - while the artifact can't be read, the edit waits, deferred unjudged,
-     *   if nothing can be sent or this run's own rename is settling, and
-     *   otherwise there is nothing to judge;
+     * - while the artifact can't be read, the edit waits if nothing can be
+     *   sent or this run's own rename is settling, and otherwise there is
+     *   nothing to judge;
      * - while this run's own rename settles, the artifact may show either of
      *   `ownTitles`, and the edit waits the same way; any other title is
      *   somebody else's, so the edit is judged out, what the run owes is
      *   retired, and later edits are judged as usual.
-     * A waiting heading is judged at resume, from `unjudged`; one dealt with
+     * A heading that waits while `ownTitles` holds is owed on the title the
+     * rename leaves (see `acceptedTitle`); one that waits otherwise is
+     * deferred unjudged, judged at resume from `unjudged`. One dealt with
      * otherwise counts as seen.
      */
     function judgedLater(
@@ -609,7 +612,8 @@ export function useArtifactDocTitleFollow(params: {
       }
       if (nextDocTitle === lastDocTitle) return true;
       deferredHeading = true;
-      if (acceptedTitle === null) unjudged ??= { heading: lastDocTitle };
+      if (ownTitles !== null) acceptedTitle = ownTitles.to;
+      else if (acceptedTitle === null) unjudged ??= { heading: lastDocTitle };
       return true;
     }
 

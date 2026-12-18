@@ -1888,4 +1888,89 @@ describe("a reopened tile whose title already matches its heading", () => {
       }
     },
   );
+
+  /**
+   * The host commits the request at `index`, and the command ends in `state`.
+   * A peer's row on the lane before the answer supersedes the command, so
+   * there it ends "superseded"; on the projection it ends "committed".
+   */
+  async function answeredAs(
+    seam: LaneSeam,
+    index: number,
+    state: "committed" | "superseded",
+  ): Promise<void> {
+    const request = seam.requests[index];
+    request.answer(COMMITTED_AT_SEAM);
+    await vi.waitFor(() =>
+      expect(seam.commandOf(request.commandId).state).toBe(state),
+    );
+  }
+
+  it.each([
+    [
+      "the lane",
+      "a peer sets that heading before the settlement, so the answer is superseded",
+    ],
+    ["the projection", "a peer sets that heading before the settlement"],
+    ["the lane", "no peer renames it"],
+    ["the projection", "no peer renames it"],
+  ] as const)(
+    "judges a heading typed while a carried rename settles on the title it leaves, though the successor opened on another heading, on %s: %s",
+    async (label, scenario) => {
+      const onLane = label === "the lane";
+      const peer = scenario !== "no peer renames it";
+      const { seam, editor, mount } = await openAlpha(onLane, true);
+
+      await typing(editor, async (clock) => {
+        clock.type("<h1>Alpha t</h1>");
+        seam.handle.store.setState({ writeSessionEnded: true });
+        act(() => mount.setEditable(false));
+        editor.commands.setContent("<h1>Bravo</h1>");
+        seam.handle.store.setState({ writeSessionEnded: false });
+        act(() => mount.setEditable(true));
+        await clock.wait(900);
+      });
+      await sentCount(seam, 1);
+      expect(seam.requests[0].intent).toMatchObject(renameOf("Alpha t"));
+
+      await typeHeading(editor, "Bravo two");
+      if (peer) {
+        showTitle(seam, onLane, "Bravo");
+        await answeredAs(seam, 0, onLane ? "superseded" : "committed");
+        await seam.worker.settle();
+        await seam.worker.settle();
+        expect(seam.requests).toHaveLength(1);
+      } else {
+        showTitle(seam, onLane, "Alpha t");
+        await committed(seam, 0);
+        await sentCount(seam, 2);
+        expect(seam.requests[1].intent).toMatchObject(renameOf("Bravo two"));
+      }
+    },
+  );
+
+  it.each([
+    ["the lane", "refused"],
+    ["the lane", "superseded by the peer's title"],
+    ["the projection", "refused"],
+    ["the projection", "committed"],
+  ] as const)(
+    "sends nothing of a heading typed while the run's own rename settles once a peer sets the default title, on %s, once it is %s",
+    async (label, settlement) => {
+      const onLane = label === "the lane";
+      const { seam, editor } = await openAlpha(onLane, true);
+
+      await typeHeading(editor, "Bravo");
+      await sentCount(seam, 1);
+      expect(seam.requests[0].intent).toMatchObject(renameOf("Bravo"));
+      await typeHeading(editor, "Bravo two");
+      showTitle(seam, onLane, DEFAULT_TITLE);
+      if (settlement === "refused") await refuse(seam, 0);
+      else await answeredAs(seam, 0, onLane ? "superseded" : "committed");
+      await seam.worker.settle();
+      await seam.worker.settle();
+
+      expect(seam.requests).toHaveLength(1);
+    },
+  );
 });
