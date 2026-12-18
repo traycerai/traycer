@@ -368,6 +368,7 @@ async function openIndexedChatArtifact(
     deps.queryClient,
     source,
     logicalPath.segments.join("/"),
+    null,
   );
   if (lifecycle.isDisposed() || !lifecycle.isCurrent(clickToken)) return;
   if (result.kind === "superseded") return;

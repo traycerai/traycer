@@ -280,7 +280,10 @@ describe("ArtifactServer.serve — manifest and outside resolver", () => {
     });
 
     expect(resolveOutsideReference).toHaveBeenCalledTimes(1);
-    expect(resolveOutsideReference).toHaveBeenCalledWith("elsewhere.bin");
+    expect(resolveOutsideReference).toHaveBeenCalledWith(
+      "elsewhere.bin",
+      expect.any(AbortSignal),
+    );
     expect(readSpan).toHaveBeenCalledWith(
       "sha-outside",
       0,
@@ -2057,6 +2060,7 @@ describe("ArtifactServer.serve — tree-path nesting", () => {
 
     expect(resolveOutsideReference).toHaveBeenCalledWith(
       "parent/other/clip.mp4",
+      expect.any(AbortSignal),
     );
     expect(result.kind).toBe("bytes");
     if (result.kind === "bytes") {
@@ -2091,7 +2095,10 @@ describe("ArtifactServer.serve — tree-path nesting", () => {
         signal: signal(),
       });
 
-      expect(resolveOutsideReference).toHaveBeenCalledWith(path);
+      expect(resolveOutsideReference).toHaveBeenCalledWith(
+        path,
+        expect.any(AbortSignal),
+      );
       expect(result.kind).toBe("bytes");
       if (result.kind === "bytes") {
         // Raw, byte for byte - never run through buildArtifactDocument.
@@ -2126,7 +2133,10 @@ describe("ArtifactServer.serve — tree-path nesting", () => {
       signal: signal(),
     });
 
-    expect(resolveOutsideReference).toHaveBeenCalledWith("report-other/x");
+    expect(resolveOutsideReference).toHaveBeenCalledWith(
+      "report-other/x",
+      expect.any(AbortSignal),
+    );
     expect(readSpan).not.toHaveBeenCalled();
     expect(result).toEqual({
       kind: "unavailable",

@@ -1,19 +1,141 @@
-import { useCallback, useLayoutEffect, useMemo, useRef } from "react";
+import { QueryClientContext, type QueryClient } from "@tanstack/react-query";
+import { use, useCallback, useLayoutEffect, useMemo, useRef } from "react";
+import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
+import { useIndexArtifactPathSource } from "@/hooks/epic/use-index-artifact-path-source";
+import {
+  resolveIndexArtifactPath,
+  type IndexArtifactPathSource,
+} from "@/lib/host/resolve-index-artifact-path";
+import {
+  NO_OUTSIDE_REFERENCE,
+  type ArtifactOutsideReference,
+  type ArtifactOutsideReferenceResolver,
+} from "@/lib/sandbox/artifact-serving";
+import { createHostObjectReader } from "@/lib/sandbox/artifact-serving/host-object-reader";
 import type { ArtifactsSlice } from "@/stores/epics/open-epic/types";
-import type { ArtifactOutsideReferenceResolver } from "@/lib/sandbox/artifact-serving";
 import { createArtifactOutsideReferenceResolver } from "./artifact-object-paths";
 
-/** Projection updates must refresh cross-artifact lookups without reloading the page. */
+type ScopedResolver = (
+  path: string,
+  signal: AbortSignal,
+  isMountedResolver: () => boolean,
+) => ArtifactOutsideReference | Promise<ArtifactOutsideReference>;
+
+async function resolveBoundReference({
+  queryClient,
+  source,
+  path,
+  signal,
+  isMountedResolver,
+}: {
+  readonly queryClient: QueryClient;
+  readonly source: IndexArtifactPathSource;
+  readonly path: string;
+  readonly signal: AbortSignal;
+  readonly isMountedResolver: () => boolean;
+}): Promise<ArtifactOutsideReference> {
+  const { client, session } = source;
+  if (client === null) return "unavailable";
+  const answer = await resolveIndexArtifactPath(
+    queryClient,
+    source,
+    path,
+    signal,
+  );
+  if (answer.kind !== "answer") return "unavailable";
+  const isCurrent = (): boolean => isMountedResolver() && answer.isCurrent();
+  if (!isCurrent()) return "unavailable";
+  if (answer.path.result === "notFound") return { kind: "missing", isCurrent };
+  if (
+    answer.path.result !== "artifact" ||
+    answer.path.object.coverage === "unavailable"
+  ) {
+    return "unavailable";
+  }
+  const object = answer.path.object.object;
+  if (object === null) return { kind: "missing", isCurrent };
+  const readSpan = createHostObjectReader({
+    epicId: session.epicId,
+    request: async (method, params, signal) => {
+      if (!isCurrent()) return { kind: "unavailable", reason: "failed" };
+      try {
+        return await client.requestWithOptions(method, params, {
+          signal,
+          dispatchSignal: guardHostDispatch(
+            AbortSignal.any([signal]),
+            isCurrent,
+          ),
+          responseTimeoutMs: null,
+          requiredHostMethodVersion: null,
+          idempotencyKey: null,
+        });
+      } catch (error) {
+        if (!isCurrent()) return { kind: "unavailable", reason: "failed" };
+        throw error;
+      }
+    },
+  });
+  const { sha256, byteLength, mediaType } = object;
+  return {
+    entry: { sha256, byteLength, mediaType },
+    readSpan,
+    authorityKey: answer.authorityKey,
+    isCurrent,
+  };
+}
+
+function createScopedResolver({
+  live,
+  projected,
+  source,
+  epicId,
+  queryClient,
+}: {
+  readonly live: boolean;
+  readonly projected: ArtifactsSlice | null;
+  readonly source: IndexArtifactPathSource | null;
+  readonly epicId: string;
+  readonly queryClient: QueryClient | null;
+}): ScopedResolver {
+  if (!live) return NO_OUTSIDE_REFERENCE;
+  if (projected !== null)
+    return createArtifactOutsideReferenceResolver(projected);
+  if (source?.session.epicId !== epicId || queryClient === null)
+    return () => "unavailable";
+  return (path, signal, isMountedResolver) =>
+    resolveBoundReference({
+      queryClient,
+      source,
+      path,
+      signal,
+      isMountedResolver,
+    });
+}
+
+/** Refresh destinations without reloading the mounted page. */
 export function useStableOutsideReferenceResolver(
   artifacts: ArtifactsSlice,
+  epicId: string,
+  live: boolean,
 ): ArtifactOutsideReferenceResolver {
+  const source = useIndexArtifactPathSource();
+  const queryClient = use(QueryClientContext) ?? null;
+  const projected = live && source === null ? artifacts : null;
   const resolver = useMemo(
-    () => createArtifactOutsideReferenceResolver(artifacts),
-    [artifacts],
+    () =>
+      createScopedResolver({ live, projected, source, epicId, queryClient }),
+    [epicId, live, projected, queryClient, source],
   );
-  const current = useRef(resolver);
+  const current = useRef<ScopedResolver>(resolver);
   useLayoutEffect(() => {
     current.current = resolver;
+    return () => {
+      current.current = NO_OUTSIDE_REFERENCE;
+    };
   }, [resolver]);
-  return useCallback((path: string) => current.current(path), []);
+  const resolveCurrent = useCallback((path: string, signal: AbortSignal) => {
+    const resolve = current.current;
+    return resolve(path, signal, () => current.current === resolve);
+  }, []);
+  return live ? resolveCurrent : NO_OUTSIDE_REFERENCE;
 }
