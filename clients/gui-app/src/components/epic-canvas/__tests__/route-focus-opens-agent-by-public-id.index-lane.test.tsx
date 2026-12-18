@@ -161,6 +161,29 @@ vi.mock("@/lib/chats/chat-open-expectations", async (importOriginal) => {
 // Only nullness matters to `nestedFocusEnabled`: a case turns nested history on.
 const historyState = vi.hoisted(() => ({ enabled: false }));
 
+// The attach attempt run on the serving peer when its line is not known yet:
+// it settles at once, or, where a case holds it, never.
+const attemptState = vi.hoisted(() => {
+  const state = { held: false };
+  return {
+    state,
+    settle: (
+      _hostId: string,
+      _signal: AbortSignal,
+    ): Promise<"settled" | "not-shared"> =>
+      state.held
+        ? new Promise<"settled" | "not-shared">(() => undefined)
+        : Promise.resolve("settled"),
+  };
+});
+
+vi.mock("@/lib/host/use-durable-stream-transport", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/lib/host/use-durable-stream-transport")
+  >()),
+  useSharedSessionAttempt: () => attemptState.settle,
+}));
+
 vi.mock("@/lib/persistent-history", () => ({
   getHistoryController: () => (historyState.enabled ? {} : null),
 }));
@@ -726,6 +749,7 @@ beforeEach(() => {
   routeAnswered = Promise.withResolvers<void>();
   whenAnswered.run = null;
   historyState.enabled = false;
+  attemptState.state.held = false;
   snapshotState.loaded = true;
   recordsState.records = NO_RECORDS;
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
@@ -2104,6 +2128,99 @@ describe("a route that names an agent by its public id, on a task read through t
       restoreResolver();
       act(() => {
         view?.rerender(routeOn(task, INTENT));
+      });
+
+      await waitFor(() => {
+        expect(openTiles().map((tile) => tile.id)).toEqual([CHAT_ID]);
+      });
+      expect(toastError).toHaveBeenCalledTimes(1);
+      expect(holds).toHaveLength(2);
+    });
+
+    it("keeps the latch when the peer turns out not to state the resolver in the render that sees the renewed pin answered, and opens once the peer states it again", async () => {
+      const { task, lane, holds, session } =
+        await latchedColdRequestBack(false);
+
+      // The first standing that sees the answered record is the peer's
+      // refusal of the lookup.
+      act(() => {
+        recordNegotiatedHostMethods(HOST_ID, ["epic.listCloudChats"]);
+        lane.flush();
+      });
+      act(() => {
+        view?.rerender(routeOn(task, INTENT));
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(AGENT_ARTIFACT_RECORD_WAIT_MS / 4);
+      });
+
+      expect(botsPaneChatIds() ?? []).toEqual([]);
+      expect(openTiles()).toEqual([]);
+      expect(holds[1].released).toBe(false);
+      expect(task.isPinned(session, CHAT_ID)).toBe(true);
+
+      restoreResolver();
+      act(() => {
+        view?.rerender(routeOn(task, INTENT));
+      });
+
+      await waitFor(() => {
+        expect(openTiles().map((tile) => tile.id)).toEqual([CHAT_ID]);
+      });
+      expect(holds).toHaveLength(2);
+    });
+
+    it("keeps the latch while the renewed request waits on the serving line, though the lookup then drops and the answer stops counting, and opens once the line is recorded and the lookup and answer are back", async () => {
+      const { task, lane, holds } = await latchedColdRequestBack(false);
+      // The chat's serving peer states no line yet, and the attach attempt on
+      // it is held: the answered request waits on the line.
+      resetNegotiatedStreamVersions();
+      attemptState.state.held = true;
+      const quiet = async (): Promise<void> => {
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(AGENT_ARTIFACT_RECORD_WAIT_MS / 4);
+        });
+        expect(botsPaneChatIds() ?? []).toEqual([]);
+        expect(openTiles()).toEqual([]);
+        expect(toastError).toHaveBeenCalledTimes(1);
+        expect(holds[1].released).toBe(false);
+      };
+
+      act(() => {
+        lane.flush();
+      });
+      await quiet();
+
+      act(() => {
+        resetNegotiatedManifests();
+      });
+      act(() => {
+        lane.setIndexConfirmed(false);
+      });
+      await untilRecordIs(task.handle, CHAT_ID, "pending");
+      await quiet();
+
+      restoreResolver();
+      act(() => {
+        recordNegotiatedStreamMethodVersions(
+          HOST_ID,
+          new Map([
+            [
+              "chat.subscribe",
+              { major: 1, minor: CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR },
+            ],
+          ]),
+        );
+      });
+      const before = pinFramesFor(lane);
+      act(() => {
+        lane.setIndexConfirmed(true);
+      });
+      await waitFor(() => {
+        expect(pinFramesFor(lane) - before).toBe(1);
+      });
+      act(() => {
+        lane.flush();
       });
 
       await waitFor(() => {

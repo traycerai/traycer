@@ -269,8 +269,10 @@ export function returnToAgentFocusRequest(
  * only the refusal on the latched match is published and said: what the
  * lookup does meanwhile (no longer asked, unsupported, failed) is neither
  * said again nor left for the landing to read once the latch goes. A wait a
- * return renewed publishes once `renewalDecided` holds, and the latch goes in
- * the same step, so the route never reads an older standing in between.
+ * return renewed publishes once it decides an open or a refusal and
+ * `renewalDecided` holds, and the latch goes in the same step, so the route
+ * never reads an older standing in between. A pending standing, the serving
+ * line's included, keeps the latch: what it waits on can still turn.
  */
 function publishesUnderLatch(
   key: string,
@@ -281,7 +283,7 @@ function publishesUnderLatch(
   if (!renewedLatches.has(key)) {
     return standing.kind === "refused" && standing.holdsLanding === true;
   }
-  if (!renewalDecided()) return false;
+  if (standing.kind === "pending" || !renewalDecided()) return false;
   endRecordWait(key, null);
   return true;
 }
