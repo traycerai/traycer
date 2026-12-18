@@ -195,18 +195,19 @@ describe("the thread plus", () => {
 });
 
 describe("a thread's name", () => {
-  it("is never taken from the message it branches from: the draft carries the anchor and the tab reads New thread", async () => {
+  it("is the name the message gives it: its first sentence of three words or more, cut to five words, capitalised, and kept on the draft", async () => {
     const app = await boot();
     app.putRows([(hostId) => chatRow(BOT_ID, {}, hostId)]);
 
     app.startThreadFrom(
       "bot-message-1",
-      "The export fails on Sundays. I traced it to the cron window.",
+      "**the** nightly export fails on Sundays because the cron window overlaps. A second sentence follows.",
     );
     const [tab] = await app.draftTabsOpen(1);
 
-    expect(tab.ref.name).toBe("New thread");
+    expect(tab.ref.name).toBe("The nightly export fails on\u2026");
     expect(await app.storedDraft(tab.ref.id)).toMatchObject({
+      anchorTitle: "The nightly export fails on\u2026",
       thread: {
         botChatId: BOT_ID,
         anchorMessageId: "bot-message-1",
@@ -215,7 +216,20 @@ describe("a thread's name", () => {
     });
   });
 
-  it("reads New thread for a message with no text too", async () => {
+  it("is untitled for a fresh thread, which the host names by its first message", async () => {
+    const app = await boot();
+    app.putRows([(hostId) => chatRow(BOT_ID, {}, hostId)]);
+
+    app.startFreshThread();
+    const [tab] = await app.draftTabsOpen(1);
+
+    expect(tab.ref.name).toBe("New thread");
+    expect(await app.storedDraft(tab.ref.id)).toMatchObject({
+      anchorTitle: null,
+    });
+  });
+
+  it("reads New thread for a message with no text", async () => {
     const app = await boot();
     app.putRows([(hostId) => chatRow(BOT_ID, {}, hostId)]);
 

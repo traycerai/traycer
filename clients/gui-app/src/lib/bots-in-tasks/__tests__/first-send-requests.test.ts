@@ -219,6 +219,61 @@ describe("the first Send of a thread draft", () => {
     expect(dispatch.mock.calls[0][0].worktreeIntent).toEqual(worktreeIntent);
   });
 
+  it("is created with the name its anchor message gave it, and a draft stored without one sends none", async () => {
+    const r = await rig();
+    const named = await stored(
+      r,
+      await r.store.createChatDraft(
+        { ...THREAD_TARGET, anchorTitle: "The export fails on Sundays" },
+        null,
+      ),
+    );
+    const dispatchNamed = vi.fn<Dispatch>(created(named));
+    await sendOf(r, named, dispatchNamed);
+    expect(dispatchNamed.mock.calls[0][0].title).toBe(
+      "The export fails on Sundays",
+    );
+
+    const fresh = await stored(
+      r,
+      await r.store.createChatDraft(THREAD_TARGET, null),
+    );
+    const dispatchFresh = vi.fn<Dispatch>(created(fresh));
+    await sendOf(r, fresh, dispatchFresh);
+    expect(dispatchFresh.mock.calls[0][0].title).toBe("");
+  });
+
+  it("keeps a Cross Question fork's prefixed title over its anchor's name", async () => {
+    const r = await rig();
+    const draft = await stored(
+      r,
+      await r.store.createChatDraft(
+        {
+          ...THREAD_TARGET,
+          anchorTitle: "The export fails on Sundays",
+          fork: {
+            forkSource: {
+              boundary: "assistantMessage" as const,
+              sourceChatId: BOT,
+              assistantMessageId: "a-1",
+              interviewBlockId: "b-1",
+              carriedInterviews: "settled" as const,
+              sourceOwnerUserId: null,
+            },
+            worktreeIntent: null,
+            titlePrefix: "Cross Question",
+          },
+        },
+        null,
+      ),
+    );
+    const dispatch = vi.fn<Dispatch>(created(draft));
+
+    await sendOf(r, draft, dispatch);
+
+    expect(dispatch.mock.calls[0][0].title).toBe("Cross Question");
+  });
+
   it("prefixes the create title from the first visible line when fork.titlePrefix is set", async () => {
     const r = await rig();
     const fork = {

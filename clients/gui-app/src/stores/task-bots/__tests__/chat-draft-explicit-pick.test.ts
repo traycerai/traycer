@@ -132,6 +132,7 @@ async function rig(): Promise<Rig> {
       hostId: HOST,
       thread: { botChatId: BOT, anchorMessageId: null, anchorAt: null },
       fork: null,
+      anchorTitle: null,
     },
     null,
   );

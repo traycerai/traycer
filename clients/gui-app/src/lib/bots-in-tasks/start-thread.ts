@@ -41,6 +41,7 @@ import { readChatPowers } from "./use-chat-powers";
 import { TASK_UPDATING_MESSAGE } from "@/lib/chats/task-updating-copy";
 import {
   prefixedThreadTitle,
+  threadNameFromAnchor,
   threadPreviewLine,
   threadPreviewTitle,
 } from "./thread-title";
@@ -53,7 +54,7 @@ export interface BotThreadAnchor {
   readonly messageId: string;
   /** When the bubble was sent, in ms, or `null` when the transcript does not say. */
   readonly at: number | null;
-  /** The displayed text, used for replies. */
+  /** The displayed text, used for replies and to name a thread from it. */
   readonly text: string;
 }
 
@@ -86,10 +87,14 @@ export interface ThreadFork {
 
 function openDraft(
   epicId: string,
-  thread: CreateChatThread | null,
-  fork: ThreadFork | null,
+  target: {
+    readonly thread: CreateChatThread | null;
+    readonly fork: ThreadFork | null;
+    readonly anchorTitle: string | null;
+  },
   quote: JsonContent | null,
 ): void {
+  const { thread, fork, anchorTitle } = target;
   const handle = getOpenEpicRegistry().peek(epicId);
   const userId = useAuthStore.getState().profile?.userId;
   const initialCanvas = useEpicCanvasStore.getState();
@@ -122,7 +127,10 @@ function openDraft(
       return;
     }
   }
-  void createChatDraft({ epicId, userId, hostId, thread, fork }, quote)
+  void createChatDraft(
+    { epicId, userId, hostId, thread, fork, anchorTitle },
+    quote,
+  )
     .then((draft) => {
       const canvas = useEpicCanvasStore.getState();
       if (
@@ -134,7 +142,7 @@ function openDraft(
       }
       const initialTitle =
         fork === null || fork.titlePrefix === null
-          ? ""
+          ? (anchorTitle ?? "")
           : prefixedThreadTitle(
               fork.titlePrefix,
               extractPlainTextFromComposerJSONContent(draft.content),
@@ -155,7 +163,7 @@ function openDraft(
 }
 
 export function createTaskBot(taskId: string): void {
-  openDraft(taskId, null, null, null);
+  openDraft(taskId, { thread: null, fork: null, anchorTitle: null }, null);
 }
 
 export function startFreshThread(taskId: string, botChatId: string): void {
@@ -239,14 +247,24 @@ export function createBotThreadWithDraft(
   openDraft(
     taskId,
     {
-      botChatId,
-      anchorMessageId: anchor?.messageId ?? null,
-      anchorAt:
-        anchor === null || anchor.at === null ? null : Math.round(anchor.at),
+      thread: {
+        botChatId,
+        anchorMessageId: anchor?.messageId ?? null,
+        anchorAt:
+          anchor === null || anchor.at === null ? null : Math.round(anchor.at),
+      },
+      fork: start.fork,
+      anchorTitle: anchorTitle(anchor),
     },
-    start.fork,
     start.draft,
   );
+}
+
+/** The name `anchor` gives a thread from it, or `null` when it gives none. */
+function anchorTitle(anchor: BotThreadAnchor | null): string | null {
+  if (anchor === null) return null;
+  const name = threadNameFromAnchor(anchor.text);
+  return name.length === 0 ? null : name;
 }
 
 export type SideConversation =
