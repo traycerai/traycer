@@ -7,9 +7,9 @@ import {
   type EpicCanvasSidebarNodeDragData,
 } from "@/components/epic-canvas/dnd/dnd";
 import {
-  clearKeptMentionOnlyDragSource,
+  clearKeptSidebarNodeDragSource,
   epicRootCollisionDetection,
-  keepMentionOnlyDragSource,
+  keepSidebarNodeDragSource,
   readActiveDragSource,
 } from "@/components/epic-canvas/dnd/root-dnd-collision";
 
@@ -32,7 +32,7 @@ const MOVABLE_ROW: EpicCanvasSidebarNodeDragData = {
 };
 
 afterEach(() => {
-  clearKeptMentionOnlyDragSource();
+  clearKeptSidebarNodeDragSource();
 });
 
 describe("a mention-only sidebar node drag source", () => {
@@ -147,7 +147,7 @@ describe("where a sidebar node row drag can land", () => {
   });
 
   it("hits a message box through the kept payload once its row is gone", () => {
-    keepMentionOnlyDragSource("drag", MENTION_ONLY_ROW);
+    keepSidebarNodeDragSource("drag", MENTION_ONLY_ROW);
     expect(
       collide(active("drag", {}), [...CANVAS_AND_SIDEBAR_TARGETS, COMPOSER]),
     ).toEqual(["composer"]);
@@ -157,7 +157,7 @@ describe("where a sidebar node row drag can land", () => {
 describe("the kept mention-only payload", () => {
   it("is returned for its active id over empty or changed data, for no other id, and cleared", () => {
     expect(readActiveDragSource(active("drag", {}))).toBeNull();
-    keepMentionOnlyDragSource("drag", MENTION_ONLY_ROW);
+    keepSidebarNodeDragSource("drag", MENTION_ONLY_ROW);
     expect(readActiveDragSource(active("drag", {}))).toEqual(MENTION_ONLY_ROW);
     const moved: EpicCanvasSidebarNodeDragData = {
       ...MENTION_ONLY_ROW,
@@ -171,7 +171,7 @@ describe("the kept mention-only payload", () => {
     expect(readActiveDragSource(active("other-drag", { ...moved }))).toEqual(
       moved,
     );
-    clearKeptMentionOnlyDragSource();
+    clearKeptSidebarNodeDragSource();
     expect(readActiveDragSource(active("drag", {}))).toBeNull();
   });
 });

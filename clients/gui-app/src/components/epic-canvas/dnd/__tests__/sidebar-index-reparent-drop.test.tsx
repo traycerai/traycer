@@ -5,7 +5,25 @@
  * admission and real worker queue decide what reaches the host.
  */
 import "@vitest/web-worker";
-import { act, cleanup, renderHook } from "@testing-library/react";
+import type { Active } from "@dnd-kit/core";
+import { useLayoutEffect, useState, type ReactNode } from "react";
+import { useDraggable, useDroppable } from "@dnd-kit/core";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRouter,
+  RouterProvider,
+} from "@tanstack/react-router";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+} from "@testing-library/react";
+import { RootDndProvider } from "@/components/epic-canvas/dnd/root-dnd-provider";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   SORT_BY_NAME,
@@ -16,8 +34,17 @@ import type { FakeIndexEntry } from "@traycer-clients/shared/epic-lanes/__testin
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import {
   SIDEBAR_NODE_DND_TYPE,
+  getSidebarNodeDragId,
+  getSidebarReparentRowDropId,
   type EpicCanvasDragSourceData,
+  type EpicCanvasDropTargetData,
 } from "@/components/epic-canvas/dnd/dnd";
+import {
+  clearKeptSidebarNodeDragSource,
+  keepSidebarNodeDragSource,
+  readActiveDragSource,
+} from "@/components/epic-canvas/dnd/root-dnd-collision";
+import { useEpicSidebarExpansionStore } from "@/stores/epics/epic-sidebar-expansion-store";
 import { useEpicDndStore } from "@/components/epic-canvas/dnd/dnd-store";
 import {
   commitHeaderStripDrop,
@@ -34,6 +61,10 @@ import {
   type SpringLoadEntry,
 } from "@/components/epic-canvas/dnd/root-dnd-reparent-preview";
 import type { ResolvedEpicCanvasDrop } from "@/components/epic-canvas/dnd/root-dnd-commits";
+import {
+  bindSidebarDrag,
+  sidebarDragBinding,
+} from "@/components/epic-canvas/dnd/sidebar-index-drag";
 import { registerSidebarIndexSource } from "@/components/epic-canvas/dnd/sidebar-index-reparent";
 import { appLogger } from "@/lib/logger";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
@@ -47,6 +78,10 @@ import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import type { NavigateNestedFocus } from "@/lib/epic-nested-focus-navigation";
 import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
 import { useArtifactIndexTree } from "@/stores/epics/artifact-index/use-artifact-index-tree";
+import type {
+  ArtifactProjection,
+  TreeNode,
+} from "@/stores/epics/open-epic/types";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import {
   openLaneSeam,
@@ -66,12 +101,20 @@ function enqueuedChain(seam: LaneSeam): readonly string[] | null {
   return intent.lane?.destinationChain?.map((link) => link.artifactId) ?? null;
 }
 
+/** What the controller's tab snapshot and the registry answer, as two sources. */
 interface Place {
-  session: ArtifactIndexSession | null;
+  /** The registry's served handle. */
   handle: OpenEpicStoreHandle | null;
+  /** The handle and index session the tab's snapshot pairs. */
+  tabHandle: OpenEpicStoreHandle | null;
+  session: ArtifactIndexSession | null;
 }
 
-const place = vi.hoisted((): Place => ({ session: null, handle: null }));
+const place = vi.hoisted((): Place => ({
+  session: null,
+  handle: null,
+  tabHandle: null,
+}));
 const noticed = vi.hoisted(() => ({
   resolve: (): void => undefined,
   once: Promise.resolve(),
@@ -115,16 +158,21 @@ function entries(): FakeIndexEntry[] {
 
 const FOLDERS = new Set(["p0", "p1", "p2", "b", "k", "kd", "e"]);
 
+const NO_TAB = getEpicSessionController().readTabSnapshot("none", "none");
+
 const rigs: LaneSeam[] = [];
 const errors = vi.spyOn(appLogger, "error");
 
 beforeEach(() => {
   view.current = TAB;
   errors.mockClear();
-  vi.spyOn(
-    getEpicSessionController(),
-    "readArtifactIndexSession",
-  ).mockImplementation(() => place.session);
+  vi.spyOn(getEpicSessionController(), "readTabSnapshot").mockImplementation(
+    () => ({
+      ...NO_TAB,
+      handle: place.tabHandle,
+      artifactIndexSession: place.session,
+    }),
+  );
   vi.spyOn(getOpenEpicRegistry(), "peek").mockImplementation(
     () => place.handle,
   );
@@ -139,6 +187,8 @@ afterEach(() => {
   for (const seam of rigs.splice(0)) seam.dispose();
   place.session = null;
   place.handle = null;
+  place.tabHandle = null;
+  clearKeptSidebarNodeDragSource();
 });
 
 interface Sidebar {
@@ -205,11 +255,17 @@ async function openTask(): Promise<{ seam: LaneSeam; sidebar: Sidebar }> {
   return takeOver(seam);
 }
 
-function takeOver(seam: LaneSeam): { seam: LaneSeam; sidebar: Sidebar } {
-  rigs.push(seam);
-  handleHostIds.set(seam.handle, HOST_A);
+/** The task is served from `seam`, which the registry and the tab both say. */
+function serve(seam: LaneSeam, hostId: string): void {
+  handleHostIds.set(seam.handle, hostId);
   place.session = seam.records.session;
   place.handle = seam.handle;
+  place.tabHandle = seam.handle;
+}
+
+function takeOver(seam: LaneSeam): { seam: LaneSeam; sidebar: Sidebar } {
+  rigs.push(seam);
+  serve(seam, HOST_A);
   const sidebar = sidebarOf(seam);
   sidebar.draw(WHOLE);
   return { seam, sidebar };
@@ -282,7 +338,7 @@ function dropOf(
     newParentId,
     panelId: "artifacts",
     viewTabId: view.current,
-    hostId: HOST_A,
+    binding: sidebarDragBinding(sourceOf(sourceNodeId)),
   };
 }
 
@@ -459,9 +515,7 @@ describe("a change of serving computer", () => {
     const { seam: old } = await openTask();
     const next = await openLaneSeam(entries());
     rigs.push(next);
-    handleHostIds.set(next.handle, HOST_A);
-    place.session = next.records.session;
-    place.handle = next.handle;
+    serve(next, HOST_A);
     const refs = refsOf();
 
     updateSidebarReparentPreview(sourceOf("s"), rowTarget("b"), refs);
@@ -490,8 +544,7 @@ describe("a change of serving computer", () => {
 
     const computer = await openLaneSeam(entries());
     rigs.push(computer);
-    place.session = computer.records.session;
-    place.handle = computer.handle;
+    serve(computer, HOST_B);
     pool.handle.dispose();
 
     await noticed.once;
@@ -672,40 +725,374 @@ describe("a drag of a drawn row of a task read through the index lane, on the ca
       expect(seam.requests).toEqual([]);
     });
   });
+});
 
-  it("refuses a drag begun on one computer after the task is served by another, and takes a fresh drag on it", async () => {
+const DRAG_ID = "drag-s";
+
+function activeOf(data: Record<string, unknown>): Active {
+  return {
+    id: DRAG_ID,
+    data: { current: data },
+    rect: { current: { initial: null, translated: null } },
+  };
+}
+
+/** The gesture's start: its payload is kept, and the drag bound, as the provider does. */
+function beginDrag(nodeId: string, hostId: string): RowDrag {
+  clearKeptSidebarNodeDragSource();
+  const source = sourceOn(nodeId, hostId);
+  keepSidebarNodeDragSource(DRAG_ID, source);
+  bindSidebarDrag(source);
+  return source;
+}
+
+/** What every consumer of the gesture reads, whatever the row stamps now. */
+function held(restamped: RowDrag): RowDrag {
+  const source = readActiveDragSource(activeOf({ ...restamped }));
+  if (source?.kind !== SIDEBAR_NODE_DND_TYPE) throw new Error("no kept drag");
+  return source;
+}
+
+function expectRefusedEverywhere(
+  drag: RowDrag,
+  canvas: { readonly tabId: string; readonly paneId: string },
+): void {
+  const tabs = headerTabCount();
+  expect(resolveOverlayTileForSource(drag)).toBeNull();
+  expect(dropOnCanvas(drag, canvas)).toBe(false);
+  expect(openedIds(canvas.tabId)).toEqual(["anchor"]);
+  expect(commitHeaderStripDrop(drag, 0)).toBeNull();
+  expect(headerTabCount()).toBe(tabs);
+  expect(mentionAttachmentFromDragSource(drag, BOX_A)).toBeNull();
+}
+
+function artifactOf(id: string): ArtifactProjection {
+  return {
+    id,
+    kind: "spec",
+    title: id,
+    folderName: id,
+    parentId: null,
+    artifactRoomId: null,
+    createdAt: 1,
+    updatedAt: 1,
+    status: null,
+    createdManually: false,
+  };
+}
+
+function nodeOf(id: string): TreeNode {
+  return {
+    id,
+    parentId: null,
+    title: id,
+    type: "spec",
+    status: null,
+    createdAt: 1,
+    updatedAt: 1,
+  };
+}
+
+/** A task served from its projection, holding `s` and `b` as root artifacts. */
+async function projectedTask(): Promise<LaneSeam> {
+  const seam = await openLaneSeam(entries());
+  rigs.push(seam);
+  seam.handle.store.setState({
+    artifacts: {
+      byId: { s: artifactOf("s"), b: artifactOf("b") },
+      allIds: ["s", "b"],
+    },
+    tree: {
+      rootIds: ["s", "b"],
+      childrenByParent: {},
+      nodeById: { s: nodeOf("s"), b: nodeOf("b") },
+    },
+  });
+  handleHostIds.set(seam.handle, HOST_B);
+  place.session = null;
+  place.handle = seam.handle;
+  place.tabHandle = seam.handle;
+  return seam;
+}
+
+describe("a drag of a drawn row, bound when it began", () => {
+  beforeEach(() => {
+    useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+    useEpicSidebarExpansionStore.setState({
+      userExpandedByScope: {},
+      userCollapsedByScope: {},
+      collapseResetOccasionByScope: {},
+    });
+  });
+
+  it("keeps the payload it began with when the row is re-stamped for another computer, and refuses every drop on that computer", async () => {
     const canvas = openCanvas();
     const { seam: old } = await openTask();
+    const source = beginDrag("s", HOST_A);
     const refs = refsOf();
-    updateSidebarReparentPreview(sourceOf("s"), rowTarget("b"), refs);
+    updateSidebarReparentPreview(held(source), rowTarget("b"), refs);
+    expect(lit()).toBe("b");
     const next = await openLaneSeam(entries());
     rigs.push(next);
-    handleHostIds.set(next.handle, HOST_B);
-    place.session = next.records.session;
-    place.handle = next.handle;
+    serve(next, HOST_B);
     sidebarOf(next).draw(WHOLE);
-    const tabs = headerTabCount();
 
-    expect(resolveOverlayTileForSource(sourceOf("s"))).toBeNull();
-    expect(dropOnCanvas(sourceOf("s"), canvas)).toBe(false);
-    expect(commitHeaderStripDrop(sourceOf("s"), 0)).toBeNull();
-    expect(headerTabCount()).toBe(tabs);
-    expect(mentionAttachmentFromDragSource(sourceOf("s"), BOX_A)).toBeNull();
+    const drag = held(sourceOn("s", HOST_B));
+
+    expect(drag).toBe(source);
+    expect(drag.hostId).toBe(HOST_A);
+    expectRefusedEverywhere(drag, canvas);
     release(refs);
     await settled(next);
     expect(next.enqueued).toEqual([]);
     expect(next.requests).toEqual([]);
     expect(old.requests).toEqual([]);
 
-    const fresh = sourceOn("s", HOST_B);
-    expect(resolveOverlayTileForSource(fresh)).toMatchObject({
+    const fresh = beginDrag("s", HOST_B);
+    expect(resolveOverlayTileForSource(held(fresh))).toMatchObject({
       id: "s",
       hostId: HOST_B,
     });
     const freshRefs = refsOf();
-    updateSidebarReparentPreview(fresh, rowTarget("b"), freshRefs);
+    updateSidebarReparentPreview(held(fresh), rowTarget("b"), freshRefs);
     expect(lit()).toBe("b");
     release(freshRefs);
     await vi.waitFor(() => expect(next.requests).toHaveLength(1));
+  });
+
+  it("refuses every drop once the task is served from its projection, whatever that projection holds", async () => {
+    const canvas = openCanvas();
+    await openTask();
+    const source = beginDrag("s", HOST_A);
+    const refs = refsOf();
+    updateSidebarReparentPreview(held(source), rowTarget("b"), refs);
+    expect(lit()).toBe("b");
+    const projected = await projectedTask();
+
+    expectRefusedEverywhere(held(source), canvas);
+    updateSidebarReparentPreview(held(source), rowTarget("b"), refsOf());
+    release(refs);
+    await settled(projected);
+    expect(projected.enqueued).toEqual([]);
+    expect(projected.requests).toEqual([]);
+  });
+
+  it("keeps deciding from the projected tree for a drag that began on the projection", async () => {
+    const projected = await projectedTask();
+    const source = beginDrag("s", HOST_B);
+    const refs = refsOf();
+
+    updateSidebarReparentPreview(held(source), rowTarget("b"), refs);
+
+    expect(lit()).toBe("b");
+    release(refs);
+    // The commit passed its re-check on the projected tree: it opens the new
+    // parent for the person after submitting the move.
+    const scope = `${view.current}::artifacts`;
+    expect(
+      useEpicSidebarExpansionStore.getState().userExpandedByScope[scope],
+    ).toContain("b");
+    await settled(projected);
+  });
+
+  it.each([
+    ["created at another time", entryOf("s", { parentId: "p2", createdAt: 2 })],
+    ["another kind", entryOf("s", { parentId: "p2", kind: "ticket" })],
+  ])(
+    "refuses every drop once the row is redrawn as an artifact %s",
+    async (_change, replacement) => {
+      const canvas = openCanvas();
+      const { seam, sidebar } = await openTask();
+      const source = beginDrag("s", HOST_A);
+      const refs = refsOf();
+      updateSidebarReparentPreview(held(source), rowTarget("b"), refs);
+      expect(lit()).toBe("b");
+
+      act(() => seam.records.lane.upsert([replacement]));
+      sidebar.draw(WHOLE);
+
+      expectRefusedEverywhere(held(source), canvas);
+      release(refs);
+      await settled(seam);
+      expect(seam.enqueued).toEqual([]);
+      expect(seam.requests).toEqual([]);
+    },
+  );
+
+  it("goes ahead when the row is redrawn with the same identity", async () => {
+    const { seam, sidebar } = await openTask();
+    const source = beginDrag("s", HOST_A);
+    const refs = refsOf();
+    updateSidebarReparentPreview(held(source), rowTarget("b"), refs);
+    expect(lit()).toBe("b");
+
+    act(() =>
+      seam.records.lane.upsert([
+        entryOf("s", { parentId: "p2", title: "renamed" }),
+      ]),
+    );
+    sidebar.draw(WHOLE);
+
+    expect(resolveOverlayTileForSource(held(source))).toMatchObject({
+      id: "s",
+    });
+    release(refs);
+    await vi.waitFor(() => expect(seam.requests).toHaveLength(1));
+  });
+
+  it.each([["at drag start"], ["at release"]])(
+    "refuses when the registry serves another handle than the one the tab pairs with its session, %s",
+    async (moment) => {
+      const canvas = openCanvas();
+      const { seam } = await openTask();
+      const other = await openLaneSeam(entries());
+      rigs.push(other);
+      const refs = refsOf();
+      let source: RowDrag;
+      if (moment === "at drag start") {
+        place.handle = other.handle;
+        source = beginDrag("s", HOST_A);
+        updateSidebarReparentPreview(held(source), rowTarget("b"), refs);
+        expect(lit()).toBeNull();
+        expect(refs.lastReparent.current).toBeNull();
+      } else {
+        source = beginDrag("s", HOST_A);
+        updateSidebarReparentPreview(held(source), rowTarget("b"), refs);
+        expect(lit()).toBe("b");
+        place.handle = other.handle;
+        release(refs);
+      }
+
+      expectRefusedEverywhere(held(source), canvas);
+      await settled(seam);
+      expect(seam.enqueued).toEqual([]);
+      expect(seam.requests).toEqual([]);
+      expect(other.requests).toEqual([]);
+    },
+  );
+
+  it("refuses every drop once the same session is paired with another handle", async () => {
+    const canvas = openCanvas();
+    const { seam } = await openTask();
+    const other = await openLaneSeam(entries());
+    rigs.push(other);
+    const source = beginDrag("s", HOST_A);
+    const refs = refsOf();
+    updateSidebarReparentPreview(held(source), rowTarget("b"), refs);
+    expect(lit()).toBe("b");
+
+    place.handle = other.handle;
+    place.tabHandle = other.handle;
+
+    expectRefusedEverywhere(held(source), canvas);
+    release(refs);
+    await settled(seam);
+    expect(seam.enqueued).toEqual([]);
+    expect(other.enqueued).toEqual([]);
+    expect(other.requests).toEqual([]);
+  });
+});
+
+function GestureRow(props: { readonly data: RowDrag }): ReactNode {
+  const { listeners, setNodeRef } = useDraggable({
+    id: getSidebarNodeDragId(props.data.nodeId),
+    data: props.data,
+  });
+  return (
+    <button ref={setNodeRef} data-testid="gesture-row" {...listeners}>
+      drag
+    </button>
+  );
+}
+
+function GestureTarget(): ReactNode {
+  const data: EpicCanvasDropTargetData = {
+    kind: "sidebar-reparent-row",
+    epicId: EPIC_ID,
+    viewTabId: view.current,
+    nodeId: "b",
+    panelId: "artifacts",
+  };
+  const { setNodeRef } = useDroppable({
+    id: getSidebarReparentRowDropId("b"),
+    data,
+  });
+  return <div ref={setNodeRef} data-testid="gesture-target" />;
+}
+
+const restamp = { current: (_source: RowDrag): void => undefined };
+
+function GestureHarness(props: { readonly first: RowDrag }): ReactNode {
+  const [source, setSource] = useState(props.first);
+  useLayoutEffect(() => {
+    restamp.current = setSource;
+  }, []);
+  return (
+    <QueryClientProvider client={new QueryClient()}>
+      <RootDndProvider>
+        <GestureRow data={source} />
+        <GestureTarget />
+      </RootDndProvider>
+    </QueryClientProvider>
+  );
+}
+
+function pointer(
+  row: HTMLElement,
+  type: "pointerDown" | "pointerMove" | "pointerUp",
+  x: number,
+): void {
+  act(() => {
+    fireEvent[type](row, {
+      pointerId: 1,
+      isPrimary: true,
+      button: 0,
+      clientX: x,
+      clientY: 10,
+    });
+  });
+}
+
+describe("the real provider's gesture over a row whose payload is re-stamped", () => {
+  it("holds the drag to the computer it began on, and moves nothing on the one that replaced it", async () => {
+    const { seam: old } = await openTask();
+    const next = await openLaneSeam(entries());
+    rigs.push(next);
+    const router = createRouter({
+      routeTree: createRootRoute({
+        component: () => <GestureHarness first={sourceOn("s", HOST_A)} />,
+      }).addChildren([]),
+      history: createMemoryHistory({ initialEntries: ["/"] }),
+    });
+    render(<RouterProvider router={router} />);
+    const row = await screen.findByTestId("gesture-row");
+    const target = await screen.findByTestId("gesture-target");
+    vi.spyOn(target, "getBoundingClientRect").mockReturnValue({
+      x: 200,
+      y: 0,
+      left: 200,
+      top: 0,
+      right: 400,
+      bottom: 50,
+      width: 200,
+      height: 50,
+      toJSON: () => ({}),
+    });
+
+    pointer(row, "pointerDown", 10);
+    pointer(row, "pointerMove", 30);
+    pointer(row, "pointerMove", 300);
+    expect(lit()).toBe("b");
+
+    serve(next, HOST_B);
+    sidebarOf(next).draw(WHOLE);
+    act(() => restamp.current(sourceOn("s", HOST_B)));
+    pointer(row, "pointerMove", 310);
+    pointer(row, "pointerUp", 310);
+
+    await settled(next);
+    expect(next.enqueued).toEqual([]);
+    expect(next.requests).toEqual([]);
+    expect(old.requests).toEqual([]);
   });
 });

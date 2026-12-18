@@ -67,7 +67,9 @@ vi.mock("@/lib/registries/epic-session-registry", () => ({
 
 // The task has no index session: its drops decide from the projected tree.
 vi.mock("@/lib/registries/epic-session-controller", () => ({
-  getEpicSessionController: () => ({ readArtifactIndexSession: () => null }),
+  getEpicSessionController: () => ({
+    readTabSnapshot: () => ({ handle: null, artifactIndexSession: null }),
+  }),
 }));
 
 const { commitSidebarReparentDrop } =
@@ -104,7 +106,7 @@ function dropArtifact(): void {
     newParentId: "spec-parent",
     panelId: "artifacts",
     viewTabId: "tab-1",
-    hostId: "test-host",
+    binding: { kind: "projection" },
   });
 }
 
@@ -159,7 +161,7 @@ describe("commitSidebarReparentDrop", () => {
       newParentId: parent,
       panelId: "chats",
       viewTabId: "tab-1",
-      hostId: "test-host",
+      binding: { kind: "projection" },
     });
 
     expect(seam.request).not.toHaveBeenCalled();

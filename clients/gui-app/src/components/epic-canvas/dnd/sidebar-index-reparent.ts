@@ -3,7 +3,10 @@ import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifac
 import type { ArtifactIndexTreeLayout } from "@/stores/epics/artifact-index/artifact-index-tree";
 import type { RootCreatePanelId } from "@/stores/epics/left-panel-store";
 
-type IndexedArtifactRow = Extract<EpicIndexLevelRow, { row: "artifact" }>;
+export type IndexedArtifactRow = Extract<
+  EpicIndexLevelRow,
+  { row: "artifact" }
+>;
 
 interface SidebarIndexSource {
   readonly session: ArtifactIndexSession;

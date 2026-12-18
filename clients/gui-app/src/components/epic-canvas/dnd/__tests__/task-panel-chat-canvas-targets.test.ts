@@ -9,7 +9,7 @@ import {
 } from "@/components/epic-canvas/dnd/dnd";
 import {
   epicRootCollisionDetection,
-  clearKeptMentionOnlyDragSource,
+  clearKeptSidebarNodeDragSource,
 } from "@/components/epic-canvas/dnd/root-dnd-collision";
 import {
   useEpicDndCanvasDragActive,
@@ -33,7 +33,7 @@ const MENTION_ONLY_ROW: EpicCanvasSidebarNodeDragData = {
 };
 
 afterEach(() => {
-  clearKeptMentionOnlyDragSource();
+  clearKeptSidebarNodeDragSource();
   act(() => {
     useEpicDndStore.getState().dragEnded();
   });

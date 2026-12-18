@@ -59,7 +59,7 @@ function rowSource(nodeId: string): EpicCanvasDragSourceData {
   return {
     kind: SIDEBAR_NODE_DND_TYPE,
     epicId: TASK_EPIC_ID,
-    viewTabId: "view-1",
+    viewTabId: "tab-index-lane",
     hostId: "host-test",
     nodeId,
     ownerUserId: null,
@@ -98,7 +98,7 @@ describe("mentionAttachmentFromDragSource through the index lane", () => {
 
     expect(mentionAttachmentFromDragSource(rowSource("doc"), BOX)).toBeNull();
 
-    const unregister = registerSidebarIndexSource("view-1", {
+    const unregister = registerSidebarIndexSource("tab-index-lane", {
       session,
       layout: tree.result.current.layout,
     });

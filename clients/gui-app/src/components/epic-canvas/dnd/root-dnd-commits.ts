@@ -1,6 +1,7 @@
 import {
+  boundSidebarRow,
   readDraggedSidebarArtifact,
-  sidebarDragSession,
+  type SidebarDragBinding,
 } from "./sidebar-index-drag";
 import { readSidebarIndexDrop } from "./sidebar-index-reparent";
 /**
@@ -162,8 +163,8 @@ export function sourceToTileRef(
     return draggedTaskChatTileRef(source);
   }
   if (source.kind === SIDEBAR_NODE_DND_TYPE) {
-    // An artifact row of a task read through the index lane: the row its own
-    // tab draws now, bound to the host the drag began on.
+    // An artifact row of a drag bound to the index lane: its bound row, as
+    // its own tab draws it now.
     const dragged = readDraggedSidebarArtifact(source);
     if (dragged !== "projection") {
       return dragged === null || !isOpenableEpicNodeKind(dragged.kind)
@@ -711,16 +712,17 @@ export interface SidebarReparentDropInput {
   readonly panelId: RootCreatePanelId;
   /** The canvas tab the drop happened in - scopes the new-parent expand. */
   readonly viewTabId: string;
-  /** The host the drag began on (`sidebarDragSession`). */
-  readonly hostId: string;
+  /** What the drag was bound to when it began (`sidebarDragBinding`). */
+  readonly binding: SidebarDragBinding;
 }
 
 /**
  * Whether a released sidebar drop still holds (Decision D: this re-check
- * closes the drag-over->drag-end TOCTOU), read from what the task reads its
- * artifacts through (`sidebarDragSession`): the tab's sidebar drawing the
- * task's index session, else the projected tree. A task with an index
- * session never reads its projection here, which holds no artifact rows; the
+ * closes the drag-over->drag-end TOCTOU), read from what the drag was bound
+ * to when it began: for the index, its bound row (`boundSidebarRow`, which
+ * also pins the move to the handle `handle` must be) and the tab's sidebar
+ * drawing the bound session; else the projected tree. A drag bound to the
+ * index never reads the projection here, which holds no artifact rows; the
  * write queue then admits the move on that session's own pins and listed
  * rows. Only an artifact moves: a chat is never nested under another, nor
  * moved to the top level, by a drag (the preview offers no such drop either).
@@ -729,11 +731,17 @@ function sidebarReparentDropHolds(
   handle: OpenEpicStoreHandle,
   input: SidebarReparentDropInput,
 ): boolean {
-  const session = sidebarDragSession(input);
-  if (session === null) return false;
-  if (session !== "projection") {
+  const { binding } = input;
+  if (binding.kind === "refused") return false;
+  if (binding.kind === "index") {
+    const drag = {
+      epicId: input.epicId,
+      viewTabId: input.viewTabId,
+      nodeId: input.sourceNodeId,
+    };
+    if (boundSidebarRow(binding, drag) === null) return false;
     return readSidebarIndexDrop({
-      session,
+      session: binding.session,
       tabId: input.viewTabId,
       panelId: input.panelId,
       sourceId: input.sourceNodeId,

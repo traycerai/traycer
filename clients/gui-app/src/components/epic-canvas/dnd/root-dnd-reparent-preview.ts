@@ -1,4 +1,8 @@
-import { sidebarDragSession } from "./sidebar-index-drag";
+import {
+  boundSidebarRow,
+  sidebarDragBinding,
+  type SidebarDragBinding,
+} from "./sidebar-index-drag";
 import {
   readSidebarIndexDrop,
   type SidebarIndexDrop,
@@ -64,8 +68,8 @@ export interface LastReparentDrop {
   readonly panelId: RootCreatePanelId;
   /** Scopes the post-commit expand of `newParentId` (see commit). */
   readonly viewTabId: string;
-  /** The host the drag began on (`sidebarDragSession`). */
-  readonly hostId: string;
+  /** What the drag was bound to when it began (`sidebarDragBinding`). */
+  readonly binding: SidebarDragBinding;
 }
 
 export interface SpringLoadEntry {
@@ -228,7 +232,8 @@ export function updateSidebarReparentPreview(
   }
   const newParentId =
     target.kind === "sidebar-reparent-row" ? target.nodeId : null;
-  const drop = readSidebarReparentDrop(source, target, newParentId);
+  const binding = sidebarDragBinding(source);
+  const drop = readSidebarReparentDrop(source, target, newParentId, binding);
   if (drop === null) {
     clearSidebarReparentPreview(refs);
     return;
@@ -249,17 +254,18 @@ export function updateSidebarReparentPreview(
     newParentId,
     panelId: target.panelId,
     viewTabId: target.viewTabId,
-    hostId: source.hostId,
+    binding,
   };
   springLoadReparentTarget(target, drop, refs.springLoad);
 }
 
 /**
- * A valid drop, read from what the task reads its artifacts through
- * (`sidebarDragSession`): the tab's sidebar drawing the task's index session,
- * or `"projected"` where the task has none and the projected tree allows it.
- * `null` when it is not valid. A task with an index session never reads its
- * projection here, which holds no artifact rows.
+ * A valid drop, read from what the drag was bound to when it began
+ * (`binding`): for the index, its bound row (`boundSidebarRow`) and the
+ * tab's sidebar drawing the bound session; for the projection,
+ * `"projected"` where the projected tree allows it. `null` when it is not
+ * valid. A drag bound to the index never reads the projection here, which
+ * holds no artifact rows.
  */
 function readSidebarReparentDrop(
   source: Extract<
@@ -268,12 +274,13 @@ function readSidebarReparentDrop(
   >,
   target: SidebarReparentTarget,
   newParentId: string | null,
+  binding: SidebarDragBinding,
 ): SidebarIndexDrop | "projected" | null {
-  const session = sidebarDragSession(source);
-  if (session === null) return null;
-  if (session !== "projection") {
+  if (binding.kind === "refused") return null;
+  if (binding.kind === "index") {
+    if (boundSidebarRow(binding, source) === null) return null;
     const indexed = readSidebarIndexDrop({
-      session,
+      session: binding.session,
       tabId: source.viewTabId,
       panelId: target.panelId,
       sourceId: source.nodeId,

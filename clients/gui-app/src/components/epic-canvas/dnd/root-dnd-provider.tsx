@@ -36,13 +36,14 @@ import {
   EpicCanvasPointerSensor,
 } from "@/components/epic-canvas/dnd/epic-canvas-pointer-sensor";
 import {
-  clearKeptMentionOnlyDragSource,
+  clearKeptSidebarNodeDragSource,
   clearLastCollisionPointerPoint,
   epicRootCollisionDetection,
   getLastCollisionPointerPoint,
-  keepMentionOnlyDragSource,
+  keepSidebarNodeDragSource,
   readActiveDragSource,
 } from "@/components/epic-canvas/dnd/root-dnd-collision";
+import { bindSidebarDrag } from "@/components/epic-canvas/dnd/sidebar-index-drag";
 import {
   canDropOnHeaderStrip,
   commitHeaderStripDrop,
@@ -1467,14 +1468,17 @@ export function RootDndProvider(props: RootDndProviderProps) {
       lastResolvedDropRef.current = null;
       lastReparentDropRef.current = null;
       clearSpringLoad(springLoadRef);
-      clearKeptMentionOnlyDragSource();
+      clearKeptSidebarNodeDragSource();
       const dndStore = useEpicDndStore.getState();
       const source = readActiveDragSource(event.active);
       if (source !== null) {
-        // Kept for a row that unmounts mid-gesture: `readActiveDragSource`
-        // falls back to it when dnd-kit loses the row's data.
-        if (source.kind === SIDEBAR_NODE_DND_TYPE && source.chatRow) {
-          keepMentionOnlyDragSource(String(event.active.id), source);
+        // Kept for the whole gesture (`readActiveDragSource`): a row can
+        // unmount mid-gesture, and an artifact row re-stamps its payload when
+        // its session changes. An artifact row's drag is bound to what its
+        // tab reads now, before anything reads the source.
+        if (source.kind === SIDEBAR_NODE_DND_TYPE) {
+          keepSidebarNodeDragSource(String(event.active.id), source);
+          if (!source.chatRow) bindSidebarDrag(source);
         }
         dndStore.canvasDragStarted(source, resolveOverlayTileForSource(source));
         if (source.kind === ARTIFACT_TAB_DND_TYPE) {
@@ -1617,7 +1621,7 @@ export function RootDndProvider(props: RootDndProviderProps) {
     lastResolvedDropRef.current = null;
     lastReparentDropRef.current = null;
     clearLastCollisionPointerPoint();
-    clearKeptMentionOnlyDragSource();
+    clearKeptSidebarNodeDragSource();
     activeHeaderStripSession = null;
     activeTileDrag = null;
     promotedPreviewOnDrag = null;
@@ -1684,7 +1688,7 @@ export function RootDndProvider(props: RootDndProviderProps) {
             newParentId: reparent.newParentId,
             panelId: reparent.panelId,
             viewTabId: reparent.viewTabId,
-            hostId: reparent.hostId,
+            binding: reparent.binding,
           });
         } catch (error: unknown) {
           appLogger.error(

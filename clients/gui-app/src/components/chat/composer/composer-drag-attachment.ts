@@ -244,8 +244,8 @@ function sidebarNodeMention(
   const handle = getOpenEpicRegistry().peek(source.epicId);
   if (handle === null) return null;
   const state = handle.store.getState();
-  // An artifact row of a task read through the index lane: the row the drag's
-  // own tab draws now, bound to the host the drag began on.
+  // An artifact row of a drag bound to the index lane: its bound row, as its
+  // own tab draws it now.
   const dragged = readDraggedSidebarArtifact(source);
   if (dragged !== "projection") {
     if (dragged === null || !isEpicArtifactKind(dragged.kind)) return null;

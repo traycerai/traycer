@@ -146,7 +146,7 @@ describe("commitSidebarReparentDrop persists an artifact reparent on a live doc"
       newParentId: parent,
       panelId: "artifacts",
       viewTabId: "tab-1",
-      hostId: "test-host",
+      binding: { kind: "projection" },
     });
 
     // The user sees the move immediately - that is the optimistic overlay the
