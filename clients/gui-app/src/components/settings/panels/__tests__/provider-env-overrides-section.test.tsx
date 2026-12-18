@@ -347,11 +347,19 @@ describe("ProviderEnvOverridesSection on a sandbox host", () => {
         .getByRole("button", { name: "Add a variable" })
         .hasAttribute("disabled"),
     ).toBe(false);
+    // The editor is live: an existing variable's value takes edits. Its name
+    // is locked on every host, since a variable is renamed by removing it and
+    // adding it again.
+    expect(
+      screen
+        .getByLabelText("Value for CURSOR_BASE_URL")
+        .hasAttribute("disabled"),
+    ).toBe(false);
     expect(
       screen
         .getByLabelText("Name for CURSOR_BASE_URL")
         .hasAttribute("disabled"),
-    ).toBe(false);
+    ).toBe(true);
 
     fireEvent.click(screen.getByRole("button", { name: "Add a variable" }));
     fireEvent.change(screen.getByLabelText("New variable name"), {
