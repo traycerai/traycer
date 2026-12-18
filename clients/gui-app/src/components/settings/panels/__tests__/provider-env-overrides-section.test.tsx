@@ -100,7 +100,7 @@ import type {
   EnvironmentPendingUpload,
   EnvironmentReviewEntry,
   EnvironmentSecretV12,
-  EnvironmentStatusResponseV13,
+  EnvironmentStatusResponseV14,
 } from "@traycer/protocol/host/environment-schemas";
 import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
 import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
@@ -391,7 +391,7 @@ describe("ProviderEnvOverridesSection on a Personal page with a held value", () 
   interface HostFacts {
     readonly secrets: readonly EnvironmentSecretV12[];
     readonly pendingUploads: readonly EnvironmentPendingUpload[];
-    readonly planes?: EnvironmentStatusResponseV13["planes"];
+    readonly planes?: EnvironmentStatusResponseV14["planes"];
     /** Methods a host from before the removal would still answer. */
     readonly retiredAnswers: Readonly<Record<string, () => unknown>>;
   }

@@ -218,6 +218,7 @@ interface E2eHarness {
   readonly plansServed: Array<{
     readonly planId: string;
     readonly planHash: string;
+    readonly sharingGeneration: number;
     readonly operations: readonly MoveOperation[];
   }>;
   /** Every move-plan call, including a refusal that served no plan. */
@@ -265,6 +266,7 @@ function handleE2eMovePlan(
     readonly plansServed: Array<{
       readonly planId: string;
       readonly planHash: string;
+      readonly sharingGeneration: number;
       readonly operations: readonly MoveOperation[];
     }>;
   },
@@ -301,6 +303,7 @@ function handleE2eMovePlan(
   ctx.plansServed.push({
     planId: built.response.planId,
     planHash: built.response.planHash,
+    sharingGeneration: built.response.sharingGeneration,
     operations: built.operations,
   });
   return jsonEnvironmentAnswer(built.response);
@@ -384,6 +387,7 @@ function mountE2eDialog(input: {
   const plansServed: Array<{
     readonly planId: string;
     readonly planHash: string;
+    readonly sharingGeneration: number;
     readonly operations: readonly MoveOperation[];
   }> = [];
   const planCalls: Array<{
@@ -1821,6 +1825,8 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
       destinationLabel: "Alpha",
       destinationKind: "team",
       movedCount: ANY_COUNT,
+      // The answer was lost, so the commit's generation is the plan's plus one.
+      commitGeneration: (harness.plansServed[0]?.sharingGeneration ?? 0) + 1,
     });
   });
 
@@ -1840,6 +1846,8 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
           destinationLabel: "Personal",
           destinationKind: "personal",
           movedCount: ANY_COUNT,
+          commitGeneration:
+            (harness.plansServed[0]?.sharingGeneration ?? 0) + 1,
         });
         await waitFor(() =>
           expect(harness.environmentListReads()).toBeGreaterThan(
@@ -1848,6 +1856,46 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
         );
       },
     );
+
+    it("hands the progress dialog the sharing generation the host says it committed", async () => {
+      mountE2eDialog({
+        initialSnapshot: makeEffectiveSnapshot({
+          hostId: TEST_HOST_ID,
+          hostOs: "macos",
+          bindingKind: "local",
+          environmentId: null,
+          teamId: null,
+          detectedPathVersions: {},
+          declarative: { variables: { V1: "1" } },
+        }),
+        destSnapshot: makeCloudSnapshot({ hostCount: 0 }),
+        storedSourceTeamSnapshot: null,
+        environments: [personalDescriptor(0)],
+        registeredOwner: undefined,
+        manifest: fullHostManifest(),
+        acceptanceResponder: () => null,
+        executeResponder: () => ({
+          outcome: "conflict",
+          newEnvironmentId: null,
+          reason: "owed",
+          newSharingGeneration: 7,
+        }),
+        extraHostHandlers: {},
+      });
+      openFor({
+        hostId: TEST_HOST_ID,
+        from: "local",
+        to: { kind: "personal" },
+      });
+      await screen.findByTestId("one-plan-move-confirm");
+      fireEvent.click(screen.getByTestId("one-plan-move-confirm"));
+
+      await waitFor(() =>
+        expect(
+          useMoveProgressDialogStore.getState().target?.commitGeneration,
+        ).toBe(7),
+      );
+    });
 
     it("hands the progress dialog the number of moves the review promised", async () => {
       const six = makeEffectiveSnapshot({

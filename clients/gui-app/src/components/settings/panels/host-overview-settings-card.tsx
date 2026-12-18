@@ -6,7 +6,6 @@ import {
 import {
   giveNotFinishedLine,
   givingComputerLine,
-  TEAM_CAN_CLAIM,
 } from "@/components/settings/panels/team-give-copy";
 import { useMayChangeTeamConfiguration } from "@/hooks/environment/use-may-change-team-configuration";
 import { ClaimRunningWork } from "@/components/settings/team/claim-running-work";
@@ -22,7 +21,6 @@ import {
   DialogTitle,
   DialogDescription,
 } from "@/components/ui/dialog";
-import type { EnvironmentDescriptorV11 } from "@traycer/protocol/host/environment/contracts";
 import {
   createContext,
   useContext,
@@ -36,10 +34,7 @@ import {
 import { Cloud, Laptop, Users } from "lucide-react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { EnvironmentHostBinding } from "@traycer/protocol/host/environment/contracts";
-import type {
-  EnvironmentStatusResponseV11,
-  EnvironmentStatusResponseV13,
-} from "@traycer/protocol/host/environment-schemas";
+import type { EnvironmentStatusResponseV14 } from "@traycer/protocol/host/environment-schemas";
 import { moveAttemptUnderWay } from "@/lib/environment/move-in-progress";
 import { OverviewCardDetailsLine } from "@/components/settings/details/overview-card-details-line";
 import {
@@ -86,32 +81,19 @@ import {
 import { openMoveDialog } from "@/stores/settings/one-plan-move-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 
-/** A give whose start answered: the team it names and the line its receipt shows. */
-export interface StartedGive {
-  readonly environmentId: string;
-  readonly teamId: string;
-  readonly teamLabel: string;
-  readonly line: string;
-}
-
-/** A give as the card shows it, whichever window started it. */
+/** A give as the card shows it, from the computer's own status. */
 export interface CardGive {
   readonly kind: "giving" | "not_finished";
   readonly teamLabel: string;
 }
 
 /**
- * The give and claim receipt line. It is held above the card, because the owner
- * change restarts the computer and the card unmounts while the host is away.
+ * The claim receipt line. It is held above the card, because the owner change
+ * restarts the computer and the card unmounts while the host is away.
  */
 export interface OwnershipReceipt {
   readonly line: string | null;
   readonly show: (line: string) => void;
-  readonly give: CardGive | null;
-  readonly attemptSeen: (attemptId: string, give: StartedGive | null) => void;
-  readonly giveMet: (give: StartedGive, attemptId: string) => void;
-  readonly askAgain: string | null;
-  readonly askedAgain: () => void;
 }
 
 /**
@@ -150,7 +132,7 @@ export function HostOverviewSettingsCard(props: {
   readonly client: HostClient<HostRpcRegistry>;
   readonly hostId: string;
   readonly hostName: string;
-  readonly status: EnvironmentStatusResponseV13 | null;
+  readonly status: EnvironmentStatusResponseV14 | null;
   readonly binding: EnvironmentHostBinding | null;
   readonly owner: HostOwnerPrincipal | null;
   readonly isLocalMachine: boolean;
@@ -357,7 +339,7 @@ function MoveProgressRow(
 }
 
 /** The give the status itself shows under way or stopped. */
-function statusGive(status: EnvironmentStatusResponseV13 | null): {
+function statusGive(status: EnvironmentStatusResponseV14 | null): {
   readonly kind: CardGive["kind"];
   readonly attemptId: string;
   readonly environmentId: string;
@@ -373,10 +355,8 @@ function statusGive(status: EnvironmentStatusResponseV13 | null): {
 }
 
 function useCardGive(card: {
-  readonly status: EnvironmentStatusResponseV13 | null;
-  readonly hostName: string;
+  readonly status: EnvironmentStatusResponseV14 | null;
   readonly owner: HostOwnerPrincipal | null;
-  readonly receipt: OwnershipReceipt;
 }): {
   readonly givingLine: string | null;
   readonly notFinishedLine: string | null;
@@ -384,14 +364,11 @@ function useCardGive(card: {
 } {
   const status = card.owner?.kind === "team" ? null : card.status;
   const shown = statusGive(status);
-  const named = useListedGive(shown?.environmentId ?? null, card.hostName);
-  const attemptId = status?.move?.attemptId ?? null;
-  const underWay = shown?.kind === "giving" ? named : null;
-  const { attemptSeen, give: followed } = card.receipt;
-  useEffect(() => {
-    if (attemptId !== null) attemptSeen(attemptId, underWay);
-  }, [attemptId, underWay, attemptSeen]);
-  const give = cardGive(status, named, followed);
+  const teamLabel = useListedTeamLabel(shown?.environmentId ?? null);
+  const give =
+    shown !== null && teamLabel !== null
+      ? { kind: shown.kind, teamLabel }
+      : null;
   const giving = give?.kind === "giving";
   return {
     givingLine: giving ? givingComputerLine(give.teamLabel) : null,
@@ -401,28 +378,12 @@ function useCardGive(card: {
   };
 }
 
-function cardGive(
-  status: EnvironmentStatusResponseV13 | null,
-  named: StartedGive | null,
-  followed: CardGive | null,
-): CardGive | null {
-  const shown = statusGive(status);
-  if (shown !== null && named !== null)
-    return { kind: shown.kind, teamLabel: named.teamLabel };
-  return status?.move?.target?.kind === "personal" ? null : followed;
-}
-
-function useListedGive(
-  environmentId: string | null,
-  hostName: string,
-): StartedGive | null {
+function useListedTeamLabel(environmentId: string | null): string | null {
   const environments = useEnvironmentListQuery(environmentId !== null);
-  const team = environments.data?.environments.find(
-    (environment) => environment.environmentId === environmentId,
-  );
-  return useMemo(
-    () => (team === undefined ? null : startedGive(hostName, team)),
-    [hostName, team],
+  return (
+    environments.data?.environments.find(
+      (environment) => environment.environmentId === environmentId,
+    )?.label ?? null
   );
 }
 
@@ -430,7 +391,7 @@ function TeamOwnedHostSettingsRow(props: {
   readonly client: HostClient<HostRpcRegistry>;
   readonly hostId: string;
   readonly hostName: string;
-  readonly status: EnvironmentStatusResponseV11;
+  readonly status: EnvironmentStatusResponseV14;
   readonly owner: Extract<HostOwnerPrincipal, { readonly kind: "team" }> | null;
   readonly binding: EnvironmentHostBinding | null;
   readonly fallback: Extract<
@@ -602,18 +563,6 @@ function FixedSettingsSource(props: { readonly value: string }): ReactNode {
   );
 }
 
-function startedGive(
-  hostName: string,
-  team: EnvironmentDescriptorV11,
-): StartedGive {
-  return {
-    environmentId: team.environmentId,
-    teamId: team.ownerId,
-    teamLabel: team.label,
-    line: `${hostName} now belongs to ${team.label}. ${TEAM_CAN_CLAIM}`,
-  };
-}
-
 function railFollowKey(pick: EnvironmentPick): string {
   if (pick.kind === "local") {
     return `${environmentPickValue(pick)}:${pick.hostName}`;
@@ -681,7 +630,7 @@ function useMatchEnvironmentRail(
 function selectableLocalPick(
   hostId: string,
   hostName: string,
-  status: EnvironmentStatusResponseV11,
+  status: EnvironmentStatusResponseV14,
   version: NegotiatedMethodVersion,
 ): EnvironmentPick | null {
   const pick: EnvironmentPick = { kind: "local", hostId, hostName };
@@ -699,7 +648,7 @@ function selectableLocalPick(
 
 function movingRunsPersonal(
   progress: Extract<HostSettingsRowModel, { kind: "progress" }>["progress"],
-  status: EnvironmentStatusResponseV11,
+  status: EnvironmentStatusResponseV14,
 ): boolean {
   return progress.kind === "moving" && localRowCohort(status).kind === "none";
 }
@@ -708,7 +657,7 @@ function settingsRailPick(input: {
   readonly model: Exclude<HostSettingsRowModel, { kind: "loading" }>;
   readonly hostId: string;
   readonly hostName: string;
-  readonly status: EnvironmentStatusResponseV11;
+  readonly status: EnvironmentStatusResponseV14;
   readonly version: NegotiatedMethodVersion;
 }): EnvironmentPick | null {
   const { model, hostId, hostName, status, version } = input;
@@ -734,7 +683,6 @@ export function HostOverviewSettingsCardSlot(props: {
   readonly owner: HostOwnerPrincipal | null;
   readonly isLocalMachine: boolean;
   readonly receipt: OwnershipReceipt;
-  readonly onReturn: () => void;
   readonly shownFromRow: boolean;
 }): ReactNode {
   const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
@@ -763,12 +711,6 @@ export function HostOverviewSettingsCardSlot(props: {
     (bindingSupport === false && binding.kind !== "own_settings") ||
     binding.kind === "failed" ||
     (binding.kind === "binding" && binding.query.isError);
-  const wasHidden = useRef(hidden);
-  const { onReturn } = props;
-  useEffect(() => {
-    if (wasHidden.current && !hidden) onReturn();
-    wasHidden.current = hidden;
-  }, [hidden, onReturn]);
   const railFollowRef = useOverviewOpening();
   const { hostId, shownFromRow, isLocalMachine } = props;
   useEffect(() => {

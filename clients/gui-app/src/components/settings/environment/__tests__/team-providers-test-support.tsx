@@ -194,6 +194,8 @@ export function teamProviderEnvironmentStatus() {
     acceptedUploads: [],
     move: null,
     stopResults: null,
+    sharingGeneration: null,
+    moveDestination: null,
   };
 }
 

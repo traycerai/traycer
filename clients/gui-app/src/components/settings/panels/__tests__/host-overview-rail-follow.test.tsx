@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { RefObject } from "react";
 import { act, cleanup, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { EnvironmentStatusResponseV13 } from "@traycer/protocol/host/environment-schemas";
+import type { EnvironmentStatusResponseV14 } from "@traycer/protocol/host/environment-schemas";
 import {
   recordNegotiatedHostManifest,
   resetNegotiatedManifests,
@@ -27,7 +27,7 @@ import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-envi
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 
 const reads = vi.hoisted(() => ({
-  statuses: new Map<string, EnvironmentStatusResponseV13 | null>(),
+  statuses: new Map<string, EnvironmentStatusResponseV14 | null>(),
   runningHostIds: [] as string[],
 }));
 
@@ -120,14 +120,14 @@ const BINDING: EnvironmentHostBinding = {
   canUnbind: false,
 };
 
-function mount(status: EnvironmentStatusResponseV13): void {
+function mount(status: EnvironmentStatusResponseV14): void {
   mountRail(status, "picker-first");
 }
 
 // The Overview's follow and the dropdown's carry both run in the effects of
 // one commit, so which is mounted first decides which runs first.
 function mountRail(
-  status: EnvironmentStatusResponseV13,
+  status: EnvironmentStatusResponseV14,
   order: "picker-first" | "overview-first",
 ): void {
   reads.statuses.set("old", status);

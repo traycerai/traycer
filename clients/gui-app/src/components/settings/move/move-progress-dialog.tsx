@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import type { EnvironmentStatusResponseV13 } from "@traycer/protocol/host/environment-schemas";
+import type { EnvironmentStatusResponseV14 } from "@traycer/protocol/host/environment-schemas";
 import { UpdateProgressBar } from "@/components/host/update-progress-bar";
 import { OverviewCardDetailsLine } from "@/components/settings/details/overview-card-details-line";
 import type { OverviewCardLineProps } from "@/components/settings/environment/overview-card-line-props";
@@ -45,6 +45,8 @@ import {
 } from "@/components/settings/host-scope/use-host-scope";
 import { useEnvironmentStatusRead } from "@/hooks/environment/use-environment-reads";
 import { isHostTransportFailure } from "@/lib/host-error-toast";
+import { doorStateRefusesForGood } from "@traycer-clients/shared/host-transport/host-door-state";
+import { useHostDoorState } from "@/stores/host/host-door-state-store";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useAnsweredSinceMount } from "@/components/settings/move/answered-this-opening";
@@ -116,7 +118,12 @@ function MoveProgressDialogBody(props: {
   const state = data === null ? null : hostSettingsCardState(data);
   const onDestination =
     data !== null &&
-    computerOnDestination(data, destinationKind, destinationLabel);
+    computerOnDestination(
+      data,
+      destinationKind,
+      destinationLabel,
+      target.commitGeneration ?? null,
+    );
   const moved = useFinishSeen(onDestination && moveSettled(state, data));
   const finishedAt = useRef<number | null>(null);
   // Opened only after the accept, on a computer that had not moved: `moved`
@@ -198,8 +205,11 @@ function MoveProgressDialogBody(props: {
           hostName: target.hostName,
           status: data,
         };
-  const readError = statusReadError(queryClient, statusHash, status.isError);
-  const refusal = useHostReadRefusal(target.hostId);
+  const { away, cantReach } = useMoveAway(
+    target,
+    scope,
+    statusReadError(queryClient, statusHash, status.isError),
+  );
   const view = moveDialogView({
     target,
     destinationLabel,
@@ -209,12 +219,8 @@ function MoveProgressDialogBody(props: {
     allApplied,
     owedCounts: owedMoveCounts(state, data),
     stillOnOwnSettings: !onDestination && destinationKind !== "local",
-    away: moveAway({
-      scope,
-      readError,
-      refusal,
-      committed: target.planId !== undefined,
-    }),
+    away,
+    cantReach,
     client,
     lineProps,
     onClose,
@@ -241,12 +247,22 @@ interface MoveAway {
   readonly retry: () => void;
 }
 
-/** Whether the computer runs the environment this move goes to, whatever steps are still owed. */
+/**
+ * Whether the computer runs the environment this move goes to, whatever steps
+ * are still owed. The commit names the sharing generation it produced, and a
+ * computer that reports one has taken the move once it reads that much,
+ * whichever destination it is. A computer that reports none (an older host,
+ * or one that holds none yet) is judged by what its status shows of where it
+ * runs.
+ */
 function computerOnDestination(
-  data: EnvironmentStatusResponseV13,
+  data: EnvironmentStatusResponseV14,
   destinationKind: "local" | "personal" | "team",
   destinationLabel: string,
+  commitGeneration: number | null,
 ): boolean {
+  if (commitGeneration !== null && data.sharingGeneration !== null)
+    return data.sharingGeneration >= commitGeneration;
   switch (destinationKind) {
     case "personal":
       return (
@@ -272,7 +288,7 @@ function computerOnDestination(
  */
 function moveSettled(
   state: HostSettingsCardState | null,
-  data: EnvironmentStatusResponseV13 | null,
+  data: EnvironmentStatusResponseV14 | null,
 ): boolean {
   if (state === null || data === null) return false;
   if (state.kind === "moving" || state.kind === "move_stopped") return false;
@@ -282,7 +298,7 @@ function moveSettled(
 /** What the finished move applied, once the status shows it finished; null before. */
 function appliedAtFinish(
   finished: boolean,
-  data: EnvironmentStatusResponseV13 | null,
+  data: EnvironmentStatusResponseV14 | null,
 ): number | null {
   return finished && data !== null ? completedMoveCount(data) : null;
 }
@@ -290,7 +306,7 @@ function appliedAtFinish(
 /** The count of a move that still owes uploads; null while it owes none. */
 function owedMoveCounts(
   state: HostSettingsCardState | null,
-  data: EnvironmentStatusResponseV13 | null,
+  data: EnvironmentStatusResponseV14 | null,
 ): MovingCounts | null {
   return state?.kind === "moving" &&
     data !== null &&
@@ -312,6 +328,8 @@ function moveDialogView(input: {
   /** Whether the stopped move says the computer is still on its own settings. */
   readonly stillOnOwnSettings: boolean;
   readonly away: MoveAway | null;
+  /** A committed move's can't-reach line while the computer cannot be read. */
+  readonly cantReach: string | null;
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly lineProps: OverviewCardLineProps | null;
   readonly onClose: () => void;
@@ -339,6 +357,7 @@ function moveDialogView(input: {
         destinationLabel={destinationLabel}
         text={moveStoppedText(state.reason, state.left)}
         stillOnOwnSettings={input.stillOnOwnSettings}
+        cantReach={input.cantReach}
         client={input.client}
         lineProps={input.lineProps}
       />
@@ -350,31 +369,59 @@ function moveDialogView(input: {
       destinationLabel={destinationLabel}
       destinationKind={destinationKind}
       counts={input.owedCounts}
+      cantReach={input.cantReach}
       lineProps={input.lineProps}
     />
   );
 }
 
+/** What the app can and cannot read of the moving computer, as the view shows it. */
+function useMoveAway(
+  target: MoveProgressDialogTarget,
+  scope: HostScope,
+  readError: HostRpcError | null,
+): { readonly away: MoveAway | null; readonly cantReach: string | null } {
+  const lost = readError !== null && isHostTransportFailure(readError);
+  const refusal = useHostReadRefusal(target.hostId);
+  const door = useHostDoorState(target.hostId);
+  const committed = target.planId !== undefined;
+  return {
+    away: moveAway({
+      scope,
+      refusal,
+      doorRefused: door !== null && doorStateRefusesForGood(door.kind),
+      lost,
+      committed,
+    }),
+    cantReach: cantReachLine({
+      scope,
+      hostName: target.hostName,
+      lost,
+      committed,
+    }),
+  };
+}
+
 /**
- * A computer the app cannot reach, whose last read the connection lost, or
- * that refuses this app (a sign-out there, after which an accepted move still
- * finishes) is not shown as moving or stopped: its last answer is no longer
- * news. A committed one-plan move (opened with its plan) expects the computer
- * to restart and drop its connection while it finishes, so a lost connection
- * is not the notice there: the move keeps showing until the computer answers
- * again. A refusal or a computer that left the account is shown either way.
+ * A computer that left the account or refuses this app (a sign-out there,
+ * after which an accepted move still finishes) is not shown as moving or
+ * stopped: its last answer is no longer news, and the scope's own notice
+ * takes the view. A refusal is one whatever the connection does; a read the
+ * connection lost is not one. So is a computer the app cannot reach, or one
+ * whose last read the connection lost, for a move that was not committed
+ * (opened without its plan).
  */
 function moveAway(input: {
   readonly scope: HostScope;
-  readonly readError: HostRpcError | null;
   readonly refusal: HostReadRefusal;
+  readonly doorRefused: boolean;
+  readonly lost: boolean;
   readonly committed: boolean;
 }): MoveAway | null {
-  const { scope, readError, refusal, committed } = input;
-  const lost = readError !== null && isHostTransportFailure(readError);
-  // A refused status read counts a lost connection too: a committed move
-  // reads that as the computer restarting, not as a refusal.
-  const refused = refusal.refused && !(committed && lost);
+  const { scope, refusal, doorRefused, lost, committed } = input;
+  // A refused status read counts a lost connection too: that alone is no
+  // refusal, but the door refusing for good is, with or without one.
+  const refused = doorRefused || (refusal.refused && !lost);
   if (
     refused ||
     (!committed && lost) ||
@@ -386,9 +433,26 @@ function moveAway(input: {
   return null;
 }
 
+/**
+ * The can't-reach words a committed move shows beside its moving or stopped
+ * view while the computer cannot be read: it is restarting, as the move
+ * expects, or it is gone, which only the next answer tells apart. `null`
+ * while the computer answers.
+ */
+function cantReachLine(input: {
+  readonly scope: HostScope;
+  readonly hostName: string;
+  readonly lost: boolean;
+  readonly committed: boolean;
+}): string | null {
+  const { scope, hostName, lost, committed } = input;
+  if (!committed || (!lost && scope.status !== "unreachable")) return null;
+  return unreachableNoticeTitle(scope.host ?? { name: hostName });
+}
+
 /** The finished move's count, or every item applied once all are; `null` before. */
 function completedMoveCount(
-  status: EnvironmentStatusResponseV13,
+  status: EnvironmentStatusResponseV14,
 ): number | null {
   const move = status.move;
   if (move?.state === "done" && move.movedItemCount !== undefined)
@@ -425,6 +489,7 @@ function MovingView(props: {
   readonly destinationLabel: string;
   readonly destinationKind: "local" | "personal" | "team";
   readonly counts: MovingCounts | null;
+  readonly cantReach: string | null;
   readonly lineProps: OverviewCardLineProps | null;
 }): ReactNode {
   const title = `Moving ${props.hostName} to ${props.destinationLabel}`;
@@ -443,6 +508,7 @@ function MovingView(props: {
         </p>
       )}
       <UpdateProgressBar percent={null} label={title} className={undefined} />
+      <CantReachLine text={props.cantReach} />
       {props.destinationKind === "local" ? null : (
         <DialogDescription>
           This computer keeps its own settings until the move finishes.
@@ -455,6 +521,15 @@ function MovingView(props: {
         <MoveProgressDialogClose />
       </DialogFooter>
     </>
+  );
+}
+
+/** The notice's own sentence, as a line of the move's view. */
+function CantReachLine(props: { readonly text: string | null }): ReactNode {
+  return props.text === null ? null : (
+    <p role="status" data-testid="move-progress-dialog-cant-reach">
+      {props.text}
+    </p>
   );
 }
 
@@ -541,6 +616,7 @@ function MoveStoppedView(props: {
   readonly destinationLabel: string;
   readonly text: string;
   readonly stillOnOwnSettings: boolean;
+  readonly cantReach: string | null;
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly lineProps: OverviewCardLineProps | null;
 }): ReactNode {
@@ -557,6 +633,7 @@ function MoveStoppedView(props: {
       >
         {props.text}
       </p>
+      <CantReachLine text={props.cantReach} />
       <DialogDescription>
         {props.stillOnOwnSettings
           ? "This computer is still on its own settings. Retry applies nothing twice."

@@ -113,7 +113,7 @@ import type {
 } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
 import type { HostRpcRegistry } from "@/lib/host";
-import type { EnvironmentStatusResponseV13 } from "@traycer/protocol/host/environment-schemas";
+import type { EnvironmentStatusResponseV14 } from "@traycer/protocol/host/environment-schemas";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { world } from "./local-pick-computer-away-mocks";
 import {
@@ -672,7 +672,7 @@ const MOVE_IN_PROGRESS_CASES: ReadonlyArray<{
   readonly name: string;
   readonly line: string;
   readonly testId: string;
-  readonly status: EnvironmentStatusResponseV13;
+  readonly status: EnvironmentStatusResponseV14;
   /** Longer than the status read's poll lane for this state. */
   readonly pollWaitMs: number;
 }> = [
@@ -685,6 +685,7 @@ const MOVE_IN_PROGRESS_CASES: ReadonlyArray<{
       planes: { records: "local", broker: "local", room: "local" },
       consent: null,
       setup: { stage: "moving_settings", state: "running" },
+      moveDestination: { kind: "personal" },
     }),
     pollWaitMs: 3000,
   },

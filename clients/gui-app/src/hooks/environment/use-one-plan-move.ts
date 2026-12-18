@@ -258,7 +258,7 @@ export type OnePlanMoveOutcome =
       readonly kind: "completed";
       readonly profileResults: readonly EnvironmentMoveProfileResult[];
     }
-  | { readonly kind: "lost" }
+  | { readonly kind: "lost"; readonly commitGeneration: number }
   | { readonly kind: "stale" }
   | { readonly kind: "placed" }
   | {
@@ -358,8 +358,9 @@ async function executeOnHost(
   confirm: OnePlanMoveConfirm,
   acceptanceId: string,
 ): Promise<OnePlanMoveOutcome> {
-  if (client === null) return { kind: "lost" };
   const { plan, target } = confirm.reading;
+  if (client === null)
+    return { kind: "lost", commitGeneration: plan.sharingGeneration + 1 };
   try {
     const answer = await client.request("environment.move.execute", {
       planId: plan.planId,
@@ -389,7 +390,11 @@ async function executeOnHost(
       case "conflict":
         return answer.reason !== undefined &&
           COMMITTED_CONFLICT_REASONS.has(answer.reason)
-          ? { kind: "lost" }
+          ? {
+              kind: "lost",
+              commitGeneration:
+                answer.newSharingGeneration ?? plan.sharingGeneration + 1,
+            }
           : { kind: "conflict" };
     }
   } catch (error) {
@@ -397,7 +402,7 @@ async function executeOnHost(
       error instanceof HostRpcError &&
       isUnknownOutcomeTransportFailure(error)
     )
-      return { kind: "lost" };
+      return { kind: "lost", commitGeneration: plan.sharingGeneration + 1 };
     throw error;
   }
 }

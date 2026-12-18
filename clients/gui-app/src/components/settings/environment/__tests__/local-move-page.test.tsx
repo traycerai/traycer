@@ -12,7 +12,7 @@ import {
   recordNegotiatedHostManifest,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
-import type { EnvironmentStatusResponseV13 } from "@traycer/protocol/host/environment-schemas";
+import type { EnvironmentStatusResponseV14 } from "@traycer/protocol/host/environment-schemas";
 import { LocalMovePageOr } from "@/components/settings/environment/local-move-page";
 import { EnvironmentPickUpkeep } from "@/components/settings/environment/environment-pick-upkeep";
 import { environmentPickerModel } from "@/components/settings/environment/environment-picker-model";
@@ -38,7 +38,7 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
 const pickerModelMock = vi.hoisted(
   (): {
     current: EnvironmentPickerModel | null;
-    statuses: Map<string, EnvironmentStatusResponseV13>;
+    statuses: Map<string, EnvironmentStatusResponseV14>;
   } => ({ current: null, statuses: new Map() }),
 );
 vi.mock(
@@ -105,7 +105,7 @@ vi.mock("@/components/settings/host-scope/use-host-options", async () => {
 });
 function renderPage(
   section: "mcp-servers" | "skills" | "sandboxes" | "storage",
-  status: EnvironmentStatusResponseV13,
+  status: EnvironmentStatusResponseV14,
 ): void {
   const { client } = buildEnvironmentClient({
     hostId: HOST_ID,
@@ -200,6 +200,7 @@ describe("LocalMovePageOr", () => {
       "sandboxes",
       environmentStatusFixture({
         setup: { stage: "moving_settings", state: "running" },
+        moveDestination: { kind: "personal" },
         items: [
           itemStatusFixture({ kind: "variable", key: "A", status: "applied" }),
         ],
@@ -219,6 +220,7 @@ describe("LocalMovePageOr", () => {
         principal: null,
         planes: { records: "local", broker: "local", room: "local" },
         setup: { stage: "moving_settings", state: "running" },
+        moveDestination: { kind: "personal" },
         items: [
           itemStatusFixture({ kind: "variable", key: "A", status: "applied" }),
           itemStatusFixture({ kind: "variable", key: "B", status: "pending" }),
@@ -238,6 +240,7 @@ describe("LocalMovePageOr", () => {
       "sandboxes",
       environmentStatusFixture({
         setup: { stage: "moving_settings", state: "running" },
+        moveDestination: { kind: "personal" },
       }),
     );
 

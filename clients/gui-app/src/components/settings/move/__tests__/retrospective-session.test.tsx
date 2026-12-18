@@ -20,7 +20,7 @@ import type {
   EnvironmentMovePersonalProfile,
   EnvironmentMoveStopResponseV11,
 } from "@traycer/protocol/host/environment/move-contracts";
-import type { EnvironmentStatusResponseV13 } from "@traycer/protocol/host/environment-schemas";
+import type { EnvironmentStatusResponseV14 } from "@traycer/protocol/host/environment-schemas";
 import { providerState } from "@/components/providers/__tests__/profile-pin-fixtures";
 import {
   buildConnectionManifest,
@@ -93,7 +93,7 @@ interface SessionHarness {
   /** Answers what the computer's held `environment.status` read waits on. */
   readonly releaseStatus: () => void;
   /** What the computer's status reads from now on, once a read is made. */
-  readonly setStatus: (status: EnvironmentStatusResponseV13) => void;
+  readonly setStatus: (status: EnvironmentStatusResponseV14) => void;
   /** Reads every active query again, as a poll or an invalidation does. */
   readonly rereadAll: () => Promise<void>;
   readonly statusReads: () => number;
@@ -102,14 +102,14 @@ interface SessionHarness {
 }
 
 function renderSession(
-  status: EnvironmentStatusResponseV13,
+  status: EnvironmentStatusResponseV14,
   recorded: string[],
 ): SessionHarness {
   return renderSessionWith(status, recorded, { onOpenChange: vi.fn() });
 }
 
 function renderSessionWith(
-  status: EnvironmentStatusResponseV13,
+  status: EnvironmentStatusResponseV14,
   recorded: string[],
   session: {
     readonly onOpenChange: (open: boolean) => void;

@@ -37,7 +37,7 @@ import type {
   ProfileRecordEnablementResult,
 } from "@traycer-clients/shared/host-client/provider-profile-enablement";
 import type { EnvironmentHostReadResponseV11 } from "@traycer/protocol/host/environment/contracts";
-import type { EnvironmentStatusResponseV13 } from "@traycer/protocol/host/environment-schemas";
+import type { EnvironmentStatusResponseV14 } from "@traycer/protocol/host/environment-schemas";
 import {
   buildEnvironmentClient,
   environmentStatusFixture,
@@ -1806,7 +1806,7 @@ interface AccountEnablementPageOptions {
     readonly major: number;
     readonly minor: number;
   } | null;
-  readonly status: () => Promise<EnvironmentStatusResponseV13>;
+  readonly status: () => Promise<EnvironmentStatusResponseV14>;
   readonly binding: () => Promise<EnvironmentHostReadResponseV11>;
 }
 

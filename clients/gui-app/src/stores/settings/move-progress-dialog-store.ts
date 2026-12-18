@@ -8,6 +8,12 @@ export interface MoveProgressDialogTarget extends MoveSheetTarget {
   readonly destinationLabel?: string;
   /** How many moves the review promised; the finished move says this many were applied. */
   readonly movedCount?: number;
+  /**
+   * The sharing generation the committed move produced
+   * (`newSharingGeneration`, or the plan's generation plus one): the computer
+   * has taken the move once its status reads at least this.
+   */
+  readonly commitGeneration?: number;
   /** Destination kind for detecting completion (defaults to `"personal"`). */
   readonly destinationKind?: "local" | "personal" | "team";
 }

@@ -66,7 +66,7 @@ const harness = vi.hoisted(() => ({
   fleetHostIds: [] as string[],
   observeStatus: true,
   /** While set, X's `environment.status` read stays in flight until it settles. */
-  statusRead: null as PromiseWithResolvers<EnvironmentStatusResponseV13> | null,
+  statusRead: null as PromiseWithResolvers<EnvironmentStatusResponseV14> | null,
   showPanel: false,
   standInNotices: true,
   management: null as IHostManagement | null,
@@ -434,7 +434,7 @@ import { appHostDoorObserver } from "@/lib/host/host-door-observer";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { RetryableTransportError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { environmentStatusFixture } from "@/lib/environment/__tests__/environment-test-support";
-import type { EnvironmentStatusResponseV13 } from "@traycer/protocol/host/environment-schemas";
+import type { EnvironmentStatusResponseV14 } from "@traycer/protocol/host/environment-schemas";
 import {
   clearHostDoorState,
   hostDoorStateFor,
@@ -877,7 +877,7 @@ describe("<SettingsSidebar /> while a named host is shown from its row", () => {
     renderPage(queryClient);
     await waitFor(() => expect(shownFromRow()).toBe("row"));
     expect(harness.statusCalls["host-x"] ?? 0).toBe(0);
-    const read = Promise.withResolvers<EnvironmentStatusResponseV13>();
+    const read = Promise.withResolvers<EnvironmentStatusResponseV14>();
     harness.statusRead = read;
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     await waitFor(() => expect(harness.statusCalls["host-x"]).toBe(1));
@@ -1137,7 +1137,7 @@ describe("<SettingsSidebar /> while a named host is shown from its row", () => {
       appHostDoorObserver(X.hostId).refused(NOBODY_SIGNED_IN_REFUSAL);
     });
     await seedStatusError(queryClient);
-    const answer = Promise.withResolvers<EnvironmentStatusResponseV13>();
+    const answer = Promise.withResolvers<EnvironmentStatusResponseV14>();
     harness.statusRead = answer;
     const fetches = recordStatusFetches(queryClient, X.hostId);
 
@@ -1164,7 +1164,7 @@ describe("<SettingsSidebar /> while a named host is shown from its row", () => {
     harness.hostIds = [...harness.hostIds, SENTINEL_HOST_ID];
     mountDoorClearStatusRead(queryClient);
     await demotedXAfterFailedRead(queryClient, NOBODY_SIGNED_IN_REFUSAL);
-    const answer = Promise.withResolvers<EnvironmentStatusResponseV13>();
+    const answer = Promise.withResolvers<EnvironmentStatusResponseV14>();
     harness.statusRead = answer;
     const fetches = recordStatusFetches(queryClient, X.hostId);
 
@@ -1264,13 +1264,13 @@ describe("<SettingsSidebar /> while a named host is shown from its row", () => {
     harness.hostIds = [...harness.hostIds, SENTINEL_HOST_ID];
     mountDoorClearStatusRead(queryClient);
     await demotedXAfterFailedRead(queryClient, NOBODY_SIGNED_IN_REFUSAL);
-    const before = Promise.withResolvers<EnvironmentStatusResponseV13>();
+    const before = Promise.withResolvers<EnvironmentStatusResponseV14>();
     harness.statusRead = before;
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     await waitFor(() => expect(harness.statusCalls["host-x"]).toBe(2));
     expect(xStatusState(queryClient)?.fetchStatus).toBe("fetching");
     expect(shownFromRow()).toBe("row");
-    const answer = Promise.withResolvers<EnvironmentStatusResponseV13>();
+    const answer = Promise.withResolvers<EnvironmentStatusResponseV14>();
     harness.statusRead = answer;
 
     act(() => {
@@ -1307,7 +1307,7 @@ describe("<SettingsSidebar /> while a named host is shown from its row", () => {
     const first = await pressTryAgainOnDemotedX(queryClient);
     expect(xStatusState(queryClient)?.status).toBe("pending");
     expect(xStatusState(queryClient)?.fetchStatus).toBe("fetching");
-    const answer = Promise.withResolvers<EnvironmentStatusResponseV13>();
+    const answer = Promise.withResolvers<EnvironmentStatusResponseV14>();
     harness.statusRead = answer;
 
     act(() => {
@@ -1409,7 +1409,7 @@ describe("<SettingsSidebar /> while a named host is shown from its row", () => {
         storedError ? "error" : "pending",
       );
       expect(harness.statusCalls["host-x"]).toBe(1);
-      const answer = Promise.withResolvers<EnvironmentStatusResponseV13>();
+      const answer = Promise.withResolvers<EnvironmentStatusResponseV14>();
       harness.statusRead = answer;
       // Registered after the window's listener, so it runs after it.
       const heard = Promise.withResolvers<void>();
@@ -1551,7 +1551,7 @@ describe("<SettingsSidebar /> while a named host is shown from its row", () => {
       carryViewedHostIntoSettingsScope(X.hostId);
       appHostDoorObserver(X.hostId).refused(NOBODY_SIGNED_IN_REFUSAL);
     });
-    const read = Promise.withResolvers<EnvironmentStatusResponseV13>();
+    const read = Promise.withResolvers<EnvironmentStatusResponseV14>();
     harness.statusRead = read;
     renderPage(queryClient);
     const retry = () => screen.getByTestId("host-overview-offline-retry");

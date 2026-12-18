@@ -210,7 +210,10 @@ import { hostEnvironmentBindingQueryKey } from "@/hooks/environment/use-host-env
 import { hostQueryKeys } from "@/lib/query-keys";
 import type { ArtifactVersionSettingsGetResponse } from "@traycer/protocol/host/epic/artifact-versions";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
-import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  RetryableTransportError,
+  type ResponseOfMethod,
+} from "@traycer-clients/shared/host-transport/host-messenger";
 import {
   recordNegotiatedHostMethods,
   recordNegotiatedHostManifest,
@@ -1690,6 +1693,41 @@ describe("<HostSettingsPanel /> Overview — Secrets on a bound computer", () =>
       fireEvent.click(retry);
       await reread;
       await within(body).findByText("TEAM_KEY");
+    });
+
+    it("waits for the computer, and offers no Retry, after a placement read its restart lost", async () => {
+      const { bound, view, body, seen } = await visitTeam();
+      const lost = Promise.withResolvers<void>();
+      const entered = bound.change({ ...TEAM, generation: 2 }, lost.promise);
+      act(() => {
+        void view.queryClient.invalidateQueries({
+          queryKey: hostQueryKeys.method<HostRpcRegistry, "environment.status">(
+            "host-a",
+            "environment.status",
+            {},
+          ),
+        });
+      });
+      await entered;
+      lost.reject(
+        new RetryableTransportError({
+          replaySafetyFromKey: false,
+          code: "RPC_ERROR",
+          message: "The computer restarted.",
+          requestId: "req-restart",
+          method: "environment.host.read",
+          fatalDetails: null,
+        }),
+      );
+      // Let the failed read settle into the cache and the page render it.
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      });
+      expect(screen.queryByTestId("host-overview-tab-secrets")).toBeNull();
+      expectOldNamesWithheld(body, seen);
+      expect(
+        screen.queryByRole("button", { name: "Retry loading settings" }),
+      ).toBeNull();
     });
 
     it("refreshes names exactly once after a combined invalidation reconfirms membership", async () => {

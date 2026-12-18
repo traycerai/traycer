@@ -1,6 +1,9 @@
 import { unresolvedSetupText } from "@/components/settings/environment/environment-picker-model";
 import type { EnvironmentHostBinding } from "@traycer/protocol/host/environment/contracts";
-import type { EnvironmentStatusResponseV11 } from "@traycer/protocol/host/environment-schemas";
+import type {
+  EnvironmentStatusResponseV11,
+  EnvironmentStatusResponseV14,
+} from "@traycer/protocol/host/environment-schemas";
 import { planesOfferStopSharing } from "@/components/settings/move/status-planes";
 import {
   localRowCohort,
@@ -56,21 +59,25 @@ export function moveStoppedText(reason: string, left: number): string {
 }
 
 /**
- * Where a move that is still owing steps is taking the computer, from the
- * computer's own status: Personal for a Personal principal, a team's name for
- * a team principal. A computer with no principal is on its own planes until a
- * Local → Personal move follows, so it is going to Personal; once those planes
- * have left it has no destination to name.
+ * Where a move that is still owing steps is taking the computer, as the
+ * computer's status names it (`moveDestination`, set only while an owed
+ * one-plan move runs): Personal, or a team's name. A move to Local, an empty
+ * team name, and a status that names none (an older computer's) have no
+ * destination to name.
  */
 export function statusDestination(
-  status: EnvironmentStatusResponseV11,
+  status: Pick<EnvironmentStatusResponseV14, "moveDestination">,
 ): string | null {
-  const principal = status.principal;
-  if (principal === null) {
-    return localRowCohort(status).kind === "local" ? "Personal" : null;
+  const destination = status.moveDestination;
+  if (destination === null) return null;
+  switch (destination.kind) {
+    case "personal":
+      return "Personal";
+    case "local":
+      return null;
+    case "team":
+      return destination.teamName === "" ? null : destination.teamName;
   }
-  if (principal.kind === "personal") return "Personal";
-  return principal.teamName === "" ? null : principal.teamName;
 }
 
 /**

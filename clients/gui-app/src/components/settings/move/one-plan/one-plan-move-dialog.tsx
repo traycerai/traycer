@@ -16,6 +16,7 @@ import {
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { PERSON_NOTICE_TEXT } from "@traycer-clients/shared/providers/profile-status";
 import type { MoveDirection } from "@traycer/protocol/environment/move-plan";
+import type { EnvironmentDescriptorV11 } from "@traycer/protocol/host/environment/contracts";
 import type { EnvironmentMovePersonalProfile } from "@traycer/protocol/host/environment/move-contracts";
 import type { EnvironmentMoveProfileResult } from "@traycer/protocol/host/environment-schemas";
 import {
@@ -71,6 +72,8 @@ import {
   usePersonalLeaveSupport,
 } from "@/components/settings/move/use-personal-leave";
 import { ClaimRunningWork } from "@/components/settings/team/claim-running-work";
+import { TeamTransferWarning } from "@/components/settings/move/one-plan/team-transfer-warning";
+import { GIVE_RESTARTS_ONCE } from "@/components/settings/panels/team-give-copy";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -538,6 +541,7 @@ function handleConfirmOutcome(input: {
         hostName: input.hostName,
         planId: input.reading.plan.planId,
         movedCount: plannedMoveCount(input.reading.plan),
+        commitGeneration: outcome.commitGeneration,
         destinationLabel: input.destinationName,
         destinationKind: input.destination.kind,
       });
@@ -567,9 +571,21 @@ function handleConfirmOutcome(input: {
   }
 }
 
+/** The environment a Personal computer runs now, for a move that leaves it. */
+function personalSourceEnvironmentId(
+  direction: MoveDirection,
+  environments: readonly EnvironmentDescriptorV11[],
+): string | null {
+  if (direction !== "personal_to_team") return null;
+  return (
+    environments.find((env) => env.kind === "personal")?.environmentId ?? null
+  );
+}
+
 function usePlannedRouteEnvironments(
   currentTeamId: string | null,
   destination: MoveDestination,
+  direction: MoveDirection,
 ): {
   readonly currentEnvironmentId: string | null;
   readonly targetTeamEnvId: string | null;
@@ -579,7 +595,7 @@ function usePlannedRouteEnvironments(
   const environments = envList.data?.environments ?? [];
   const currentEnvironmentId =
     currentTeamId === null
-      ? null
+      ? personalSourceEnvironmentId(direction, environments)
       : (environments.find(
           (env) => env.kind === "team" && env.ownerId === currentTeamId,
         )?.environmentId ?? null);
@@ -644,7 +660,7 @@ function PlannedRouteSession(props: {
   const relocated =
     useOnePlanMoveStore((state) => state.relocatedOpening) === request.opening;
   const { currentEnvironmentId, targetTeamEnvId, reviewDestination } =
-    usePlannedRouteEnvironments(currentTeamId, destination);
+    usePlannedRouteEnvironments(currentTeamId, destination, direction);
 
   const planQuery = useOnePlanMovePlanQuery({
     hostId: request.hostId,
@@ -861,6 +877,7 @@ function PlannedRouteSession(props: {
         confirmPending={confirmPending}
         confirmDisabled={leave.previewPending || planQuery.isFetching || asking}
         confirmError={confirmError}
+        footerWarning={isIntoTeam(direction) ? <TeamTransferWarning /> : null}
         extraContent={
           <RouteExtraContent
             hostId={request.hostId}
@@ -893,6 +910,15 @@ function PlannedRouteSession(props: {
   );
 }
 
+/** Every move into a team gives the team the computer. */
+function isIntoTeam(direction: MoveDirection): boolean {
+  return (
+    direction === "local_to_team" ||
+    direction === "personal_to_team" ||
+    direction === "team_to_team"
+  );
+}
+
 function RouteExtraContent(props: {
   readonly hostId: string;
   readonly direction: MoveDirection;
@@ -910,7 +936,10 @@ function RouteExtraContent(props: {
   const { personalProfiles } = props;
   return (
     <>
-      {props.direction === "team_to_local" ? (
+      {isIntoTeam(props.direction) ? (
+        <p className="text-ui-xs text-muted-foreground">{GIVE_RESTARTS_ONCE}</p>
+      ) : null}
+      {props.direction === "team_to_local" || isIntoTeam(props.direction) ? (
         <ClaimRunningWork
           hostId={props.hostId}
           environmentId={props.currentEnvironmentId}

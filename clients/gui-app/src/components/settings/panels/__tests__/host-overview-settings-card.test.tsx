@@ -15,7 +15,7 @@ import {
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type {
-  EnvironmentStatusResponseV13,
+  EnvironmentStatusResponseV14,
   SetupAttempt,
 } from "@traycer/protocol/host/environment-schemas";
 import type { HostOwnerPrincipal } from "@traycer/protocol/host/host-status";
@@ -54,7 +54,6 @@ import {
 } from "@/lib/environment/__tests__/environment-test-support";
 import type { HostRpcRegistry } from "@/lib/host";
 import { PERSONAL_PICK } from "@/lib/settings-environment-pages";
-import { useHandedGivesStore } from "@/stores/settings/handed-gives-store";
 import type { HostOwnershipResult } from "@traycer-clients/shared/host-client/host-ownership";
 import { useOnePlanMoveStore } from "@/stores/settings/one-plan-move-store";
 import { useRetrospectiveSheetStore } from "@/stores/settings/retrospective-sheet-store";
@@ -233,7 +232,7 @@ const GIVE_ENVIRONMENT_ID = "team-admin";
 function giveMoveStatus(
   state: "running" | "needs_person" | "done",
   attemptId: string,
-): EnvironmentStatusResponseV13 {
+): EnvironmentStatusResponseV14 {
   return sharedGiveMoveStatus(state, attemptId, {
     kind: "team",
     environmentId: GIVE_ENVIRONMENT_ID,
@@ -260,7 +259,7 @@ interface CardRenderOptions {
 }
 
 interface CardStatusController {
-  update: (status: EnvironmentStatusResponseV13) => void;
+  update: (status: EnvironmentStatusResponseV14) => void;
 }
 
 function setEnvironmentDirectory(
@@ -285,14 +284,14 @@ function setEnvironmentDirectory(
  * dated lines, Stop using Personal and the retrospective run their real reads.
  */
 function renderCard(
-  status: EnvironmentStatusResponseV13,
+  status: EnvironmentStatusResponseV14,
   handlers: MockHandlerMap<HostRpcRegistry>,
 ): QueryClient {
   return renderCardWithRetry(status, handlers, true);
 }
 
 function renderCardWithRetry(
-  status: EnvironmentStatusResponseV13,
+  status: EnvironmentStatusResponseV14,
   handlers: MockHandlerMap<HostRpcRegistry>,
   retrySupported: boolean,
 ): QueryClient {
@@ -306,7 +305,7 @@ function renderCardWithRetry(
 }
 
 function renderCardWithBinding(
-  status: EnvironmentStatusResponseV13,
+  status: EnvironmentStatusResponseV14,
   handlers: MockHandlerMap<HostRpcRegistry>,
   options: CardRenderOptions,
 ): QueryClient {
@@ -336,7 +335,7 @@ function renderCardWithBinding(
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
   const railFollowRef: RefObject<RailFollowOwner | null> = { current: null };
-  const cardTree = (cardStatus: EnvironmentStatusResponseV13) => (
+  const cardTree = (cardStatus: EnvironmentStatusResponseV14) => (
     <QueryClientProvider client={queryClient}>
       <WithReceipt>
         {(receipt) => (
@@ -368,7 +367,7 @@ function renderCardWithBinding(
 }
 
 function renderCardOnThisComputer(
-  status: EnvironmentStatusResponseV13,
+  status: EnvironmentStatusResponseV14,
   handlers: MockHandlerMap<HostRpcRegistry>,
 ): QueryClient {
   return renderCardWithBinding(status, handlers, {
@@ -381,7 +380,6 @@ function renderCardOnThisComputer(
 }
 
 beforeEach(() => {
-  useHandedGivesStore.setState({ gives: [] });
   giveOwnerRead = (hostId) =>
     Promise.resolve({
       kind: "ok",
@@ -583,6 +581,7 @@ describe("<HostOverviewSettingsCard />", () => {
         // has finished (`traycer-host/.../migration/migrator.ts`, step 5). A
         // fixture that sets it here invites a reader to key on it.
         setup: { stage: "moving_settings", state: "running" },
+        moveDestination: { kind: "personal" },
         items: [
           itemStatusFixture({ kind: "variable", key: "A", status: "applied" }),
           itemStatusFixture({ kind: "variable", key: "B", status: "applied" }),
@@ -655,7 +654,7 @@ describe("<HostOverviewSettingsCard />", () => {
     const statusController: CardStatusController = {
       update: () => undefined,
     };
-    const activeGiveStatus: EnvironmentStatusResponseV13 = {
+    const activeGiveStatus: EnvironmentStatusResponseV14 = {
       ...giveMoveStatus("running", GIVE_ATTEMPT_ID),
       principal: { kind: "personal" },
       planes: { records: "moved", broker: "moved", room: "moved" },
@@ -689,6 +688,7 @@ describe("<HostOverviewSettingsCard />", () => {
     renderCard(
       environmentStatusFixture({
         setup: { stage: "moving_settings", state: "running" },
+        moveDestination: { kind: "personal" },
       }),
       {},
     );
@@ -703,6 +703,7 @@ describe("<HostOverviewSettingsCard />", () => {
   it("keeps a move moving whose state is named like an inherited property", () => {
     const status = environmentStatusFixture({
       setup: { stage: "moving_settings", state: "constructor" },
+      moveDestination: { kind: "personal" },
     });
 
     renderCard(status, {});
@@ -721,6 +722,7 @@ describe("<HostOverviewSettingsCard />", () => {
     ) =>
       environmentStatusFixture({
         setup: { stage: "moving_settings", state },
+        moveDestination: { kind: "personal" },
         items: [
           itemStatusFixture({ kind: "variable", key: "A", status: "applied" }),
           itemStatusFixture({ kind: "variable", key: "B", status: "applied" }),
@@ -761,11 +763,11 @@ describe("<HostOverviewSettingsCard />", () => {
       ).toBe(`Moving stopped: it timed out. ${left}.`);
     });
 
-    it("names the environment the computer's own status proves, and none for a computer that has left", () => {
+    it("names the destination the computer's own status gives, and none when it gives none", () => {
       renderCard(
         {
           ...owedStatus("running", ["opencode:openai"]),
-          principal: { kind: "team", teamName: "Designers" },
+          moveDestination: { kind: "team", teamName: "Designers" },
         },
         {},
       );
@@ -780,6 +782,7 @@ describe("<HostOverviewSettingsCard />", () => {
       renderCard(
         {
           ...owedStatus("running", []),
+          moveDestination: { kind: "local" },
           principal: null,
           planes: { records: "moved", broker: "moved", room: "moved" },
         },
@@ -787,6 +790,34 @@ describe("<HostOverviewSettingsCard />", () => {
       );
       expect(screen.queryByTestId("host-settings-card-progress")).toBeNull();
       expect(screen.getByRole("button", { name: "Details" })).toBeTruthy();
+    });
+
+    it("reads no destination from the principal or the planes when the status names none", () => {
+      renderCard(
+        {
+          ...owedStatus("running", ["opencode:openai"]),
+          moveDestination: null,
+          principal: { kind: "personal" },
+        },
+        {},
+      );
+      expect(screen.queryByTestId("host-settings-card-progress")).toBeNull();
+      expect(screen.getByRole("button", { name: "Details" })).toBeTruthy();
+    });
+
+    it("names Personal for a computer that is unbound until its follow lands", () => {
+      renderCard(
+        {
+          ...owedStatus("running", []),
+          moveDestination: { kind: "personal" },
+          principal: null,
+          planes: { records: "local", broker: "local", room: "local" },
+        },
+        {},
+      );
+      expect(
+        screen.getByTestId("host-settings-card-progress").textContent,
+      ).toContain("to Personal");
     });
 
     it("says where an unfinished setup stands when it cannot yet say what the computer runs", () => {

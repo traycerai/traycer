@@ -236,7 +236,6 @@ function mountOverview(
           owner={null}
           isLocalMachine={isLocalMachine}
           receipt={NO_RECEIPT}
-          onReturn={() => undefined}
           shownFromRow={false}
         />
       </HostOverviewOpening>

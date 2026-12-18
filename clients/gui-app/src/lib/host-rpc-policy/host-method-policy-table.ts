@@ -425,7 +425,7 @@ const A2A_PEER_PENDING_POLL_LANE: ConditionPollLane = {
  * finishes in a couple of seconds, so the whole moving window falls between
  * two of its ticks and the pre-move note stands through it.
  */
-const ENVIRONMENT_MOVE_RUNNING_POLL_LANE: ConditionPollLane = {
+export const ENVIRONMENT_MOVE_RUNNING_POLL_LANE: ConditionPollLane = {
   id: "environment.status.move-running",
   initialDelayMs: 500,
   maxDelayMs: 2 * SECOND_MS,
@@ -437,7 +437,7 @@ const ENVIRONMENT_MOVE_RUNNING_POLL_LANE: ConditionPollLane = {
  * each settlement, so a second move still starts at the lane above's first
  * delay instead of inheriting the first move's.
  */
-const ENVIRONMENT_STATUS_STEADY_POLL_LANE: ConditionPollLane = {
+export const ENVIRONMENT_STATUS_STEADY_POLL_LANE: ConditionPollLane = {
   id: "environment.status.steady",
   initialDelayMs: 5 * SECOND_MS,
   maxDelayMs: 5 * SECOND_MS,
@@ -451,7 +451,7 @@ const ENVIRONMENT_STATUS_STEADY_POLL_LANE: ConditionPollLane = {
  * gate a send to a just-woken sandbox waits on, where a dropped dial is
  * ordinary - and the branded poller takes no ordinary retry under it.
  */
-const ENVIRONMENT_STATUS_ERROR_POLL_LANE: ConditionPollLane = {
+export const ENVIRONMENT_STATUS_ERROR_POLL_LANE: ConditionPollLane = {
   id: "environment.status.error",
   initialDelayMs: 5 * SECOND_MS,
   maxDelayMs: 5 * SECOND_MS,

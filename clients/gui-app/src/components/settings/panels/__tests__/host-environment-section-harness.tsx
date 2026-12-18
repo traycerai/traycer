@@ -3,7 +3,6 @@
  * mount, the give and claim drivers, and the reset around each test. A file
  * imports it first, so its `vi.mock`s are registered before the section loads.
  */
-import { useHandedGivesStore } from "@/stores/settings/handed-gives-store";
 import {
   act,
   cleanup,
@@ -389,7 +388,6 @@ export function teamBinding(canUnbind: boolean): EnvironmentHostBinding {
 }
 
 beforeEach(() => {
-  useHandedGivesStore.setState({ gives: [] });
   toasts.error.mockReset();
   toasts.success.mockReset();
   toasts.info.mockReset();

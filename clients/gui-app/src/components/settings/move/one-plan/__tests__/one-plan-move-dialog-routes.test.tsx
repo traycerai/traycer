@@ -23,6 +23,7 @@ import type {
 import type { HostEffectiveSettingsSnapshot } from "@traycer/protocol/host/environment/effective-settings-contracts";
 import type { EnvironmentDescriptorV11 } from "@traycer/protocol/host/environment/contracts";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
+import { TEAM_TRANSFER_DISCLOSURE } from "@traycer/protocol/host/environment/team-transfer-disclosure";
 import {
   hostScopeFixture,
   hostScopeOptionFixture,
@@ -833,8 +834,81 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
       expect(screen.getByTestId("one-plan-move-footer-note").textContent).toBe(
         spec.expectedFooter,
       );
+      // One line, once: it is the dialog's description when no subtitle is.
+      expect(screen.getAllByText(spec.expectedFooter)).toHaveLength(1);
+      // Every move into a team has the warning mark; no other move does.
+      // What the team receives is not in the document until it is opened.
+      if (spec.to.kind === "team") {
+        const mark = screen.getByRole("button", { name: "Details" });
+        for (const line of TEAM_TRANSFER_DISCLOSURE) {
+          expect(screen.queryByText(line)).toBeNull();
+        }
+        expect(
+          screen.getByText("Traycer restarts once on this computer."),
+        ).toBeTruthy();
+
+        fireEvent.click(mark);
+        for (const line of TEAM_TRANSFER_DISCLOSURE) {
+          expect(await screen.findByText(line)).toBeTruthy();
+        }
+      } else {
+        expect(screen.queryByTestId("one-plan-move-team-warning")).toBeNull();
+        expect(
+          screen.queryByText("Traycer restarts once on this computer."),
+        ).toBeNull();
+      }
     },
   );
+
+  it("opens what the team receives from the keyboard, and closes it with Escape", async () => {
+    const snapshot = makeEffectiveSnapshot({
+      hostId: TEST_HOST_ID,
+      hostOs: "macos",
+      bindingKind: "personal",
+      environmentId: TEST_PERSONAL_ENV_ID,
+      teamId: null,
+      detectedPathVersions: {},
+      declarative: { variables: { SOURCE_VAR: "source" } },
+    });
+    const teamA = makeEnvironmentDescriptor({
+      environmentId: TEST_TEAM_A_ENV_ID,
+      ownerId: TEST_TEAM_A_ID,
+      label: "Alpha",
+    });
+    mountRoutesDialog({
+      snapshot,
+      destSnapshot: makeCloudSnapshot({
+        kind: "team",
+        environmentId: TEST_TEAM_A_ENV_ID,
+        label: "Alpha",
+        teamId: TEST_TEAM_A_ID,
+      }),
+      storedSourceTeamSnapshot: null,
+      environments: [personalDescriptor(1), teamA],
+      registeredOwner: undefined,
+      online: true,
+      handshook: true,
+      activeTurns: 0,
+    });
+    openFor({
+      hostId: TEST_HOST_ID,
+      from: "personal",
+      to: { kind: "team", teamId: TEST_TEAM_A_ID },
+    });
+
+    const mark = await screen.findByRole("button", { name: "Details" });
+    expect(screen.queryByText(TEAM_TRANSFER_DISCLOSURE[0])).toBeNull();
+    act(() => {
+      mark.focus();
+    });
+    for (const line of TEAM_TRANSFER_DISCLOSURE) {
+      expect(await screen.findByText(line)).toBeTruthy();
+    }
+    fireEvent.keyDown(document.activeElement ?? mark, { key: "Escape" });
+    await waitFor(() =>
+      expect(screen.queryByText(TEAM_TRANSFER_DISCLOSURE[0])).toBeNull(),
+    );
+  });
 
   it("renders online team_to_local with Cleared on departure, ClaimRunningWork, and no offline wipe note", async () => {
     const snapshot = makeEffectiveSnapshot({

@@ -27,7 +27,7 @@ import {
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type {
-  EnvironmentStatusResponseV13,
+  EnvironmentStatusResponseV14,
   SetupAttempt,
 } from "@traycer/protocol/host/environment-schemas";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -45,6 +45,11 @@ import {
 } from "@/lib/environment/__tests__/environment-test-support";
 import type { HostRpcRegistry } from "@/lib/host";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  ENVIRONMENT_MOVE_RUNNING_POLL_LANE,
+  ENVIRONMENT_STATUS_ERROR_POLL_LANE,
+  ENVIRONMENT_STATUS_STEADY_POLL_LANE,
+} from "@/lib/host-rpc-policy/host-method-policy-table";
 import {
   clearHostDoorState,
   noteHostDoorState,
@@ -247,7 +252,7 @@ const MOVE_ATTEMPT = {
 function movingStatus(
   applied: number,
   total: number,
-): EnvironmentStatusResponseV13 {
+): EnvironmentStatusResponseV14 {
   return environmentStatusFixture({
     planes: LOCAL_PLANES,
     setup: { stage: "moving_settings", state: "running" },
@@ -265,7 +270,7 @@ function movingStatus(
 /** A move that stopped with one of three items applied. */
 function stoppedStatus(
   state: "stalled" | "failed",
-): EnvironmentStatusResponseV13 {
+): EnvironmentStatusResponseV14 {
   return environmentStatusFixture({
     planes: LOCAL_PLANES,
     setup: { stage: "moving_settings", state },
@@ -281,7 +286,7 @@ function stoppedStatus(
 /** The finished move on a connected computer: no Local row left, the accepted move on record, one reported item per entry of `itemStatuses`. */
 function movedStatusOf(
   itemStatuses: readonly ("applied" | "pending")[],
-): EnvironmentStatusResponseV13 {
+): EnvironmentStatusResponseV14 {
   return environmentStatusFixture({
     consent: { acceptedAt: Date.UTC(2026, 9, 20, 12), planHash: "hash-1" },
     setup: { stage: "done", state: "done" },
@@ -308,7 +313,7 @@ function itemStatusesOf(
 }
 
 /** The finished move with every reported item applied and one upload still pending. */
-function movedStatusWithPendingUpload(): EnvironmentStatusResponseV13 {
+function movedStatusWithPendingUpload(): EnvironmentStatusResponseV14 {
   return {
     ...movedStatusOf(itemStatusesOf(3, 3)),
     pendingUploads: [
@@ -318,7 +323,7 @@ function movedStatusWithPendingUpload(): EnvironmentStatusResponseV13 {
 }
 
 /** The finished move with all three items applied. */
-function movedStatus(): EnvironmentStatusResponseV13 {
+function movedStatus(): EnvironmentStatusResponseV14 {
   return movedStatusOf(["applied", "applied", "applied"]);
 }
 
@@ -329,7 +334,7 @@ function movedStatus(): EnvironmentStatusResponseV13 {
 function owedStatus(
   state: "running" | "stalled",
   rows: readonly string[],
-): EnvironmentStatusResponseV13 {
+): EnvironmentStatusResponseV14 {
   return environmentStatusFixture({
     setup: { stage: "moving_settings", state },
     items: itemStatusesOf(3, 3).map((status, index) =>
@@ -350,7 +355,7 @@ function owedStatus(
  * to Personal on Personal's planes, with no accepted-move marker (`consent`
  * stays null) and no setup left. Personal's three items are applied.
  */
-function followedStatus(): EnvironmentStatusResponseV13 {
+function followedStatus(): EnvironmentStatusResponseV14 {
   return environmentStatusFixture({
     items: itemStatusesOf(3, 3).map((status, index) =>
       itemStatusFixture({
@@ -363,13 +368,13 @@ function followedStatus(): EnvironmentStatusResponseV13 {
 }
 
 /** A computer at rest on its own settings, the status the Overview card reads as `local`. */
-function localStatus(): EnvironmentStatusResponseV13 {
+function localStatus(): EnvironmentStatusResponseV14 {
   return environmentStatusFixture({ planes: LOCAL_PLANES });
 }
 
 /** What the computer answers `environment.status` with; a test changes it to move the computer along. */
 interface StatusFeed {
-  answer: EnvironmentStatusResponseV13;
+  answer: EnvironmentStatusResponseV14;
   attempts: readonly SetupAttempt[];
   /** While set, a status request waits on it before the computer answers. */
   hold: Promise<void> | null;
@@ -389,7 +394,7 @@ interface Harness {
 }
 
 /** The dialog over a computer that answers `answer`, closed until {@link openDialog}. */
-function mount(answer: EnvironmentStatusResponseV13): Harness {
+function mount(answer: EnvironmentStatusResponseV14): Harness {
   return mountOn(
     answer,
     new QueryClient({
@@ -402,7 +407,7 @@ function mount(answer: EnvironmentStatusResponseV13): Harness {
 }
 
 function mountOn(
-  answer: EnvironmentStatusResponseV13,
+  answer: EnvironmentStatusResponseV14,
   queryClient: QueryClient,
 ): Harness {
   const feed: StatusFeed = { answer, attempts: [], hold: null };
@@ -493,7 +498,7 @@ async function advanceInSteps(ms: number): Promise<void> {
  * zero-delay timer, which the fake clock runs a millisecond later.
  */
 async function deliverNextStatusRead(): Promise<void> {
-  await advance(2_000);
+  await advance(ENVIRONMENT_MOVE_RUNNING_POLL_LANE.maxDelayMs);
   await advance(1);
 }
 
@@ -502,7 +507,7 @@ async function deliverNextStatusRead(): Promise<void> {
  * at rest): the steady lane asks every 5 s.
  */
 async function deliverSteadyStatusRead(): Promise<void> {
-  await advance(5_000);
+  await advance(ENVIRONMENT_STATUS_STEADY_POLL_LANE.initialDelayMs);
   await advance(1);
 }
 
@@ -512,6 +517,7 @@ function openOnePlan(input: {
   readonly movedCount: number;
   readonly destinationLabel: string;
   readonly destinationKind: "local" | "personal" | "team";
+  readonly commitGeneration?: number;
 }): void {
   act(() => {
     useMoveProgressDialogStore
@@ -525,7 +531,7 @@ function openOnePlan(input: {
  * it: the follow is the last owed step, so setup stays at `moving_settings`
  * while the computer is unbound on its own planes and no row is owed.
  */
-function unfollowedStatus(): EnvironmentStatusResponseV13 {
+function unfollowedStatus(): EnvironmentStatusResponseV14 {
   return environmentStatusFixture({
     planes: LOCAL_PLANES,
     principal: null,
@@ -537,8 +543,8 @@ function unfollowedStatus(): EnvironmentStatusResponseV13 {
 /** A team computer with `setup` as the host reports it. */
 function teamStatus(
   teamName: string,
-  setup: EnvironmentStatusResponseV13["setup"],
-): EnvironmentStatusResponseV13 {
+  setup: EnvironmentStatusResponseV14["setup"],
+): EnvironmentStatusResponseV14 {
   return environmentStatusFixture({
     principal: { kind: "team", teamName },
     setup,
@@ -954,7 +960,7 @@ describe("<MoveProgressDialog />", () => {
         // The same computer's next move opens the dialog again, running.
         harness.feed.answer = movingStatus(0, 3);
         openDialog();
-        await advance(5_000);
+        await advance(ENVIRONMENT_STATUS_STEADY_POLL_LANE.initialDelayMs);
 
         expect(
           screen.getByTestId("move-progress-dialog-progress"),
@@ -1217,28 +1223,33 @@ describe("<MoveProgressDialog />", () => {
       expect(screen.queryByTestId("move-progress-dialog-progress")).toBeNull();
     });
 
-    it("counts a staged operation authn has accepted as applied, and an operation the reader already lists once", async () => {
+    it("counts each staged row the host sends as its own row, and an accepted one as applied", async () => {
       mount(
         environmentStatusFixture({
           setup: { stage: "moving_settings", state: "running" },
           items: itemStatusesOf(3, 3).map((status, index) =>
             itemStatusFixture({
               kind: "variable",
-              key: `ITEM_${String(index)}`,
+              key: `VAR_${String(index)}`,
               status,
             }),
           ),
+          // The host's own row kinds and keys (`stageUploadItem`): none is an
+          // item kind, and the host leaves out a provider account's row once
+          // its secret is listed as an item.
           pendingUploads: [
             pendingUploadFixture({
               kind: "model_provider_key",
-              key: "a",
+              key: "opencode:openai",
               receipt: "accepted",
             }),
-            pendingUploadFixture({ kind: "model_provider_key", key: "b" }),
             pendingUploadFixture({
-              kind: "variable",
-              key: "ITEM_0",
-              receipt: "accepted",
+              kind: "model_provider_key",
+              key: "opencode:groq",
+            }),
+            pendingUploadFixture({
+              kind: "environment_skill",
+              key: "skill-0",
             }),
           ],
         }),
@@ -1249,7 +1260,7 @@ describe("<MoveProgressDialog />", () => {
       expect(
         screen.getByTestId("move-progress-dialog-progress").textContent,
       ).toBe(
-        "Moving this computer's settings to Personal · 4 of 5 items applied",
+        "Moving this computer's settings to Personal · 4 of 6 items applied",
       );
     });
 
@@ -1514,8 +1525,8 @@ describe("<MoveProgressDialog />", () => {
       expect(screen.queryByTestId("move-progress-dialog-progress")).toBeNull();
 
       harness.feed.hold = null;
-      // A failed read is asked again on the status error lane, every 5 s.
-      await advance(5_000);
+      // A failed read is asked again on the status error lane.
+      await advance(ENVIRONMENT_STATUS_ERROR_POLL_LANE.initialDelayMs);
       await settle();
 
       expect(screen.queryByTestId("host-scope-unreachable")).toBeNull();
@@ -1533,7 +1544,7 @@ describe("<MoveProgressDialog />", () => {
       });
     }
 
-    it("keeps showing the move, not the can't-reach notice, while the computer is unreachable, and says it is done once it answers on its own settings", async () => {
+    it("keeps the move's view with the can't-reach line, not the notice, while the computer is unreachable, and says it is done once it answers on its own settings", async () => {
       const harness = mount(movingStatus(1, 3));
       openCommittedToLocal();
       await settle();
@@ -1550,6 +1561,9 @@ describe("<MoveProgressDialog />", () => {
 
       expect(screen.queryByTestId("host-scope-unreachable")).toBeNull();
       expect(screen.getByText("Moving Old laptop to Local")).toBeTruthy();
+      expect(
+        screen.getByTestId("move-progress-dialog-cant-reach").textContent,
+      ).toBe("Can't reach Old laptop from here");
 
       harness.feed.hold = null;
       harness.feed.answer = localStatus();
@@ -1560,9 +1574,12 @@ describe("<MoveProgressDialog />", () => {
       await settle();
 
       expect(screen.getByText("Old laptop is on Local")).toBeTruthy();
+      expect(
+        screen.queryByTestId("move-progress-dialog-cant-reach"),
+      ).toBeNull();
     });
 
-    it("keeps showing the move after a read the connection lost", async () => {
+    it("keeps the move's view with the can't-reach line after a read the connection lost", async () => {
       const harness = mount(movingStatus(1, 3));
       openCommittedToLocal();
       await settle();
@@ -1583,6 +1600,50 @@ describe("<MoveProgressDialog />", () => {
 
       expect(screen.queryByTestId("host-scope-unreachable")).toBeNull();
       expect(screen.getByText("Moving Old laptop to Local")).toBeTruthy();
+      expect(
+        screen.getByTestId("move-progress-dialog-cant-reach").textContent,
+      ).toBe("Can't reach Old laptop from here");
+    });
+
+    it("shows the can't-reach line beside a stopped move too", async () => {
+      const harness = mount(stoppedStatus("failed"));
+      openCommittedToLocal();
+      await settle();
+      expect(screen.getByTestId("move-progress-dialog-stopped")).toBeTruthy();
+
+      harness.feed.hold = new Promise<void>(() => undefined);
+      act(() => {
+        hostsMock.setConnectable(false);
+      });
+      await deliverNextStatusRead();
+
+      expect(screen.getByTestId("move-progress-dialog-stopped")).toBeTruthy();
+      expect(
+        screen.getByTestId("move-progress-dialog-cant-reach").textContent,
+      ).toBe("Can't reach Old laptop from here");
+    });
+
+    it("shows the notice, whatever the connection does, once the computer refuses this app", async () => {
+      const harness = mount(movingStatus(1, 3));
+      openCommittedToLocal();
+      await settle();
+
+      harness.feed.hold = new Promise<void>(() => undefined);
+      act(() => {
+        hostsMock.setConnectable(false);
+        noteHostDoorState({
+          hostId: HOST_ID,
+          kind: "nobody-signed-in",
+          detail: { code: "UNAUTHORIZED", doorReason: "not_provisioned" },
+        });
+      });
+      await deliverNextStatusRead();
+
+      expect(screen.getByTestId("host-scope-unreachable")).toBeTruthy();
+      expect(screen.queryByText("Moving Old laptop to Local")).toBeNull();
+      expect(
+        screen.queryByTestId("move-progress-dialog-cant-reach"),
+      ).toBeNull();
     });
   });
 
@@ -1701,7 +1762,7 @@ describe("<MoveProgressDialog />", () => {
 
   describe("reopened over the status an earlier opening cached", () => {
     /** The app's own cache, which keeps a closed dialog's status for minutes and calls it fresh for a minute. */
-    function mountWithAppCache(cached: EnvironmentStatusResponseV13): Harness {
+    function mountWithAppCache(cached: EnvironmentStatusResponseV14): Harness {
       return mountOn(cached, createAppQueryClient());
     }
 
@@ -1752,7 +1813,7 @@ describe("<MoveProgressDialog />", () => {
       expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
 
       harness.feed.hold = null;
-      await advance(5_000);
+      await advance(ENVIRONMENT_STATUS_STEADY_POLL_LANE.initialDelayMs);
 
       expect(screen.getByTestId("move-progress-dialog-stopped")).toBeTruthy();
       expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
@@ -1810,6 +1871,101 @@ describe("<MoveProgressDialog />", () => {
 
     expect(screen.getByTestId("details-dialog").dataset.tab).toBe("export");
     expect(saveMock.saveBlobToDisk).not.toHaveBeenCalled();
+  });
+
+  describe("a committed move is done once the computer reads the commit's sharing generation", () => {
+    function teamAt(
+      teamName: string,
+      sharingGeneration: number | null,
+    ): EnvironmentStatusResponseV14 {
+      return environmentStatusFixture({
+        principal: { kind: "team", teamName },
+        setup: { stage: "done", state: "done" },
+        sharingGeneration,
+      });
+    }
+
+    it("waits for the generation on a team → team move to a team of the same name, then is done", async () => {
+      // The old team and the new one are both named Acme: the name cannot tell.
+      const harness = mount(teamAt("Acme", 4));
+      openOnePlan({
+        planId: "plan-team-to-team",
+        movedCount: 2,
+        destinationLabel: "Acme",
+        destinationKind: "team",
+        commitGeneration: 5,
+      });
+      await settle();
+      expect(screen.queryByTestId("move-progress-dialog-done")).toBeNull();
+      expect(screen.getByText("Moving Old laptop to Acme")).toBeTruthy();
+
+      harness.feed.answer = teamAt("Acme", 5);
+      await deliverSteadyStatusRead();
+      expect(screen.getByText("Old laptop is on Acme")).toBeTruthy();
+    });
+
+    it("is done on the generation whatever the destination's label reads", async () => {
+      const harness = mount(teamAt("Acme", 4));
+      openOnePlan({
+        planId: "plan-renamed",
+        movedCount: 2,
+        destinationLabel: "Acme",
+        destinationKind: "team",
+        commitGeneration: 5,
+      });
+      await settle();
+
+      harness.feed.answer = teamAt("Acme (renamed)", 6);
+      await deliverSteadyStatusRead();
+      expect(screen.getByText("Old laptop is on Acme")).toBeTruthy();
+    });
+
+    it("waits for a computer returning to Local to hold the new generation again", async () => {
+      // After team → Local the host holds the old generation (0 here) until it
+      // enrols again.
+      const harness = mount(
+        environmentStatusFixture({
+          planes: LOCAL_PLANES,
+          setup: { stage: "done", state: "done" },
+          sharingGeneration: 0,
+        }),
+      );
+      openOnePlan({
+        planId: "plan-team-to-local",
+        movedCount: 2,
+        destinationLabel: "Local",
+        destinationKind: "local",
+        commitGeneration: 5,
+      });
+      await settle();
+      expect(screen.queryByTestId("move-progress-dialog-done")).toBeNull();
+      expect(screen.getByText("Moving Old laptop to Local")).toBeTruthy();
+
+      harness.feed.answer = environmentStatusFixture({
+        planes: LOCAL_PLANES,
+        setup: { stage: "done", state: "done" },
+        sharingGeneration: 5,
+      });
+      await deliverSteadyStatusRead();
+      expect(screen.getByText("Old laptop is on Local")).toBeTruthy();
+    });
+
+    it("judges a computer that reports no generation by where its status says it runs", async () => {
+      const harness = mount(teamAt("Other team", null));
+      openOnePlan({
+        planId: "plan-older-host",
+        movedCount: 2,
+        destinationLabel: "Acme",
+        destinationKind: "team",
+        commitGeneration: 5,
+      });
+      await settle();
+      expect(screen.queryByTestId("move-progress-dialog-done")).toBeNull();
+
+      harness.feed.answer = teamAt("Acme", null);
+      await deliverSteadyStatusRead();
+      expect(screen.getByText("Old laptop is on Acme")).toBeTruthy();
+    });
   });
 
   describe("one-plan move destination wording and planId keying", () => {

@@ -1,3 +1,4 @@
+import { ENVIRONMENT_STATUS_STEADY_POLL_LANE } from "@/lib/host-rpc-policy/host-method-policy-table";
 import {
   emptyHostDirectory,
   type EmptyHostDirectory,
@@ -27,7 +28,7 @@ import {
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { RpcErrorCode } from "@traycer/protocol/framework/index";
-import type { EnvironmentStatusResponseV13 } from "@traycer/protocol/host/environment-schemas";
+import type { EnvironmentStatusResponseV14 } from "@traycer/protocol/host/environment-schemas";
 import type {
   EnvironmentMovePlanResponseV20,
   EnvironmentMoveStageResponse,
@@ -191,7 +192,7 @@ const NOT_AWAITING = planRefusal(
   "No move is waiting for you to accept it.",
 );
 
-function stoppedStatus(): EnvironmentStatusResponseV13 {
+function stoppedStatus(): EnvironmentStatusResponseV14 {
   return environmentStatusFixture({
     setup: { stage: "moving_settings", state: "failed" },
     move: {
@@ -204,7 +205,7 @@ function stoppedStatus(): EnvironmentStatusResponseV13 {
   });
 }
 
-function registeringStatus(): EnvironmentStatusResponseV13 {
+function registeringStatus(): EnvironmentStatusResponseV14 {
   return environmentStatusFixture({
     setup: { stage: "registering", state: "running" },
   });
@@ -213,7 +214,7 @@ function registeringStatus(): EnvironmentStatusResponseV13 {
 /** What the computer can read once a Retry has run the stopped move again. */
 const RESUMED_STATUSES: readonly [
   string,
-  EnvironmentStatusResponseV13,
+  EnvironmentStatusResponseV14,
   string,
 ][] = [
   [
@@ -257,7 +258,7 @@ const RESUMED_STATUSES: readonly [
   ],
 ];
 
-function awaitingConsentStatus(): EnvironmentStatusResponseV13 {
+function awaitingConsentStatus(): EnvironmentStatusResponseV14 {
   return environmentStatusFixture({
     setup: { stage: "moving_settings", state: "awaiting_consent" },
   });
@@ -268,7 +269,7 @@ interface Computer {
   plan: EnvironmentMovePlanResponseV20;
   /** While set, every plan read is refused with it. */
   planFailure: Error | null;
-  status: EnvironmentStatusResponseV13;
+  status: EnvironmentStatusResponseV14;
   /** Whether the computer's handshake lists `environment.setup.retry`. */
   servesRetry: boolean;
 }
@@ -392,7 +393,7 @@ function mountComputer(computer: Computer, queryClient: QueryClient): Harness {
       `Unexpected environment request: ${request.method} ${path}`,
     );
   });
-  let authEra: AuthEra = {
+  const authEra: AuthEra = {
     identity: "user-me",
     credentialGeneration: 1,
   };
@@ -522,7 +523,9 @@ async function settle(): Promise<void> {
 
 /** The next poll of `environment.status` (every 5 s at rest), and its render. */
 async function deliverNextStatusRead(): Promise<void> {
-  await advanceLegendListTime(5_000);
+  await advanceLegendListTime(
+    ENVIRONMENT_STATUS_STEADY_POLL_LANE.initialDelayMs,
+  );
   await advanceLegendListTime(1);
 }
 

@@ -48,7 +48,7 @@ import {
   recordNegotiatedHostMethods,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
-import type { EnvironmentStatusResponseV13 } from "@traycer/protocol/host/environment-schemas";
+import type { EnvironmentStatusResponseV14 } from "@traycer/protocol/host/environment-schemas";
 import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
 import {
   usePersonalRowNotes,
@@ -137,7 +137,7 @@ function renderFrame(options: {
   readonly section: SettingsSectionId;
   /** `null` records nothing: no handshake has completed yet. */
   readonly methods: readonly string[] | null;
-  readonly status: EnvironmentStatusResponseV13;
+  readonly status: EnvironmentStatusResponseV14;
   readonly target: PersonalRowNotesTarget;
 }): HostCalls {
   const calls: HostCalls = { status: 0 };
@@ -447,7 +447,7 @@ describe("<PersonalPageFrame /> around a page that reads the variables", () => {
   it("requests config.env.list again when the host's received revision moves", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
-      const facts: { status: EnvironmentStatusResponseV13 } = {
+      const facts: { status: EnvironmentStatusResponseV14 } = {
         status: environmentStatusFixture({
           receivedRevision: 1,
           appliedRevision: 1,

@@ -39,6 +39,8 @@ export function OnePlanMoveReviewView(props: {
   readonly confirmDisabled: boolean;
   readonly confirmError: string | null;
   readonly extraContent: ReactNode;
+  /** The warning mark that opens what a team receives, at the start of the footer line. */
+  readonly footerWarning: ReactNode;
   readonly onBack: (() => void) | null;
   readonly onClose: () => void;
   readonly onConfirm: () => void;
@@ -51,6 +53,7 @@ export function OnePlanMoveReviewView(props: {
     confirmDisabled,
     confirmError,
     extraContent,
+    footerWarning,
     onBack,
     onClose,
     onConfirm,
@@ -63,12 +66,8 @@ export function OnePlanMoveReviewView(props: {
           <DestinationHeaderTile destination={destination} />
           <div className="min-w-0 flex-1">
             <DialogTitle>{review.title}</DialogTitle>
-            {review.subtitle !== null ? (
+            {review.subtitle === null ? null : (
               <DialogDescription>{review.subtitle}</DialogDescription>
-            ) : (
-              <DialogDescription className="sr-only">
-                {review.footer}
-              </DialogDescription>
             )}
           </div>
         </div>
@@ -101,12 +100,24 @@ export function OnePlanMoveReviewView(props: {
         ) : null}
       </div>
       <DialogFooter className="sm:items-center sm:justify-between">
-        <span
-          className="text-ui-xs text-muted-foreground sm:mr-auto"
-          data-testid="one-plan-move-footer-note"
-        >
-          {review.footer}
-        </span>
+        {/* One line, once: it describes the dialog when no subtitle does. */}
+        {review.subtitle === null ? (
+          <DialogDescription
+            className="sm:mr-auto"
+            data-testid="one-plan-move-footer-note"
+          >
+            {footerWarning}
+            {review.footer}
+          </DialogDescription>
+        ) : (
+          <span
+            className="text-ui-xs text-muted-foreground sm:mr-auto"
+            data-testid="one-plan-move-footer-note"
+          >
+            {footerWarning}
+            {review.footer}
+          </span>
+        )}
         <div className="flex items-center justify-end gap-2">
           <Button
             type="button"
@@ -125,7 +136,7 @@ export function OnePlanMoveReviewView(props: {
             size="sm"
             className="aria-disabled:opacity-50"
             aria-disabled={confirmPending || confirmDisabled ? true : undefined}
-            disabled={confirmDisabled && !confirmPending}
+            disabled={confirmDisabled ? !confirmPending : undefined}
             data-testid="one-plan-move-confirm"
             onClick={() => {
               if (!confirmPending && confirmDisabled) return;

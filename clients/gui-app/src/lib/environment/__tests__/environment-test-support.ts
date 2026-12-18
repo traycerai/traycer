@@ -9,7 +9,7 @@ import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtur
 import type {
   EnvironmentItemStatus,
   EnvironmentPendingUpload,
-  EnvironmentStatusResponseV13,
+  EnvironmentStatusResponseV14,
 } from "@traycer/protocol/host/environment-schemas";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
@@ -118,8 +118,8 @@ export function pendingUploadFixture(
 }
 
 export function environmentStatusFixture(
-  overrides: Partial<EnvironmentStatusResponseV13>,
-): EnvironmentStatusResponseV13 {
+  overrides: Partial<EnvironmentStatusResponseV14>,
+): EnvironmentStatusResponseV14 {
   return {
     consent: null,
     planes: { records: "moved", broker: "moved", room: "moved" },
@@ -137,6 +137,8 @@ export function environmentStatusFixture(
     acceptedUploads: [],
     move: null,
     stopResults: null,
+    sharingGeneration: null,
+    moveDestination: null,
     setup: null,
     remoteAccess: "off",
     ...overrides,

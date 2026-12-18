@@ -177,7 +177,7 @@ import {
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
-import type { EnvironmentStatusResponseV13 } from "@traycer/protocol/host/environment-schemas";
+import type { EnvironmentStatusResponseV14 } from "@traycer/protocol/host/environment-schemas";
 import {
   createDefaultFallbackPolicy,
   type FallbackPolicy,
@@ -364,8 +364,8 @@ function mountPage(options: {
   readonly pick: EnvironmentPick;
   readonly methods: readonly string[] | null;
   readonly status: () =>
-    | EnvironmentStatusResponseV13
-    | Promise<EnvironmentStatusResponseV13>;
+    | EnvironmentStatusResponseV14
+    | Promise<EnvironmentStatusResponseV14>;
   readonly extraHandlers?: Partial<MockHandlerMap<HostRpcRegistry>>;
   /** Variables & shells reads the cloud on Personal; pass a section that keeps the window host's pages. */
   readonly section?: SettingsSectionId;
@@ -384,8 +384,8 @@ function mountSection(options: {
   /** `null` records nothing: no handshake has completed yet. */
   readonly methods: readonly string[] | null;
   readonly status: () =>
-    | EnvironmentStatusResponseV13
-    | Promise<EnvironmentStatusResponseV13>;
+    | EnvironmentStatusResponseV14
+    | Promise<EnvironmentStatusResponseV14>;
   readonly extraHandlers?: Partial<MockHandlerMap<HostRpcRegistry>>;
 }): Mounted {
   const handlers: MockHandlerMap<HostRpcRegistry> = {
@@ -1181,7 +1181,7 @@ describe("PersonalPageFrame's source, one per pick", () => {
   });
 
   it("shows a spinner and sends neither source's reads until the host's status answers, then mounts the right one", async () => {
-    let answer: (status: EnvironmentStatusResponseV13) => void = () =>
+    let answer: (status: EnvironmentStatusResponseV14) => void = () =>
       undefined;
     const mounted = mountPage({
       section: "agents",
