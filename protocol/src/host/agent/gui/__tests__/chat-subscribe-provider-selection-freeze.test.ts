@@ -197,6 +197,9 @@ function legacySnapshot(events: Events): ProjectedChatSubscribeServerFrame {
     snapshot: {
       chat: { ...LEGACY_CHAT, events },
       access: { role: "owner", ownerUserId: "user-1", canAct: true },
+      chatRole: { kind: "bot" },
+      accessVerdict: { kind: "allowed" },
+      publication: { kind: "published" },
       queue: { status: "idle", items: [] },
       activeTurn: null,
       runStatus: "idle",
@@ -218,6 +221,9 @@ function windowedSnapshot(events: Events): ProjectedChatSubscribeServerFrame {
     snapshot: {
       chat: WINDOWED_CHAT,
       access: { role: "owner", ownerUserId: "user-1", canAct: true },
+      chatRole: { kind: "bot" },
+      accessVerdict: { kind: "allowed" },
+      publication: { kind: "published" },
       queue: { status: "idle", items: [] },
       runStatus: "idle",
       activeTurn: null,
