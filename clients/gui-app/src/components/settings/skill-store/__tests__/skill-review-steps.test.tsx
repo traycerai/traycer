@@ -222,6 +222,19 @@ function stepButton(
   return within(review).getByRole("button", { name });
 }
 
+/** The widest position the stepper holds its width for, beside the visible `position`. */
+function widestPositionBeside(
+  review: HTMLElement,
+  position: string,
+): string | null {
+  return (
+    within(review)
+      .getByText(position)
+      .closest("[data-widest]")
+      ?.getAttribute("data-widest") ?? null
+  );
+}
+
 function decisionsAreOff(review: HTMLElement): boolean {
   return (["Accept", "Decline"] as const).every((choice) =>
     within(review)
@@ -573,6 +586,42 @@ describe("the stepper in a review's header", () => {
     expect(
       within(review).queryByRole("button", { name: "Next change" }),
     ).toBeNull();
+  });
+
+  it("holds the width of its widest position, so a step from 9 to 10 leaves Previous where it was", async () => {
+    const names = [
+      "alpha",
+      "beta",
+      "gamma",
+      "delta",
+      "epsilon",
+      "zeta",
+      "eta",
+      "theta",
+      "iota",
+      "kappa",
+    ];
+    const skills = names.map((name, index) =>
+      skillWaiting(name, [
+        changeOn(name, `${name}-w`, minutesAgo(100 - 5 * index)),
+      ]),
+    );
+    mountSkillsPage(shellOf(...skills), "team", "admin");
+    const user = userEvent.setup();
+    await openReviewAt(user, 0);
+    let review = await reviewShowing("alpha", "alpha-w");
+    expect(widestPositionBeside(review, "1 of 10")).toBe("10 of 10");
+
+    for (const name of names.slice(1, 9)) {
+      await user.click(stepButton(review, "Next change"));
+      review = await reviewShowing(name, `${name}-w`);
+    }
+    // The position is found once: the held copy is CSS content, not text.
+    expect(widestPositionBeside(review, "9 of 10")).toBe("10 of 10");
+
+    await user.click(stepButton(review, "Next change"));
+    review = await reviewShowing("kappa", "kappa-w");
+    expect(widestPositionBeside(review, "10 of 10")).toBe("10 of 10");
   });
 
   it("opens with the focus on the review itself, not on a Previous change that leads nowhere", async () => {
