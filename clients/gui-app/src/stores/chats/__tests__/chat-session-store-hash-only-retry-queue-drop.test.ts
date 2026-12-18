@@ -620,11 +620,11 @@ it("keeps the remote connection when a store subscriber throws while the dropped
     browserAnnotations: [],
   });
   const fault = new Error("subscriber failed");
-  // Only the fault itself is recorded: another uncaught error is not taken
-  // for it.
+  // Every uncaught error is recorded: the suite ignores them by config, so a
+  // stray one must fail this case rather than pass unseen.
   const surfaced: unknown[] = [];
   const onUncaught = (error: unknown): void => {
-    if (error === fault) surfaced.push(error);
+    surfaced.push(error);
   };
   process.on("uncaughtException", onUncaught);
   // It throws once, at the settle, and not again at the store's teardown.
