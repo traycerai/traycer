@@ -190,6 +190,11 @@ export const CHAT_STATE_FIELD_ACCOUNTING = {
   heldUpdates: true,
   portForwards: true,
   personWrite: true,
+  chatRole: true,
+  accessVerdict: true,
+  publication: true,
+  accessVerdictEpoch:
+    "epoch number or null, included in the fixed store charge",
   pendingBackgroundStops: true,
   pendingBackgroundStopAll: true,
   pendingBackgroundSessionStop: true,

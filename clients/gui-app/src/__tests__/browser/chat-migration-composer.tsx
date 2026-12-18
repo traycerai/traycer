@@ -19,6 +19,7 @@ import {
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { Message } from "@traycer/protocol/persistence/epic/schemas";
+import type { ChatRoleFact } from "@traycer/protocol/host/agent/gui/chat-subscribe-access-publication";
 import { ChatTile } from "@/components/epic-canvas/renderers/chat-tile";
 import {
   forgetChatCreatedHere,
@@ -211,6 +212,9 @@ function sendSnapshot(callbacks: ChatStreamCallbacks, asking: boolean): void {
         pinnedUserProviderHandle: null,
       },
       access: { role: "owner", ownerUserId: OWNER_ID, canAct: true },
+      chatRole: { kind: "bot" },
+      accessVerdict: { kind: "allowed" },
+      publication: { kind: "published" },
       queue: { status: "idle", items: [] },
       runStatus: asking ? "running" : "idle",
       turnInProgress: asking,
@@ -284,6 +288,7 @@ __setChatStreamClientFactoryForTests((_epicId, _chatId, callbacks) => {
     },
     sameTurnSteeringProtocolSupported: () => true,
     queuedWorktreeIntentProtocolSupported: () => true,
+    accessPublicationProtocolSupported: () => true,
     draftBlobBridgeSupported: () => false,
     requestTranscriptRange: () => undefined,
     requestResnapshot: () => undefined,
@@ -390,9 +395,42 @@ function askQuestion(): void {
   sendSnapshot(stream, true);
 }
 
+const REASON_VERDICT_CODES: Readonly<
+  Record<Reason, "updating" | "set-aside" | "unchecked-unreachable">
+> = {
+  updating: "updating",
+  "set-aside": "set-aside",
+  unchecked: "unchecked-unreachable",
+};
+
+const REASON_CHAT_ROLES: Readonly<Record<Reason, ChatRoleFact>> = {
+  updating: { kind: "historical", historical: { state: "updating" } },
+  "set-aside": { kind: "historical", historical: { state: "set-aside" } },
+  unchecked: {
+    kind: "historical",
+    historical: { state: "unchecked", reason: "unreachable" },
+  },
+};
+
 function giveReason(reason: Reason): void {
   forgetChatCreatedHere(CHAT_ID);
   setResult(REASONS[reason]);
+  stream?.onAccessPublicationChanged({
+    kind: "accessPublicationChanged",
+    hasBinaryPayload: false,
+    epicId: EPIC_ID,
+    chatId: CHAT_ID,
+    chatRole: REASON_CHAT_ROLES[reason],
+    accessVerdict: {
+      kind: "refused",
+      code: REASON_VERDICT_CODES[reason],
+    },
+    publication: {
+      kind: "owed",
+      reason: "unlabelled",
+      disposition: "retryable",
+    },
+  });
 }
 
 const HARNESS = guiHarnessOptionSchema.parse({
@@ -542,9 +580,31 @@ createRoot(container).render(<RouterProvider router={router} />);
 window.__migrationComposer = {
   ready: true,
   giveReason,
-  endReason,
+  endReason: () => {
+    endReason();
+    stream?.onAccessPublicationChanged({
+      kind: "accessPublicationChanged",
+      hasBinaryPayload: false,
+      epicId: EPIC_ID,
+      chatId: CHAT_ID,
+      chatRole: { kind: "bot" },
+      accessVerdict: { kind: "allowed" },
+      publication: { kind: "published" },
+    });
+  },
   sent: () => [...sentFrames],
   askQuestion,
-  labelAgent: () => listChat("agent"),
+  labelAgent: () => {
+    listChat("agent");
+    stream?.onAccessPublicationChanged({
+      kind: "accessPublicationChanged",
+      hasBinaryPayload: false,
+      epicId: EPIC_ID,
+      chatId: CHAT_ID,
+      chatRole: { kind: "agent" },
+      accessVerdict: { kind: "refused", code: "agent" },
+      publication: { kind: "published" },
+    });
+  },
   setDarkTheme: () => useSettingsStore.getState().setTheme("dark"),
 };

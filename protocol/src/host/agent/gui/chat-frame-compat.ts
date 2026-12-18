@@ -13,6 +13,10 @@ export {
   CHAT_SUBSCRIBE_TRIGGER_PROPOSAL_MINOR,
 } from "./chat-subscribe-connector-minors";
 import { chatSubscribeSupportsHeldRecords } from "./chat-subscribe-held-records";
+export {
+  CHAT_SUBSCRIBE_ACCESS_PUBLICATION_MINOR,
+  chatSubscribeSupportsAccessPublication,
+} from "./chat-subscribe-access-publication";
 /**
  * Version-aware projections for the `chat.subscribe` stream that both ends
  * need and neither owns alone.

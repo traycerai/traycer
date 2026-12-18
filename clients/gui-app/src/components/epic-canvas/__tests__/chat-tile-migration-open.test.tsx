@@ -21,7 +21,7 @@ import {
   renderChatTile,
   resetQueueEditTileTest,
 } from "./chat-tile-queue-edit-harness";
-import { NAMED, NAMED_UNCHECKED } from "./chat-tile-migration-reason-harness";
+import { NAMED } from "./chat-tile-migration-reason-harness";
 
 // What a tile reads when the chat's reason is known before it mounts (a saved
 // or restored tab, or an explicit open): a set-aside chat reads nothing, and
@@ -48,20 +48,49 @@ const DONE: ChatMigrationResult = {
 
 const streams = { opened: 0 };
 
+const streamVerdict = {
+  value: null as {
+    readonly code: "updating" | "unchecked-no-evidence";
+  } | null,
+};
+
 beforeEach(() => {
   resetQueueEditTileTest();
   hostState.turnRunning = false;
   streams.opened = 0;
+  streamVerdict.value = null;
   __setChatStreamClientFactoryForTests((_epicId, _chatId, callbacks) => {
     streams.opened += 1;
     setTimeout(() => {
       callbacks.onConnectionStatus("open", null, null, null);
       emitChatSnapshot(callbacks, "owner", []);
+      if (streamVerdict.value !== null) {
+        callbacks.onAccessPublicationChanged({
+          kind: "accessPublicationChanged",
+          hasBinaryPayload: false,
+          epicId: EPIC_ID,
+          chatId: CHAT_ARTIFACT.id,
+          chatRole:
+            streamVerdict.value.code === "updating"
+              ? { kind: "historical", historical: { state: "updating" } }
+              : {
+                  kind: "historical",
+                  historical: { state: "unchecked", reason: "no-evidence" },
+                },
+          accessVerdict: { kind: "refused", code: streamVerdict.value.code },
+          publication: {
+            kind: "owed",
+            reason: "unlabelled",
+            disposition: "retryable",
+          },
+        });
+      }
     }, 0);
     const client: ChatStreamClientHandle = {
       sendAction: () => undefined,
       sameTurnSteeringProtocolSupported: () => true,
       queuedWorktreeIntentProtocolSupported: () => true,
+      accessPublicationProtocolSupported: () => true,
       draftBlobBridgeSupported: () => true,
       requestTranscriptRange: () => undefined,
       requestResnapshot: () => undefined,
@@ -173,12 +202,13 @@ describe("a tile mounted on a chat whose reason is already known", () => {
   });
 
   it.each([
-    ["being updated", { kindlessAreUpdating: true }, UPDATING_NOTICE],
-    ["not checked", { uncheckedChatIds: NAMED_UNCHECKED }, UNCHECKED_NOTICE],
+    ["being updated", "updating", UPDATING_NOTICE],
+    ["not checked", "unchecked-no-evidence", UNCHECKED_NOTICE],
   ] as const)(
     "opens the transcript of a chat %s, with its notice in place of the message box",
-    async (_name, result, notice) => {
-      await mountTileKnowing(result);
+    async (_name, code, notice) => {
+      streamVerdict.value = { code };
+      await mountTileKnowing({});
 
       await transcriptShown();
 

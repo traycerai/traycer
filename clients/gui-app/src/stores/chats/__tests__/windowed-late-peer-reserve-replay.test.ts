@@ -144,6 +144,7 @@ const WINDOWED_FRAME_ROUTES: WindowedFrameRoutes = {
   portForwardsChanged: (cb, frame) => cb.onPortForwardsChanged(frame),
   heldUpdatesChanged: (cb, frame) => cb.onHeldUpdatesChanged(frame),
   personWriteChanged: (cb, frame) => cb.onPersonWriteChanged(frame),
+  accessPublicationChanged: (cb, frame) => cb.onAccessPublicationChanged(frame),
   thinkingTokens: (cb, frame) => cb.onThinkingTokens(frame),
   requestOpened: (cb, frame) => cb.onRequestFrame(frame),
   requestChanged: (cb, frame) => cb.onRequestFrame(frame),
