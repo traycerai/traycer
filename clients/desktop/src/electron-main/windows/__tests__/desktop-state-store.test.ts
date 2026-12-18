@@ -295,6 +295,95 @@ describe("DesktopStateStore writes", () => {
     }
   });
 
+  it("keeps a retired account's pending legacy claim, for its return alone", async () => {
+    const alice = credentialAccountHash("alice");
+    const bob = credentialAccountHash("bob");
+    const row = draft("legacy-draft");
+    const seed = new DesktopStateStore({ filePath, logger });
+    await seed.load();
+    await afterBatch(
+      seed.setWindowSnapshot("window-a", {
+        ...snapshotWithTab("tab-a", "Alpha"),
+        epicTabs: [],
+        activeTabId: null,
+        landingDrafts: [row],
+        activeLandingDraftId: row.id,
+      }),
+    );
+    const mounted = async (hash: string) => {
+      const store = new DesktopStateStore({ filePath, logger });
+      await store.load();
+      store.isolateLanding();
+      const ledger = unreadLedger();
+      ledger.read({ generation: 0, cutoff: 0 });
+      const stop = store.bindClearFence(ledger);
+      await store.mountLandingAccount(
+        hash,
+        () => true,
+        () => true,
+      );
+      return { store, stop };
+    };
+    const holdsLegacy = (store: DesktopStateStore) =>
+      JSON.stringify(store.getWindowSnapshots()).includes(row.id);
+
+    const store = new DesktopStateStore({ filePath, logger });
+    await store.load();
+    store.isolateLanding();
+    const ledger = unreadLedger();
+    ledger.read({ generation: 0, cutoff: 0 });
+    const stop = store.bindClearFence(ledger);
+    try {
+      // Alice's claim is queued behind the write batch when she retires.
+      const claim = store.claimUnclaimedLanding(alice);
+      const retired = store.retireAccount(alice);
+      await afterBatch(Promise.all([claim, retired]));
+      await store.flush();
+    } finally {
+      stop();
+    }
+
+    expect(
+      JSON.parse(await readFile(filePath, "utf8")).landingByAccount[alice],
+    ).toMatchObject({
+      windows: {
+        "window-a": {
+          landingDrafts: [{ id: row.id }],
+          activeLandingDraftId: row.id,
+        },
+      },
+    });
+
+    await store.mountLandingAccount(
+      bob,
+      () => true,
+      () => true,
+    );
+    expect(holdsLegacy(store)).toBe(false);
+    const coldBob = await mounted(bob);
+    expect(holdsLegacy(coldBob.store)).toBe(false);
+    coldBob.stop();
+    await coldBob.store.flush();
+
+    store.resumeAccount(alice);
+    await store.mountLandingAccount(
+      alice,
+      () => true,
+      () => true,
+    );
+    expect(store.getWindowSnapshots()["window-a"]).toMatchObject({
+      landingDrafts: [{ id: row.id }],
+      activeLandingDraftId: row.id,
+    });
+    const coldAlice = await mounted(alice);
+    expect(coldAlice.store.getWindowSnapshots()["window-a"]).toMatchObject({
+      landingDrafts: [{ id: row.id }],
+      activeLandingDraftId: row.id,
+    });
+    coldAlice.stop();
+    await coldAlice.store.flush();
+  });
+
   it("acknowledges a repeated window update with the saved revision and bytes", async () => {
     const store = new DesktopStateStore({ filePath, logger });
     await store.load();

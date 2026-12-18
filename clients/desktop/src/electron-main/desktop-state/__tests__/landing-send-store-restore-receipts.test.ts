@@ -110,10 +110,12 @@ afterEach(async () => {
 /**
  * A process start on the same folder: the service's slots are empty again.
  * `seed` runs after the preference file loads and before the store reinstalls
- * its saved restores.
+ * its saved restores. With `load` false the store has not read its own file
+ * yet, so its first read is whatever the test calls first.
  */
 async function startProcessSeeded(
   seed: (service: DesktopStateService) => void,
+  load: boolean,
 ): Promise<Process> {
   const clock = new FakeClock(10_000);
   const service = new DesktopStateService({
@@ -132,37 +134,14 @@ async function startProcessSeeded(
     logger: quiet,
     ledger: service,
   });
-  store.load();
+  if (load) store.load();
   const started = { service, store };
   processes.push(started);
   return started;
 }
 
 function startProcess(): Promise<Process> {
-  return startProcessSeeded(() => undefined);
-}
-
-/** A process start whose store has not read its file yet. */
-async function startProcessUnloaded(): Promise<Process> {
-  const clock = new FakeClock(10_000);
-  const service = new DesktopStateService({
-    directory,
-    routes: DESKTOP_STATE_ROUTES,
-    fs: nodeDesktopStateFs,
-    clock,
-    logger: quiet,
-  });
-  await service.load();
-  const store = new LandingSendStore({
-    directory,
-    fs,
-    clock,
-    logger: quiet,
-    ledger: service,
-  });
-  const started = { service, store };
-  processes.push(started);
-  return started;
+  return startProcessSeeded(() => undefined, true);
 }
 
 function chatSendOf(
@@ -186,6 +165,14 @@ function chatSendOf(
       ],
     },
   };
+}
+
+async function savedRestoreClaimIds(): Promise<string[]> {
+  const saved: { body: { restoreReceipts: { claim: { id: string } }[] } } =
+    JSON.parse(
+      await readFile(join(directory, LANDING_SENDS_FILE_NAME), "utf8"),
+    );
+  return saved.body.restoreReceipts.map(({ claim }) => claim.id);
 }
 
 async function savedChatSendIds(): Promise<string[]> {
@@ -368,7 +355,7 @@ it("puts back the latest of two restores of one row over the earlier one after a
 
   const second = await startProcessSeeded((service) => {
     service.admitDraftAuthorEdit(editOf(draftId, "editor-1", 1, "first"));
-  });
+  }, true);
 
   expect(slotOf(second)).toMatchObject({
     editId: "editor-1:2",
@@ -393,12 +380,12 @@ it("puts back the latest restore of a row again after a restart that stopped bef
     service.admitDraftAuthorEdit(editOf(draftId, "editor-1", 1, "first"));
   };
 
-  const second = await startProcessSeeded(holdEarlierRestore);
+  const second = await startProcessSeeded(holdEarlierRestore, true);
   expect(slotOf(second)).toMatchObject({ editId: "editor-1:2" });
   // The process stops here: the put-back's queued preference write is never
   // flushed, so the preference file still holds the earlier restore.
   second.store.dispose();
-  const third = await startProcessSeeded(holdEarlierRestore);
+  const third = await startProcessSeeded(holdEarlierRestore, true);
 
   expect(slotOf(third)).toMatchObject({
     editId: "editor-1:2",
@@ -411,7 +398,7 @@ it("keeps a sibling's later edit of the row over the saved restores at restart",
 
   const second = await startProcessSeeded((service) => {
     service.admitDraftAuthorEdit(editOf(draftId, "editor-2", 1, "sibling"));
-  });
+  }, true);
 
   expect(slotOf(second)).toMatchObject({
     editId: "editor-2:1",
@@ -469,7 +456,7 @@ it("keeps a retired account's restore receipts when its retirement is the store'
   first.store.dispose();
   await first.service.flush();
 
-  const second = await startProcessUnloaded();
+  const second = await startProcessSeeded(() => undefined, false);
   const fence = second.service.clearFence();
   if (fence === null) throw new Error("expected a readable Clear fence");
   second.store.retireAccount(credentialAccountHash(ACCOUNT), fence);
@@ -480,6 +467,41 @@ it("keeps a retired account's restore receipts when its retirement is the store'
   expect(answer(third.store, restoreRequest(third.store, CLAIM))).toEqual({
     kind: "draft-restore-claimed",
     acknowledged: false,
+  });
+});
+
+it("does not put a retired account's restore back when its retirement is the store's first read, though the preference write was lost", async () => {
+  const first = await startProcess();
+  answer(first.store, restoreRequest(first.store, CLAIM));
+  // The process stops before the restore's preference write is flushed.
+  first.store.dispose();
+
+  const second = await startProcessSeeded(() => undefined, false);
+  const fence = second.service.clearFence();
+  if (fence === null) throw new Error("expected a readable Clear fence");
+  second.store.retireAccount(credentialAccountHash(ACCOUNT), fence);
+
+  expect(second.service.currentDraftSlotId(ADDRESS)).toBeNull();
+  expect(await savedRestoreClaimIds()).toEqual([CLAIM.id]);
+});
+
+it("keeps a retired account's acknowledged receipt when its retirement is the store's first read, though its row is in the preference record", async () => {
+  const first = await startProcess();
+  answer(first.store, restoreRequest(first.store, CLAIM));
+  answer(first.store, { kind: "acknowledge-draft-restore", claim: CLAIM });
+  first.store.dispose();
+  await first.service.flush();
+
+  const second = await startProcessSeeded(() => undefined, false);
+  const fence = second.service.clearFence();
+  if (fence === null) throw new Error("expected a readable Clear fence");
+  const hash = credentialAccountHash(ACCOUNT);
+  second.store.retireAccount(hash, fence);
+  second.store.resumeAccount(hash);
+
+  expect(answer(second.store, restoreRequest(second.store, CLAIM))).toEqual({
+    kind: "draft-restore-claimed",
+    acknowledged: true,
   });
 });
 

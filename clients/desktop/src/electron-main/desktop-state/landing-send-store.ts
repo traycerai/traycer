@@ -1409,7 +1409,8 @@ export class LandingSendStore {
    * restore is put back keeps all its receipts until a later start finds that
    * restore in the preference file: the put-back is queued there, and the
    * earlier ones name what it may be put back over again if it does not land.
-   * A retired account's restores are kept as they are and never put back.
+   * A retired account's restores are kept as they are and not put back while
+   * it is retired in this run.
    */
   private reinstallSavedRestores(): void {
     const state = this.readyState();

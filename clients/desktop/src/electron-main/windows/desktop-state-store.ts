@@ -548,7 +548,8 @@ export class DesktopStateStore {
 
   /**
    * Seal the departing account's section, its task tabs and landing drafts
-   * alike, until it signs in again. Only a Clear removes them.
+   * alike, until it signs in again. A Clear removes its drafts and keeps its
+   * task tabs, as for every account.
    */
   async retireAccount(hash: string): Promise<void> {
     this.retiredAccounts.add(hash);
