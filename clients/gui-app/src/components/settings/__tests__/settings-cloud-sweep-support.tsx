@@ -754,6 +754,11 @@ export function registerSweepHarness(shell: WindowShell): void {
     });
     harness.auth.listSandboxes = () =>
       Promise.resolve({ kind: "ok", response: { sandboxes: [] } });
+    // Nobody invited the signed-in person: the Environments page reads
+    // invitations from authn, and an unserved read draws its teams-failed
+    // notice, which is not what these windows are about.
+    harness.auth.listEnvironmentInvitations = () =>
+      Promise.resolve({ invitations: [] });
     recordStudioManifest();
     serveFromCloud();
   });
