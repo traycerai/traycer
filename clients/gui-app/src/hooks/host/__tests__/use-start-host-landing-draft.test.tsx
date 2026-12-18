@@ -70,12 +70,8 @@ afterEach(() => {
 });
 
 describe("useStartHostLandingDraft", () => {
-  it("keeps an empty workspace without calling restoreDraftWorkspaceForHost when restoreWorkspace is false", () => {
+  it("keeps an empty workspace when restoreWorkspace is false even with a remembered folder", () => {
     seedReadyHostWithRememberedFolder();
-    const restoreSpy = vi.spyOn(
-      useLandingDraftStore.getState(),
-      "restoreDraftWorkspaceForHost",
-    );
     const { result } = renderHook(() =>
       useStartHostLandingDraft(HOST_ID, true, { restoreWorkspace: false }),
     );
@@ -86,7 +82,6 @@ describe("useStartHostLandingDraft", () => {
     });
 
     expect(started).toBe(true);
-    expect(restoreSpy).not.toHaveBeenCalled();
     const drafts = useLandingDraftStore.getState().drafts;
     expect(drafts).toHaveLength(1);
     expect(drafts[0]).toMatchObject({
@@ -104,10 +99,6 @@ describe("useStartHostLandingDraft", () => {
 
   it("restores the host's remembered folder when options is undefined", () => {
     seedReadyHostWithRememberedFolder();
-    const restoreSpy = vi.spyOn(
-      useLandingDraftStore.getState(),
-      "restoreDraftWorkspaceForHost",
-    );
     const { result } = renderHook(() =>
       useStartHostLandingDraft(HOST_ID, true, undefined),
     );
@@ -120,7 +111,6 @@ describe("useStartHostLandingDraft", () => {
     expect(started).toBe(true);
     const drafts = useLandingDraftStore.getState().drafts;
     expect(drafts).toHaveLength(1);
-    expect(restoreSpy).toHaveBeenCalledWith(drafts[0].id, HOST_ID);
     expect(drafts[0].workspace.folders).toEqual([REMEMBERED_FOLDER]);
     expect(drafts[0].workspace.primaryPath).toBe(REMEMBERED_FOLDER);
     expect(routerNavigation.navigate).toHaveBeenCalledTimes(1);

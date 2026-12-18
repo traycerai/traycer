@@ -1100,6 +1100,87 @@ describe("2 changes competing review dialog", () => {
     ).toBeTruthy();
     expect(noticeIsShown("This changed while you were looking.")).toBe(false);
   });
+
+  it("keeps the competing footer mounted across the post-write reread after a single-change review gains a competing change", async () => {
+    const beta = ordinaryChangeSkill(
+      "beta",
+      "beta-w1",
+      "Beta rules.",
+      minutesAgo(60),
+    );
+    const gamma = ordinaryChangeSkill(
+      "gamma",
+      "gamma-w1",
+      "Gamma rules.",
+      minutesAgo(20),
+    );
+    const secondChange = waitingChange({
+      version: "beta-w2",
+      name: "beta",
+      by: byBot("Release bot"),
+      reason: "Second competing edit.",
+      at: minutesAgo(10),
+    });
+    const shell = shellWithSettlement([beta, gamma]);
+    shell.addVersion(
+      "beta-w2",
+      { "SKILL.md": "Proposed beta-w2 for beta.\n" },
+      { name: "beta" },
+    );
+    const { harness } = mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const strip = await screen.findByRole("region", { name: "Needs approval" });
+
+    await user.click(needsApprovalRowButton(strip, "beta", false));
+    const dialog = await screen.findByRole("dialog", { name: "beta" });
+    expect(within(dialog).queryByRole("tablist")).toBeNull();
+    expect(within(dialog).getByText(/Change from Dana/)).toBeTruthy();
+
+    shell.skills = [{ ...beta, waiting: [beta.waiting[0], secondChange] }, gamma];
+    await act(async () => {
+      await harness.queryClient.invalidateQueries({
+        queryKey: skillStoreQueryKeys.list(SIGNED_IN_USER, ENVIRONMENT_ID),
+      });
+    });
+
+    expect(await within(dialog).findByRole("tablist")).toBeTruthy();
+    expect(within(dialog).getByText("2 changes waiting")).toBeTruthy();
+    await within(dialog).findByTestId("diff-patch");
+    const acceptDana = within(dialog).getByRole("button", {
+      name: "Accept Dana's",
+    });
+    await waitFor(() => expect(acceptDana.hasAttribute("disabled")).toBe(false));
+
+    const listCallsBefore = shell.callsTo("list").length;
+    const releaseList = shell.hold("list");
+    try {
+      await user.click(acceptDana);
+      await waitFor(() => expect(shell.writes()).toHaveLength(1));
+      await waitFor(() =>
+        expect(shell.callsTo("list").length).toBeGreaterThan(listCallsBefore),
+      );
+
+      const held = screen.getByRole("dialog", { name: "beta" });
+      expect(within(held).getByRole("tablist")).toBeTruthy();
+      expect(
+        within(held)
+          .getByRole("button", { name: "Accept Dana's" })
+          .hasAttribute("disabled"),
+      ).toBe(true);
+      expect(
+        within(held)
+          .getByRole("button", { name: "Decline both" })
+          .hasAttribute("disabled"),
+      ).toBe(true);
+    } finally {
+      releaseList();
+    }
+
+    expect(
+      await screen.findByRole("dialog", { name: "gamma" }),
+    ).toBeTruthy();
+    expect(noticeIsShown("This changed while you were looking.")).toBe(false);
+  });
 });
 
 describe("Needs approval selection lifecycle and bulk settlement outcomes", () => {

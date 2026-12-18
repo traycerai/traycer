@@ -112,3 +112,72 @@ for (const width of WIDTHS_UNDER_28REM) {
     );
   });
 }
+
+test("collapses Review with an agent to icon-only at 520px without overflowing Needs approval", async ({
+  page,
+}) => {
+  await page.goto(`${fixture("skill-list-narrow")}?width=520`);
+  const section = page.getByRole("region", { name: "Needs approval" });
+  await expect(section).toBeVisible();
+
+  const sectionMeasure = await measureOf(section);
+  expect(sectionMeasure.scrollWidth).toBeLessThanOrEqual(
+    sectionMeasure.clientWidth,
+  );
+
+  const agentButton = section.getByRole("button", {
+    name: "Review with an agent",
+  });
+  await expect(agentButton).toBeVisible();
+  const labelBox = await boxOf(agentButton.locator("span"));
+  expect(labelBox.width).toBeLessThanOrEqual(1);
+  expect(labelBox.height).toBeLessThanOrEqual(1);
+  const sectionBox = await boxOf(section);
+  const buttonBox = await boxOf(agentButton);
+  expect(buttonBox.x + buttonBox.width).toBeLessThanOrEqual(
+    sectionBox.x + sectionBox.width + 1,
+  );
+});
+
+const NEEDS_APPROVAL_DESCRIPTIONS = [
+  "Verify release notes and compliance checklist before tagging.",
+  "Team review rules with compliance gates.",
+] as const;
+
+for (const width of [640, 760, 900] as const) {
+  test(`gives every Needs approval description readable width without overflow at ${String(width)}px`, async ({
+    page,
+  }) => {
+    await page.goto(`${fixture("skill-list-narrow")}?width=${String(width)}`);
+    const section = page.getByRole("region", { name: "Needs approval" });
+    await expect(section).toBeVisible();
+
+    const sectionMeasure = await measureOf(section);
+    expect(sectionMeasure.scrollWidth).toBeLessThanOrEqual(
+      sectionMeasure.clientWidth,
+    );
+    const sectionBox = await boxOf(section);
+
+    for (const rowPattern of [/release-gate/, /traycer-review/]) {
+      const row = section.getByRole("button", { name: rowPattern });
+      await expect(row).toBeVisible();
+      const rowMeasure = await measureOf(row);
+      expect(rowMeasure.scrollWidth).toBeLessThanOrEqual(rowMeasure.clientWidth);
+      const rowBox = await boxOf(row);
+      expect(rowBox.x + rowBox.width).toBeLessThanOrEqual(
+        sectionBox.x + sectionBox.width + 1,
+      );
+    }
+
+    for (const description of NEEDS_APPROVAL_DESCRIPTIONS) {
+      const text = section.getByText(description, { exact: true });
+      await expect(text).toBeVisible();
+      const descMeasure = await measureOf(text);
+      expect(descMeasure.clientWidth).toBeGreaterThanOrEqual(60);
+      const descBox = await boxOf(text);
+      expect(descBox.x + descBox.width).toBeLessThanOrEqual(
+        sectionBox.x + sectionBox.width + 1,
+      );
+    }
+  });
+}
