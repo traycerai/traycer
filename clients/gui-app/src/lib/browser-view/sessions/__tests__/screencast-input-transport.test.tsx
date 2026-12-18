@@ -1158,6 +1158,37 @@ describe("screencast input transport", () => {
     expect(pointerFrames.map(frameSeq)).toEqual([0, 1, 2, 3, 4, 5, 6]);
   });
 
+  it("cancels a native finger still down when input turns off, under the arm that started it", () => {
+    const mounted = mountController({
+      readHostIsMac: () => null,
+      readNativeTouch: () => true,
+    });
+    paintVideo(mounted, 4);
+    mounted.controller.setInputTransport(channelRecorder().transport);
+    armViaGesture(mounted, 1);
+
+    touchAt(mounted.overlay, "pointerDown", {
+      clientX: 200,
+      clientY: 300,
+      buttons: 1,
+    });
+    mounted.controller.setInputEnabled(false);
+
+    const sent = mounted.sent.filter(
+      (frame) => frame.kind === "pointer" || frame.kind === "disarm",
+    );
+    expect(kinds(sent)).toEqual([
+      "pointer:touchStart",
+      "pointer:touchCancel",
+      "disarm",
+    ]);
+    const [start, cancel] = sent;
+    expect(cancel).toMatchObject({
+      armEpoch: 1,
+      touchId: start.kind === "pointer" ? start.touchId : null,
+    });
+  });
+
   it("ends an already-dragged native gesture at the lift's own point without an extra move", () => {
     const mounted = mountController({
       readHostIsMac: () => null,
