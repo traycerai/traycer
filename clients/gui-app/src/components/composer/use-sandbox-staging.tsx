@@ -78,7 +78,7 @@ import { wakeSandboxOnPick } from "@/lib/sandboxes/sandbox-wake";
 import {
   SANDBOX_DEFAULT_IDLE_MINUTES,
   sandboxAwakeTodayMs,
-  sandboxDestroysWhenIdle,
+  sandboxIdleKind,
   sandboxPublicState,
   sandboxShapeAndCostLine,
   sandboxShapeLine,
@@ -1024,9 +1024,14 @@ function teamSandboxTerms(
 /** What idling does to an agent's sandbox, inside its picker line. */
 function agentSandboxIdleClause(summary: SandboxSummary): string {
   const minutes = summary.idleMinutes ?? SANDBOX_DEFAULT_IDLE_MINUTES;
-  if (sandboxDestroysWhenIdle(summary)) return burstIdleShortLine(minutes);
-  if (summary.setupBuild === true) return SETUP_BUILD_REMOVAL_CLAUSE;
-  return idleClause(minutes);
+  switch (sandboxIdleKind(summary)) {
+    case "destroys":
+      return burstIdleShortLine(minutes);
+    case "setup-build":
+      return SETUP_BUILD_REMOVAL_CLAUSE;
+    case "suspends":
+      return idleClause(minutes);
+  }
 }
 
 /**

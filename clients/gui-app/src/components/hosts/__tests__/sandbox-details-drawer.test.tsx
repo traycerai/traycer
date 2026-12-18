@@ -549,6 +549,16 @@ describe("<SandboxDetailsDrawerHost />", () => {
       resting: null,
     },
     {
+      kind: "a kept setup build's",
+      overrides: {
+        burst: false,
+        setupBuild: true,
+        destroyAfterRestingMinutes: null,
+      },
+      idle: "removed when the setup build ends",
+      resting: null,
+    },
+    {
       kind: "an agent's with no resting period",
       overrides: { setupBuild: false, destroyAfterRestingMinutes: null },
       idle: "suspends after 10 idle min",

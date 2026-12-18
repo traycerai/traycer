@@ -35,12 +35,12 @@ import {
   configurationLabel,
   formatSandboxCost,
   formatSandboxDollars,
-  idleAndRestingLine,
   idleClause,
-  idleLine,
   restingClause,
+  SETUP_BUILD_REMOVAL_CLAUSE,
   SETUP_BUILD_REMOVAL_LINE,
   sandboxSizeLabel,
+  sentenceCase,
   NODE_DELETED_HISTORY_VERB,
   SANDBOX_NODE_DELETED_CODE,
   type SandboxConfigurationCopy,
@@ -682,14 +682,20 @@ export function sandboxRetentionIsWithdrawn(summary: SandboxSummary): boolean {
 }
 
 /**
- * A failed agent's sandbox: the server destroys it once idle, so its own
- * idle sentence still holds. Every other agent sandbox suspends when idle,
- * as an ordinary one does.
+ * What ends a row's idle period, from what the server reports for it: a
+ * failed agent's sandbox is destroyed once idle (`destroys`), a setup build
+ * removes its own sandbox when the build ends, kept or not (`setup-build`),
+ * and every other sandbox suspends (`suspends`), an agent's as an ordinary
+ * one. Every surface that words an idle rule switches on this one answer.
  */
-export function sandboxDestroysWhenIdle(
-  summary: Pick<SandboxSummary, "burst" | "state">,
-): boolean {
-  return summary.burst && summary.state === "failed";
+export type SandboxIdleKind = "destroys" | "setup-build" | "suspends";
+
+export function sandboxIdleKind(
+  summary: Pick<SandboxSummary, "burst" | "state" | "setupBuild">,
+): SandboxIdleKind {
+  if (summary.burst && summary.state === "failed") return "destroys";
+  if (summary.setupBuild === true) return "setup-build";
+  return "suspends";
 }
 
 /**
@@ -712,69 +718,96 @@ export function sandboxKeepOffered(summary: SandboxSummary): boolean {
 
 /**
  * What this row does when it goes idle, and what decides how long it is then
- * kept, read only from what the server reports for it:
+ * kept, read only from what the server reports for it, as a clause inside a
+ * line (`… · suspends after 10 idle min · destroyed after 7 days suspended or
+ * stopped`):
  * - a failed agent's sandbox: `destroys itself after 10 idle minutes · files
  *   on it are lost then`;
- * - a setup build's sandbox, kept or not: `Removed when the setup build ends`;
+ * - a setup build's sandbox, kept or not: `removed when the setup build ends`;
  * - a withdrawn row, and an agent's sandbox whose resting is unreported
- *   (`sandboxRestingUnreported`): the idle clause alone, `Suspends after 10
+ *   (`sandboxRestingUnreported`): the idle clause alone, `suspends after 10
  *   idle min`. A withdrawn row is kept until its own `destroyAt` if it has one
  *   and the announced date otherwise, never by its resting policy;
- * - any other row, an agent's included: `Suspends after 10 idle min ·
+ * - any other row, an agent's included: `suspends after 10 idle min ·
  *   destroyed after 7 days suspended or stopped`.
  *
  * These readings are one decision about one row, so they are made here
  * rather than at each surface that draws them.
  */
-export function sandboxIdlePolicyLine(summary: SandboxSummary): string {
+function sandboxIdlePolicyClause(summary: SandboxSummary): string {
   const idleMinutes = idleMinutesOf(summary);
-  if (sandboxDestroysWhenIdle(summary)) return burstIdleLine(idleMinutes);
-  if (summary.setupBuild === true) return SETUP_BUILD_REMOVAL_LINE;
-  if (
-    sandboxRetentionIsWithdrawn(summary) ||
-    sandboxRestingUnreported(summary)
-  ) {
-    return idleLine(idleMinutes);
+  switch (sandboxIdleKind(summary)) {
+    case "destroys":
+      return burstIdleLine(idleMinutes);
+    case "setup-build":
+      return SETUP_BUILD_REMOVAL_CLAUSE;
+    case "suspends":
+      if (
+        sandboxRetentionIsWithdrawn(summary) ||
+        sandboxRestingUnreported(summary)
+      )
+        return idleClause(idleMinutes);
+      return `${idleClause(idleMinutes)} · ${restingClause(summary.destroyAfterRestingMinutes)}`;
   }
-  return idleAndRestingLine(idleMinutes, summary.destroyAfterRestingMinutes);
 }
 
 /**
- * An agent's sandbox at rest, which its idle rule no longer describes: the
- * day it will be removed, else its resting rule (`destroyed after 7 days
- * suspended or stopped`, `kept until you destroy it`). A setup build's says
- * the build removes it. `null` where nothing decides it: a withdrawn row,
- * whose retention the resting policy no longer decides, and a row whose
+ * The same rule where it starts a line (`Suspends after 10 idle min ·
+ * destroyed after 7 days suspended or stopped`). A failed agent's sentence
+ * keeps its own lowercase start.
+ */
+export function sandboxIdlePolicyLine(summary: SandboxSummary): string {
+  const clause = sandboxIdlePolicyClause(summary);
+  return sandboxIdleKind(summary) === "destroys"
+    ? clause
+    : sentenceCase(clause);
+}
+
+/**
+ * How long a row at rest is kept, as a clause: `removed when the setup build
+ * ends` for a setup build's, `Will be removed on Nov 1` once a date is set,
+ * `kept until you destroy it` on a row that rests forever, else what
+ * `pendingPeriod` says of a period whose date has not arrived yet. `null`
+ * where nothing decides it: a withdrawn row, whose retention the resting
+ * policy no longer decides (`sandboxRetentionIsWithdrawn`), and a row whose
  * resting is unreported.
+ */
+function restingRetentionClause(
+  summary: SandboxSummary,
+  pendingPeriod: (minutes: number) => string | null,
+): string | null {
+  if (sandboxIdleKind(summary) === "setup-build")
+    return SETUP_BUILD_REMOVAL_CLAUSE;
+  if (sandboxRetentionIsWithdrawn(summary)) return null;
+  if (summary.destroyAt !== null) return sandboxRemovalLine(summary.destroyAt);
+  if (sandboxRestingUnreported(summary)) return null;
+  const period = summary.destroyAfterRestingMinutes;
+  // `0` is never, as the server spells it.
+  if (period === null || period === 0) return KEPT_UNTIL_YOU_DESTROY_IT;
+  return pendingPeriod(period);
+}
+
+/**
+ * An agent's sandbox at rest, which its idle rule no longer describes, on a
+ * line of its own: the day it will be removed, else its resting rule
+ * (`destroyed after 7 days suspended or stopped`, `kept until you destroy
+ * it`). A setup build's says the build removes it.
  */
 export function sandboxRestingPolicyLine(
   summary: SandboxSummary,
 ): string | null {
-  if (summary.setupBuild === true) return SETUP_BUILD_REMOVAL_LINE;
-  if (sandboxRetentionIsWithdrawn(summary)) return null;
-  if (summary.destroyAt !== null) return sandboxRemovalLine(summary.destroyAt);
-  if (sandboxRestingUnreported(summary)) return null;
-  return restingClause(summary.destroyAfterRestingMinutes);
+  if (sandboxIdleKind(summary) === "setup-build")
+    return SETUP_BUILD_REMOVAL_LINE;
+  return restingRetentionClause(summary, restingClause);
 }
 
 /**
- * `Will be removed on Nov 1`, or `kept until you destroy it` on
- * a row that rests forever. `null` while a period is set but its date has not
- * arrived yet: a default drawn before the value would flash the wrong claim,
- * and `null` on a withdrawn row, whose retention the resting policy no longer
- * decides (`sandboxRetentionIsWithdrawn`), and on a row whose resting is
- * unreported. A setup build's sandbox says the build removes it.
+ * The resting clause of a row's clock line. `null` while a period is set but
+ * its date has not arrived yet: a default drawn before the value would flash
+ * the wrong claim.
  */
 function restingDestroyClause(summary: SandboxSummary): string | null {
-  if (summary.setupBuild === true) return SETUP_BUILD_REMOVAL_LINE;
-  if (sandboxRetentionIsWithdrawn(summary)) return null;
-  if (summary.destroyAt !== null) {
-    return sandboxRemovalLine(summary.destroyAt);
-  }
-  if (sandboxRestingUnreported(summary)) return null;
-  const period = summary.destroyAfterRestingMinutes;
-  // `0` is never, as the server spells it.
-  return period === null || period === 0 ? KEPT_UNTIL_YOU_DESTROY_IT : null;
+  return restingRetentionClause(summary, () => null);
 }
 
 /** The suspended row's promise: what a suspended sandbox does next. */
@@ -864,8 +897,8 @@ function awakeClockLine(input: SandboxClockInput): string {
     awakeMs === null
       ? null
       : `${hostSandboxStateWord("awake")} ${formatSandboxDuration(awakeMs)} today`;
-  if (summary.burst || summary.setupBuild === true) {
-    return joinParts(awake, today, sandboxIdlePolicyLine(summary));
+  if (summary.burst || sandboxIdleKind(summary) === "setup-build") {
+    return joinParts(awake, today, sandboxIdlePolicyClause(summary));
   }
   return joinParts(
     awake,
@@ -1295,7 +1328,9 @@ function matrixRowActions(input: SandboxRowActionInput): SandboxRowActions {
 }
 
 /** An awake row's rest: Keep for an agent's sandbox, none for a setup build's, else Suspend. */
-function awakePrimaryAction(summary: SandboxSummary): SandboxRowAction | null {
+export function awakePrimaryAction(
+  summary: SandboxSummary,
+): SandboxRowAction | null {
   if (sandboxKeepOffered(summary)) return "keep";
   return summary.burst ? null : "suspend";
 }

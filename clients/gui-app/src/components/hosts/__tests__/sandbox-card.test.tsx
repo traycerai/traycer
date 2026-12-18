@@ -364,6 +364,36 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
+const FIRECRACKER_CATALOGUE: SandboxCatalogue = {
+  providers: [
+    {
+      provider: "firecracker",
+      os: ["linux"],
+      shape: {
+        cpuMin: 1,
+        cpuMax: 16,
+        cpuStep: 1,
+        memoryPerCpuMinMb: 1024,
+        memoryPerCpuMaxMb: 8192,
+        memoryMinMb: 1024,
+        memoryMaxMb: 65536,
+        memoryStepMb: 512,
+        diskMinMb: 10240,
+        diskMaxMb: 102400,
+        diskDefaultMb: 20480,
+      },
+      suspendFidelity: "memory",
+      stoppedStorage: "snapshot",
+      wakeClass: "resume",
+      shapes: null,
+      dockerInGuest: true,
+      creatable: true,
+      notCreatableReason: null,
+      regions: [],
+    },
+  ],
+};
+
 describe("per state", () => {
   const ACTIONS: Record<string, readonly string[]> = {
     creating: ["destroy"],
@@ -561,33 +591,10 @@ describe("per state", () => {
 
   it("shows no keeps suffix on an agent's sandbox when the provider's suspend fidelity is unknown", () => {
     mocks.catalogue = {
-      providers: [
-        {
-          provider: "firecracker",
-          os: ["linux"],
-          shape: {
-            cpuMin: 1,
-            cpuMax: 16,
-            cpuStep: 1,
-            memoryPerCpuMinMb: 1024,
-            memoryPerCpuMaxMb: 8192,
-            memoryMinMb: 1024,
-            memoryMaxMb: 65536,
-            memoryStepMb: 512,
-            diskMinMb: 10240,
-            diskMaxMb: 102400,
-            diskDefaultMb: 20480,
-          },
-          suspendFidelity: "future-fidelity",
-          stoppedStorage: "snapshot",
-          wakeClass: "resume",
-          shapes: null,
-          dockerInGuest: true,
-          creatable: true,
-          notCreatableReason: null,
-          regions: [],
-        },
-      ],
+      providers: FIRECRACKER_CATALOGUE.providers.map((provider) => ({
+        ...provider,
+        suspendFidelity: "future-fidelity",
+      })),
     };
     renderCard(sandboxOf("awake", false, { burst: true }));
     expect(screen.getByTestId("sandbox-card-idle").textContent).toBe(
@@ -712,35 +719,7 @@ describe("per state", () => {
   });
 
   it("says what a suspend keeps from the provider's catalogue, on an agent's sandbox as on any, but not on a failed agent's", () => {
-    mocks.catalogue = {
-      providers: [
-        {
-          provider: "firecracker",
-          os: ["linux"],
-          shape: {
-            cpuMin: 1,
-            cpuMax: 16,
-            cpuStep: 1,
-            memoryPerCpuMinMb: 1024,
-            memoryPerCpuMaxMb: 8192,
-            memoryMinMb: 1024,
-            memoryMaxMb: 65536,
-            memoryStepMb: 512,
-            diskMinMb: 10240,
-            diskMaxMb: 102400,
-            diskDefaultMb: 20480,
-          },
-          suspendFidelity: "memory",
-          stoppedStorage: "snapshot",
-          wakeClass: "resume",
-          shapes: null,
-          dockerInGuest: true,
-          creatable: true,
-          notCreatableReason: null,
-          regions: [],
-        },
-      ],
-    };
+    mocks.catalogue = FIRECRACKER_CATALOGUE;
     renderCard(sandboxOf("awake", false, { burst: false }));
     expect(screen.getByTestId("sandbox-card-idle").textContent).toContain(
       "keeps memory",

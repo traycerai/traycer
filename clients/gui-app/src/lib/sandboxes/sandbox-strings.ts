@@ -437,7 +437,8 @@ export function wakeString(suspendFidelity: string): string | null {
   }
 }
 
-function capitalized(clause: string): string {
+/** A clause that starts a line: `suspends after 10 idle min` → `Suspends after 10 idle min`. */
+export function sentenceCase(clause: string): string {
   return clause.charAt(0).toUpperCase() + clause.slice(1);
 }
 
@@ -465,7 +466,7 @@ export function restingClause(
  * not. The two share this clause so they cannot drift apart.
  */
 export function idleLine(idleMinutes: number): string {
-  return capitalized(idleClause(idleMinutes));
+  return sentenceCase(idleClause(idleMinutes));
 }
 
 /** `suspends after 10 idle min`, inside a line. */
@@ -475,7 +476,9 @@ export function idleClause(idleMinutes: number): string {
 
 /** `removed when the setup build ends`: a setup build removes its sandbox when it ends, kept or not. */
 export const SETUP_BUILD_REMOVAL_CLAUSE = "removed when the setup build ends";
-export const SETUP_BUILD_REMOVAL_LINE = capitalized(SETUP_BUILD_REMOVAL_CLAUSE);
+export const SETUP_BUILD_REMOVAL_LINE = sentenceCase(
+  SETUP_BUILD_REMOVAL_CLAUSE,
+);
 
 /** `7 days`, `12 hours`, `45 minutes`. */
 export function restingPeriodLabel(minutes: number): string {

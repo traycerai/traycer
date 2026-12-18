@@ -21,7 +21,7 @@ import {
   SANDBOX_DEFAULT_IDLE_MINUTES,
   formatSandboxDate,
   formatSandboxUtcDay,
-  sandboxDestroysWhenIdle,
+  sandboxIdleKind,
   sandboxFailedToStart,
   sandboxFrozenClock,
   sandboxWakeCancelled,
@@ -410,11 +410,14 @@ export function sandboxIdleLine(
       ? `Stops after ${formatMinutes(minutes)} idle`
       : `Stops after ${formatMinutes(minutes)} idle · files kept · the next shell starts it`;
   }
-  if (sandboxDestroysWhenIdle(summary)) {
-    return `Destroyed after ${formatMinutes(minutes)} idle`;
+  switch (sandboxIdleKind(summary)) {
+    case "destroys":
+      return `Destroyed after ${formatMinutes(minutes)} idle`;
+    case "setup-build":
+      return SETUP_BUILD_REMOVAL_LINE;
+    case "suspends":
+      return `Suspends after ${formatMinutes(minutes)} idle`;
   }
-  if (summary.setupBuild === true) return SETUP_BUILD_REMOVAL_LINE;
-  return `Suspends after ${formatMinutes(minutes)} idle`;
 }
 
 /**

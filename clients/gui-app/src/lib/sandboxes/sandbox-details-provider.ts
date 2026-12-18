@@ -27,7 +27,7 @@ import {
   formatSandboxAge,
   formatSandboxDate,
   formatSandboxUtcDay,
-  sandboxDestroysWhenIdle,
+  sandboxIdleKind,
   sandboxFailedToStart,
   sandboxMemberName,
   sandboxPeriodLabel,
@@ -155,11 +155,15 @@ function idleRows(summary: SandboxSummary): SandboxDetailsRow[] {
       { label: "Idle", value: `released after ${idle} idle min · files kept` },
     ];
   }
-  if (sandboxDestroysWhenIdle(summary)) {
-    return [{ label: "Idle", value: `destroys itself after ${idle} idle min` }];
-  }
-  if (summary.setupBuild === true) {
-    return [{ label: "Idle", value: SETUP_BUILD_REMOVAL_CLAUSE }];
+  switch (sandboxIdleKind(summary)) {
+    case "destroys":
+      return [
+        { label: "Idle", value: `destroys itself after ${idle} idle min` },
+      ];
+    case "setup-build":
+      return [{ label: "Idle", value: SETUP_BUILD_REMOVAL_CLAUSE }];
+    case "suspends":
+      break;
   }
   const idleRow = { label: "Idle", value: idleClause(idle) };
   if (sandboxRetentionIsWithdrawn(summary) || sandboxRestingUnreported(summary))

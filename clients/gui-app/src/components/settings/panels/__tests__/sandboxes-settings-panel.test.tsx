@@ -1399,12 +1399,65 @@ describe("<SandboxesSettingsPanel />", () => {
           setupBuild: true,
         }),
       ]);
-      expect(clockOf("build")).toContain("Removed when the setup build ends");
+      expect(clockOf("build")).toContain("· removed when the setup build ends");
       expect(
         within(rowOf("build")).getByTestId("row-primary").textContent,
       ).toBe("");
       expect(clockOf("build-rest")).toContain(
-        "Removed when the setup build ends",
+        "· removed when the setup build ends",
+      );
+    });
+
+    it("draws no Keep and no primary button on an awake setup build's row, and keeps its menu", async () => {
+      mocks.realActions = true;
+      renderPanel([
+        row("build", { state: "awake", burst: true, setupBuild: true }),
+      ]);
+      const build = within(rowOf("build"));
+      expect(build.queryByTestId("sandbox-row-keep")).toBeNull();
+      expect(
+        build.getAllByRole("button").map((button) => button.textContent),
+      ).toEqual(["Details", ""]);
+      await userEvent.click(
+        build.getByRole("button", { name: "More actions for build" }),
+      );
+      const menu = await screen.findByTestId("sandbox-row-menu-content");
+      expect(
+        within(menu)
+          .getAllByRole("menuitem")
+          .map((item) => item.textContent),
+      ).toEqual([
+        "Open a tab",
+        "Open terminal",
+        "Rename",
+        "Idle settings…",
+        "Stop",
+        "Destroy",
+      ]);
+    });
+
+    it("starts an agent's and a setup build's clause lowercase mid-line, as an ordinary row's", () => {
+      renderPanel([
+        row("ordinary", { state: "awake" }),
+        row("agent", {
+          state: "awake",
+          burst: true,
+          setupBuild: false,
+          destroyAfterRestingMinutes: 7 * 24 * 60,
+        }),
+        row("build-rest", {
+          state: "suspended",
+          burst: true,
+          setupBuild: true,
+        }),
+      ]);
+      expect(clockOf("ordinary")).toContain("· suspends after 10 idle min");
+      expect(clockOf("agent")).toContain("· suspends after 10 idle min");
+      expect(clockOf("agent")).toContain(
+        " · destroyed after 7 days suspended or stopped",
+      );
+      expect(clockOf("build-rest")).toContain(
+        "· resumes on your next action · removed when the setup build ends",
       );
     });
 
@@ -1417,7 +1470,7 @@ describe("<SandboxesSettingsPanel />", () => {
         }),
       ]);
       expect(clockOf("kept-build")).toContain(
-        "Removed when the setup build ends",
+        "· removed when the setup build ends",
       );
       expect(
         within(rowOf("kept-build")).getByTestId("row-primary").textContent,
@@ -1440,7 +1493,7 @@ describe("<SandboxesSettingsPanel />", () => {
         }),
       ]);
       expect(clockOf("kept")).toContain(
-        "Suspends after 10 idle min · kept until you destroy it",
+        "· suspends after 10 idle min · kept until you destroy it",
       );
       expect(clockOf("kept-rest")).toContain("kept until you destroy it");
     });
@@ -1458,7 +1511,7 @@ describe("<SandboxesSettingsPanel />", () => {
           destroyAfterRestingMinutes: null,
         }),
       ]);
-      expect(clockOf("unreported")).toContain("Suspends after 10 idle min");
+      expect(clockOf("unreported")).toContain("· suspends after 10 idle min");
       expect(clockOf("unreported")).not.toContain("kept until you destroy it");
       expect(clockOf("unreported-rest")).not.toContain(
         "kept until you destroy it",
@@ -1476,7 +1529,7 @@ describe("<SandboxesSettingsPanel />", () => {
         }),
       ]);
       expect(clockOf("periodic")).toContain(
-        "Suspends after 10 idle min · destroyed after 7 days suspended or stopped",
+        "· suspends after 10 idle min · destroyed after 7 days suspended or stopped",
       );
     });
 
@@ -1490,7 +1543,7 @@ describe("<SandboxesSettingsPanel />", () => {
           withdrawalEndsAt: 1_900_000_000_000,
         }),
       ]);
-      expect(clockOf("withdrawn")).toContain("Suspends after 10 idle min");
+      expect(clockOf("withdrawn")).toContain("· suspends after 10 idle min");
       expect(clockOf("withdrawn")).not.toContain("destroyed after");
     });
 

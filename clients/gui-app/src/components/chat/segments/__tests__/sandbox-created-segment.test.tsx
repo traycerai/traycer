@@ -1620,11 +1620,18 @@ describe("the sandbox card of a create call", () => {
         setupBuild: true,
         idleMinutes: 12,
       }),
+      row("sbx-kept-build", {
+        state: "awake",
+        burst: false,
+        setupBuild: true,
+        idleMinutes: 12,
+      }),
     ]);
     mount(
       <>
         <CreateCallRegion sandboxId="sbx-build" />
         <CreateCallRegion sandboxId="sbx-build-rest" />
+        <CreateCallRegion sandboxId="sbx-kept-build" />
       </>,
     );
     await screen.findByRole("button", { name: "View usage for sbx-build" });
@@ -1635,6 +1642,10 @@ describe("the sandbox card of a create call", () => {
       "Removed when the setup build ends",
     ]);
     expect(tagsOf("sbx-build-rest")).toEqual(shape);
+    expect(tagsOf("sbx-kept-build")).toEqual([
+      ...shape,
+      "Removed when the setup build ends",
+    ]);
   });
 
   it.each([

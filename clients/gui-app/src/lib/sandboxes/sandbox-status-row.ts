@@ -11,9 +11,9 @@ import type {
 } from "@traycer/protocol/host/sandbox-control";
 import { formatMemory } from "@/lib/sandboxes/sandbox-pricing";
 import {
+  awakePrimaryAction,
   facingMemberName,
-  sandboxDestroysWhenIdle,
-  sandboxKeepOffered,
+  sandboxIdleKind,
   sandboxRowActions,
   type SandboxRowAction,
   type SandboxRowActions,
@@ -24,6 +24,7 @@ import {
   burstIdleShortLine,
   idleLine,
   sandboxOsLabel,
+  sentenceCase,
 } from "@/lib/sandboxes/sandbox-strings";
 import { taskSandboxEndCause } from "@/lib/sandboxes/task-sandbox-end";
 
@@ -234,15 +235,14 @@ export function sandboxIdleTag(
     !sandboxIdleClockRuns(summary)
   )
     return null;
-  if (sandboxDestroysWhenIdle(summary)) {
-    return sentenceCase(burstIdleShortLine(idleMinutes));
+  switch (sandboxIdleKind(summary)) {
+    case "destroys":
+      return sentenceCase(burstIdleShortLine(idleMinutes));
+    case "setup-build":
+      return SETUP_BUILD_REMOVAL_LINE;
+    case "suspends":
+      return idleLine(idleMinutes);
   }
-  if (summary.setupBuild === true) return SETUP_BUILD_REMOVAL_LINE;
-  return idleLine(idleMinutes);
-}
-
-function sentenceCase(line: string): string {
-  return line.charAt(0).toUpperCase() + line.slice(1);
 }
 
 /** A destroyed or failed sandbox reads quieter. */
@@ -261,17 +261,19 @@ export interface SandboxCardOffer {
   readonly destroy: boolean;
 }
 
-/** Settings gives a setup build's awake sandbox no primary where it would offer Keep. */
+/**
+ * Settings gave this awake sandbox no rest of its own (a setup build's, which
+ * gets no Keep): the card keeps the Suspend it offers for Keep.
+ */
 function keepWithheld(
   summary: SandboxSummary,
   actions: SandboxRowActions,
 ): boolean {
   return (
     actions.primary === null &&
-    summary.burst &&
-    !sandboxKeepOffered(summary) &&
     summary.state === "awake" &&
-    !summary.frozen
+    !summary.frozen &&
+    awakePrimaryAction(summary) === null
   );
 }
 

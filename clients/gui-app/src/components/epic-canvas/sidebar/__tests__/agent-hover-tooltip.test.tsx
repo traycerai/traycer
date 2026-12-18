@@ -835,6 +835,28 @@ describe("AgentHoverTooltip host section", () => {
       },
     );
 
+    it.each(["destroying", "suspending", "stopping"] as const)(
+      "shows no at-rest line on an agent's sandbox that is %s",
+      (state) => {
+        h.sandboxes = [
+          sandboxRow({
+            burst: true,
+            state,
+            setupBuild: false,
+            destroyAfterRestingMinutes: WEEK,
+          }),
+        ];
+        const text = hostSection().textContent;
+        for (const line of [
+          "Will be removed on",
+          "destroyed after 7 days",
+          "kept until you destroy it",
+        ]) {
+          expect(text).not.toContain(line);
+        }
+      },
+    );
+
     it.each([
       { name: "a setup build's", row: { setupBuild: true }, offered: false },
       {

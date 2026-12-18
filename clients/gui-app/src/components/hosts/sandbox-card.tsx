@@ -61,7 +61,7 @@ import {
 } from "@/hooks/sandboxes/use-sandbox-operation";
 import { formatRelativeTimestamp, useSampledNow } from "@/lib/relative-time";
 import {
-  sandboxDestroysWhenIdle,
+  sandboxIdleKind,
   sandboxRegionLabel,
   type SandboxPageConfiguration,
 } from "@/lib/sandboxes/sandbox-row-lines";
@@ -460,8 +460,7 @@ function SandboxFacts(props: {
             Automations row is never suspended, a failed agent's sandbox is
             destroyed, and a setup build's goes with its build. */}
         {keeps === null ||
-        sandboxDestroysWhenIdle(summary) ||
-        summary.setupBuild === true ||
+        sandboxIdleKind(summary) !== "suspends" ||
         summary.kind === "automation"
           ? null
           : ` · ${keeps}`}

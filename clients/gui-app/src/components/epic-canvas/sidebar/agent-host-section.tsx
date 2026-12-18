@@ -56,7 +56,7 @@ import {
 import {
   sandboxMemberName,
   sandboxHostActivityLine,
-  sandboxDestroysWhenIdle,
+  sandboxIdleKind,
   sandboxIdlePolicyLine,
   sandboxKeepOffered,
   sandboxRestingPolicyLine,
@@ -418,8 +418,7 @@ function HostIdlePolicy(props: {
 }): ReactNode {
   const { sandbox } = props;
   // What a suspend keeps, said of every sandbox that suspends when idle.
-  const suspends =
-    !sandboxDestroysWhenIdle(sandbox) && sandbox.setupBuild !== true;
+  const suspends = sandboxIdleKind(sandbox) === "suspends";
   const catalogue = useSandboxCatalogue(suspends && !sandbox.frozen);
   const fidelity = catalogue.data?.providers.find(
     (provider) =>
@@ -428,16 +427,18 @@ function HostIdlePolicy(props: {
   )?.suspendFidelity;
   const wake = fidelity === undefined ? null : wakeString(fidelity);
   if (sandbox.frozen || sandbox.state === "destroyed") return null;
-  // At rest, an agent's own sandbox says how long it is kept, not its idle rule.
-  const atRest = sandbox.burst && !sandboxIdleClockRuns(sandbox);
-  const line = atRest
-    ? sandboxRestingPolicyLine(sandbox)
-    : sandboxIdlePolicyLine(sandbox);
+  // An agent's own sandbox states its idle rule while its idle clock runs and,
+  // at rest, how long it is kept; on its way to rest or gone, nothing.
+  const idleRule = !sandbox.burst || sandboxIdleClockRuns(sandbox);
+  let line: string | null = null;
+  if (idleRule) line = sandboxIdlePolicyLine(sandbox);
+  else if (sandbox.state === "suspended" || sandbox.state === "stopped")
+    line = sandboxRestingPolicyLine(sandbox);
   if (line === null) return null;
   return (
     <p className="text-muted-foreground">
       {line}
-      {suspends && !atRest && wake !== null ? ` · ${wake}` : ""}
+      {suspends && idleRule && wake !== null ? ` · ${wake}` : ""}
     </p>
   );
 }

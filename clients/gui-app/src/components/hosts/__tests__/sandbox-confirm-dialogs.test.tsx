@@ -963,8 +963,11 @@ describe("sandbox confirm dialogs", () => {
         />,
       );
       const text = screen.getByTestId("sandbox-confirm-keep").textContent;
-      expect(text).not.toContain("If it stays suspended or stopped");
-      expect(text).not.toContain("Stops deleting itself when idle.");
+      expect(
+        screen
+          .getByTestId("sandbox-confirm-keep")
+          .hasAttribute("aria-describedby"),
+      ).toBe(false);
       expect(text).not.toContain("Paid by you while awake.");
       expect(text).not.toContain(
         "'s defaults; change them on the row afterwards.",
