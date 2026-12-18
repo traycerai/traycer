@@ -1,4 +1,4 @@
-import { useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { MoreHorizontal, XIcon } from "lucide-react";
 import {
   useSkillHistoryQuery,
@@ -626,9 +626,21 @@ function SkillLock(props: {
   );
 }
 
+/** An item of the ⋯ menu that a waiting change turns off. */
+type SkillMenuItemId = "reset" | "remove";
+
+/** Whether an item's tooltip is open, as the menu holds it. */
+interface SkillMenuItemTooltip {
+  readonly tooltipOpen: boolean;
+  readonly onTooltipOpenChange: (open: boolean) => void;
+}
+
 /**
  * The ⋯ menu: Reset and Remove. While a change waits, each stays in it,
- * drawn off and saying why (`SkillMenuItem`).
+ * drawn off and saying why (`SkillMenuItem`). The menu holds which one's
+ * tooltip is open, so opening one, by pointer or by keyboard, closes the
+ * other: a tooltip opened from outside Radix never tells its siblings to
+ * close, as one Radix opens does.
  */
 function SkillDialogMenu(props: {
   readonly canRemove: boolean;
@@ -637,7 +649,20 @@ function SkillDialogMenu(props: {
   readonly onReset: (() => void) | null;
   readonly onRemove: () => void;
 }): ReactNode {
+  const [openTooltip, setOpenTooltip] = useState<SkillMenuItemId | null>(
+    null,
+  );
+  // A tooltip that went with the wait is not left open for the next one.
+  if (!props.waiting && openTooltip !== null) setOpenTooltip(null);
   if (!props.canRemove && props.onReset === null) return null;
+  const tooltipOf = (id: SkillMenuItemId): SkillMenuItemTooltip => ({
+    tooltipOpen: openTooltip === id,
+    onTooltipOpenChange: (open: boolean) =>
+      setOpenTooltip((current) => {
+        if (open) return id;
+        return current === id ? null : current;
+      }),
+  });
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -651,6 +676,7 @@ function SkillDialogMenu(props: {
             variant="default"
             waiting={props.waiting}
             disabled={props.disabled}
+            {...tooltipOf("reset")}
             onSelect={props.onReset}
           >
             {RESET_TO_TRAYCERS}
@@ -661,6 +687,7 @@ function SkillDialogMenu(props: {
             variant="destructive"
             waiting={props.waiting}
             disabled={props.disabled}
+            {...tooltipOf("remove")}
             onSelect={props.onRemove}
           >
             Remove
@@ -678,33 +705,38 @@ function SkillDialogMenu(props: {
  * it, lit, with its tooltip. Otherwise `disabled` turns it off without a
  * word.
  */
-function SkillMenuItem(props: {
-  readonly variant: "default" | "destructive";
-  readonly waiting: boolean;
-  readonly disabled: boolean;
-  readonly onSelect: () => void;
-  readonly children: ReactNode;
-}): ReactNode {
+function SkillMenuItem(
+  props: SkillMenuItemTooltip & {
+    readonly variant: "default" | "destructive";
+    readonly waiting: boolean;
+    readonly disabled: boolean;
+    readonly onSelect: () => void;
+    readonly children: ReactNode;
+  },
+): ReactNode {
   const reason = props.waiting ? UNAVAILABLE_WHILE_WAITING : null;
-  const [tooltipOpen, setTooltipOpen] = useState(false);
   const pointerOpened = useRef(false);
-  // A tooltip that went with the wait is not left open for the next one.
-  if (!props.waiting && tooltipOpen) setTooltipOpen(false);
+  // A wait that starts again under a still pointer opens the tooltip anew.
+  useEffect(() => {
+    if (!props.waiting) pointerOpened.current = false;
+  }, [props.waiting]);
   return (
     <TooltipWrapper
       label={reason}
       side="left"
       sideOffset={undefined}
       align="center"
-      open={tooltipOpen}
-      onOpenChange={setTooltipOpen}
+      open={props.tooltipOpen}
+      onOpenChange={props.onTooltipOpenChange}
     >
       <DropdownMenuItem
         variant={props.variant}
         disabled={!props.waiting && props.disabled}
         {...unavailableAria(reason)}
         onPointerMove={(event) => {
-          if (!props.waiting) return;
+          // Radix's menu item and tooltip answer only a mouse's moves; a
+          // tap's drift would open a tooltip nothing then closes.
+          if (!props.waiting || event.pointerType !== "mouse") return;
           // Radix focuses, so lights, an item the pointer moves over unless
           // this is prevented, which stops the tooltip opening itself too.
           event.preventDefault();
@@ -712,10 +744,14 @@ function SkillMenuItem(props: {
           // click that closed it does not bring it back on the next move.
           if (pointerOpened.current) return;
           pointerOpened.current = true;
-          setTooltipOpen(true);
+          props.onTooltipOpenChange(true);
         }}
-        onPointerLeave={() => {
+        onPointerLeave={(event) => {
           pointerOpened.current = false;
+          // It never took the focus, so it closes as the pointer leaves
+          // rather than once the pointer clears Radix's grace area.
+          if (props.waiting && event.currentTarget !== document.activeElement)
+            props.onTooltipOpenChange(false);
         }}
         onMouseDown={(event) => {
           // A click would focus it, so light it, as a pointer move would.
