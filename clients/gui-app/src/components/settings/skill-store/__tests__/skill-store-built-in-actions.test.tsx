@@ -375,16 +375,59 @@ describe("built-ins on the Skills tab", () => {
     });
   });
 
-  it("uses the following copy's existing skill ID when it is frozen", async () => {
+  it("adopts the changed shipped release before freezing an existing following copy", async () => {
+    const releaseBFiles = [
+      {
+        path: "SKILL.md",
+        content: btoa(
+          "---\nname: traycer-new\ndescription: Instructions for traycer-new.\n---\nRelease B instructions.\n",
+        ),
+      },
+      {
+        path: "guide.txt",
+        content: btoa("Release B guide.\n"),
+      },
+    ];
     const shell = shellWith(
       listedSkill({
         skillId: "copy-new",
-        builtIn: { name: "traycer-new", settled: "marker-v1" },
-        shared: "marker-v1",
+        builtIn: { name: "traycer-new", settled: "release-a-v1" },
+        shared: "release-a-v1",
+        frozen: true,
+        mode: "follows",
         inUse: null,
+        waiting: [],
       }),
     );
-    shell.onWrite = () => {
+    shell.addVersion(
+      "release-a-v1",
+      { "SKILL.md": "Release A instructions.\n" },
+      { name: "traycer-new" },
+    );
+    shell.onWrite = (operation) => {
+      if (operation.kind === "adopt") {
+        shell.skills = [
+          listedSkill({
+            skillId: "copy-new",
+            builtIn: { name: "traycer-new", settled: "release-b-v2" },
+            shared: "release-b-v2",
+            frozen: true,
+            mode: "follows",
+            inUse: null,
+            waiting: [],
+          }),
+        ];
+        shell.addVersion(
+          "release-b-v2",
+          { "SKILL.md": "Release B instructions.\n" },
+          { name: "traycer-new" },
+        );
+        return answered({
+          outcome: "adopted",
+          skillId: "copy-new",
+          version: "release-b-v2",
+        });
+      }
       shell.skills = shell.skills.map((skill) => ({
         ...skill,
         frozen: true,
@@ -399,54 +442,36 @@ describe("built-ins on the Skills tab", () => {
         released: [],
       });
     };
-    const shippedRead = Promise.withResolvers<void>();
-    const harness = mountBuiltInPageWithOptions(shell, true, "admin", {
-      readBarrier: shippedRead.promise,
+    mountBuiltInPageWithOptions(shell, true, "admin", {
+      release: "app-v2",
+      readFiles: () => releaseBFiles,
     });
     const user = userEvent.setup();
     const detail = await openShippedSkill(user, "traycer-new");
-    await waitFor(() =>
-      expect(
-        harness.messenger.calls.filter(
-          (call) => call.method === "environment.builtInSkills.read",
-        ),
-      ).toHaveLength(1),
-    );
-    const callsBeforeFreeze = shell.calls.length;
-    const mode = modeSelectOf(detail, "Changes");
-    expect(mode.hasAttribute("disabled")).toBe(false);
+    await within(detail).findByText("Built-in");
+
     await chooseMode(user, detail, "Changes", "Frozen");
 
-    await waitFor(() =>
-      expect(shell.writes()).toEqual([
-        {
-          kind: "set_mode",
-          skillId: "copy-new",
-          mode: "frozen",
-          reason: "Set to Frozen",
-        },
-      ]),
-    );
-    expect(
-      harness.messenger.calls.filter(
-        (call) => call.method === "environment.builtInSkills.read",
-      ),
-    ).toHaveLength(1);
-    const actionCalls = shell.calls.slice(callsBeforeFreeze);
-    const freezeCallIndex = actionCalls.findIndex(
-      (call) => call.route === "write",
-    );
-    expect(freezeCallIndex).toBeGreaterThanOrEqual(0);
-    expect(
-      actionCalls
-        .slice(0, freezeCallIndex)
-        .some((call) => call.route === "list"),
-    ).toBe(false);
+    await waitFor(() => {
+      expect(shell.writes().map((operation) => operation.kind)).toEqual([
+        "adopt",
+        "set_mode",
+      ]);
+    });
+    expect(shell.writes()[0]).toMatchObject({
+      kind: "adopt",
+      release: "app-v2",
+      files: releaseBFiles,
+    });
+    expect(shell.writes()[1]).toMatchObject({
+      kind: "set_mode",
+      skillId: "copy-new",
+      mode: "frozen",
+      reason: "Set to Frozen",
+    });
     await waitFor(() =>
       expect(modeValue(modeSelectOf(detail, "Changes"))).toBe("Frozen"),
     );
-    shippedRead.resolve();
-    await within(detail).findByText("Shipped copy.");
   });
 
   it("does not finish a first Remove after the same person signs out and back in", async () => {
