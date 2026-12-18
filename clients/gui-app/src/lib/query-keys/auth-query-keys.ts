@@ -40,6 +40,7 @@ export const authQueryKeys = {
     read.statusAnsweredAt,
   ],
   hostOwnershipAll: (): readonly unknown[] => ["auth", "host-ownership"],
+  teamComputersAll: (): readonly unknown[] => ["auth", "team-computers"],
   teamComputers: (
     auth: object | null,
     userId: string | null,

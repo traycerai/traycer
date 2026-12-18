@@ -111,6 +111,8 @@ import type {
   SandboxListFetchResult,
   SandboxCancelWakeFetchResult,
   SandboxLifecycleVerbFetchResult,
+  SandboxOwnershipFetchResult,
+  SandboxOwnershipStep,
   SandboxVerbFetchResult,
   SandboxVersionPolicyFetchResult,
   TraycerModelsFetchResult,
@@ -5020,6 +5022,16 @@ export class AuthService
       throw new Error("Sign in to keep this sandbox.");
     }
     return this.runnerHost.keepSandbox(bearer, sandboxId);
+  }
+
+  async runSandboxOwnership(
+    step: SandboxOwnershipStep,
+  ): Promise<SandboxOwnershipFetchResult> {
+    const bearer = this.cloudBearer();
+    if (bearer === null) {
+      throw new Error("Sign in again to try that.");
+    }
+    return this.runnerHost.runSandboxOwnership(bearer, step);
   }
 
   supportsCapacityWait(): boolean {

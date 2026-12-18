@@ -118,6 +118,8 @@ export type {
   SandboxCostsFetchResult,
   SandboxLifecycleVerbFetchResult,
   SandboxCancelWakeFetchResult,
+  SandboxOwnershipFetchResult,
+  SandboxOwnershipStep,
   SandboxVerbFetchResult,
   SandboxVersionPolicyFetchResult,
   TraycerModelsFetchResult,

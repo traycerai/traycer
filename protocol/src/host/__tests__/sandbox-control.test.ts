@@ -6,6 +6,8 @@ import {
   SANDBOX_REFUSAL_CODE_TEAM_PODS_FULL,
   sandboxAutomationResponseSchema,
   sandboxCatalogueSchema,
+  sandboxOwnershipConfirmRequestSchema,
+  sandboxOwnershipPreviewRequestSchema,
   sandboxCreateAcceptedSchema,
   sandboxListResponseSchema,
   sandboxPodSchema,
@@ -910,6 +912,49 @@ describe("capacity wait on the sandbox summary", () => {
     });
     expect(list.sandboxes[0]?.capacityWait).toBeUndefined();
     expect(list.sandboxes[1]?.capacityWait?.operationId).toBe(OPERATION_ID);
+  });
+});
+
+describe("owner change on the sandbox summary", () => {
+  it("reads a row without an offer as having none", () => {
+    expect(
+      sandboxSummarySchema.parse(SANDBOX_VIEW).ownerChange,
+    ).toBeUndefined();
+  });
+
+  it.each(["give", "take-back"])("keeps a %s offer", (offer) => {
+    expect(
+      sandboxSummarySchema.parse({ ...SANDBOX_VIEW, ownerChange: { offer } })
+        .ownerChange,
+    ).toEqual({ offer });
+  });
+
+  it("reads an offer this build does not know as absent and keeps the row", () => {
+    const parsed = sandboxSummarySchema.parse({
+      ...SANDBOX_VIEW,
+      ownerChange: { offer: "something-new" },
+    });
+    expect(parsed.ownerChange).toBeUndefined();
+    expect(parsed.id).toBe("sbx_1");
+  });
+});
+
+describe("owner change request bodies", () => {
+  it("accepts a body without a host id and refuses one that carries it", () => {
+    const take = { direction: "take-back", observedSharingGeneration: 3 };
+    expect(sandboxOwnershipPreviewRequestSchema.safeParse(take).success).toBe(
+      true,
+    );
+    expect(sandboxOwnershipConfirmRequestSchema.safeParse(take).success).toBe(
+      true,
+    );
+    for (const schema of [
+      sandboxOwnershipPreviewRequestSchema,
+      sandboxOwnershipConfirmRequestSchema,
+    ])
+      expect(schema.safeParse({ ...take, hostId: "host-1" }).success).toBe(
+        false,
+      );
   });
 });
 

@@ -252,6 +252,8 @@ function createBaseRunnerHost(): IRunnerHost {
     updateSandboxVersionPolicy: () =>
       Promise.resolve({ kind: "unauthorized" as const }),
     keepSandbox: () => Promise.resolve({ kind: "unauthorized" as const }),
+    runSandboxOwnership: () =>
+      Promise.resolve({ kind: "unauthorized" as const }),
     runSandboxVerb: () => Promise.resolve({ kind: "unauthorized" as const }),
     getSandboxAutomation: () =>
       Promise.resolve({ kind: "unauthorized" as const }),

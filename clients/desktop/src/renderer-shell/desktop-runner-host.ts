@@ -195,6 +195,8 @@ import type {
   SandboxFetchResult,
   SandboxCancelWakeFetchResult,
   SandboxLifecycleVerbFetchResult,
+  SandboxOwnershipFetchResult,
+  SandboxOwnershipStep,
   SandboxVerbFetchResult,
   SandboxVersionPolicyFetchResult,
 } from "@traycer-clients/shared/host-client/sandbox-control";
@@ -378,6 +380,10 @@ export interface DesktopPreloadBridge {
     bearerToken: string,
     sandboxId: string,
   ): Promise<SandboxVerbFetchResult>;
+  runSandboxOwnership(
+    bearerToken: string,
+    step: SandboxOwnershipStep,
+  ): Promise<SandboxOwnershipFetchResult>;
   runSandboxVerb(
     bearerToken: string,
     sandboxId: string,
@@ -1613,6 +1619,13 @@ export class DesktopRunnerHost implements IRunnerHost {
     sandboxId: string,
   ): Promise<SandboxVerbFetchResult> {
     return this.bridge.keepSandbox(bearerToken, sandboxId);
+  }
+
+  runSandboxOwnership(
+    bearerToken: string,
+    step: SandboxOwnershipStep,
+  ): Promise<SandboxOwnershipFetchResult> {
+    return this.bridge.runSandboxOwnership(bearerToken, step);
   }
 
   runSandboxVerb(

@@ -137,6 +137,7 @@ export const RunnerHostInvoke = {
   patchSandbox: "runnerHost:sandboxes:patch",
   updateSandboxVersionPolicy: "runnerHost:sandboxes:updateVersionPolicy",
   keepSandbox: "runnerHost:sandboxes:keep",
+  runSandboxOwnership: "runnerHost:sandboxes:ownership",
   runSandboxVerb: "runnerHost:sandboxes:verb",
   cancelSandboxWake: "runnerHost:sandboxes:cancelWake",
   getSandboxAutomation: "runnerHost:sandboxes:automation:get",
