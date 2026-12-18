@@ -650,6 +650,9 @@ function NewSkillReview(props: {
   const places = version.data?.places ?? [];
   return (
     <>
+      <p role="status" className="sr-only">
+        {loading ? "Loading skill change" : null}
+      </p>
       <div aria-busy={loading} className="flex min-h-0 flex-1 flex-col">
         {loading ? (
           <div className="px-5 py-4">
