@@ -475,7 +475,7 @@ it("removes a queued retry's row and settles desktop main's draft take as not de
   expect(await readFile(ledgerPath, "utf8")).not.toContain(messageId);
 });
 
-it("re-settles the chat's memory budget without the queued retry's row when the transport drops it", async () => {
+it("settles the chat's memory budget to its state once the transport drops a queued retry whose row held the image", async () => {
   resetProcessMemoryRuntimeForTests();
   const opened = await openChat(BUSY_QUEUE);
   const content = hashOnlyContent(await seedConfirmedImage());
