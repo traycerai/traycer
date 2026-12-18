@@ -86,6 +86,7 @@ import {
 import { useAnchoredDraftStore } from "@/stores/comments/anchored-draft-store";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
 import { evictTileFindUi, resetFind } from "@/stores/tile-find/tile-find-store";
+import { evictChatTileHistoryViews } from "@/stores/courier/chat-tile-history-view-store";
 import { promoteChatTabPersistenceToDurable } from "@/stores/chats/chat-tab-persistence-eviction";
 import type { ChatTabPersistenceIdentity } from "@/stores/chats/chat-tab-persistence-key";
 import { selectMobileTile } from "@/components/epic-canvas/mobile/mobile-tile-selection";
@@ -4984,6 +4985,7 @@ useEpicCanvasStore.subscribe((state) => {
     evictPendingHydrationRestores(removed);
     evictActivityGroupOpenStores(removed);
     evictA2AOpenStores(removed);
+    evictChatTileHistoryViews(removed);
     // Tile-find serves every tile kind, not just chat -
     // a tile whose adapter unregistered while still live (switched-away, not
     // closed) is skipped by scheduleUiReclaim's own liveness check and never

@@ -1,4 +1,12 @@
-import { createContext, use, useCallback, useSyncExternalStore } from "react";
+import {
+  createContext,
+  use,
+  useCallback,
+  useEffect,
+  useMemo,
+  useSyncExternalStore,
+} from "react";
+import { useStore } from "zustand";
 import type { ChatRoleFact } from "@traycer/protocol/host/agent/gui/chat-subscribe-access-publication";
 import type {
   ChatHistoryFact,
@@ -29,6 +37,16 @@ import {
   type ChatSessionState,
   type ChatSessionStoreHandle,
 } from "@/stores/chats/chat-session-store";
+import { isTailHydrated } from "@/stores/chats/transcript-window";
+import {
+  recordChatTilePersonReply,
+  selectChatTilePersonReply,
+  useChatTileHistoryViewStore,
+} from "@/stores/courier/chat-tile-history-view-store";
+import {
+  finishedCleanly,
+  isPersonSend,
+} from "@/components/courier/person-send";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 
 /**
@@ -197,6 +215,106 @@ export function useLiveSessionChatRole(
   hostId: string | null,
 ): ChatRoleFact["kind"] | null {
   return useLiveSessionValue(chatId, epicId, hostId, readEffectiveChatRoleKind);
+}
+
+/**
+ * An open chat tile's decision for its chat: whether the transcript the tile
+ * first loaded holds a reply its bot sent to the person, `null` until made
+ * (`chat-tile-history-view-store`). The tile provides it to everything drawn
+ * in it; the task panel's menu provides the front tile's.
+ */
+export interface ChatTileHistoryView {
+  readonly chatId: string;
+  readonly personReply: boolean | null;
+}
+
+export const ChatTileHistoryViewContext =
+  createContext<ChatTileHistoryView | null>(null);
+
+/**
+ * Whether the loaded transcript holds a reply the bot sent to the person, the
+ * send the conversation view draws as one; `null` until the current
+ * connection has seated its snapshot (`transcriptBaselineEpoch ===
+ * connectionEpoch`) and, on a windowed session, its tail is loaded, so a tile
+ * mounted during a reconnect cannot decide on the previous connection's rows.
+ */
+function personReplyInLoadedTail(state: ChatSessionState): boolean | null {
+  if (
+    !state.snapshotLoaded ||
+    state.transcriptBaselineEpoch !== state.connectionEpoch ||
+    !isTailHydrated(state.transcriptWindow)
+  ) {
+    return null;
+  }
+  return state.messages.some(
+    (message) =>
+      message.role === "assistant" &&
+      message.blocks.some(
+        (block) =>
+          block.type === "tool_call" &&
+          isPersonSend(block) &&
+          finishedCleanly(block),
+      ),
+  );
+}
+
+/**
+ * The chat tile's decision: recorded once, from its session store, as soon as
+ * that store has loaded, and then kept for as long as the tile is open
+ * (`chat-tile-history-view-store`). Until it is recorded, the value read now
+ * stands in, so the tile draws its first view with it.
+ */
+export function useChatTileHistoryView(
+  chatId: string,
+  tileInstanceId: string,
+  handle: ChatSessionStoreHandle,
+): ChatTileHistoryView {
+  const recorded = useChatTileHistoryViewStore(
+    selectChatTilePersonReply(tileInstanceId),
+  );
+  const loaded = useStore(handle.store, (state) =>
+    recorded === null ? personReplyInLoadedTail(state) : null,
+  );
+  useEffect(() => {
+    if (recorded === null && loaded !== null) {
+      recordChatTilePersonReply(tileInstanceId, loaded);
+    }
+  }, [loaded, recorded, tileInstanceId]);
+  const personReply = recorded ?? loaded;
+  return useMemo(() => ({ chatId, personReply }), [chatId, personReply]);
+}
+
+/** The decision recorded for an open tile, read outside it. */
+export function useRecordedChatTileHistoryView(
+  chatId: string,
+  tileInstanceId: string,
+): ChatTileHistoryView {
+  const personReply = useChatTileHistoryViewStore(
+    selectChatTilePersonReply(tileInstanceId),
+  );
+  return useMemo(() => ({ chatId, personReply }), [chatId, personReply]);
+}
+
+/**
+ * Whether `chatId`'s history keeps it out of both views, so it draws its
+ * plain transcript with no view switch: while `pending` or `unavailable`,
+ * unless the tile showing it decided its transcript holds a reply sent to the
+ * person (`ChatTileHistoryViewContext`). A history not settled or not verified
+ * whose bot has replied to the person picks its view as `new` does, so a
+ * reconnect that passes through `pending` keeps the view; one that has not, or
+ * with no such decision here, stays plain rather than show a conversation with
+ * no replies in it. Its notice, retry, and fork and clone refusals are the same
+ * either way.
+ */
+export function useChatHistoryWithholdsViews(
+  chatId: string,
+  history: ChatHistoryFact | null,
+): boolean {
+  const tileView = use(ChatTileHistoryViewContext);
+  if (history?.state !== "pending" && history?.state !== "unavailable") {
+    return false;
+  }
+  return tileView?.chatId !== chatId || tileView.personReply !== true;
 }
 
 function useOptimisticCreateHistory(

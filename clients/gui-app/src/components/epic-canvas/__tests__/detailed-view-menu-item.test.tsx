@@ -43,6 +43,10 @@ import {
   useCourierDetailedView,
   useNewBotsDetailedView,
 } from "@/stores/courier/courier-detailed-view-store";
+import {
+  recordChatTilePersonReply,
+  useChatTileHistoryViewStore,
+} from "@/stores/courier/chat-tile-history-view-store";
 import { publishCourierThreadSummary } from "@/stores/courier/courier-thread-summary-store";
 import type { ChatMessage } from "@/stores/composer/chat-store";
 
@@ -73,12 +77,16 @@ const EPIC_ID = "epic-detailed-view-item";
 const HOST_ID = "host-a";
 const BOT_ID = "bot";
 const THREAD_ID = "thread";
+const UNAVAILABLE_BOT = "unavailable-bot";
+const UNAVAILABLE_TILE = "unavailable-bot-tile";
 
 afterEach(() => {
   cleanup();
   setCourierDetailedView(THREAD_ID, false);
+  setCourierDetailedView(UNAVAILABLE_BOT, false);
   disposeAllChatSessions();
   coolAllEpics();
+  useChatTileHistoryViewStore.setState({ personReplyByTileInstanceId: {} });
 });
 
 /** Another agent's message into the thread, then the agent's own prose. */
@@ -309,6 +317,56 @@ describe("the phone drawer's Detailed view for an old bot chat", () => {
       screen.queryByRole("menuitem", { name: "Detailed view" }),
     ).not.toBeNull();
   });
+});
+
+describe("the phone drawer's Detailed view for unavailable history", () => {
+  it.each([
+    ["a reply-bearing tile", true, true],
+    ["a tile with no reply", false, false],
+    ["a tile with no decision yet", null, false],
+  ] as const)(
+    "offers the switch for %s only when allowed",
+    (_name, reply, offered) => {
+      setCourierDetailedView(UNAVAILABLE_BOT, false);
+      if (reply !== null) {
+        recordChatTilePersonReply(UNAVAILABLE_TILE, reply);
+      }
+      warmEpic(EPIC_ID, [
+        chatProjection(UNAVAILABLE_BOT, {
+          chatKind: "bot",
+          hostId: HOST_ID,
+          createdAt: 1,
+          oldHistory: {
+            version: 1,
+            state: "unavailable",
+            reason: "no-evidence",
+          },
+        }),
+      ]);
+      const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+      if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+      render(
+        <EpicSessionContext.Provider value={handle}>
+          <DropdownMenu open>
+            <DropdownMenuContent>
+              <DetailedViewMenuItem
+                chat={{
+                  chatId: UNAVAILABLE_BOT,
+                  hostId: HOST_ID,
+                  instanceId: UNAVAILABLE_TILE,
+                }}
+                onSwitched={() => undefined}
+              />
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </EpicSessionContext.Provider>,
+      );
+
+      expect(
+        screen.queryByRole("menuitem", { name: "Detailed view" }) !== null,
+      ).toBe(offered);
+    },
+  );
 });
 
 describe("the phone drawer's Detailed view for a new bot", () => {

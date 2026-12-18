@@ -54,6 +54,10 @@ import {
 } from "@/components/task-bots/task-chat-mark-icon";
 import { WorkerMark } from "@/components/task-bots/worker-mark";
 import { tileChatIdentity } from "@/components/epic-canvas/mobile/mobile-tile-selection";
+import {
+  ChatTileHistoryViewContext,
+  useRecordedChatTileHistoryView,
+} from "@/components/courier/chat-history-fact";
 import { useCourierViewSwitchOffered } from "@/components/courier/use-courier-chat";
 import { useCourierThreadSummary } from "@/stores/courier/courier-thread-summary-store";
 import {
@@ -612,6 +616,23 @@ interface ActiveChatTile {
  * shut in the conversation.
  */
 export function DetailedViewMenuItem(props: {
+  readonly chat: ActiveChatTile;
+  readonly onSwitched: () => void;
+}): ReactNode {
+  // The front tile's own decision for an unverified history, so the menu
+  // offers what the tile's eye does.
+  const historyView = useRecordedChatTileHistoryView(
+    props.chat.chatId,
+    props.chat.instanceId,
+  );
+  return (
+    <ChatTileHistoryViewContext value={historyView}>
+      <DetailedViewMenuItemBody {...props} />
+    </ChatTileHistoryViewContext>
+  );
+}
+
+function DetailedViewMenuItemBody(props: {
   readonly chat: ActiveChatTile;
   readonly onSwitched: () => void;
 }): ReactNode {

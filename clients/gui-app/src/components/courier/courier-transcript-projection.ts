@@ -2,6 +2,10 @@ import {
   COURIER_PERSON_RECIPIENT,
   isBotGreetingMessageId,
 } from "@traycer/protocol/host/courier/constants";
+import {
+  finishedCleanly,
+  isPersonSend,
+} from "@/components/courier/person-send";
 import { personReactionOfRow } from "@/lib/chat/person-reaction-rows";
 import { chatTranscriptEventRowId } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
@@ -625,15 +629,6 @@ function agentReceiverOf(segment: ToolSegment): string | null {
   return segment.agentMessageReceipt?.receiverAgentId ?? send.receiverAgentId;
 }
 
-/**
- * Only a completed call with no error reached the person. A refused send ends
- * `errored`, and its error text can be null, so `status` decides, not `error`
- * alone.
- */
-function finishedCleanly(segment: ToolSegment): boolean {
-  return segment.status === "completed" && segment.error === null;
-}
-
 function projectRow(
   row: ChatMessage,
   decision: RowDecision,
@@ -871,7 +866,7 @@ function projectToolSegment(
       : [];
   }
   const send = segment.agentMessageSend;
-  if (send?.receiverAgentId === COURIER_PERSON_RECIPIENT) {
+  if (send !== null && isPersonSend(segment)) {
     return finishedCleanly(segment)
       ? [
           quoting(

@@ -181,6 +181,12 @@ import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  recordChatTilePersonReply,
+  selectChatTilePersonReply,
+  useChatTileHistoryViewStore,
+} from "@/stores/courier/chat-tile-history-view-store";
+import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { readyHost } from "@/lib/chats/__tests__/mounted-surface-fixtures";
 import {
@@ -234,6 +240,7 @@ vi.mock("@/hooks/chats/use-cloud-chat-transcript", async (importOriginal) => {
 beforeEach(() => {
   useAuthStore.setState({ status: "signed-in" });
   lastSeed = null;
+  useChatTileHistoryViewStore.setState({ personReplyByTileInstanceId: {} });
 });
 
 afterEach(() => {
@@ -2909,6 +2916,50 @@ describe("<TabGroupView /> published-copy fallback for a confirmed-absent chat o
     // The live chat body must NOT render alongside the copy.
     expect(
       container.querySelector(`[data-testid="tile-${CHAT.id}"]`),
+    ).toBeNull();
+  });
+
+  it("keeps a substituted published copy tied to the open tile's decision and evicts it when that tab closes", async () => {
+    testState.fatalCloseCodeByChatId.set(CHAT.id, "CHAT_NOT_VISIBLE");
+    testState.sessionHostId = "host-B";
+    recordChatTilePersonReply(CHAT.instanceId, false);
+    setCourierDetailedView(CHAT.id, false);
+    seedCanvas([CHAT], CHAT.instanceId);
+    const { container } = render(groupView([CHAT], CHAT.instanceId, true));
+
+    await waitFor(() => {
+      expect(
+        container.querySelector(
+          `[data-testid="tile-${PUBLISHED_COPY_TILE_ID}"]`,
+        ),
+      ).not.toBeNull();
+    });
+    const publishedCopy = testState.renderedTileRefs.get(
+      PUBLISHED_COPY_TILE_ID,
+    );
+    if (publishedCopy === undefined)
+      throw new Error("expected the substituted published tile ref");
+    expect(publishedCopy.instanceId).not.toBe(CHAT.instanceId);
+    expect(
+      selectChatTilePersonReply(CHAT.instanceId)(
+        useChatTileHistoryViewStore.getState(),
+      ),
+    ).toBe(false);
+    expect(
+      selectChatTilePersonReply(publishedCopy.instanceId)(
+        useChatTileHistoryViewStore.getState(),
+      ),
+    ).toBeNull();
+
+    act(() => {
+      useEpicCanvasStore
+        .getState()
+        .closeCanvasTab(VIEW_TAB_ID, "group-1", CHAT.instanceId);
+    });
+    expect(
+      selectChatTilePersonReply(CHAT.instanceId)(
+        useChatTileHistoryViewStore.getState(),
+      ),
     ).toBeNull();
   });
 

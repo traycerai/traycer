@@ -7,6 +7,7 @@ import type { ChatOldHistory } from "@traycer/protocol/host/epic/chat-records";
 import {
   OpeningBotContext,
   PublishedCloudChatHistoryContext,
+  useChatHistoryWithholdsViews,
   useLiveSessionChatRole,
   useResolvedChatHistoryFact,
   type OpeningBot,
@@ -128,16 +129,15 @@ export function useDrawnOldHistory(
 
 /**
  * Whether this chat draws as a conversation: a bot's chat or thread this
- * device does not keep in Detailed view, once its history is settled (`pending`
- * and `unavailable` select neither view).
+ * device does not keep in Detailed view, unless its history keeps it out of
+ * both views (`useChatHistoryWithholdsViews`).
  */
 export function useCourierChatSkin(chatId: string): boolean {
   const courierChat = useIsCourierChat(chatId);
   const detailed = useCourierDetailedView(chatId);
   const history = useResolvedChatHistoryFact(chatId);
-  if (history?.state === "pending" || history?.state === "unavailable") {
-    return false;
-  }
+  const withheld = useChatHistoryWithholdsViews(chatId, history);
+  if (withheld) return false;
   return courierChat && !detailed;
 }
 
@@ -173,9 +173,8 @@ export function useCourierViewSwitchOffered(chatId: string): boolean {
   const courierChat = useIsCourierChat(chatId);
   const detailed = useCourierDetailedView(chatId);
   const history = useResolvedChatHistoryFact(chatId);
-  if (history?.state === "pending" || history?.state === "unavailable") {
-    return false;
-  }
+  const withheld = useChatHistoryWithholdsViews(chatId, history);
+  if (withheld) return false;
   return courierChat && (detailed || history?.state !== "unfolded");
 }
 

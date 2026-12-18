@@ -51,9 +51,8 @@ import type { ChatProjection } from "@/stores/epics/open-epic/types";
 /**
  * The view a chat of the open task opens in, from its committed role and
  * history fact. An unchosen bot opens in Focused for `new`, in Detailed for
- * `unfolded` or `folded`, and selects neither while history is `pending` or
- * `unavailable`. The person's own choice wins over `new`, `unfolded` and
- * `folded`.
+ * `unfolded` or `folded`, and selects neither while history is `pending`.
+ * An unavailable bot without a session transcript also selects neither.
  */
 
 const EPIC_ID = "epic-detailed-default";
@@ -422,22 +421,22 @@ describe("the view a chat of the open task opens in", () => {
     ).toBe("courier|detailed|full");
   });
 
-  it.each([
-    ["pending", undefined],
-    ["unavailable", UNAVAILABLE],
-  ])(
-    "selects neither Focused nor Detailed when a bot's history is %s, even if a choice was saved",
-    (state, oldHistory) => {
-      const id = `unsettled-${state}`;
-      setCourierDetailedView(id, true);
-      expect(
-        viewOf(id, [chat(id, { chatKind: "bot", oldHistory })], "probe"),
-      ).toBe("courier|not-detailed|full");
-      expect(
-        viewOf(id, [chat(id, { chatKind: "bot", oldHistory })], "toggle"),
-      ).toBeNull();
-    },
-  );
+  it("keeps both views unavailable without a session transcript", () => {
+    const id = "unavailable-without-session";
+    setCourierDetailedView(id, true);
+    const bot = chat(id, { chatKind: "bot", oldHistory: UNAVAILABLE });
+    expect(viewOf(id, [bot], "probe")).toBe("courier|not-detailed|full");
+    expect(viewOf(id, [bot], "toggle")).toBeNull();
+  });
+
+  it("selects neither Focused nor Detailed for a bot with pending history, even if a choice was saved", () => {
+    const id = "pending-bot";
+    setCourierDetailedView(id, true);
+    expect(viewOf(id, [chat(id, { chatKind: "bot" })], "probe")).toBe(
+      "courier|not-detailed|full",
+    );
+    expect(viewOf(id, [chat(id, { chatKind: "bot" })], "toggle")).toBeNull();
+  });
 
   it("is Focused for a thread with settled history: only bots default to Detailed on unfolded or folded", () => {
     const bot = chat("parent-bot", {
