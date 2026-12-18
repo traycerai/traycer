@@ -20,6 +20,7 @@ import type { IHostDirectoryService } from "@traycer-clients/shared/host-client/
 import {
   fetchRemoteHosts,
   isRemoteHostDirectoryEntry,
+  type RemoteHostDirectoryEntry,
   type RemoteHostFetchOutcome,
   type RemoteHostFetcher,
 } from "@traycer-clients/shared/host-client/remote-fetcher";
@@ -1938,13 +1939,13 @@ function rewriteAnsweredSandboxEntries(
   hostId: string,
   state: HostSandboxState,
 ): readonly HostDirectoryEntry[] {
-  let changed = false;
-  const next = entries.map((entry) => {
-    const rewritten = rewriteAnsweredSandboxEntry(entry, hostId, state);
-    if (rewritten !== entry) changed = true;
-    return rewritten;
-  });
-  return changed ? next : entries;
+  const next = entries.map((entry) =>
+    rewriteAnsweredSandboxEntry(entry, hostId, state),
+  );
+  for (let index = 0; index < entries.length; index += 1) {
+    if (next[index] !== entries[index]) return next;
+  }
+  return entries;
 }
 
 function rewriteAnsweredSandboxEntry(
@@ -1960,14 +1961,20 @@ function rewriteAnsweredSandboxEntry(
   ) {
     return entry;
   }
-  return {
+  const sandbox = entry.sandbox;
+  // A fresh object. Spreading `sandbox` onto a `HostDirectoryEntry` return
+  // is a compile error: that type has no sandbox field.
+  const next: RemoteHostDirectoryEntry = {
     ...entry,
     sandbox: {
-      ...entry.sandbox,
       state,
-      frozen: isSandboxFrozenInEffect(state, entry.sandbox.frozen),
+      frozen: isSandboxFrozenInEffect(state, sandbox.frozen),
+      profile: sandbox.profile,
+      ownerTeamName: sandbox.ownerTeamName,
+      ownerTeamId: sandbox.ownerTeamId,
     },
   };
+  return next;
 }
 
 function loadPersistedLocalHostId(): string | null {

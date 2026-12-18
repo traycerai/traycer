@@ -19,6 +19,7 @@ import {
   resolveHostPolicyWriteRoute,
   type HostPolicyWriteRoute,
 } from "@/hooks/auth/use-host-policy-write-route";
+import { answeredDestroyState } from "@/hooks/sandboxes/record-answered-destroy-state";
 import type { HostOverrideSummaryEntry } from "@/hooks/environment/use-host-overrides-summary-query";
 import type {
   HostPageTab,
@@ -421,6 +422,25 @@ function buildPageShortIds(ctx: {
   return buildShortHostIds(nameEntries);
 }
 
+/**
+ * A destroy the server already answered, preferred over the hosts-table
+ * mirror. The sandbox list still wins when it contains the host in some
+ * other state: that read postdates the answer and says otherwise.
+ */
+function preferredAnsweredDestroy(
+  scopeHost: HostScopeOption | undefined,
+  sbSummary: SandboxSummary | null,
+  record: EnvironmentHostRecordV13 | undefined,
+): HostSandboxState | null {
+  const hostId =
+    scopeHost?.hostId ?? sbSummary?.hostId ?? record?.hostId ?? null;
+  if (hostId === null) return null;
+  const answered = answeredDestroyState(hostId);
+  if (answered === null) return null;
+  if (sbSummary !== null && sbSummary.state !== answered) return null;
+  return answered;
+}
+
 function resolveSandboxStateAndBucket(
   scopeHost: HostScopeOption | undefined,
   sbSummary: SandboxSummary | null,
@@ -429,6 +449,13 @@ function resolveSandboxStateAndBucket(
   readonly sandboxState: HostSandboxState;
   readonly sandboxBucket: HostSandboxBucket;
 } {
+  const answered = preferredAnsweredDestroy(scopeHost, sbSummary, record);
+  if (answered !== null) {
+    return {
+      sandboxState: answered,
+      sandboxBucket: classifySandboxBucket(answered),
+    };
+  }
   const recordState = isHostSandboxState(record?.sandboxState)
     ? record.sandboxState
     : null;

@@ -10,12 +10,62 @@ import type {
 import type { HostDirectoryService } from "@/lib/host";
 import { authQueryKeys, hostQueryKeys } from "@/lib/query-keys";
 
+interface AnsweredDestroyMark {
+  readonly state: HostSandboxState;
+  readonly readOrder: number;
+}
+
+const answeredDestroyMarks = new Map<string, AnsweredDestroyMark>();
+let sandboxListReadOrder = 0;
+
+/**
+ * The destroy answer still standing for this host. A sandbox-list read sent
+ * after it, which still contains the host, drops the mark. A hosts-table read
+ * does not.
+ */
+export function answeredDestroyState(hostId: string): HostSandboxState | null {
+  return answeredDestroyMarks.get(hostId)?.state ?? null;
+}
+
+/** Drops every mark so one test cannot pin the next. */
+export function clearAnsweredDestroyStates(): void {
+  answeredDestroyMarks.clear();
+}
+
+/**
+ * The send order of a sandbox-list read. Called when the read is sent, before
+ * it is awaited, so a response already in flight cannot outrank an answer
+ * that landed while it was out.
+ */
+export function noteSandboxListReadStarted(): number {
+  sandboxListReadOrder += 1;
+  return sandboxListReadOrder;
+}
+
+/**
+ * Drops a mark when this list read was sent after the answer and still
+ * contains the host. An older read, and a read that omits the host, leave
+ * the answered state in place.
+ */
+export function releaseAnsweredDestroysCoveredByList(
+  sandboxes: readonly Pick<SandboxSummary, "hostId">[],
+  readOrder: number,
+): void {
+  for (const [hostId, mark] of answeredDestroyMarks) {
+    if (readOrder <= mark.readOrder) continue;
+    if (!sandboxes.some((row) => row.hostId === hostId)) continue;
+    answeredDestroyMarks.delete(hostId);
+  }
+}
+
 /**
  * The destroy answer, written onto every record the Hosts page falls back to
  * when the sandbox list omits the row. The list write itself awaits a cancel,
  * so these land first, in the same turn. A later read of any of them replaces
- * this. A directory that cannot record an answer (the press-answer fakes) is
- * left alone; the registry and the environment host list still take the row.
+ * the cache; the mark above keeps the answered state until a sandbox-list
+ * read sent after this answer still contains the host. A directory that
+ * cannot record an answer (the press-answer fakes) is left alone; the
+ * registry and the environment host list still take the row.
  */
 export function recordAnsweredDestroyState(
   client: QueryClient,
@@ -24,6 +74,10 @@ export function recordAnsweredDestroyState(
   isCurrentAccount: () => boolean,
 ): void {
   if (!isCurrentAccount()) return;
+  answeredDestroyMarks.set(row.hostId, {
+    state: row.state,
+    readOrder: sandboxListReadOrder,
+  });
   const entries = noteDirectory(directory, row);
   if (entries !== null) patchHostPicker(client, entries);
   // Cancel without waiting: awaiting it would open the window this write closes.
@@ -55,7 +109,9 @@ function patchHostPicker(
   client: QueryClient,
   entries: readonly HostDirectoryEntry[],
 ): void {
-  for (const query of client.getQueryCache().findAll({ queryKey: ["host-picker"] })) {
+  for (const query of client
+    .getQueryCache()
+    .findAll({ queryKey: ["host-picker"] })) {
     if (query.queryKey[1] === "missing" || query.state.data === undefined) {
       continue;
     }
@@ -81,20 +137,21 @@ function rewriteRegisteredHosts(
 ): unknown {
   if (!isHostListResponse(current)) return current;
   const frozen = isSandboxFrozenInEffect(row.state, row.frozen);
-  let changed = false;
   const hosts = current.hosts.map((host) =>
-    rewriteRegisteredHost(host, row, frozen, () => {
-      changed = true;
-    }),
+    rewriteRegisteredHost(host, row, frozen),
   );
-  return changed ? { ...current, hosts } : current;
+  for (let index = 0; index < hosts.length; index += 1) {
+    if (hosts[index] !== current.hosts[index]) {
+      return { ...current, hosts };
+    }
+  }
+  return current;
 }
 
 function rewriteRegisteredHost(
   host: HostListItem,
   row: SandboxSummary,
   frozen: boolean,
-  markChanged: () => void,
 ): HostListItem {
   if (
     host.hostId !== row.hostId ||
@@ -102,8 +159,18 @@ function rewriteRegisteredHost(
   ) {
     return host;
   }
-  markChanged();
   return { ...host, sandboxState: row.state, sandboxFrozen: frozen };
+}
+
+function isUnknownArray(value: unknown): value is readonly unknown[] {
+  return Array.isArray(value);
+}
+
+function hasStringHostId(item: unknown): item is { readonly hostId: string } {
+  if (typeof item !== "object" || item === null || !("hostId" in item)) {
+    return false;
+  }
+  return typeof item.hostId === "string";
 }
 
 function isHostListResponse(data: unknown): data is HostListResponse {
@@ -111,16 +178,11 @@ function isHostListResponse(data: unknown): data is HostListResponse {
     return false;
   }
   const hosts: unknown = data.hosts;
-  return (
-    Array.isArray(hosts) &&
-    hosts.every(
-      (item) =>
-        typeof item === "object" &&
-        item !== null &&
-        "hostId" in item &&
-        typeof item.hostId === "string",
-    )
-  );
+  if (!isUnknownArray(hosts)) return false;
+  for (const item of hosts) {
+    if (!hasStringHostId(item)) return false;
+  }
+  return true;
 }
 
 function patchEnvironmentHosts(client: QueryClient, row: SandboxSummary): void {
@@ -139,7 +201,7 @@ function patchEnvironmentHosts(client: QueryClient, row: SandboxSummary): void {
 
 function rewriteEnvironmentQuery(
   client: QueryClient,
-  query: Query<unknown, Error, unknown, readonly unknown[]>,
+  query: Query<unknown, Error, unknown>,
   row: SandboxSummary,
 ): void {
   const data: unknown = query.state.data;
@@ -162,26 +224,22 @@ function isEnvHostList(data: unknown): data is EnvHostList {
     return false;
   }
   const hosts: unknown = data.hosts;
-  return (
-    Array.isArray(hosts) &&
-    hosts.every(
-      (item) =>
-        typeof item === "object" &&
-        item !== null &&
-        "hostId" in item &&
-        typeof item.hostId === "string",
-    )
-  );
+  if (!isUnknownArray(hosts)) return false;
+  for (const item of hosts) {
+    if (!hasStringHostId(item)) return false;
+  }
+  return true;
 }
 
 function rewriteEnvHosts(data: EnvHostList, row: SandboxSummary): EnvHostList {
-  let changed = false;
   const hosts = data.hosts.map((host) => {
     if (host.hostId !== row.hostId || host.sandboxState === row.state) {
       return host;
     }
-    changed = true;
     return { ...host, sandboxState: row.state };
   });
-  return changed ? { ...data, hosts } : data;
+  for (let index = 0; index < hosts.length; index += 1) {
+    if (hosts[index] !== data.hosts[index]) return { ...data, hosts };
+  }
+  return data;
 }

@@ -926,7 +926,8 @@ function parseCreate(raw: RawCall): SandboxCreateFetchResult {
  * `DELETE /api/sandboxes/:id`: `200` destroyed, `202` still destroying (both
  * `ok`; the list shows the rest), `404 sandbox_not_found` when it is already
  * gone, which the caller decides how to read. `onlyIfIdle` asks the server
- * to refuse unless its state CAS still starts from suspended or stopped.
+ * to refuse unless its state CAS still starts from suspended, stopped,
+ * failed, or released.
  * `answerOnceRecorded` asks it to answer once the destroy is recorded; the
  * answer's row, when it carries one, comes back as `sandbox`.
  */
