@@ -1,3 +1,9 @@
+import {
+  boundSidebarRow,
+  readDraggedSidebarArtifact,
+  withBoundSourcePin,
+  type SidebarDragBinding,
+} from "./sidebar-index-drag";
 import { readSidebarIndexDrop } from "./sidebar-index-reparent";
 /**
  * Drop resolution + commit logic for the single root DndContext. Every
@@ -46,6 +52,7 @@ import { findOpenTileInTab } from "@/stores/epics/canvas/canvas-selectors";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { findPaneById } from "@/stores/epics/canvas/tile-tree";
 import {
+  isOpenableEpicNodeKind,
   makeOpenableNodeRef,
   type EpicCanvasTileRef,
 } from "@/stores/epics/canvas/types";
@@ -70,8 +77,14 @@ import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { canReparentProjected } from "@/lib/reparent-projection-rules";
 import { appLogger } from "@/lib/logger";
 import { noticeWriteEndedWithReplacedSession } from "@/lib/registries/notice-write-ended-with-replaced-session";
-import { EpicSessionEndedError } from "@/stores/epics/open-epic/store";
-import { epicNodeRefForNodeId } from "@/lib/epic-selectors";
+import {
+  EpicSessionEndedError,
+  type OpenEpicStoreHandle,
+} from "@/stores/epics/open-epic/store";
+import {
+  epicNodeRefForIndexArtifact,
+  epicNodeRefForNodeId,
+} from "@/lib/epic-selectors";
 import {
   draggedTaskChatTileRef,
   droppedTaskChatTileRef,
@@ -151,6 +164,14 @@ export function sourceToTileRef(
     return draggedTaskChatTileRef(source);
   }
   if (source.kind === SIDEBAR_NODE_DND_TYPE) {
+    // An artifact row of a drag bound to the index lane: its bound row, as
+    // its own tab draws it now.
+    const dragged = readDraggedSidebarArtifact(source);
+    if (dragged !== "projection") {
+      return dragged === null || !isOpenableEpicNodeKind(dragged.kind)
+        ? null
+        : epicNodeRefForIndexArtifact(dragged, source.hostId);
+    }
     const handle = getOpenEpicRegistry().peek(source.epicId);
     if (handle === null) return null;
     // The payload's host, never the app-wide one. The sidebar producers stamp
@@ -692,47 +713,70 @@ export interface SidebarReparentDropInput {
   readonly panelId: RootCreatePanelId;
   /** The canvas tab the drop happened in - scopes the new-parent expand. */
   readonly viewTabId: string;
+  /** What the drag was bound to when it began (`sidebarDragBinding`). */
+  readonly binding: SidebarDragBinding;
 }
 
 /**
- * Imperative reparent commit for a `sidebar-node` released on a reparent
- * target. Resolves the live epic session via the registry (`peek`, never
- * `acquire`), RE-RUNS `canReparentProjected` against the projected tree
- * (Decision D: this closes the drag-over->drag-end TOCTOU), then enqueues the
- * artifact's `reparent-artifact` write command.
- *
- * Only an artifact moves: a chat is never nested under another, nor moved to
- * the top level, by a drag (the preview offers no such drop either). Silent
- * no-op when the session is gone, the node is not an artifact, or the re-check
- * fails - matching the "invalid drop = silent cancel" rule. `handleDragEnd`
- * ends the drag in a `finally`, so no escape from this function can strand the
- * session.
+ * Whether a released sidebar drop still holds (Decision D: this re-check
+ * closes the drag-over->drag-end TOCTOU), read from what the drag was bound
+ * to when it began: for the index, its bound row (`boundSidebarRow`, which
+ * also pins the move to the handle `handle` must be) and the tab's sidebar
+ * drawing the bound session; else the projected tree. A drag bound to the
+ * index never reads the projection here, which holds no artifact rows; the
+ * write queue then admits the move on that session's own pins and listed
+ * rows. Only an artifact moves: a chat is never nested under another, nor
+ * moved to the top level, by a drag (the preview offers no such drop either).
  */
-export function commitSidebarReparentDrop(
+function sidebarReparentDropHolds(
+  handle: OpenEpicStoreHandle,
   input: SidebarReparentDropInput,
-): void {
-  const handle = getOpenEpicRegistry().peek(input.epicId);
-  if (handle === null) return;
-  const indexed = readSidebarIndexDrop({
-    epicId: input.epicId,
-    tabId: input.viewTabId,
-    panelId: input.panelId,
-    sourceId: input.sourceNodeId,
-    nextParent: input.newParentId,
-  });
-  if (indexed?.valid === false) return;
-  // The write queue still admits reparent commands against the projection.
+): boolean {
+  const { binding } = input;
+  if (binding.kind === "refused") return false;
+  if (binding.kind === "index") {
+    const drag = {
+      epicId: input.epicId,
+      viewTabId: input.viewTabId,
+      nodeId: input.sourceNodeId,
+    };
+    if (boundSidebarRow(binding, drag) === null) return false;
+    return readSidebarIndexDrop({
+      session: binding.session,
+      tabId: input.viewTabId,
+      panelId: input.panelId,
+      sourceId: input.sourceNodeId,
+      nextParent: input.newParentId,
+    }).valid;
+  }
   const evaluation = canReparentProjected(
     handle.store.getState().tree,
     input.sourceNodeId,
     input.newParentId,
   );
-  if (!evaluation.ok || evaluation.node.family !== "artifact") return;
-  if (
-    input.newParentId === null &&
-    evaluation.node.family !== PANEL_NODE_FAMILY[input.panelId]
-  )
-    return;
+  return (
+    evaluation.ok &&
+    evaluation.node.family === "artifact" &&
+    (input.newParentId !== null ||
+      evaluation.node.family === PANEL_NODE_FAMILY[input.panelId])
+  );
+}
+
+/**
+ * Imperative reparent commit for a `sidebar-node` released on a reparent
+ * target. Resolves the live epic session via the registry (`peek`, never
+ * `acquire`), re-checks the drop (`sidebarReparentDropHolds`), then enqueues
+ * the artifact's `reparent-artifact` write command.
+ *
+ * Silent no-op when the session is gone or the re-check fails - matching the
+ * "invalid drop = silent cancel" rule. `handleDragEnd` ends the drag in a
+ * `finally`, so no escape from this function can strand the session.
+ */
+export function commitSidebarReparentDrop(
+  input: SidebarReparentDropInput,
+): void {
+  const handle = getOpenEpicRegistry().peek(input.epicId);
+  if (handle === null || !sidebarReparentDropHolds(handle, input)) return;
   // Artifacts, whose pointer lives in the doc, move through the write-command
   // queue. A rejection is logged, never toasted: an invalid drop is a silent
   // cancel by this file's own rule, and two reads of one tree disagreeing is
@@ -746,11 +790,17 @@ export function commitSidebarReparentDrop(
   // rejects on a worker-handler or bridge-response fault, and a bare `void`
   // turned every one of those into an unhandled rejection that also lost the
   // only record that this drop recorded no command at all.
-  const submission = handle.store.getState().submitWriteCommand({
-    kind: "reparent-artifact",
-    artifactId: input.sourceNodeId,
-    parentId: input.newParentId,
-  });
+  const submit = (): "busy" | Promise<string | null> =>
+    handle.store.getState().submitWriteCommand({
+      kind: "reparent-artifact",
+      artifactId: input.sourceNodeId,
+      parentId: input.newParentId,
+    });
+  const { binding } = input;
+  const submission =
+    binding.kind === "index"
+      ? withBoundSourcePin(binding, input.sourceNodeId, submit)
+      : submit();
   if (submission === "busy") return;
   void submission.then(
     (commandId) => {

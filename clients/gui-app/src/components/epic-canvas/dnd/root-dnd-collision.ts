@@ -43,20 +43,20 @@ import { TOP_LEVEL_FILLABLE_TARGET } from "@/components/layout/tabs/top-level-ta
  * end, at drag cancel and when it unmounts, so a later drag never reads an
  * earlier one's payload.
  */
-let keptMentionOnlyDrag: {
+let keptSidebarNodeDrag: {
   readonly activeId: string;
   readonly source: EpicCanvasSidebarNodeDragData;
 } | null = null;
 
-export function keepMentionOnlyDragSource(
+export function keepSidebarNodeDragSource(
   activeId: string,
   source: EpicCanvasSidebarNodeDragData,
 ): void {
-  keptMentionOnlyDrag = { activeId, source };
+  keptSidebarNodeDrag = { activeId, source };
 }
 
-export function clearKeptMentionOnlyDragSource(): void {
-  keptMentionOnlyDrag = null;
+export function clearKeptSidebarNodeDragSource(): void {
+  keptSidebarNodeDrag = null;
 }
 
 /**
@@ -65,14 +65,16 @@ export function clearKeptMentionOnlyDragSource(): void {
  * registry (resolved by the sensor at pointer-down); every other source
  * attaches its payload directly.
  *
- * A task panel chat row's payload is the one kept at drag start, for the whole
+ * A sidebar row's payload is the one kept at drag start, for the whole
  * gesture: a task panel row can unmount during its own drag (archiving it
- * moves it to another list), when dnd-kit answers with empty default data.
+ * moves it to another list), when dnd-kit answers with empty default data,
+ * and an artifact row re-stamps its payload under the same id when its
+ * session changes, which must not rebind the gesture (`bindSidebarDrag`).
  */
 export function readActiveDragSource(
   active: Active,
 ): EpicCanvasDragSourceData | null {
-  const kept = keptMentionOnlyDrag;
+  const kept = keptSidebarNodeDrag;
   if (kept !== null && kept.activeId === String(active.id)) {
     return kept.source;
   }

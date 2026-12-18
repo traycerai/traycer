@@ -1,4 +1,10 @@
 import {
+  boundSidebarRow,
+  sidebarDragBinding,
+  sidebarDragHolds,
+  type SidebarDragBinding,
+} from "./sidebar-index-drag";
+import {
   readSidebarIndexDrop,
   type SidebarIndexDrop,
 } from "./sidebar-index-reparent";
@@ -63,6 +69,8 @@ export interface LastReparentDrop {
   readonly panelId: RootCreatePanelId;
   /** Scopes the post-commit expand of `newParentId` (see commit). */
   readonly viewTabId: string;
+  /** What the drag was bound to when it began (`sidebarDragBinding`). */
+  readonly binding: SidebarDragBinding;
 }
 
 export interface SpringLoadEntry {
@@ -94,30 +102,44 @@ export function clearSpringLoad(
   }
 }
 
-/**
- * Spring-load: while a row that holds others stays hovered, arm a timer that
- * expands it so the dragger can reach nested children mid-drag. `expand` is
- * idempotent, so an already-expanded row is a harmless no-op. Re-arms only
- * when the hovered key changes; cleared on target change / drag end / cancel.
- */
-function armSpringLoad(
-  key: string,
-  panelId: RootCreatePanelId,
-  viewTabId: string,
-  springLoadRef: RefObject<SpringLoadEntry | null>,
-): void {
-  if (springLoadRef.current?.nodeId === key) return;
-  clearSpringLoad(springLoadRef);
-  const timer = window.setTimeout(() => {
-    springLoadRef.current = null;
-    useEpicSidebarExpansionStore.getState().expand(viewTabId, panelId, key);
-  }, SPRING_LOAD_DELAY_MS);
-  springLoadRef.current = { nodeId: key, timer };
+/** A hovered row or folder to expand, and the drag hovering it. */
+interface SpringLoadTarget {
+  readonly key: string;
+  readonly panelId: RootCreatePanelId;
+  readonly viewTabId: string;
+  /**
+   * Whether the drag still holds when the timer fires: a drag bound to the
+   * index can lose its tab's session or row while it hovers.
+   */
+  readonly dragHolds: () => boolean;
 }
 
 /**
- * A VALID reparent row spring-loads only when it has children (read from the
- * projected tree).
+ * Spring-load: while a row that holds others stays hovered, arm a timer that
+ * expands it so the dragger can reach nested children mid-drag, if the drag
+ * still holds then. `expand` is idempotent, so an already-expanded row is a
+ * harmless no-op. Re-arms only when the hovered key changes; cleared on
+ * target change / drag end / cancel.
+ */
+function armSpringLoad(
+  target: SpringLoadTarget,
+  springLoadRef: RefObject<SpringLoadEntry | null>,
+): void {
+  if (springLoadRef.current?.nodeId === target.key) return;
+  clearSpringLoad(springLoadRef);
+  const timer = window.setTimeout(() => {
+    springLoadRef.current = null;
+    if (!target.dragHolds()) return;
+    useEpicSidebarExpansionStore
+      .getState()
+      .expand(target.viewTabId, target.panelId, target.key);
+  }, SPRING_LOAD_DELAY_MS);
+  springLoadRef.current = { nodeId: target.key, timer };
+}
+
+/**
+ * A VALID reparent row of a task read from its projection spring-loads only
+ * when it has children there.
  */
 function armSpringLoadForRow(
   target: Extract<
@@ -125,6 +147,7 @@ function armSpringLoadForRow(
     { readonly kind: "sidebar-reparent-row" }
   >,
   springLoadRef: RefObject<SpringLoadEntry | null>,
+  dragHolds: () => boolean,
 ): void {
   if (springLoadRef.current?.nodeId === target.nodeId) return;
   const handle = getOpenEpicRegistry().peek(target.epicId);
@@ -138,7 +161,15 @@ function armSpringLoadForRow(
     clearSpringLoad(springLoadRef);
     return;
   }
-  armSpringLoad(target.nodeId, target.panelId, target.viewTabId, springLoadRef);
+  armSpringLoad(
+    {
+      key: target.nodeId,
+      panelId: target.panelId,
+      viewTabId: target.viewTabId,
+      dragHolds,
+    },
+    springLoadRef,
+  );
 }
 
 /** Clears the row/panel highlight and the drop the commit would read. */
@@ -183,8 +214,8 @@ function isSidebarReparentValid(
 }
 
 /**
- * Reparent preview for a `sidebar-node` over a sidebar-reparent target. Reads
- * the live doc (`peek`), pre-flights validity, and on success lights the
+ * Reparent preview for a `sidebar-node` over a sidebar-reparent target.
+ * Pre-flights validity (`readSidebarReparentDrop`), and on success lights the
  * row/panel highlight while CLEARING every canvas-side preview channel (and
  * vice-versa) so the two never co-render. Records / clears the commit ref the
  * drag-end handler reads.
@@ -210,34 +241,34 @@ export function updateSidebarReparentPreview(
     clearSidebarReparentPreview(refs);
     return;
   }
+  // An artifact row's drag that no longer holds advertises nothing, not
+  // even a folder opening: no release would take it.
+  const dragHolds = (): boolean => source.chatRow || sidebarDragHolds(source);
+  if (!dragHolds()) {
+    clearSidebarReparentPreview(refs);
+    return;
+  }
   // A folder row holds no drop of its own and covers the panel behind it, so
   // nothing is recorded to commit; it only opens to let the drag reach in.
   if (target.kind === "sidebar-reparent-folder") {
     // Every move over the same folder lands here; the hover timer runs on.
     clearSidebarReparentDrop(refs);
     armSpringLoad(
-      target.folderKey,
-      target.panelId,
-      target.viewTabId,
+      {
+        key: target.folderKey,
+        panelId: target.panelId,
+        viewTabId: target.viewTabId,
+        dragHolds,
+      },
       refs.springLoad,
     );
     return;
   }
   const newParentId =
     target.kind === "sidebar-reparent-row" ? target.nodeId : null;
-  const indexed = readSidebarIndexDrop({
-    epicId: source.epicId,
-    tabId: source.viewTabId,
-    panelId: target.panelId,
-    sourceId: source.nodeId,
-    nextParent: newParentId,
-  });
-  const tree = getOpenEpicRegistry().peek(source.epicId)?.store.getState().tree;
-  if (
-    indexed?.valid === false ||
-    tree === undefined ||
-    !isSidebarReparentValid(tree, source.nodeId, target, newParentId)
-  ) {
+  const binding = sidebarDragBinding(source);
+  const drop = readSidebarReparentDrop(source, target, newParentId, binding);
+  if (drop === null) {
     clearSidebarReparentPreview(refs);
     return;
   }
@@ -257,22 +288,64 @@ export function updateSidebarReparentPreview(
     newParentId,
     panelId: target.panelId,
     viewTabId: target.viewTabId,
+    binding,
   };
-  springLoadReparentTarget(target, indexed, refs.springLoad);
+  springLoadReparentTarget(target, drop, refs.springLoad, dragHolds);
+}
+
+/**
+ * A valid drop, read from what the drag was bound to when it began
+ * (`binding`): for the index, its bound row (`boundSidebarRow`) and the
+ * tab's sidebar drawing the bound session; for the projection,
+ * `"projected"` where the projected tree allows it. `null` when it is not
+ * valid. A drag bound to the index never reads the projection here, which
+ * holds no artifact rows.
+ */
+function readSidebarReparentDrop(
+  source: Extract<
+    EpicCanvasDragSourceData,
+    { readonly kind: typeof SIDEBAR_NODE_DND_TYPE }
+  >,
+  target: SidebarReparentTarget,
+  newParentId: string | null,
+  binding: SidebarDragBinding,
+): SidebarIndexDrop | "projected" | null {
+  if (binding.kind === "refused") return null;
+  if (binding.kind === "index") {
+    if (boundSidebarRow(binding, source) === null) return null;
+    const indexed = readSidebarIndexDrop({
+      session: binding.session,
+      tabId: source.viewTabId,
+      panelId: target.panelId,
+      sourceId: source.nodeId,
+      nextParent: newParentId,
+    });
+    return indexed.valid ? indexed : null;
+  }
+  const tree = getOpenEpicRegistry().peek(source.epicId)?.store.getState().tree;
+  return tree !== undefined &&
+    isSidebarReparentValid(tree, source.nodeId, target, newParentId)
+    ? "projected"
+    : null;
 }
 
 function springLoadReparentTarget(
   target: SidebarReparentTarget,
-  indexed: SidebarIndexDrop | null,
+  drop: SidebarIndexDrop | "projected",
   springLoad: RefObject<SpringLoadEntry | null>,
+  dragHolds: () => boolean,
 ): void {
   if (target.kind === "sidebar-reparent-row") {
-    if (indexed === null) armSpringLoadForRow(target, springLoad);
-    else if (indexed.targetHasChildren) {
+    if (drop === "projected") {
+      armSpringLoadForRow(target, springLoad, dragHolds);
+    } else if (drop.targetHasChildren) {
       armSpringLoad(
-        target.nodeId,
-        target.panelId,
-        target.viewTabId,
+        {
+          key: target.nodeId,
+          panelId: target.panelId,
+          viewTabId: target.viewTabId,
+          dragHolds,
+        },
         springLoad,
       );
     } else {

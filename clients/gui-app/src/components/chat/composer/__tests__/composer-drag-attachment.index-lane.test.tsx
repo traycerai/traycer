@@ -1,7 +1,16 @@
-/** A task row dragged into a composer is mentioned from a held pin's live row, where the task is read through the index lane. */
-import { act, cleanup, render, waitFor } from "@testing-library/react";
+/** A task row dragged into a composer is mentioned from the row its tab's sidebar draws, where the task is read through the index lane. */
+import {
+  act,
+  cleanup,
+  render,
+  renderHook,
+  waitFor,
+} from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { entryOf } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
+import {
+  SORT_BY_NAME,
+  entryOf,
+} from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
 import {
   SIDEBAR_NODE_DND_TYPE,
   type EpicCanvasDragSourceData,
@@ -13,6 +22,12 @@ import {
   indexLaneWith,
   resetIndexLaneTask,
 } from "@/hooks/epic/__tests__/index-lane-task";
+import {
+  publishSidebarIndexSource,
+  withdrawSidebarIndexSource,
+} from "@/components/epic-canvas/dnd/sidebar-index-reparent";
+import { NO_INDEX_WRITES } from "@/stores/epics/artifact-index/index-write-overlay";
+import { useArtifactIndexTree } from "@/stores/epics/artifact-index/use-artifact-index-tree";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import {
   mentionAttachmentFromDragSource,
@@ -47,7 +62,7 @@ function rowSource(nodeId: string): EpicCanvasDragSourceData {
   return {
     kind: SIDEBAR_NODE_DND_TYPE,
     epicId: TASK_EPIC_ID,
-    viewTabId: "view-1",
+    viewTabId: "tab-index-lane",
     hostId: "host-test",
     nodeId,
     ownerUserId: null,
@@ -63,8 +78,8 @@ afterEach(() => {
 });
 
 describe("mentionAttachmentFromDragSource through the index lane", () => {
-  it("mentions a dragged row from the live row of a pin something holds, and nothing for a row no pin holds", async () => {
-    indexLaneWith([entryOf("doc", { kind: "spec", title: "Pinned spec" })]);
+  it("mentions a dragged row from the row its tab's sidebar draws, holding no pin, and nothing for a row it does not draw", async () => {
+    indexLaneWith([entryOf("doc", { kind: "spec", title: "Drawn spec" })]);
     render(<InIndexLaneTask>{null}</InIndexLaneTask>);
     await waitFor(() =>
       expect(
@@ -74,20 +89,32 @@ describe("mentionAttachmentFromDragSource through the index lane", () => {
     const session =
       getEpicSessionController().readArtifactIndexSession(TASK_EPIC_ID);
     if (session === null) throw new Error("no index session");
+    const tree = renderHook(() =>
+      useArtifactIndexTree(session, {
+        sort: SORT_BY_NAME,
+        expanded: new Set<string>(),
+        writes: NO_INDEX_WRITES,
+      }),
+    );
+    act(() => tree.result.current.setWindow({ start: 0, end: 10 }));
+    await waitFor(() => expect(tree.result.current.count).toBe(1));
 
     expect(mentionAttachmentFromDragSource(rowSource("doc"), BOX)).toBeNull();
 
-    const release = session.acquirePin("doc", "row");
-    await waitFor(() =>
-      expect(
-        mentionAttachmentFromDragSource(rowSource("doc"), BOX),
-      ).toMatchObject({
-        contextType: "spec",
-        path: `spec:${TASK_EPIC_ID}/doc`,
-        artifactId: "doc",
-        label: "Pinned spec",
-      }),
-    );
-    act(release);
+    publishSidebarIndexSource("tab-index-lane", {
+      owner: "test-sidebar",
+      session,
+      layout: tree.result.current.layout,
+    });
+    expect(
+      mentionAttachmentFromDragSource(rowSource("doc"), BOX),
+    ).toMatchObject({
+      contextType: "spec",
+      path: `spec:${TASK_EPIC_ID}/doc`,
+      artifactId: "doc",
+      label: "Drawn spec",
+    });
+    expect(mentionAttachmentFromDragSource(rowSource("other"), BOX)).toBeNull();
+    withdrawSidebarIndexSource("tab-index-lane", "test-sidebar");
   });
 });

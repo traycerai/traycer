@@ -20,8 +20,14 @@ import {
   markerOf,
   rootEntries,
 } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
-import { readSidebarIndexDrop } from "@/components/epic-canvas/dnd/sidebar-index-reparent";
+import {
+  readSidebarIndexDrop,
+  readSidebarIndexRow,
+  subscribeSidebarIndexSources,
+  type IndexedArtifactRow,
+} from "@/components/epic-canvas/dnd/sidebar-index-reparent";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
+import type { OpenedStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import { openSeededArtifactStore } from "@/components/epic-canvas/sidebar/test-support/artifact-tree-store-fixture";
 import { ArtifactIndexSelectionProvider } from "@/components/epic-canvas/sidebar/artifact-index-selection-provider";
 import { ArtifactIndexTreePanelBody } from "@/components/epic-canvas/sidebar/artifact-index-tree-panel";
@@ -31,7 +37,10 @@ import {
 } from "@/stores/epics/sidebar-node-reveal-store";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import { useEpicSidebarExpansionStore } from "@/stores/epics/epic-sidebar-expansion-store";
-import { createArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
+import {
+  createArtifactIndexSession,
+  type ArtifactIndexSession,
+} from "@/stores/epics/artifact-index/artifact-index-session";
 import {
   SidebarIndexTreeContext,
   useArtifactIndexSelection,
@@ -352,7 +361,7 @@ describe("the lane-backed artifact panel", () => {
       await screen.findByTestId("epic-sidebar-item-child");
       expect(
         readSidebarIndexDrop({
-          epicId: EPIC,
+          session,
           tabId: TAB,
           panelId: "artifacts",
           sourceId: "source",
@@ -361,7 +370,7 @@ describe("the lane-backed artifact panel", () => {
       ).toEqual({ valid: true, targetHasChildren: true });
       expect(
         readSidebarIndexDrop({
-          epicId: EPIC,
+          session,
           tabId: TAB,
           panelId: "artifacts",
           sourceId: "parent",
@@ -1138,6 +1147,115 @@ describe("the lane-backed artifact panel", () => {
     } finally {
       view.unmount();
       session.dispose();
+      handle.dispose();
+    }
+  });
+});
+
+function laneSessionOf(lane: FakeEpicIndexLane): ArtifactIndexSession {
+  return createArtifactIndexSession({
+    epicId: EPIC,
+    streamClientFactory: indexStreamClientFactory(lane),
+    schedule: (task) => {
+      queueMicrotask(task);
+    },
+    now: () => 0,
+  });
+}
+
+function publishedRowOf(
+  session: ArtifactIndexSession,
+): IndexedArtifactRow | null {
+  return readSidebarIndexRow({
+    session,
+    tabId: TAB,
+    artifactId: "source",
+  });
+}
+
+function PublishedSidebar(props: {
+  readonly handle: OpenedStoreForTest;
+  readonly session: ArtifactIndexSession;
+}): ReactNode {
+  return (
+    <QueryClientProvider client={new QueryClient()}>
+      <EpicSessionContext value={props.handle}>
+        <ArtifactIndexSelectionProvider session={props.session} tabId={TAB}>
+          <ArtifactIndexTreePanelBody epicId={EPIC} tabId={TAB} />
+        </ArtifactIndexSelectionProvider>
+      </EpicSessionContext>
+    </QueryClientProvider>
+  );
+}
+
+function openPublishedLane(): FakeEpicIndexLane {
+  const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
+  const parent = entryOf("parent", {});
+  lane.upsert([
+    entryOf("source", {}),
+    { ...parent, artifact: { ...parent.artifact, layout: "folder" } },
+    entryOf("child", { parentId: "parent" }),
+  ]);
+  return lane;
+}
+
+describe("the sidebar the tab publishes, through the real provider", () => {
+  it("is replaced by a redraw in one step, and never absent while the rows are still drawn", async () => {
+    const lane = openPublishedLane();
+    const session = laneSessionOf(lane);
+    const handle = openSeededArtifactStore(EPIC, [], null);
+    const view = render(<PublishedSidebar handle={handle} session={session} />);
+    try {
+      const parentRow = await screen.findByTestId("epic-sidebar-item-parent");
+      await screen.findByTestId("epic-sidebar-item-source");
+      expect(publishedRowOf(session)).not.toBeNull();
+      const seen: (IndexedArtifactRow | null)[] = [];
+      const stop = subscribeSidebarIndexSources(() => {
+        seen.push(publishedRowOf(session));
+      });
+      const chevron = parentRow.querySelector<HTMLElement>(
+        "span.cursor-pointer",
+      );
+      if (chevron === null) throw new Error("parent has no expansion control");
+
+      fireEvent.click(chevron);
+      await screen.findByTestId("epic-sidebar-item-child");
+      stop();
+
+      expect(seen.length).toBeGreaterThan(0);
+      expect(seen.every((row) => row !== null)).toBe(true);
+    } finally {
+      view.unmount();
+      session.dispose();
+      handle.dispose();
+    }
+  });
+
+  it("is withdrawn when the provider unmounts, and replaced in one step when its session changes", async () => {
+    const lane = openPublishedLane();
+    const session = laneSessionOf(lane);
+    const next = laneSessionOf(lane);
+    const handle = openSeededArtifactStore(EPIC, [], null);
+    const view = render(<PublishedSidebar handle={handle} session={session} />);
+    try {
+      await screen.findByTestId("epic-sidebar-item-source");
+      view.rerender(<PublishedSidebar handle={handle} session={next} />);
+      await waitFor(() => expect(publishedRowOf(next)).not.toBeNull());
+
+      expect(publishedRowOf(session)).toBeNull();
+
+      const unmounted: (IndexedArtifactRow | null)[] = [];
+      const stopAgain = subscribeSidebarIndexSources(() => {
+        unmounted.push(publishedRowOf(next));
+      });
+      view.unmount();
+      stopAgain();
+
+      expect(publishedRowOf(next)).toBeNull();
+      expect(unmounted).toEqual([null]);
+    } finally {
+      session.dispose();
+      next.dispose();
       handle.dispose();
     }
   });

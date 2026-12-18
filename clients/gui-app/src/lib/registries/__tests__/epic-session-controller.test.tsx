@@ -8090,6 +8090,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       newParentId: "synthetic-parent",
       panelId: "artifacts",
       viewTabId: TAB_ID,
+      binding: { kind: "projection" },
     });
     await waitFor(() =>
       expect(originalHandle.store.getState().writeCommands).toHaveLength(1),

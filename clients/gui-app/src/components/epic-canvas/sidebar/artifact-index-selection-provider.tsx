@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useState,
@@ -34,7 +35,10 @@ import {
   useEpicSidebarExpansionStore,
 } from "@/stores/epics/epic-sidebar-expansion-store";
 
-import { registerSidebarIndexSource } from "@/components/epic-canvas/dnd/sidebar-index-reparent";
+import {
+  publishSidebarIndexSource,
+  withdrawSidebarIndexSource,
+} from "@/components/epic-canvas/dnd/sidebar-index-reparent";
 
 import {
   SelectionContext,
@@ -107,9 +111,16 @@ export function ArtifactIndexSelectionProvider(props: {
     acknowledgedCreates,
     writes,
   });
+  const owner = useId();
+  // A new layout or session replaces the published one with no cleanup in
+  // between, so a drag watching the tab's sidebar sees it directly. Only
+  // leaving the tab withdraws it.
+  useLayoutEffect(() => {
+    publishSidebarIndexSource(tabId, { owner, session, layout: tree.layout });
+  }, [owner, tabId, session, tree.layout]);
   useLayoutEffect(
-    () => registerSidebarIndexSource(tabId, { session, layout: tree.layout }),
-    [tabId, session, tree.layout],
+    () => () => withdrawSidebarIndexSource(tabId, owner),
+    [owner, tabId],
   );
 
   const onPendingChildChange = useCallback(

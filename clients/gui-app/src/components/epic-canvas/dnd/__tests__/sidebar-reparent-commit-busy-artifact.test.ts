@@ -127,6 +127,7 @@ describe("commitSidebarReparentDrop while the artifact's reparent is busy", () =
       newParentId: laterParentId,
       panelId: "artifacts",
       viewTabId: "tab-1",
+      binding: { kind: "projection" },
     });
     await Promise.resolve();
 

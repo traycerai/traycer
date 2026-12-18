@@ -68,6 +68,7 @@ async function dropMoveWithoutAnswer(): Promise<PendingMove> {
     newParentId: parent,
     panelId: "artifacts",
     viewTabId: "tab-reparent-session-swap",
+    binding: { kind: "projection" },
   });
 
   // Whatever the commit attached to a submission has run once it has settled.
