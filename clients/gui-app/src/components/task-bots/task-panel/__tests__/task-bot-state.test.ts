@@ -546,15 +546,22 @@ describe("a bot's archived threads", () => {
     expect(byId.get("bare-bot")?.threadIds).toEqual([]);
   });
 
-  it("offers an archived bot only if it was written in or has an archived thread listed under it", () => {
+  it("offers an archived bot only if it was written in, has a name, or has an archived thread listed under it", () => {
     const archived = archivedTaskBots({
       chats: [
         chat("never-bot", {
+          title: "",
+          chatKind: "bot",
+          archivedAt: 5,
+          firstMessageAt: null,
+        }),
+        chat("named-never-bot", {
           chatKind: "bot",
           archivedAt: 5,
           firstMessageAt: null,
         }),
         chat("never-bot-with-thread", {
+          title: "",
           chatKind: "bot",
           archivedAt: 5,
           firstMessageAt: null,
@@ -575,6 +582,7 @@ describe("a bot's archived threads", () => {
     });
 
     expect(archived.map((entry) => entry.chat.id).sort()).toEqual([
+      "named-never-bot",
       "never-bot-with-thread",
       "older-host-bot",
       "written-bot",

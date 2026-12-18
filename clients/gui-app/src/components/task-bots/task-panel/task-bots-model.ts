@@ -44,6 +44,8 @@ export interface TaskChatRow {
   readonly pendingMove: boolean;
   /** See {@link ChatProjection.firstMessageAt}. */
   readonly firstMessageAt?: number | null | undefined;
+  /** The message a thread branched from; absent on every other chat. */
+  readonly anchorMessageId?: string | undefined;
 }
 
 /** One chat that goes with a bot, and the host it is on. */
@@ -193,6 +195,7 @@ export function taskChatRowOf(
     starterUserId: recordedStarter(starters, chat.userId, chat.hostId, chat.id),
     pendingMove: chat.pendingMove,
     firstMessageAt: chat.firstMessageAt,
+    anchorMessageId: chat.anchorMessageId,
   };
 }
 
@@ -577,8 +580,17 @@ export interface ArchivedTaskBot {
 }
 
 /**
- * The task's archived bots that were written in, or that have an archived
- * thread listed under them, most recently archived first.
+ * Whether an archived bot is offered for restore: its host states a message
+ * was sent in it, or it has a name. A bot is made with no name unless the call
+ * that made it gave one, so a bot with neither was never used.
+ */
+function restorable(chat: TaskChatRow): boolean {
+  return chat.firstMessageAt !== null || chat.title.length > 0;
+}
+
+/**
+ * The task's archived bots that were used, or that have an archived thread
+ * listed under them, most recently archived first.
  */
 export function archivedTaskBots(input: {
   readonly chats: ReadonlyArray<TaskChatRow>;
@@ -595,7 +607,7 @@ export function archivedTaskBots(input: {
   const archived: { readonly chat: TaskChatRow; readonly at: number }[] = [];
   for (const chat of input.chats) {
     if (chat.archivedAt === null) continue;
-    if (!threadWritten(chat) && !threadsByBot.has(chat.id)) continue;
+    if (!restorable(chat) && !threadsByBot.has(chat.id)) continue;
     // A terminal agent the host is still converting is no bot yet, archived
     // or not; its id stays in the census above, for its children.
     if (chat.pendingMove || roleOf(chat, census) !== "bot") continue;

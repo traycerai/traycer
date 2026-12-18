@@ -1,4 +1,5 @@
-import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
+import type { CloudChatSummaryV14 } from "@traycer/protocol/host/epic/cloud-chat-kind";
+import { threadWritten } from "@/components/task-bots/chat-authority";
 import { isUnlabelledCloudChat } from "@/lib/bots-in-tasks/unlabelled-cloud-chat";
 import { cloudChatRowKey } from "@/lib/chats/unified-chat-list";
 import { cloudChatRoles } from "./cloud-chat-roles";
@@ -10,14 +11,14 @@ import { cloudChatRoles } from "./cloud-chat-roles";
 export interface TeammateTaskBot {
   /** The row's identity triple (`cloudChatRowKey`): a `chatId` alone is not unique. */
   readonly key: string;
-  readonly chat: CloudChatSummaryV13;
+  readonly chat: CloudChatSummaryV14;
   /**
    * Its own computer has not labelled it yet: it is listed by its position,
    * and the threads that computer would make of its chats are not known.
    */
   readonly unlabelled: boolean;
   /** By when each was started, newest first. */
-  readonly threads: ReadonlyArray<CloudChatSummaryV13>;
+  readonly threads: ReadonlyArray<CloudChatSummaryV14>;
 }
 
 /**
@@ -28,7 +29,7 @@ export interface TeammateTaskBot {
  * A team computer's chats (`env_` owners) stay out: the side list does not
  * mark them as a member's, so the panel has no words to mark them with.
  */
-function isTeammateChat(chat: CloudChatSummaryV13): boolean {
+function isTeammateChat(chat: CloudChatSummaryV14): boolean {
   return (
     !chat.isOwnedByViewer &&
     !chat.identity.ownerUserId.startsWith("env_") &&
@@ -37,8 +38,8 @@ function isTeammateChat(chat: CloudChatSummaryV13): boolean {
 }
 
 function inOrderAdded(
-  left: CloudChatSummaryV13,
-  right: CloudChatSummaryV13,
+  left: CloudChatSummaryV14,
+  right: CloudChatSummaryV14,
 ): number {
   if (left.createdAt !== right.createdAt) {
     return left.createdAt - right.createdAt;
@@ -47,8 +48,8 @@ function inOrderAdded(
 }
 
 function newestStartedFirst(
-  left: CloudChatSummaryV13,
-  right: CloudChatSummaryV13,
+  left: CloudChatSummaryV14,
+  right: CloudChatSummaryV14,
 ): number {
   const diff = right.createdAt - left.createdAt;
   return diff !== 0
@@ -69,11 +70,12 @@ function compareIds(left: string, right: string): number {
  * A row is a bot by its role (`cloudChatRoles`): a stated `bot`, or a row its
  * own computer has not labelled yet that sits at the top of the task, which
  * is listed marked as such. A `thread` is listed under the bot its
- * `threadOf` names under the same owner. Agents and threads whose bot is not
- * listed stay in the side list only.
+ * `threadOf` names under the same owner. An agent, a thread whose bot is not
+ * listed and a thread nobody has sent to (`threadWritten`) stay in the side
+ * list only.
  */
 export function teammateTaskBots(
-  rows: ReadonlyArray<CloudChatSummaryV13>,
+  rows: ReadonlyArray<CloudChatSummaryV14>,
   task: {
     /** The task's artifacts, deleted ones included; `null` until known. */
     readonly artifactIds: ReadonlyArray<string> | null;
@@ -81,9 +83,10 @@ export function teammateTaskBots(
 ): ReadonlyArray<TeammateTaskBot> {
   const roles = cloudChatRoles({ rows, ...task, ownChatIds: [] });
   const listed = rows.filter(isTeammateChat);
-  const threadsByBot = new Map<string, CloudChatSummaryV13[]>();
+  const threadsByBot = new Map<string, CloudChatSummaryV14[]>();
   for (const chat of listed) {
     if (chat.chatKind !== "thread" || chat.threadOf === undefined) continue;
+    if (!threadWritten(chat)) continue;
     const botKey = cloudChatRowKey({
       taskId: chat.identity.taskId,
       ownerUserId: chat.identity.ownerUserId,

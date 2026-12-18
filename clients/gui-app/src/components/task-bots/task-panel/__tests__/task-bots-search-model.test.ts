@@ -284,7 +284,7 @@ describe("taskSearchResults", () => {
     ]);
   });
 
-  it("matches no thread nobody has written in, but a written one, one whose host states nothing, and a never-written bot", () => {
+  it("matches no thread nobody has written in, but a written one, one whose host states nothing, one started from a message, and a never-written bot", () => {
     const search = setup(
       [
         bot("quiet-bot", { title: "Quiet helper", firstMessageAt: null }),
@@ -297,6 +297,11 @@ describe("taskSearchResults", () => {
           firstMessageAt: 5,
         }),
         thread("older-host", "quiet-bot", { title: "Quiet older review" }),
+        thread("anchored", "quiet-bot", {
+          title: "Quiet anchored review",
+          firstMessageAt: null,
+          anchorMessageId: "message-1",
+        }),
       ],
       [],
       [],
@@ -306,7 +311,7 @@ describe("taskSearchResults", () => {
       search("quiet", titlesOnly(false))
         .inBots.map(({ key }) => key)
         .sort(),
-    ).toEqual(["older-host", "quiet-bot", "written"]);
+    ).toEqual(["anchored", "older-host", "quiet-bot", "written"]);
   });
 
   it("includes archived titles only when requested and matches an empty thread title as New thread", () => {

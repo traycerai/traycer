@@ -243,6 +243,7 @@ function ClosedTaskCard(props: { readonly task: TaskCardTask }): ReactNode {
         starterUserId: chat.starterUserId ?? null,
         pendingMove: chat.pendingMove,
         firstMessageAt: chat.firstMessageAt,
+        anchorMessageId: chat.anchorMessageId,
       });
     }
     return list;

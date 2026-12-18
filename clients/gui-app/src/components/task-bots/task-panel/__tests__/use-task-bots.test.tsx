@@ -1283,18 +1283,20 @@ describe("the threads the panel lists under a bot", () => {
     });
   }
 
-  it("leaves out a thread nobody has written in, keeps one written in or whose host says nothing, and keeps a bot nobody has written in", () => {
+  it("leaves out a thread nobody has written in, keeps one written in, one whose host says nothing and one started from a message, and keeps a bot nobody has written in", () => {
     const task = renderTask([
       { ...bot(CHAT_ID, HOST_A), firstMessageAt: null },
       threadOf("never", null),
       threadOf("written", 5),
       threadOf("older-host", undefined),
+      { ...threadOf("anchored", null), anchorMessageId: "message-1" },
     ]);
 
     const [listed] = task.bots();
 
     expect(listed.chat.id).toBe(CHAT_ID);
     expect(listed.threads.map((entry) => entry.chat.id).sort()).toEqual([
+      "anchored",
       "older-host",
       "written",
     ]);

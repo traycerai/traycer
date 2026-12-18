@@ -118,11 +118,15 @@ export function tileChatIdentity(tab: EpicCanvasTileRef): ChatIdentity | null {
 }
 
 /**
- * Whether anything was ever sent in a chat, as its host states it. A row whose
- * host does not say reads as written.
+ * Whether a thread is listed as one someone has written in: its host states a
+ * message was sent in it, or it branched from a message, which names it before
+ * anyone sends. A row whose host does not say reads as written.
  */
 export function threadWritten(chat: {
   readonly firstMessageAt?: number | null | undefined;
+  readonly anchorMessageId?: string | undefined;
 }): boolean {
-  return chat.firstMessageAt !== null;
+  return (
+    chat.firstMessageAt !== null || (chat.anchorMessageId ?? "").length > 0
+  );
 }

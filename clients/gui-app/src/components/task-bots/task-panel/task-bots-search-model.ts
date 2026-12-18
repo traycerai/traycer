@@ -1,4 +1,4 @@
-import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
+import type { CloudChatSummaryV14 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import type { ChatSearchMessageMatch } from "@traycer/protocol/host/chat-search/schemas";
 import { chatSearchMatcher } from "@/components/epic-canvas/sidebar/chat-search-fuzzy";
 import { threadWritten } from "@/components/task-bots/chat-authority";
@@ -27,11 +27,11 @@ export type TaskSearchSubject =
       readonly chat: TaskChatRow;
       readonly bot: TaskChatRow;
     }
-  | { readonly kind: "teammate-bot"; readonly chat: CloudChatSummaryV13 }
+  | { readonly kind: "teammate-bot"; readonly chat: CloudChatSummaryV14 }
   | {
       readonly kind: "teammate-thread";
-      readonly chat: CloudChatSummaryV13;
-      readonly bot: CloudChatSummaryV13;
+      readonly chat: CloudChatSummaryV14;
+      readonly bot: CloudChatSummaryV14;
     }
   /**
    * A chat of the task the Bots list has no place for: an artifact's chat, an
