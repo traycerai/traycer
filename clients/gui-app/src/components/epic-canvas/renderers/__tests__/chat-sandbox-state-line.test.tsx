@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  act,
   cleanup,
+  fireEvent,
   render,
   screen,
   waitFor,
@@ -11,6 +13,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import type { EnvironmentListResponseV11 } from "@traycer/protocol/host/environment/contracts";
 import { chatSandboxStateLine } from "@/components/epic-canvas/renderers/chat-sandbox-state-line";
+import { SandboxRowActions } from "@/components/settings/panels/sandbox-row-actions";
 import {
   createFakeSandboxBinding,
   type FakeSandboxBinding,
@@ -35,10 +38,18 @@ vi.mock("@/lib/host", async (importOriginal) => ({
 }));
 vi.mock("@/providers/use-runner-host", () => ({
   useRunnerHost: () => ({ signInUrl: "https://example.test" }),
+  useRunnerHostOrNull: () => null,
 }));
 vi.mock("@/lib/host/fleet-refresh", () => ({ requestFleetRefresh: vi.fn() }));
 vi.mock("@/hooks/host/use-tab-host-client", () => ({
   useTabHostClient: () => null,
+}));
+// The pod's Settings row reads its host's settings RPC; no host answers here.
+vi.mock("@/hooks/host/use-host-client-for-host-id", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/host/use-host-client-for-host-id")
+  >()),
+  useHostClientForHostId: () => null,
 }));
 vi.mock("@/hooks/environment/use-environment-list-query", () => ({
   useEnvironmentListQuery: () => ({ data: mocks.environments }),
@@ -73,6 +84,30 @@ const TEAM: SandboxPageConfiguration = {
   teamName: "Acme",
   environmentId: "env-acme",
 };
+/** The person's own environment, as the environment list names it. */
+const PERSONAL_ENVIRONMENTS: EnvironmentListResponseV11 = {
+  environments: [
+    {
+      environmentId: "env-personal",
+      ownerKind: "user",
+      ownerId: "test-user",
+      roomId: "room-personal",
+      label: "Personal",
+      effectiveRole: "owner",
+      kind: "personal",
+      hostCount: 1,
+      providerHandle: "personal-handle",
+    },
+  ],
+};
+/** A team pod whose start failed, in Acme's environment. */
+const FAILED_POD = sandboxSummaryFixture({
+  id: "sbx-pod",
+  displayName: "Auto",
+  kind: "automation",
+  state: "failed",
+  environmentId: "env-acme",
+});
 let client: QueryClient;
 
 beforeEach(() => {
@@ -122,6 +157,35 @@ function mount(summary: SandboxSummary) {
   );
 }
 
+/** Answers Acme's pod list with the failed pod in slot 1. */
+function answerPodList(binding: FakeSandboxBinding): void {
+  binding.auth.getSandboxAutomation.mockResolvedValue({
+    kind: "ok",
+    automation: {
+      available: true,
+      sandbox: null,
+      pods: [{ sandbox: FAILED_POD, ordinal: 1, liveShells: 0, headroom: 1 }],
+    },
+  });
+}
+
+/** Holds the pod's open until the returned release answers it. */
+function holdOpen(binding: FakeSandboxBinding): () => void {
+  let answer: () => void = () => undefined;
+  binding.auth.openSandboxAutomation.mockImplementation(
+    () =>
+      new Promise((resolve) => {
+        answer = () =>
+          resolve({
+            kind: "ok",
+            sandbox: { ...FAILED_POD, state: "awake" },
+            settled: true,
+          });
+      }),
+  );
+  return () => answer();
+}
+
 async function openDestroyDialog(
   summary: SandboxSummary,
 ): Promise<HTMLElement> {
@@ -146,21 +210,7 @@ describe("a failed sandbox's chat actions", () => {
       screen.getByRole("button", { name: "Retry" }).hasAttribute("disabled"),
     ).toBe(true);
 
-    mocks.environments = {
-      environments: [
-        {
-          environmentId: "env-personal",
-          ownerKind: "user",
-          ownerId: "test-user",
-          roomId: "room-personal",
-          label: "Personal",
-          effectiveRole: "owner",
-          kind: "personal",
-          hostCount: 1,
-          providerHandle: "personal-handle",
-        },
-      ],
-    };
+    mocks.environments = PERSONAL_ENVIRONMENTS;
     mounted.rerender(
       <QueryClientProvider client={client}>
         <FailedChatLine summary={summary} />
@@ -311,6 +361,85 @@ describe("a failed sandbox's chat actions", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
+  it("retries a failed team pod by starting it through Automations, never asking for a new sandbox", async () => {
+    const binding = mocks.binding;
+    if (binding === null) throw new Error("expected the signed-in binding");
+    answerPodList(binding);
+    binding.auth.openSandboxAutomation.mockResolvedValue({
+      kind: "ok",
+      sandbox: { ...FAILED_POD, state: "awake" },
+      settled: true,
+    });
+    mount(FAILED_POD);
+
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() =>
+      expect(binding.auth.openSandboxAutomation).toHaveBeenCalledWith({
+        environmentId: "env-acme",
+        ordinal: 1,
+      }),
+    );
+    expect(binding.auth.createSandbox).not.toHaveBeenCalled();
+  });
+
+  it("holds a failed team pod's Retry until its team resolves, then starts it through Automations", async () => {
+    const binding = mocks.binding;
+    if (binding === null) throw new Error("expected the signed-in binding");
+    answerPodList(binding);
+    binding.auth.openSandboxAutomation.mockResolvedValue({
+      kind: "ok",
+      sandbox: { ...FAILED_POD, state: "awake" },
+      settled: true,
+    });
+    mocks.configurations = [{ kind: "personal" }];
+    const mounted = mount(FAILED_POD);
+    const held = screen.getByRole("button", { name: "Retry" });
+    expect(held.hasAttribute("disabled")).toBe(true);
+    await userEvent.click(held);
+    expect(binding.auth.openSandboxAutomation).not.toHaveBeenCalled();
+    expect(binding.auth.createSandbox).not.toHaveBeenCalled();
+
+    mocks.configurations = [{ kind: "personal" }, TEAM];
+    mounted.rerender(
+      <QueryClientProvider client={client}>
+        <FailedChatLine summary={FAILED_POD} />
+      </QueryClientProvider>,
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() =>
+      expect(binding.auth.openSandboxAutomation).toHaveBeenCalledWith({
+        environmentId: "env-acme",
+        ordinal: 1,
+      }),
+    );
+    expect(binding.auth.createSandbox).not.toHaveBeenCalled();
+  });
+
+  it("retries a failed personal Automations host by starting it, never asking for a new sandbox", async () => {
+    const binding = mocks.binding;
+    if (binding === null) throw new Error("expected the signed-in binding");
+    mocks.environments = PERSONAL_ENVIRONMENTS;
+    const host = sandboxSummaryFixture({
+      id: "sbx-automations",
+      displayName: "Automations",
+      kind: "automation",
+      state: "failed",
+      environmentId: "env-personal",
+    });
+    binding.auth.openSandboxAutomation.mockResolvedValue({
+      kind: "ok",
+      sandbox: { ...host, state: "awake" },
+      settled: true,
+    });
+    mount(host);
+
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() =>
+      expect(binding.auth.openSandboxAutomation).toHaveBeenCalledWith(null),
+    );
+    expect(binding.auth.createSandbox).not.toHaveBeenCalled();
+  });
+
   it("says nothing of a team pod's Destroy that failed on another surface, which this slot does not offer, and gives it no Retry", async () => {
     const pod = sandboxSummaryFixture({
       id: "sbx-pod",
@@ -329,5 +458,166 @@ describe("a failed sandbox's chat actions", () => {
         .map((button) => button.getAttribute("data-testid")),
     ).toEqual(["sandbox-row-retry"]);
     expect(mocks.binding?.auth.destroySandbox).not.toHaveBeenCalled();
+  });
+});
+
+describe("one Retry per failed pod across surfaces", () => {
+  function retryIn(region: string): HTMLElement {
+    return within(screen.getByRole("region", { name: region })).getByTestId(
+      "sandbox-row-retry",
+    );
+  }
+
+  /** Presses both, lets the first open finish, and counts what was sent. */
+  async function pressBoth(
+    binding: FakeSandboxBinding,
+    release: () => void,
+    first: string,
+    second: string,
+  ): Promise<void> {
+    act(() => {
+      fireEvent.click(retryIn(first));
+      fireEvent.click(retryIn(second));
+    });
+    await waitFor(() =>
+      expect(binding.auth.openSandboxAutomation).toHaveBeenCalledTimes(1),
+    );
+    expect(retryIn(second).hasAttribute("disabled")).toBe(true);
+    act(() => {
+      release();
+    });
+    await waitFor(() =>
+      expect(retryIn(first).hasAttribute("disabled")).toBe(false),
+    );
+    expect(binding.auth.openSandboxAutomation).toHaveBeenCalledTimes(1);
+  }
+
+  it("sends one open for two chat slots on the pod, and draws the other's Retry pending", async () => {
+    const binding = mocks.binding;
+    if (binding === null) throw new Error("expected the signed-in binding");
+    answerPodList(binding);
+    const release = holdOpen(binding);
+    render(
+      <QueryClientProvider client={client}>
+        <section aria-label="First chat">
+          <FailedChatLine summary={FAILED_POD} />
+        </section>
+        <section aria-label="Second chat">
+          <FailedChatLine summary={FAILED_POD} />
+        </section>
+      </QueryClientProvider>,
+    );
+    await pressBoth(binding, release, "First chat", "Second chat");
+  });
+
+  /** The pod's chat slot beside its Settings row, as the app passes it. */
+  function renderSlotAndSettingsRow(): void {
+    render(
+      <QueryClientProvider client={client}>
+        <section aria-label="Chat">
+          <FailedChatLine summary={FAILED_POD} />
+        </section>
+        <section aria-label="Settings row">
+          <SandboxRowActions
+            summary={FAILED_POD}
+            pod={{ name: "Auto (Pod 2)", lifecycle: true }}
+            configuration={TEAM}
+            credits={TEAM}
+            unreachable={false}
+            frozenOffersAddCredits={false}
+            settingsFailed={false}
+          />
+        </section>
+      </QueryClientProvider>,
+    );
+  }
+
+  it("sends one open for a chat slot and the pod's Settings row", async () => {
+    const binding = mocks.binding;
+    if (binding === null) throw new Error("expected the signed-in binding");
+    answerPodList(binding);
+    const release = holdOpen(binding);
+    renderSlotAndSettingsRow();
+    await pressBoth(binding, release, "Chat", "Settings row");
+  });
+
+  function alertIn(region: string): HTMLElement | null {
+    return within(screen.getByRole("region", { name: region })).queryByRole(
+      "alert",
+    );
+  }
+
+  it("ends the Settings row's Try again once the chat starts the pod, while in flight and after", async () => {
+    const binding = mocks.binding;
+    if (binding === null) throw new Error("expected the signed-in binding");
+    answerPodList(binding);
+    const release = holdOpen(binding);
+    binding.auth.openSandboxAutomation.mockResolvedValueOnce({
+      kind: "network-error",
+      detail: "offline",
+    });
+    renderSlotAndSettingsRow();
+    fireEvent.click(retryIn("Settings row"));
+    await waitFor(() =>
+      expect(alertIn("Settings row")?.textContent).toBe(
+        "Couldn't start Automations. Try again.",
+      ),
+    );
+
+    fireEvent.click(retryIn("Chat"));
+    await waitFor(() =>
+      expect(binding.auth.openSandboxAutomation).toHaveBeenCalledTimes(2),
+    );
+    expect(retryIn("Settings row").hasAttribute("disabled")).toBe(true);
+    expect(alertIn("Settings row")).toBeNull();
+    expect(alertIn("Chat")).toBeNull();
+
+    act(() => {
+      release();
+    });
+    await waitFor(() =>
+      expect(retryIn("Chat").hasAttribute("disabled")).toBe(false),
+    );
+    expect(alertIn("Settings row")).toBeNull();
+    expect(alertIn("Chat")).toBeNull();
+  });
+
+  it("shows Try again only on the surface whose own attempt failed last", async () => {
+    const binding = mocks.binding;
+    if (binding === null) throw new Error("expected the signed-in binding");
+    answerPodList(binding);
+    binding.auth.openSandboxAutomation.mockResolvedValue({
+      kind: "network-error",
+      detail: "offline",
+    });
+    renderSlotAndSettingsRow();
+    fireEvent.click(retryIn("Chat"));
+    await waitFor(() =>
+      expect(alertIn("Chat")?.textContent).toBe(
+        "Couldn't start Automations. Try again.",
+      ),
+    );
+    expect(alertIn("Settings row")).toBeNull();
+  });
+
+  it("sends one open for two presses on one slot before it draws pending", async () => {
+    const binding = mocks.binding;
+    if (binding === null) throw new Error("expected the signed-in binding");
+    answerPodList(binding);
+    const release = holdOpen(binding);
+    mount(FAILED_POD);
+    const retry = screen.getByTestId("sandbox-row-retry");
+    act(() => {
+      fireEvent.click(retry);
+      fireEvent.click(retry);
+    });
+    await waitFor(() =>
+      expect(binding.auth.openSandboxAutomation).toHaveBeenCalledTimes(1),
+    );
+    act(() => {
+      release();
+    });
+    await waitFor(() => expect(retry.hasAttribute("disabled")).toBe(false));
+    expect(binding.auth.openSandboxAutomation).toHaveBeenCalledTimes(1);
   });
 });

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef } from "react";
 import { useNavigate } from "@tanstack/react-router";
+import { useQueryClient, type Mutation } from "@tanstack/react-query";
 import { v4 as uuidv4 } from "uuid";
 import { useSandboxAutomationOpen } from "@/hooks/sandboxes/use-sandbox-automation-open-mutation";
 import { useSandboxAutomation } from "@/hooks/sandboxes/use-sandbox-automation-query";
@@ -13,6 +14,7 @@ import {
 import { sandboxMutationKeys } from "@/lib/query-keys";
 import { SettingsSaveSignInEndedError } from "@/lib/environment/settings-save-follow";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
+import { useMutationStateOf } from "@/hooks/use-mutation-state-of";
 import {
   sendOnPress,
   useWritePress,
@@ -25,16 +27,45 @@ import {
 } from "@/stores/home/landing-panel-store";
 import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
 
+/** One retry of an Automations host, as the shared cache holds it. */
+interface AutomationRetryAttempt {
+  readonly order: number;
+  /** The pressing surface's identity: whose attempt it is. */
+  readonly variables: unknown;
+  readonly status: Mutation["state"]["status"];
+  readonly error: Error | null;
+}
+
+function selectRetryAttempt(mutation: Mutation): AutomationRetryAttempt {
+  const { error } = mutation.state;
+  return {
+    order: mutation.mutationId,
+    variables: mutation.state.variables,
+    status: mutation.state.status,
+    error: error instanceof Error ? error : null,
+  };
+}
+
 interface AutomationRowRetryIdentity {
   readonly userId: string | null;
   readonly sandboxId: string | null;
   readonly teamEnvironmentId: string | null;
 }
 
+/** What a surface draws and presses for one Automations host. */
+export interface AutomationTerminalControls {
+  readonly run: () => void;
+  readonly retry: () => void;
+  /** A retry for this account and sandbox is in flight on any surface. */
+  readonly starting: boolean;
+  /** This surface's own retry failed and is still the latest attempt. */
+  readonly failure: string | null;
+}
+
 /** Reserve the terminal pane synchronously; that pane owns the wake and shell. */
 export function useOpenAutomationTerminal(
   input: Pick<AutomationTerminalRequest, "existing" | "teamEnvironmentId">,
-) {
+): AutomationTerminalControls {
   const { close } = useSystemTabModalActions();
   const navigate = useNavigate();
   const open = useSandboxAutomationOpen("inline");
@@ -47,7 +78,23 @@ export function useOpenAutomationTerminal(
     [userId, sandboxId, teamEnvironmentId],
   );
   const currentIdentity = useRef<AutomationRowRetryIdentity | null>(identity);
-  const heldRetry = useRef<AutomationRowRetryIdentity | null>(null);
+  // One retry per account and sandbox, on every surface that shows it: the
+  // claim is the pending mutation in the shared cache, under this key, and
+  // the latest attempt there is what every surface draws.
+  const retryKey = sandboxMutationKeys.automationRetry(
+    userId,
+    teamEnvironmentId,
+    sandboxId,
+  );
+  const queryClient = useQueryClient();
+  const latest = useMutationStateOf(
+    { mutationKey: retryKey, exact: true },
+    selectRetryAttempt,
+  ).reduce<AutomationRetryAttempt | null>(
+    (newest, attempt) =>
+      newest === null || attempt.order > newest.order ? attempt : newest,
+    null,
+  );
   useEffect(() => {
     currentIdentity.current = identity;
     return () => {
@@ -63,11 +110,7 @@ export function useOpenAutomationTerminal(
     AutomationRowRetryIdentity,
     WritePress
   >(capturePress, {
-    mutationKey: sandboxMutationKeys.automationRetry(
-      userId,
-      teamEnvironmentId,
-      sandboxId,
-    ),
+    mutationKey: retryKey,
     mutationFn: async (request, write): Promise<void> => {
       if (
         currentIdentity.current !== request ||
@@ -95,9 +138,6 @@ export function useOpenAutomationTerminal(
         open.mutateAsync(target),
       );
     },
-    onSettled: (_data, _error, request) => {
-      if (heldRetry.current === request) heldRetry.current = null;
-    },
   });
   const run = (): void => {
     const operationId = uuidv4();
@@ -114,20 +154,25 @@ export function useOpenAutomationTerminal(
     close();
     activateTabIntent(navigate, openNewEpicIntent(), undefined);
   };
-  // The row's Retry wakes a failed sandbox without requesting a shell.
+  // The row's Retry wakes a failed sandbox without requesting a shell. The
+  // cache is read at the press: a mutation is pending there as soon as it is
+  // sent, so a second press, here or on another surface, sends nothing.
   const retry = (): void => {
-    if (heldRetry.current === identity) return;
-    heldRetry.current = identity;
+    if (queryClient.isMutating({ mutationKey: retryKey, exact: true }) > 0)
+      return;
     retryOperation.mutate(identity);
   };
-  const currentRetry = retryOperation.variables === identity;
   return {
     run,
     retry,
-    starting: currentRetry && retryOperation.isPending,
-    failure: currentRetry
-      ? automationRowRetryFailure(retryOperation.error)
-      : null,
+    starting: latest?.status === "pending",
+    // A surface says "Try again" only while its own failed attempt is the
+    // latest for this account and sandbox; a later one from any surface,
+    // pending or settled, ends it.
+    failure:
+      latest?.status === "error" && latest.variables === identity
+        ? automationRowRetryFailure(latest.error)
+        : null,
   };
 }
 

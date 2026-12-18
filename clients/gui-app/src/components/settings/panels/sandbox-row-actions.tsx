@@ -30,7 +30,10 @@ import {
   SandboxStopDialog,
   SandboxSuspendDialog,
 } from "@/components/hosts/sandbox-confirm-dialogs";
-import { useOpenAutomationTerminal } from "@/components/settings/panels/use-open-automation-terminal";
+import {
+  useOpenAutomationTerminal,
+  type AutomationTerminalControls,
+} from "@/components/settings/panels/use-open-automation-terminal";
 import { useOpenSandboxOnLanding } from "@/components/settings/panels/use-open-sandbox-on-landing";
 import { sandboxCardActions } from "@/components/hosts/sandbox-card-model";
 import { SandboxOperationFailure } from "@/components/hosts/sandbox-operation-failure";
@@ -142,31 +145,50 @@ export function SandboxRowActions(props: SandboxRowActionsProps): ReactNode {
       />
     );
   }
-  return (
+  const settingsFailure =
+    props.settingsFailed || props.summary.guestConfigured === false;
+  return props.summary.kind === "automation" ? (
+    <AutomationsLifecycleRowActions
+      {...props}
+      settingsFailure={settingsFailure}
+    />
+  ) : (
     <SandboxLifecycleRowActions
       {...props}
-      settingsFailure={
-        props.settingsFailed || props.summary.guestConfigured === false
-      }
+      settingsFailure={settingsFailure}
+      automationTerminal={NO_AUTOMATION_TERMINAL}
     />
   );
 }
 
-function useRowAutomationTerminal(
-  summary: SandboxSummary,
-  configuration: SandboxPageConfiguration,
-) {
-  return useOpenAutomationTerminal({
+/** An ordinary row neither opens nor retries through Automations. */
+const NO_AUTOMATION_TERMINAL: AutomationTerminalControls = {
+  run: () => undefined,
+  retry: () => undefined,
+  starting: false,
+  failure: null,
+};
+
+/** Only an Automations row holds the Automations reads and its retry claim. */
+function AutomationsLifecycleRowActions(
+  props: SandboxRowActionsProps & { readonly settingsFailure: boolean },
+): ReactNode {
+  const { summary, configuration } = props;
+  const automationTerminal = useOpenAutomationTerminal({
     existing: {
       hostId: summary.hostId,
       sandboxId: summary.id,
       awake: summary.state === "awake",
     },
     teamEnvironmentId:
-      summary.kind === "automation" && configuration.kind === "team"
-        ? summary.environmentId
-        : null,
+      configuration.kind === "team" ? summary.environmentId : null,
   });
+  return (
+    <SandboxLifecycleRowActions
+      {...props}
+      automationTerminal={automationTerminal}
+    />
+  );
 }
 
 /**
@@ -206,7 +228,10 @@ function useRegistryState(hostId: string): HostSandboxState | null {
 }
 
 function SandboxLifecycleRowActions(
-  props: SandboxRowActionsProps & { readonly settingsFailure: boolean },
+  props: SandboxRowActionsProps & {
+    readonly settingsFailure: boolean;
+    readonly automationTerminal: AutomationTerminalControls;
+  },
 ): ReactNode {
   const { summary, configuration } = props;
   const name = sandboxRowName(summary, props.pod);
@@ -222,10 +247,7 @@ function SandboxLifecycleRowActions(
   const openLink = useOpenLink();
   const runnerHost = useRunnerHost();
   const openOnLanding = useOpenSandboxOnLanding();
-  const openAutomationTerminal = useRowAutomationTerminal(
-    summary,
-    configuration,
-  );
+  const openAutomationTerminal = props.automationTerminal;
   const registryState = useRegistryState(summary.hostId);
   const now = useSampledNow();
   const actions = settingsRowActions(props);
