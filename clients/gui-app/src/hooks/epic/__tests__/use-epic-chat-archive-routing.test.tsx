@@ -1167,15 +1167,22 @@ describe("remote archive and unarchive", () => {
         },
       },
     ]);
-    expect(invalidateQueries).toHaveBeenCalledWith({
-      queryKey: hostQueryKeys.methodScope(
-        REMOTE.hostId,
-        "epic.listChatRecords",
-      ),
-    });
-    expect(invalidateQueries).toHaveBeenCalledWith({
-      queryKey: hostQueryKeys.methodScope(LOCAL.hostId, "epic.listChatRecords"),
-    });
+    expect(invalidateQueries).toHaveBeenCalledWith(
+      expect.objectContaining({
+        queryKey: hostQueryKeys.methodScope(
+          REMOTE.hostId,
+          "epic.listChatRecords",
+        ),
+      }),
+    );
+    expect(invalidateQueries).toHaveBeenCalledWith(
+      expect.objectContaining({
+        queryKey: hostQueryKeys.methodScope(
+          LOCAL.hostId,
+          "epic.listChatRecords",
+        ),
+      }),
+    );
     // The viewing host's replica is not updated by the owning write. A later
     // list from the viewer can still carry the pre-archive row.
     expect(
@@ -1516,18 +1523,30 @@ describe("host swap in flight retains the target", () => {
     expect(fixture.archiveCalls.map((call) => call.hostId)).toEqual([
       REMOTE.hostId,
     ]);
-    expect(invalidateQueries).toHaveBeenCalledWith({
-      queryKey: hostQueryKeys.methodScope(
-        REMOTE.hostId,
-        "epic.listChatRecords",
-      ),
-    });
-    expect(invalidateQueries).toHaveBeenCalledWith({
-      queryKey: hostQueryKeys.methodScope(LOCAL.hostId, "epic.listChatRecords"),
-    });
-    expect(invalidateQueries).not.toHaveBeenCalledWith({
-      queryKey: hostQueryKeys.methodScope(OTHER.hostId, "epic.listChatRecords"),
-    });
+    expect(invalidateQueries).toHaveBeenCalledWith(
+      expect.objectContaining({
+        queryKey: hostQueryKeys.methodScope(
+          REMOTE.hostId,
+          "epic.listChatRecords",
+        ),
+      }),
+    );
+    expect(invalidateQueries).toHaveBeenCalledWith(
+      expect.objectContaining({
+        queryKey: hostQueryKeys.methodScope(
+          LOCAL.hostId,
+          "epic.listChatRecords",
+        ),
+      }),
+    );
+    expect(invalidateQueries).not.toHaveBeenCalledWith(
+      expect.objectContaining({
+        queryKey: hostQueryKeys.methodScope(
+          OTHER.hostId,
+          "epic.listChatRecords",
+        ),
+      }),
+    );
   });
 });
 
@@ -1616,9 +1635,14 @@ describe("replaceMounted during a delayed ACK", () => {
         incoming.store.getState().chats.byId[REMOTE_CHAT_ID]?.archivedAt,
       ).toBe(2);
     });
-    expect(invalidateQueries).toHaveBeenCalledWith({
-      queryKey: hostQueryKeys.methodScope(OTHER.hostId, "epic.listChatRecords"),
-    });
+    expect(invalidateQueries).toHaveBeenCalledWith(
+      expect.objectContaining({
+        queryKey: hostQueryKeys.methodScope(
+          OTHER.hostId,
+          "epic.listChatRecords",
+        ),
+      }),
+    );
 
     deliverStaleViewerList(incoming);
     await waitForStaleListApplied(incoming);
@@ -1756,9 +1780,14 @@ describe("replaceMounted during a delayed ACK", () => {
       await pending;
     });
 
-    expect(invalidateQueries).toHaveBeenCalledWith({
-      queryKey: hostQueryKeys.methodScope(OTHER.hostId, "epic.listChatRecords"),
-    });
+    expect(invalidateQueries).toHaveBeenCalledWith(
+      expect.objectContaining({
+        queryKey: hostQueryKeys.methodScope(
+          OTHER.hostId,
+          "epic.listChatRecords",
+        ),
+      }),
+    );
 
     deliverStaleViewerList(incoming);
     await waitForStaleListApplied(incoming);

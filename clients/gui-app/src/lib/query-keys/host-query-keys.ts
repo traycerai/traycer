@@ -299,6 +299,27 @@ export function isTaskListReadKey(queryKey: readonly unknown[]): boolean {
   );
 }
 
+const CHAT_RECORDS_METHOD = "epic.listChatRecords";
+
+/**
+ * Whether `queryKey` is a whole `epic.listChatRecords` read, on any host: one
+ * whose params carry no `select`. A read with `select` (a title search page,
+ * rows by id) answers a part of the list, so nothing that stands for the
+ * whole list (its refresh after a mutation, the recovery from a lost access)
+ * reads or replays it.
+ */
+export function isWholeChatRecordsRead(queryKey: readonly unknown[]): boolean {
+  if (!hostQueryKeys.matchesMethodOnAnyHost(queryKey, CHAT_RECORDS_METHOD)) {
+    return false;
+  }
+  const params = queryKey[queryKey[1] === CHAT_RECORDS_METHOD ? 2 : 3];
+  return (
+    typeof params === "object" &&
+    params !== null &&
+    (!("select" in params) || params.select === undefined)
+  );
+}
+
 /** Marks a task chip's own lookup apart from the shared title batches. */
 export const TASK_REFERENCE_LOOKUP_TAG = "task-reference";
 

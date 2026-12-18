@@ -110,6 +110,8 @@ vi.mock("@/lib/host", async (importOriginal) => ({
 }));
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostClientForHostId: (hostId: string) => ({ hostId }),
+  useOptionalHostClientForHostId: (hostId: string | null) =>
+    hostId === null ? null : { hostId },
 }));
 vi.mock("@/hooks/terminal/use-terminal-list-query", () => ({
   useTerminalList: () => ({ data: { sessions: [] } }),

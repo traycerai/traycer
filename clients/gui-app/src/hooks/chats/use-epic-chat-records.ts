@@ -31,7 +31,7 @@ import { subscribeNegotiatedManifests } from "@traycer-clients/shared/host-trans
 import { hostSupportsPublicationRedirectRevision } from "@/hooks/chats/use-chat-publication-targets";
 import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
-import { hostQueryKeys } from "@/lib/query-keys";
+import { hostQueryKeys, isWholeChatRecordsRead } from "@/lib/query-keys";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import {
   GUI_PROJECTS_EPIC_DOC_REPLICA,
@@ -837,6 +837,8 @@ export function useEpicSyncChatRecords(
  * Scoped to the method (every epic's list on that host), not to one epic's
  * params: a mutation knows the record it changed, and the epic-scoped key is
  * the params object it would have to reconstruct exactly to hit the slot.
+ * Only whole reads: a read with `select` answers its own question, and the
+ * rows it names that the task holds are drawn from the task.
  *
  * ## Why plain invalidation, and not an explicit fetch
  *
@@ -864,6 +866,7 @@ export function invalidateEpicChatRecords(
   invalidationsByHost.set(key, (invalidationsByHost.get(key) ?? 0) + 1);
   void queryClient.invalidateQueries({
     queryKey: hostQueryKeys.methodScope(hostId, "epic.listChatRecords"),
+    predicate: ({ queryKey }) => isWholeChatRecordsRead(queryKey),
   });
 }
 
@@ -877,7 +880,7 @@ export function invalidateTaskChatRecords(
   invalidationsByHost.set(key, (invalidationsByHost.get(key) ?? 0) + 1);
   void queryClient.invalidateQueries({
     predicate: ({ queryKey }) =>
-      hostQueryKeys.matchesMethodOnAnyHost(queryKey, "epic.listChatRecords") &&
+      isWholeChatRecordsRead(queryKey) &&
       queryKey.at(-1) === ingestFenceIdentity,
   });
 }

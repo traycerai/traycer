@@ -1,6 +1,7 @@
 import { keylessDirectoryPq } from "@traycer-clients/shared/test-fixtures/remote-host-identity";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
-import { createElement } from "react";
+import { createElement, type ReactNode } from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   act,
@@ -464,6 +465,7 @@ const cloudListMock = vi.hoisted<{
   current: { isEnabled: true, isPending: false, isError: false, error: null },
 }));
 vi.mock("@/hooks/chats/use-cloud-chat-queries", () => ({
+  useCloudChatViewerId: () => "",
   useCloudChatList: () => ({
     data: { chats: cloudChatsMock.current },
     dataUpdatedAt: 1,
@@ -616,6 +618,8 @@ vi.mock("@/hooks/host/use-addressable-host-id", () => ({
 }));
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostClientForHostId: (hostId: string) => ({ mockHostId: hostId }),
+  useOptionalHostClientForHostId: (hostId: string | null) =>
+    hostId === null ? null : { mockHostId: hostId },
   useHostDirectoryEntryForHostId: (hostId: string | null) => {
     if (hostId === null) return null;
     if (
@@ -1056,8 +1060,21 @@ describe("rendered Open palette on a cold pool", () => {
 function renderItems(
   hook: (ctx: CommandContext) => ReadonlyArray<CommandItem>,
 ): ReadonlyArray<CommandItem> {
-  return renderHook<ReadonlyArray<CommandItem>, unknown>(() => hook(CTX)).result
-    .current;
+  return renderHook<ReadonlyArray<CommandItem>, unknown>(() => hook(CTX), {
+    wrapper: QueryClientWrapper,
+  }).result.current;
+}
+
+// The chat pages read through the query cache even when the host serves no
+// title search.
+function QueryClientWrapper(props: {
+  readonly children: ReactNode;
+}): ReactNode {
+  return createElement(
+    QueryClientProvider,
+    { client: new QueryClient() },
+    props.children,
+  );
 }
 
 const poolServingWitness: RetainingChatServingWitness = {
@@ -1075,9 +1092,13 @@ function renderItemsWithPoolServingWitness(
   return renderHook(() => hook(CTX), {
     wrapper: ({ children }) =>
       createElement(
-        ChatServingWitnessContext.Provider,
-        { value: poolServingWitness },
-        children,
+        QueryClientWrapper,
+        null,
+        createElement(
+          ChatServingWitnessContext.Provider,
+          { value: poolServingWitness },
+          children,
+        ),
       ),
   }).result.current;
 }
