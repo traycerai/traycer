@@ -173,7 +173,7 @@ const ALLOWED_COPY: ReadonlyArray<VocabularyAllowance> = [
   },
   {
     file: "components/settings/skill-store/skill-list-tab.tsx",
-    texts: ["Frozen"],
+    texts: ["Frozen", "start Frozen, so new ones wait here."],
   },
   // This single-row badge identifies the physical computer, not an environment scope.
   {
@@ -185,7 +185,7 @@ const ALLOWED_COPY: ReadonlyArray<VocabularyAllowance> = [
     texts: ["Frozen"],
   },
   {
-    file: "components/settings/skill-store/new-skills-menu-section.tsx",
+    file: "components/settings/skill-store/new-skills-control.tsx",
     texts: ["Frozen"],
   },
 ];
