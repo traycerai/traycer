@@ -33,10 +33,20 @@ interface AutomationRowRetryIdentity {
   readonly teamEnvironmentId: string | null;
 }
 
+/** What a surface draws and presses for one Automations host. */
+export interface AutomationTerminalControls {
+  readonly run: () => void;
+  readonly retry: () => void;
+  /** A retry for this account and sandbox is in flight on any surface. */
+  readonly starting: boolean;
+  /** This surface's last retry failed, and no retry is in flight now. */
+  readonly failure: string | null;
+}
+
 /** Reserve the terminal pane synchronously; that pane owns the wake and shell. */
 export function useOpenAutomationTerminal(
   input: Pick<AutomationTerminalRequest, "existing" | "teamEnvironmentId">,
-) {
+): AutomationTerminalControls {
   const { close } = useSystemTabModalActions();
   const navigate = useNavigate();
   const open = useSandboxAutomationOpen("inline");
@@ -130,9 +140,11 @@ export function useOpenAutomationTerminal(
     run,
     retry,
     starting: retryHeld,
-    failure: currentRetry
-      ? automationRowRetryFailure(retryOperation.error)
-      : null,
+    // No surface says "Try again" while a retry for this sandbox is in flight.
+    failure:
+      currentRetry && !retryHeld
+        ? automationRowRetryFailure(retryOperation.error)
+        : null,
   };
 }
 

@@ -510,11 +510,8 @@ describe("one Retry per failed pod across surfaces", () => {
     await pressBoth(binding, release, "First chat", "Second chat");
   });
 
-  it("sends one open for a chat slot and the pod's Settings row", async () => {
-    const binding = mocks.binding;
-    if (binding === null) throw new Error("expected the signed-in binding");
-    answerPodList(binding);
-    const release = holdOpen(binding);
+  /** The pod's chat slot beside its Settings row, as the app passes it. */
+  function renderSlotAndSettingsRow(): void {
     render(
       <QueryClientProvider client={client}>
         <section aria-label="Chat">
@@ -523,7 +520,7 @@ describe("one Retry per failed pod across surfaces", () => {
         <section aria-label="Settings row">
           <SandboxRowActions
             summary={FAILED_POD}
-            pod={null}
+            pod={{ name: "Auto (Pod 2)", lifecycle: true }}
             configuration={TEAM}
             credits={TEAM}
             unreachable={false}
@@ -533,7 +530,46 @@ describe("one Retry per failed pod across surfaces", () => {
         </section>
       </QueryClientProvider>,
     );
+  }
+
+  it("sends one open for a chat slot and the pod's Settings row", async () => {
+    const binding = mocks.binding;
+    if (binding === null) throw new Error("expected the signed-in binding");
+    answerPodList(binding);
+    const release = holdOpen(binding);
+    renderSlotAndSettingsRow();
     await pressBoth(binding, release, "Chat", "Settings row");
+  });
+
+  it("says no Try again on the Settings row while the chat's retry of the pod is in flight", async () => {
+    const binding = mocks.binding;
+    if (binding === null) throw new Error("expected the signed-in binding");
+    answerPodList(binding);
+    const release = holdOpen(binding);
+    binding.auth.openSandboxAutomation.mockResolvedValueOnce({
+      kind: "network-error",
+      detail: "offline",
+    });
+    renderSlotAndSettingsRow();
+    const settingsRow = (): HTMLElement =>
+      screen.getByRole("region", { name: "Settings row" });
+    fireEvent.click(retryIn("Settings row"));
+    expect((await within(settingsRow()).findByRole("alert")).textContent).toBe(
+      "Couldn't start Automations. Try again.",
+    );
+
+    fireEvent.click(retryIn("Chat"));
+    await waitFor(() =>
+      expect(binding.auth.openSandboxAutomation).toHaveBeenCalledTimes(2),
+    );
+    expect(retryIn("Settings row").hasAttribute("disabled")).toBe(true);
+    expect(within(settingsRow()).queryByRole("alert")).toBeNull();
+    act(() => {
+      release();
+    });
+    await waitFor(() =>
+      expect(retryIn("Chat").hasAttribute("disabled")).toBe(false),
+    );
   });
 
   it("sends one open for two presses on one slot before it draws pending", async () => {

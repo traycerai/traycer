@@ -302,7 +302,9 @@ export function SandboxFailedRowActions(props: {
         onRetry={
           shown?.kind === "failed" && shown.verb === "destroy"
             ? () => {
-                // Kept while the prop admits a pod: its Retry would ask again.
+                // A pod's failure is hidden above, so this cannot run for one
+                // today; it stays so a pod's Destroy would ask again if this
+                // row ever offered it.
                 if (sandboxRetryConfirmation(summary.kind, shown.verb) !== null)
                   setDestroyOpen(true);
                 else destroy.mutate(shown.destroyRequest);
