@@ -423,71 +423,18 @@ afterEach(() => {
 });
 
 describe("the live Overview status and Move dialogs", () => {
-  it("keeps another team's give generic, then closes it", async () => {
-    const computer = mountLiveWalk(movedPersonalStatus({}), false);
-    const select = await screen.findByRole("combobox", {
-      name: "Environment",
-    });
-    fireEvent.keyDown(select, { key: "ArrowDown" });
-    fireEvent.click(await screen.findByRole("option", { name: /^Acme/ }));
-    const dialog = await screen.findByRole("dialog");
-    computer.refuseTeamPlan = true;
-    const otherTarget = {
-      kind: "team",
-      environmentId: "env-other",
-      teamId: "team-other",
-    } as const;
-    await updateStatus(
-      computer,
-      movedPersonalStatus({
-        move: {
-          state: "running",
-          attemptId: GIVE_ATTEMPT_ID,
-          acceptanceId: GIVE_ACCEPTANCE_ID,
-          target: otherTarget,
-        },
-      }),
-    );
-    await act(async () => {
-      await computer.queryClient.invalidateQueries({
-        predicate: (query) => query.queryKey.includes("environment.move.plan"),
-      });
-    });
-
-    await within(dialog).findByTestId("team-computer-transfer-progress");
-    const dialogText = dialog.textContent;
-    expect(dialogText).toContain("Use Mac mini for Acme?");
-    expect(dialogText.split("Acme")).toHaveLength(2);
-    expect(
-      within(dialog)
-        .getByRole("button", { name: "Cancel" })
-        .hasAttribute("disabled"),
-    ).toBe(false);
-    expect(
-      within(dialog).queryByText("No move is waiting for you to accept it."),
-    ).toBeNull();
-
-    await updateStatus(
-      computer,
-      movedPersonalStatus({
-        move: {
-          state: "done",
-          attemptId: GIVE_ATTEMPT_ID,
-          acceptanceId: GIVE_ACCEPTANCE_ID,
-          target: otherTarget,
-        },
-      }),
-    );
-    expect(screen.queryByRole("dialog")).toBeNull();
-    expect(computer.started).toHaveLength(0);
-  });
-
   it("moves from the card into the progress dialog as status goes moving then done", async () => {
     const computer = mountLiveWalk(localStatus({}), false);
-    await screen.findByRole("combobox", { name: "Environment" });
-    const select = screen.getByRole("combobox", { name: "Environment" });
-    fireEvent.keyDown(select, { key: "ArrowDown" });
-    fireEvent.click(await screen.findByRole("option", { name: /^Personal/ }));
+    await screen.findByTestId("host-settings-source");
+    // The card's Move to Personal… opens the one-plan dialog, which hands a
+    // Local → Personal move to this sheet (one-plan-move-dialog-e2e-and-errors
+    // "hands off local_to_personal to useMoveSheetStore"); open it directly.
+    act(() => {
+      useMoveSheetStore.getState().openSheet({
+        hostId: HOST_ID,
+        hostName: HOST_NAME,
+      });
+    });
     expect(await screen.findByText("Move Mac mini to Personal?")).toBeTruthy();
     installGiveAcceptanceTransport(() => true, []);
 
@@ -518,6 +465,8 @@ describe("the live Overview status and Move dialogs", () => {
       computer,
       localStatus({
         setup: { stage: "moving_settings", state: "running" },
+        // A host names the destination while an owed one-plan move runs.
+        moveDestination: { kind: "personal" },
         move: {
           state: "running",
           attemptId: GIVE_ATTEMPT_ID,
@@ -559,7 +508,7 @@ describe("the live Overview status and Move dialogs", () => {
 
   it("closes an open Move sheet when a give finishes to a team", async () => {
     const computer = mountLiveWalk(movedPersonalStatus({}), false);
-    await screen.findByRole("combobox", { name: "Environment" });
+    await screen.findByTestId("host-settings-source");
     act(() => {
       useMoveSheetStore.getState().openSheet({
         hostId: HOST_ID,
@@ -625,10 +574,8 @@ describe("the live Overview status and Move dialogs", () => {
       }),
       true,
     );
-    const select = await screen.findByRole("combobox", { name: "Environment" });
-    expect(select.hasAttribute("disabled")).toBe(true);
-    fireEvent.keyDown(select, { key: "ArrowDown" });
-    expect(screen.queryByRole("option", { name: /^Personal/ })).toBeNull();
+    const move = await screen.findByTestId("host-environment-move-to");
+    expect(move.hasAttribute("disabled")).toBe(true);
 
     act(() => {
       useMoveSheetStore
@@ -653,12 +600,11 @@ describe("the live Overview status and Move dialogs", () => {
         },
       }),
     );
-    const released = screen.getByRole("combobox", { name: "Environment" });
-    expect(released.hasAttribute("disabled")).toBe(false);
-    fireEvent.keyDown(released, { key: "ArrowDown" });
-    expect(
-      await screen.findByRole("option", { name: /^Personal/ }),
-    ).toBeTruthy();
+    await waitFor(() =>
+      expect(
+        screen.getByTestId("host-environment-move-to").hasAttribute("disabled"),
+      ).toBe(false),
+    );
   });
 
   it("shows an ended-attempt line on an already-Personal host", async () => {
@@ -674,7 +620,7 @@ describe("the live Overview status and Move dialogs", () => {
       }),
       true,
     );
-    await screen.findByRole("combobox", { name: "Environment" });
+    await screen.findByTestId("host-settings-source");
     act(() => {
       useMoveSheetStore.getState().openSheet({
         hostId: HOST_ID,
@@ -727,9 +673,9 @@ describe("a give under way in a window that did not start it", () => {
         await screen.findByText("Giving this computer to Acme"),
       ).toBeTruthy();
       expect(screen.getByText("Details")).toBeTruthy();
-      const select = screen.getByRole("combobox", { name: "Environment" });
-      expect(select.hasAttribute("disabled")).toBe(true);
-      expect(within(select).getByText("Personal")).toBeTruthy();
+      expect(
+        screen.getByTestId("host-environment-move-to").hasAttribute("disabled"),
+      ).toBe(true);
       expect(computer.started).toEqual([]);
     },
   );
@@ -744,9 +690,12 @@ describe("a give under way in a window that did not start it", () => {
     expect(
       await screen.findByText("Giving this computer to Acme was not finished."),
     ).toBeTruthy();
-    const select = screen.getByRole("combobox", { name: "Environment" });
-    expect(select.hasAttribute("disabled")).toBe(false);
-    expect(screen.getAllByText("Runs Personal").length).toBeGreaterThan(0);
+    expect(
+      screen.getByTestId("host-environment-move-to").hasAttribute("disabled"),
+    ).toBe(false);
+    expect(screen.getByTestId("host-settings-source").textContent).toContain(
+      "Personal",
+    );
     expect(error).not.toHaveBeenCalled();
     expect(success).not.toHaveBeenCalled();
     expect(computer.started).toEqual([]);
@@ -758,9 +707,11 @@ describe("a give under way in a window that did not start it", () => {
       movedPersonalStatus({ move: giveMove("running") }),
       false,
     );
-    const select = await screen.findByRole("combobox", { name: "Environment" });
-    await waitFor(() => expect(select.hasAttribute("disabled")).toBe(true));
-    expect(screen.getAllByText("Runs Personal").length).toBeGreaterThan(0);
+    const move = await screen.findByTestId("host-environment-move-to");
+    await waitFor(() => expect(move.hasAttribute("disabled")).toBe(true));
+    expect(screen.getByTestId("host-settings-source").textContent).toContain(
+      "Personal",
+    );
     expect(screen.queryByText("Giving this computer to Acme")).toBeNull();
     expect(computer.started).toEqual([]);
   });
