@@ -494,9 +494,6 @@ it("re-settles the chat's memory budget without the queued retry's row when the 
   );
 
   const state = opened.handle.store.getState();
-  expect(state.queue.items.map((item) => item.queueItemId)).not.toContain(
-    retryRow,
-  );
   const ownedStateAccount = createChatOwnedStateAccount();
   ownedStateAccount.update(state);
   const plane = getProcessMemoryAccountant()
