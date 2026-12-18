@@ -197,17 +197,21 @@ async function updateSingleBatchTarget(
   if (target.kind === "sandbox") {
     return updateSandboxBatchTarget(binding, target, version, recordAnswer);
   }
-  // The answered write is what every later read shows, so it takes the
-  // computer out of the count; an online one also installs at once.
+  // An online computer installs first. A refused install writes nothing, so
+  // the computer stays offered and its host never retries the refused
+  // version. One that installs, or that could not be asked, gets the version
+  // written, and that answer takes it out of the count.
+  const direct = await tryDirectOnlineComputerInstall(binding, target, version);
+  if (direct !== null && direct.state.kind === "failed") return direct;
   try {
     await writeTargetVersionPolicy(binding, target, version);
   } catch (err) {
+    if (direct !== null) return direct;
     const detail =
       err instanceof Error ? err.message : "Couldn't update this host.";
     return makeTargetResult(target, version, { kind: "failed", detail });
   }
   recordAnswer(target.hostId, version);
-  const direct = await tryDirectOnlineComputerInstall(binding, target, version);
   return (
     direct ?? makeTargetResult(target, version, { kind: "queued-checkin" })
   );

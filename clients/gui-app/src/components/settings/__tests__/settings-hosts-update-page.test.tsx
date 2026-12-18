@@ -15,6 +15,9 @@ import {
   type TeamPageHarness,
 } from "@/components/settings/environment/__tests__/team-configuration-test-support";
 import type { EnvironmentTransportAnswer } from "@traycer-clients/shared/environment/environment-cloud";
+import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
+import type { HostRpcRegistry } from "@/lib/host";
+import type { EnvironmentHostListResponseV13 } from "@traycer/protocol/host/environment/contracts";
 import {
   clearAnsweredDesiredVersions,
   recordAnsweredDesiredVersion,
@@ -374,14 +377,28 @@ async function readLists(client: QueryClient): Promise<void> {
   ]);
 }
 
-/** Resolves when a request for `method` reaches any host. */
-function requestSent(harness: TeamPageHarness, method: string): Promise<void> {
+/** Resolves once a cached host list holds `version` as `hostId`'s desired version. */
+function desiredOnCachedList(
+  client: QueryClient,
+  hostId: string,
+  version: string,
+): Promise<void> {
   return new Promise((resolve) => {
-    const unsubscribe = harness.messenger.subscribe((event) => {
-      if (event.kind !== "request" || event.method !== method) return;
+    const check = (): void => {
+      const lists = client.getQueriesData<EnvironmentHostListResponseV13>({
+        predicate: (query) => isHostList(query.queryKey),
+      });
+      const written = lists.some(([, data]) =>
+        (data?.hosts ?? []).some(
+          (host) => host.hostId === hostId && host.desiredVersion === version,
+        ),
+      );
+      if (!written) return;
       unsubscribe();
       resolve();
-    });
+    };
+    const unsubscribe = client.getQueryCache().subscribe(check);
+    check();
   });
 }
 
@@ -546,13 +563,17 @@ describe("Update N hosts on the Hosts page", () => {
     const earlyRead = readHostList(harness.queryClient);
     await early.sent;
     const releaseAwakeWrite = venue.holdWrite(AWAKE);
-    const installSent = requestSent(harness, "host.update.install");
+    const studioWritten = desiredOnCachedList(
+      harness.queryClient,
+      STUDIO_ID,
+      NEXT,
+    );
     const settled = batchSettled(harness.queryClient);
     act(() => {
       fireEvent.click(within(dialog).getByTestId("hosts-batch-update-confirm"));
     });
-    // Studio's write is answered and its install is out; the sandbox's write is not.
-    await act(() => installSent);
+    // Studio's install is accepted and its write answered; the sandbox's write is not.
+    await act(() => studioWritten);
     expect(batchButton()?.textContent).toContain("Update 3 hosts");
 
     early.release();
@@ -599,7 +620,7 @@ describe("Update N hosts on the Hosts page", () => {
     expect(hostIdsOf(harness, "host.update.install")).toEqual([STUDIO_ID]);
   });
 
-  it("installs on the online computer once, after its version-policy write is answered", async () => {
+  it("installs on the online computer once, then writes its version", async () => {
     const venue = serveComputerFleet();
     const { harness } = venue;
     await renderSection("host");
@@ -618,10 +639,89 @@ describe("Update N hosts on the Hosts page", () => {
       `${STUDIO_ID}:${NEXT}`,
       `${AWAKE}:${NEXT}`,
     ]);
-    expect(venue.installsBeforeWrite.get(STUDIO_ID)).toBe(0);
+    expect(venue.installsBeforeWrite.get(STUDIO_ID)).toBe(1);
     expect(hostIdsOf(harness, "host.update.install")).toEqual([STUDIO_ID]);
     expect(screen.getByTestId("hosts-batch-update-summary").textContent).toBe(
       "2 updating",
     );
+  });
+});
+
+type InstallAnswer = ResponseOfMethod<HostRpcRegistry, "host.update.install">;
+
+/** Install answers that refuse the update, each named for its reason. */
+const INSTALL_REFUSALS: ReadonlyArray<readonly [string, InstallAnswer]> = [
+  [
+    "newer chat stores",
+    {
+      outcome: "cli-failed",
+      reason: null,
+      storeFloor: {
+        kind: "blocked",
+        reason: "newer-chat-stores",
+        targetVersion: NEXT,
+        targetChatDb: 3,
+        onDiskMax: 4,
+        epicCount: 1,
+        epicIds: ["epic-1"],
+        unreadableEpicCount: 0,
+        unreadableEpicIds: [],
+      },
+    },
+  ],
+  ["updates managed outside Traycer", { outcome: "externally-managed" }],
+];
+
+describe("Update N hosts when the online computer's install does not run", () => {
+  it.each(INSTALL_REFUSALS)(
+    "a refusal for %s writes no version, reads failed, and the computer stays offered",
+    async (_name, refusal) => {
+      const venue = serveComputerFleet();
+      answerUpdateInstall(() => Promise.resolve(refusal));
+      const { harness } = venue;
+      await renderSection("host");
+      const dialog = openBatchDialog();
+      const settled = batchSettled(harness.queryClient);
+      act(() => {
+        fireEvent.click(
+          within(dialog).getByTestId("hosts-batch-update-confirm"),
+        );
+      });
+      await act(() => settled);
+
+      expect(venue.policyWrites).toEqual([`${AWAKE}:${NEXT}`]);
+      expect(hostIdsOf(harness, "host.update.install")).toEqual([STUDIO_ID]);
+      expect(screen.getByTestId("hosts-batch-update-summary").textContent).toBe(
+        "1 updating · 1 failed",
+      );
+
+      // The next list read, with two sandboxes started, still offers Studio.
+      await startSpares(venue);
+      expect(batchButton()?.textContent).toContain("Update 3 hosts");
+      expect(targetRows(openBatchDialog())[0]).toBe(`StudioTraycer ${LATEST}`);
+    },
+  );
+
+  it("an install that could not be asked writes the version once, reads queued for check-in, and counts the computer out", async () => {
+    const venue = serveComputerFleet();
+    answerUpdateInstall(() => Promise.reject(new Error("the host hung up")));
+    const { harness } = venue;
+    await renderSection("host");
+    const dialog = openBatchDialog();
+    const settled = batchSettled(harness.queryClient);
+    act(() => {
+      fireEvent.click(within(dialog).getByTestId("hosts-batch-update-confirm"));
+    });
+    await act(() => settled);
+
+    expect(
+      venue.policyWrites.filter((write) => write.startsWith(`${STUDIO_ID}:`)),
+    ).toEqual([`${STUDIO_ID}:${NEXT}`]);
+    expect(screen.getByTestId("hosts-batch-update-summary").textContent).toBe(
+      "1 updating · 1 queued for check-in",
+    );
+
+    await startSpares(venue);
+    expect(batchButton()?.textContent).toContain("Update 2 hosts");
   });
 });
