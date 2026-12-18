@@ -1,25 +1,26 @@
 import "../../../../../__tests__/test-browser-apis";
-import type { ReactNode } from "react";
-import { Toaster } from "sonner";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { teamEnvironments } from "@/components/settings/environment/__tests__/mcp-skills-test-support";
-import {
-  mountTeamPage,
-  personalPoolSource,
-  poolSource,
-  type TeamPageHarness,
-} from "@/components/settings/environment/__tests__/team-configuration-test-support";
-import { SkillsForPick } from "@/components/settings/skill-store/skills-for-pick";
-import { SkillsPageMenu } from "@/components/settings/skill-store/skills-page-menu";
-import { RunnerHostProvider } from "@/providers/runner-host-provider";
+import type { SkillsRequestResult } from "@traycer-clients/shared/host-client/skills-request";
 import { skillStoreQueryKeys } from "@/lib/query-keys";
 import {
-  environmentPick,
-  type SkillsPickEnvironment,
-} from "@/lib/skill-store/skills-pick";
+  HOTFIX_BOT,
+  RELEASE_BOT,
+  RELEASE_BOT_PICK,
+  RELEASE_TASK_PICK,
+  TEAM_OWNER,
+  newSkillWaiting,
+  skillOn,
+} from "./skill-list-world";
 import {
+  BY_TRAYCER,
   ENVIRONMENT_ID,
   SIGNED_IN_USER,
   SkillStoreShell,
@@ -30,9 +31,16 @@ import {
   findNotice,
   listedSkill,
   minutesAgo,
-  signInAsPerson,
+  mountSkillsPage,
+  mountSkillsPageForPick,
+  noticeIsShown,
+  pickInPicker,
+  placesInTwoEnvironments,
+  tooltipOf,
   unmountSkillsPage,
+  waitForTrigger,
   waitingChange,
+  whenQueryState,
 } from "./skill-store-test-support";
 
 vi.mock("@/components/diff/diff-content-primitive", async () => {
@@ -45,69 +53,28 @@ vi.mock("@/components/diff/diff-content-primitive", async () => {
 
 afterEach(unmountSkillsPage);
 
-const ACME: SkillsPickEnvironment = {
-  environmentId: ENVIRONMENT_ID,
-  name: "Acme",
-  personal: false,
-};
+type NewSkillsChoice = "Frozen" | "Self-evolving";
 
-/** The environment the support's Personal source names. */
-const PERSONAL: SkillsPickEnvironment = {
-  environmentId: "env-personal",
-  name: "Personal",
-  personal: true,
-};
-
-/**
- * What the Skills page puts on an environment: its ⋯ menu and the list under
- * it, wired as the page wires them. `mountSkillsPage` still gives the page an
- * `environmentId`, but the page now opens on the pick it remembers, so this
- * puts the same two on the environment directly.
- */
-function SkillsPageContent(props: {
-  readonly environment: SkillsPickEnvironment;
-}): ReactNode {
-  return (
-    <>
-      <SkillsPageMenu environment={props.environment} />
-      <SkillsForPick
-        pick={environmentPick(props.environment)}
-        onPick={() => undefined}
-      />
-    </>
-  );
+function findNewSkillsTrigger(
+  environmentName: string,
+  value: NewSkillsChoice,
+): Promise<HTMLElement> {
+  return screen.findByRole("button", {
+    name: `New skills in ${environmentName} ${value}`,
+  });
 }
 
-/** Mounts the page's menu and list for `environment`, as `role` sees it, with the notices shown. */
-function mountPage(
-  shell: SkillStoreShell,
-  environment: SkillsPickEnvironment,
-  role: "owner" | "admin" | "editor",
-): TeamPageHarness {
-  const harness = mountTeamPage(
-    environment.personal ? personalPoolSource() : poolSource(role),
-    { "environment.list": () => teamEnvironments },
-  );
-  shell.environmentId = environment.environmentId;
-  signInAsPerson(harness, shell);
-  render(
-    <harness.Wrapper>
-      <RunnerHostProvider runnerHost={harness.runnerHost}>
-        <SkillsPageContent environment={environment} />
-        <Toaster />
-      </RunnerHostProvider>
-    </harness.Wrapper>,
-  );
-  return harness;
+async function openNewSkillsDropdown(
+  user: UserEvent,
+  environmentName: string,
+  value: NewSkillsChoice,
+): Promise<HTMLElement> {
+  await user.click(await findNewSkillsTrigger(environmentName, value));
+  return screen.findByRole("menu");
 }
 
-async function openMenu(user: UserEvent): Promise<void> {
-  await user.click(await screen.findByRole("button", { name: "More" }));
-}
-
-/** The menu's option by its word, once the list that says which one is set has been read. */
 function findOption(
-  name: "Self-evolving" | "Frozen",
+  name: NewSkillsChoice,
   ticked: boolean,
 ): Promise<HTMLElement> {
   return screen.findByRole("menuitemradio", {
@@ -116,79 +83,179 @@ function findOption(
   });
 }
 
-describe("the setting for how new skills start, in the Skills page's menu", () => {
-  it("offers an admin both ways a new skill can start, with Self-evolving ticked by default", async () => {
-    mountPage(new SkillStoreShell(), ACME, "admin");
+const INITIAL_LIST_FAILURES: readonly {
+  readonly reason: string;
+  readonly answer: SkillsRequestResult;
+}[] = [
+  { reason: "fails with no response", answer: { kind: "no_response" } },
+  {
+    reason: "is refused by the store",
+    answer: {
+      kind: "answered",
+      status: 403,
+      text: JSON.stringify({ code: "environment_action_forbidden" }),
+    },
+  },
+];
+
+describe("the New skills control on the Skills page", () => {
+  it.each([
+    { frozen: true, current: "Frozen" },
+    { frozen: false, current: "Self-evolving" },
+  ] as const)(
+    "removes the header More menu and shows an admin New skills in Acme ($current) on the picker row with Frozen first and Self-evolving second",
+    async ({ frozen, current }) => {
+      const shell = new SkillStoreShell();
+      shell.newSkillsFrozen = frozen;
+      mountSkillsPage(shell, "team", "admin");
+      const user = userEvent.setup();
+
+      const trigger = await findNewSkillsTrigger("Acme", current);
+      expect(screen.getByRole("button", { name: "Add skill" })).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "More" })).toBeNull();
+      expect(screen.getByText("New skills in Acme")).toBeTruthy();
+      expect(trigger.textContent).toBe(current);
+      const adminTip =
+        "Chooses whether new skills created in Acme wait for an admin or apply at once. Existing skills are unchanged.";
+      expect(
+        await tooltipOf(screen.getByRole("button", { name: adminTip })),
+      ).toBe(adminTip);
+
+      await user.click(trigger);
+      const menu = await screen.findByRole("menu");
+      const options = within(menu).getAllByRole("menuitemradio");
+      expect(options).toHaveLength(2);
+      const [first, second] = options;
+      expect(within(first).getByText("Frozen")).toBeTruthy();
+      expect(
+        within(first).getByText(
+          "A new skill waits for an admin before any agent uses it.",
+        ),
+      ).toBeTruthy();
+      expect(first.getAttribute("aria-checked")).toBe(String(frozen));
+      expect(within(second).getByText("Self-evolving")).toBeTruthy();
+      expect(
+        within(second).getByText("Agents use a new skill at once."),
+      ).toBeTruthy();
+      expect(second.getAttribute("aria-checked")).toBe(String(!frozen));
+    },
+  );
+
+  it.each([
+    { kind: "task", pick: RELEASE_TASK_PICK, pickedName: "Release 2.1" },
+    { kind: "bot", pick: RELEASE_BOT_PICK, pickedName: "Release bot" },
+  ] as const)(
+    "names the environment, not the $kind, when opened directly on a $kind pick",
+    async ({ pick, pickedName }) => {
+      const shell = new SkillStoreShell();
+      shell.newSkillsFrozen = true;
+      mountSkillsPageForPick(shell, pick, "admin", {});
+
+      expect(await findNewSkillsTrigger("traycerai", "Frozen")).toBeTruthy();
+      expect(screen.getByText("New skills in traycerai")).toBeTruthy();
+      expect(screen.queryByText(`New skills in ${pickedName}`)).toBeNull();
+    },
+  );
+
+  it("keeps naming the environment when switching from the team to a task and a bot in the picker", async () => {
+    const shell = new SkillStoreShell();
+    shell.newSkillsFrozen = true;
+    shell.places = placesInTwoEnvironments();
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    await findNewSkillsTrigger("Acme", "Frozen");
+
+    await pickInPicker(user, "Acme", "Roadmap");
+    await waitForTrigger(/^Roadmap/);
+    expect(await findNewSkillsTrigger("Acme", "Frozen")).toBeTruthy();
+    expect(screen.queryByText(/New skills in Roadmap/)).toBeNull();
+
+    await pickInPicker(user, /^Roadmap/, "Scribe");
+    await waitForTrigger(/^Scribe/);
+    expect(await findNewSkillsTrigger("Acme", "Frozen")).toBeTruthy();
+    expect(screen.queryByText(/New skills in Scribe/)).toBeNull();
+  });
+
+  it("tells a person in Personal that new skills wait for them in both the tooltip and the Frozen description", async () => {
+    const shell = new SkillStoreShell();
+    shell.newSkillsFrozen = true;
+    mountSkillsPage(shell, "personal", "owner");
     const user = userEvent.setup();
 
-    await openMenu(user);
-
-    const selfEvolving = await findOption("Self-evolving", true);
-    const frozen = await findOption("Frozen", false);
-    expect(screen.getByText("New skills in Acme")).toBeTruthy();
+    const trigger = await findNewSkillsTrigger("Personal", "Frozen");
+    expect(screen.getByText("New skills in Personal")).toBeTruthy();
+    const personalTip =
+      "Chooses whether new skills created in Personal wait for you or apply at once. Existing skills are unchanged.";
     expect(
-      within(selfEvolving).getByText("Agents use a new skill at once."),
-    ).toBeTruthy();
+      await tooltipOf(screen.getByRole("button", { name: personalTip })),
+    ).toBe(personalTip);
+
+    await user.click(trigger);
+    const menu = await screen.findByRole("menu");
+    const frozen = await findOption("Frozen", true);
     expect(
       within(frozen).getByText(
-        "A new skill waits for an admin before any agent uses it.",
+        "A new skill waits for you before any agent uses it.",
       ),
     ).toBeTruthy();
     expect(
-      screen.queryByRole("button", { name: "Only admins change this." }),
+      within(menu).queryByText(
+        "A new skill waits for an admin before any agent uses it.",
+      ),
     ).toBeNull();
   });
 
-  it("shows a member what is set and what each option means, and lets them choose neither", async () => {
-    const shell = new SkillStoreShell();
-    shell.reviewer = false;
-    shell.newSkillsFrozen = true;
-    mountPage(shell, ACME, "editor");
-    const user = userEvent.setup();
+  it.each([
+    { frozen: true, value: "Frozen" },
+    { frozen: false, value: "Self-evolving" },
+  ] as const)(
+    "shows a member plain read-only text for $value with an info tooltip and no dropdown",
+    async ({ frozen, value }) => {
+      const shell = new SkillStoreShell();
+      shell.reviewer = false;
+      shell.newSkillsFrozen = frozen;
+      mountSkillsPage(shell, "team", "editor");
 
-    await openMenu(user);
-
-    const frozen = await findOption("Frozen", true);
-    const selfEvolving = await findOption("Self-evolving", false);
-    expect(
-      screen.getByRole("button", { name: "Only admins change this." }),
-    ).toBeTruthy();
-    expect(
-      within(frozen).getByText(
-        "A new skill waits for an admin before any agent uses it.",
-      ),
-    ).toBeTruthy();
-    expect(frozen.getAttribute("aria-disabled")).toBe("true");
-    expect(selfEvolving.getAttribute("aria-disabled")).toBe("true");
-
-    await user.click(selfEvolving);
-
-    expect(shell.callsTo("new-skills")).toEqual([]);
-  });
+      expect(
+        await screen.findByText(`New skills in Acme start ${value}`),
+      ).toBeTruthy();
+      const memberTip = `New skills created in Acme start ${value}. Only admins change this.`;
+      expect(
+        await tooltipOf(screen.getByRole("button", { name: memberTip })),
+      ).toBe(memberTip);
+      expect(
+        screen.queryByRole("button", { name: /^New skills in Acme/ }),
+      ).toBeNull();
+      expect(screen.queryByRole("button", { name: value })).toBeNull();
+      expect(shell.callsTo("new-skills")).toEqual([]);
+    },
+  );
 
   it.each([
     {
-      held: false,
-      choice: "Frozen",
+      initiallyFrozen: false,
+      from: "Self-evolving",
+      to: "Frozen",
       sends: true,
       notice: "New skills start Frozen",
     },
     {
-      held: true,
-      choice: "Self-evolving",
+      initiallyFrozen: true,
+      from: "Frozen",
+      to: "Self-evolving",
       sends: false,
       notice: "New skills start Self-evolving",
     },
   ] as const)(
-    "tells the store when an admin chooses $choice, says '$notice', and finds it ticked when the menu is opened again",
-    async ({ held, choice, sends, notice }) => {
+    "saves when an admin chooses $to, updates the trigger, shows '$notice', and ticks $to on reopen",
+    async ({ initiallyFrozen, from, to, sends, notice }) => {
       const shell = new SkillStoreShell();
-      shell.newSkillsFrozen = held;
-      mountPage(shell, ACME, "admin");
+      shell.newSkillsFrozen = initiallyFrozen;
+      mountSkillsPage(shell, "team", "admin");
       const user = userEvent.setup();
-      await openMenu(user);
+      await openNewSkillsDropdown(user, "Acme", from);
 
-      await user.click(await findOption(choice, false));
+      await user.click(await findOption(to, false));
 
       await findNotice(notice);
       expect(shell.callsTo("new-skills")).toMatchObject([
@@ -199,55 +266,141 @@ describe("the setting for how new skills start, in the Skills page's menu", () =
           },
         },
       ]);
-      await openMenu(user);
-      expect(await findOption(choice, true)).toBeTruthy();
+      const updated = await findNewSkillsTrigger("Acme", to);
+      expect(updated.textContent).toBe(to);
+      await waitFor(() => {
+        expect(updated.hasAttribute("disabled")).toBe(false);
+      });
+
+      await user.click(updated);
+      expect(await findOption(to, true)).toBeTruthy();
+      expect(await findOption(from, false)).toBeTruthy();
     },
   );
 
-  it("holds both choices while a change is on its way, even when the menu is closed and opened again, and frees them once the store has answered", async () => {
+  it("sends no request when an admin picks the already-selected option", async () => {
+    const shell = new SkillStoreShell();
+    shell.newSkillsFrozen = true;
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    await openNewSkillsDropdown(user, "Acme", "Frozen");
+
+    await user.click(await findOption("Frozen", true));
+
+    await waitFor(() => {
+      expect(screen.queryByRole("menu")).toBeNull();
+    });
+    expect(shell.callsTo("new-skills")).toEqual([]);
+    expect(noticeIsShown("New skills start Frozen")).toBe(false);
+    expect(noticeIsShown("New skills start Self-evolving")).toBe(false);
+  });
+
+  it("disables the trigger while a save is in flight and re-enables it with the new value once the store answers", async () => {
     const shell = new SkillStoreShell();
     const answer = shell.hold("new-skills");
-    mountPage(shell, ACME, "admin");
+    mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
-    await openMenu(user);
+    await openNewSkillsDropdown(user, "Acme", "Self-evolving");
+
     await user.click(await findOption("Frozen", false));
 
-    await openMenu(user);
-
-    const frozen = await findOption("Frozen", false);
-    const selfEvolving = await findOption("Self-evolving", true);
-    expect(frozen.getAttribute("aria-disabled")).toBe("true");
-    expect(selfEvolving.getAttribute("aria-disabled")).toBe("true");
-    await user.click(frozen);
+    const pendingTrigger = await findNewSkillsTrigger("Acme", "Self-evolving");
+    await waitFor(() => {
+      expect(pendingTrigger.hasAttribute("disabled")).toBe(true);
+    });
+    await user.click(pendingTrigger);
+    expect(screen.queryByRole("menu")).toBeNull();
     expect(shell.callsTo("new-skills")).toHaveLength(1);
 
     answer();
 
     await findNotice("New skills start Frozen");
-    const nowFrozen = await findOption("Frozen", true);
+    const settledTrigger = await findNewSkillsTrigger("Acme", "Frozen");
     await waitFor(() => {
-      expect(nowFrozen.hasAttribute("aria-disabled")).toBe(false);
+      expect(settledTrigger.hasAttribute("disabled")).toBe(false);
     });
+    await user.click(settledTrigger);
+    expect(await findOption("Frozen", true)).toBeTruthy();
   });
 
-  it("tells a person in Personal that a new skill waits for them, not for an admin", async () => {
-    mountPage(new SkillStoreShell(), PERSONAL, "owner");
+  it("renders no control while the list is loading, then shows the store's value once it answers", async () => {
+    const shell = new SkillStoreShell();
+    shell.newSkillsFrozen = true;
+    const answerList = shell.hold("list");
+    mountSkillsPage(shell, "team", "admin");
+
+    await waitFor(() => {
+      expect(
+        screen
+          .getByRole("button", { name: "Add skill" })
+          .hasAttribute("disabled"),
+      ).toBe(false);
+      expect(shell.callsTo("list")).toHaveLength(1);
+    });
+    expect(screen.queryByText(/New skills in/)).toBeNull();
+    expect(screen.queryByRole("button", { name: /New skills in/ })).toBeNull();
+
+    answerList();
+
+    expect(await findNewSkillsTrigger("Acme", "Frozen")).toBeTruthy();
+  });
+
+  it.each(INITIAL_LIST_FAILURES)(
+    "renders no control when the initial list read $reason",
+    async ({ answer }) => {
+      const shell = new SkillStoreShell();
+      shell.newSkillsFrozen = true;
+      shell.failing.set("list", answer);
+      mountSkillsPage(shell, "team", "admin");
+
+      expect(
+        await screen.findByText("Couldn't read Acme's skills."),
+      ).toBeTruthy();
+      await waitFor(() => {
+        expect(
+          screen
+            .getByRole("button", { name: "Add skill" })
+            .hasAttribute("disabled"),
+        ).toBe(false);
+      });
+      expect(screen.queryByText(/New skills in/)).toBeNull();
+      expect(
+        screen.queryByRole("button", { name: /New skills in/ }),
+      ).toBeNull();
+    },
+  );
+
+  it("disables the trigger and blocks edits when a re-read of the list fails after data was loaded", async () => {
+    const shell = new SkillStoreShell();
+    shell.newSkillsFrozen = true;
+    const { harness } = mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
+    const trigger = await findNewSkillsTrigger("Acme", "Frozen");
+    expect(trigger.hasAttribute("disabled")).toBe(false);
+    const listKey = skillStoreQueryKeys.list(SIGNED_IN_USER, ENVIRONMENT_ID);
+    shell.failing.set("list", { kind: "no_response" });
+    const failed = whenQueryState(harness, listKey, () => {
+      const state = harness.queryClient.getQueryState(listKey);
+      return state?.status === "error" && state.fetchStatus === "idle";
+    });
 
-    await openMenu(user);
+    fireEvent(window, new Event("focus"));
+    await act(async () => {
+      await failed;
+    });
 
-    const frozen = await findOption("Frozen", false);
-    expect(screen.getByText("New skills in Personal")).toBeTruthy();
-    expect(
-      within(frozen).getByText(
-        "A new skill waits for you before any agent uses it.",
-      ),
-    ).toBeTruthy();
-    expect(
-      screen.queryByText(
-        "A new skill waits for an admin before any agent uses it.",
-      ),
-    ).toBeNull();
+    await waitFor(() => {
+      expect(trigger.hasAttribute("disabled")).toBe(true);
+    });
+    await user.click(trigger);
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(shell.callsTo("new-skills")).toEqual([]);
+
+    shell.failing.delete("list");
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => {
+      expect(trigger.hasAttribute("disabled")).toBe(false);
+    });
   });
 });
 
@@ -289,6 +442,183 @@ function shellWithNewSkillWaiting(reviewer: boolean): SkillStoreShell {
   return shell;
 }
 
+describe("the Needs approval explanation for new skills", () => {
+  it("shows an admin why new skills wait, focuses and opens the picker-row dropdown on Change, hides the line on Self-evolving, and brings it back on Frozen", async () => {
+    const shell = shellWithNewSkillWaiting(true);
+    shell.newSkillsFrozen = true;
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    const trigger = await findNewSkillsTrigger("Acme", "Frozen");
+    expect(
+      within(strip).getByText(
+        "New skills in Acme start Frozen, so new ones wait here.",
+      ),
+    ).toBeTruthy();
+    let triggerFocused = false;
+    trigger.addEventListener("focus", () => {
+      triggerFocused = true;
+    });
+
+    await user.click(within(strip).getByRole("button", { name: "Change" }));
+
+    const menu = await screen.findByRole("menu");
+    expect(triggerFocused).toBe(true);
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    expect(menu.contains(document.activeElement)).toBe(true);
+
+    await user.click(await findOption("Self-evolving", false));
+
+    await findNotice("New skills start Self-evolving");
+    const selfEvolvingTrigger = await findNewSkillsTrigger(
+      "Acme",
+      "Self-evolving",
+    );
+    const stripAfterUnfreeze = screen.getByRole("region", {
+      name: "Needs approval",
+    });
+    expect(
+      within(stripAfterUnfreeze).queryByText(
+        "New skills in Acme start Frozen, so new ones wait here.",
+      ),
+    ).toBeNull();
+    expect(
+      within(stripAfterUnfreeze).queryByRole("button", { name: "Change" }),
+    ).toBeNull();
+    await waitFor(() => {
+      expect(selfEvolvingTrigger.hasAttribute("disabled")).toBe(false);
+    });
+
+    await user.click(selfEvolvingTrigger);
+    await user.click(await findOption("Frozen", false));
+
+    await findNotice("New skills start Frozen");
+    await findNewSkillsTrigger("Acme", "Frozen");
+    const stripAfterFreeze = screen.getByRole("region", {
+      name: "Needs approval",
+    });
+    expect(
+      await within(stripAfterFreeze).findByText(
+        "New skills in Acme start Frozen, so new ones wait here.",
+      ),
+    ).toBeTruthy();
+    expect(
+      within(stripAfterFreeze).getByRole("button", { name: "Change" }),
+    ).toBeTruthy();
+  });
+
+  it("shows a member why new skills wait without a Change button", async () => {
+    const shell = shellWithNewSkillWaiting(false);
+    shell.newSkillsFrozen = true;
+    mountSkillsPage(shell, "team", "editor");
+
+    const strip = await screen.findByRole("region", { name: "Needs approval" });
+
+    expect(
+      within(strip).getByText(
+        "New skills in Acme start Frozen, so new ones wait here.",
+      ),
+    ).toBeTruthy();
+    expect(within(strip).queryByRole("button", { name: "Change" })).toBeNull();
+  });
+
+  it("hides the new-skills explanation when Frozen and Needs approval holds only edits, removals, restores, or updates", async () => {
+    const shell = new SkillStoreShell();
+    shell.newSkillsFrozen = true;
+    shell.skills = [
+      listedSkill({
+        skillId: "edited",
+        waiting: [
+          waitingChange({
+            version: "w-edit",
+            name: "edited",
+            at: minutesAgo(40),
+          }),
+        ],
+      }),
+      listedSkill({
+        skillId: "removing",
+        waiting: [
+          waitingChange({
+            version: "w-remove",
+            name: "removing",
+            gone: true,
+            at: minutesAgo(30),
+          }),
+        ],
+      }),
+      listedSkill({
+        skillId: "restoring",
+        shared: "restoring-v1",
+        inUse: null,
+        waiting: [
+          waitingChange({
+            version: "w-restore",
+            name: "restoring",
+            places: [WHOLE_ENVIRONMENT],
+            at: minutesAgo(20),
+          }),
+        ],
+      }),
+      listedSkill({
+        skillId: "copy-traycer-update",
+        builtIn: { name: "traycer-update", settled: "s1" },
+        inUse: null,
+        waiting: [
+          waitingChange({
+            version: "w-update",
+            name: "traycer-update",
+            by: BY_TRAYCER,
+            places: [WHOLE_ENVIRONMENT],
+            at: minutesAgo(10),
+          }),
+        ],
+      }),
+    ];
+    mountSkillsPage(shell, "team", "admin");
+
+    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    expect(await findNewSkillsTrigger("Acme", "Frozen")).toBeTruthy();
+    expect(
+      within(strip).getAllByRole("button", { name: "Review" }),
+    ).toHaveLength(4);
+    expect(
+      within(strip).queryByText(/start Frozen, so new ones wait here/),
+    ).toBeNull();
+    expect(within(strip).queryByRole("button", { name: "Change" })).toBeNull();
+  });
+
+  it("hides the new-skills explanation on a bot pick when the only waiting new skill belongs to another bot", async () => {
+    const shell = new SkillStoreShell();
+    shell.newSkillsFrozen = true;
+    shell.skills = [
+      {
+        ...skillOn(TEAM_OWNER, "review-steps", [RELEASE_BOT]),
+        waiting: [
+          waitingChange({
+            version: "w-edit",
+            name: "review-steps",
+            places: [RELEASE_BOT],
+            at: minutesAgo(20),
+          }),
+        ],
+      },
+      newSkillWaiting("hotfix-only", [HOTFIX_BOT], 10),
+    ];
+    mountSkillsPageForPick(shell, RELEASE_BOT_PICK, "admin", {});
+
+    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    expect(await findNewSkillsTrigger("traycerai", "Frozen")).toBeTruthy();
+    expect(
+      within(strip).getAllByRole("button", { name: "Review" }),
+    ).toHaveLength(1);
+    expect(
+      within(strip).queryByText(/start Frozen, so new ones wait here/),
+    ).toBeNull();
+    expect(within(strip).queryByRole("button", { name: "Change" })).toBeNull();
+  });
+});
+
 async function openReview(
   user: UserEvent,
   name: "Review" | "View",
@@ -309,7 +639,7 @@ async function accept(user: UserEvent, review: HTMLElement): Promise<void> {
 
 describe("the review of a new skill waiting for approval", () => {
   it("reads the skill, with Once accepted set to Frozen, instead of comparing it with an empty Now", async () => {
-    mountPage(shellWithNewSkillWaiting(true), ACME, "admin");
+    mountSkillsPage(shellWithNewSkillWaiting(true), "team", "admin");
     const user = userEvent.setup();
 
     const review = await openReview(user, "Review");
@@ -393,7 +723,7 @@ describe("the review of a new skill waiting for approval", () => {
         version: "w-new",
       });
     };
-    mountPage(shell, ACME, "admin");
+    mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
     const review = await openReview(user, "Review");
 
@@ -417,7 +747,7 @@ describe("the review of a new skill waiting for approval", () => {
 
   it("sends the skill unfrozen when the reviewer chooses Self-evolving before Accept", async () => {
     const shell = shellWithNewSkillWaiting(true);
-    mountPage(shell, ACME, "admin");
+    mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
     const review = await openReview(user, "Review");
     const choice = within(review).getByRole("group", { name: "Once accepted" });
@@ -450,7 +780,7 @@ describe("the review of a new skill waiting for approval", () => {
   it("keeps Accept and Decline off until the skill's SKILL.md has been read", async () => {
     const shell = shellWithNewSkillWaiting(true);
     const release = shell.hold("files");
-    mountPage(shell, ACME, "admin");
+    mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
     const review = await openReview(user, "Review");
     const decision = (name: "Accept" | "Decline") =>
@@ -476,7 +806,7 @@ describe("the review of a new skill waiting for approval", () => {
 
   it("keeps Accept and Decline off when a re-read of the new skill fails", async () => {
     const shell = shellWithNewSkillWaiting(true);
-    const harness = mountPage(shell, ACME, "admin");
+    const { harness } = mountSkillsPage(shell, "team", "admin");
     // The harness drops a read the moment nothing shows it. The page keeps a
     // version it has already read, and a failed re-read of that version is
     // what used to leave Accept and Decline on.
@@ -529,7 +859,7 @@ describe("the review of a new skill waiting for approval", () => {
   });
 
   it("shows a member the switch locked, and Waiting for an admin with Close", async () => {
-    mountPage(shellWithNewSkillWaiting(false), ACME, "editor");
+    mountSkillsPage(shellWithNewSkillWaiting(false), "team", "editor");
     const user = userEvent.setup();
 
     const review = await openReview(user, "View");
@@ -581,7 +911,7 @@ describe("the review of a new skill waiting for approval", () => {
       }),
     ];
     shell.addVersion("w1", { "SKILL.md": "new line\n" }, { name: "notes" });
-    mountPage(shell, ACME, "admin");
+    mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
 
     const review = await openReview(user, "Review");
