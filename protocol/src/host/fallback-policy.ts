@@ -722,10 +722,7 @@ export const providersFallbackPolicyGetResponseSchema = lazySchema(() =>
     storedPolicyUnreadable: z.boolean(),
     // Derived from active traversals, never part of the persisted policy.
     inFlightCount: z.number().int().nonnegative(),
-    // Whose policy this is; see the schema. A host below 2.1 never says, and
-    // the 2.0 upgrade path answers `own` for it - which is what such a host
-    // means: it has no notion of a computer whose routing belongs to a team,
-    // so every policy it serves is the caller's own to change.
+    // Whose policy this is; see the schema.
     source: fallbackPolicySourceSchema,
   }),
 );
@@ -749,34 +746,6 @@ export const providersFallbackPolicySetResponseSchema = lazySchema(() =>
 );
 export type ProvidersFallbackPolicySetResponse = z.infer<
   typeof providersFallbackPolicySetResponseSchema
->;
-
-/** Frozen major-1 `get` response: the 1.5.0 shape over `fallbackPolicySchemaV10`. */
-export const providersFallbackPolicyGetResponseSchemaV10 = lazySchema(() =>
-  z.object({
-    policy: fallbackPolicySchemaV10,
-    storedPolicyUnreadable: z.boolean(),
-    inFlightCount: z.number().int().nonnegative(),
-  }),
-);
-export type ProvidersFallbackPolicyGetResponseV10 = z.infer<
-  typeof providersFallbackPolicyGetResponseSchemaV10
->;
-
-/**
- * Frozen `get` response of major 2, minor 0: the live policy, before 2.1 said
- * whose policy it is. A caller on this line is served this shape, and never
- * `source`.
- */
-export const providersFallbackPolicyGetResponseSchemaV20 = lazySchema(() =>
-  z.object({
-    policy: fallbackPolicySchema,
-    storedPolicyUnreadable: z.boolean(),
-    inFlightCount: z.number().int().nonnegative(),
-  }),
-);
-export type ProvidersFallbackPolicyGetResponseV20 = z.infer<
-  typeof providersFallbackPolicyGetResponseSchemaV20
 >;
 
 /** Frozen major-1 `set` response: the 1.5.0 shape over `fallbackPolicySchemaV10`. */
@@ -950,47 +919,11 @@ export const EXCLUDED_FALLBACK_REASONS: ReadonlySet<HostNotificationStoppedReaso
     ),
   );
 
-// Major 1 of both methods is RELEASED (the 1.5.0 tags) and frozen: its
-// responses bind `fallbackPolicySchemaV10`. Major 2 below carries the live
-// policy.
-export const providersFallbackPolicyGetV10 = defineRpcContract({
-  method: "providers.fallbackPolicy.get",
-  schemaVersion: { major: 1, minor: 0 } as const,
-  requestSchema: providersFallbackPolicyGetRequestSchema,
-  responseSchema: providersFallbackPolicyGetResponseSchemaV10,
-});
-
 export const providersFallbackPolicySetV10 = defineRpcContract({
   method: "providers.fallbackPolicy.set",
   schemaVersion: { major: 1, minor: 0 } as const,
   requestSchema: providersFallbackPolicySetRequestSchema,
   responseSchema: providersFallbackPolicySetResponseSchemaV10,
-});
-
-// 1.1 changes MEANING, not shape: from 1.1 a tier row's `modelFamily` is a
-// pattern (`modelMatchesPattern`), where on 1.0 it was a family word matched on
-// word boundaries. The bytes are identical, so both lines share one schema and
-// the upgrades are identities. The minor exists so a client can ask what a
-// host will DO with a row: a pattern editor on a 1.0 host would save `*opus*`,
-// which that host's word matcher never matches, so the editor gates on the
-// negotiated line and keeps the select-only cell below 1.1. An old client on a
-// new host shows a pattern as an opaque pick, which is acceptable.
-//
-export const providersFallbackPolicyGetV11 = defineRpcContract({
-  method: "providers.fallbackPolicy.get",
-  schemaVersion: { major: 1, minor: 1 } as const,
-  requestSchema: providersFallbackPolicyGetRequestSchema,
-  responseSchema: providersFallbackPolicyGetResponseSchemaV10,
-});
-
-export const providersFallbackPolicyGetUpgradeV10ToV11 = defineUpgradePath<
-  typeof providersFallbackPolicyGetV10,
-  typeof providersFallbackPolicyGetV11
->({
-  from: { major: 1, minor: 0 },
-  to: { major: 1, minor: 1 },
-  upgradeRequest: (request) => ({ ...request }),
-  upgradeResponse: (response) => ({ ...response }),
 });
 
 export const providersFallbackPolicySetV11 = defineRpcContract({
@@ -1010,71 +943,13 @@ export const providersFallbackPolicySetUpgradeV10ToV11 = defineUpgradePath<
   upgradeResponse: (response) => ({ ...response }),
 });
 
-// Major 2: the LIVE policy. Opened by the first harness id after 1.5.0, which
-// a tier row may name. Same request, same response keys, and it keeps the 1.1
-// MEANING of a row (`modelFamily` is a pattern); only the row's harness enum
-// grows. The moment a tag ships `2`, freeze it and open `3`.
-export const providersFallbackPolicyGetV20 = defineRpcContract({
-  method: "providers.fallbackPolicy.get",
-  schemaVersion: { major: 2, minor: 0 } as const,
-  requestSchema: providersFallbackPolicyGetRequestSchema,
-  responseSchema: providersFallbackPolicyGetResponseSchemaV20,
-});
-
-export const providersFallbackPolicyGetUpgradeV11ToV20 = defineUpgradePath<
-  typeof providersFallbackPolicyGetV11,
-  typeof providersFallbackPolicyGetV20
->({
-  from: { major: 1, minor: 1 },
-  to: { major: 2, minor: 0 },
-  upgradeRequest: (request) => request,
-  upgradeResponse: (response) => response,
-});
-
-// 2.1 adds `source`: the host says whose policy it answered with, so a client
-// can tell a policy the caller owns from the team's, which the policy itself
-// does not carry. Additive and request-identical, so it is a minor.
+// The line starts at 2.1, the minor every peer that passes the compatibility
+// epoch speaks (`source` says whose policy the host answered with).
 export const providersFallbackPolicyGetV21 = defineRpcContract({
   method: "providers.fallbackPolicy.get",
   schemaVersion: { major: 2, minor: 1 } as const,
   requestSchema: providersFallbackPolicyGetRequestSchema,
   responseSchema: providersFallbackPolicyGetResponseSchema,
-});
-
-export const providersFallbackPolicyGetUpgradeV20ToV21 = defineUpgradePath<
-  typeof providersFallbackPolicyGetV20,
-  typeof providersFallbackPolicyGetV21
->({
-  from: { major: 2, minor: 0 },
-  to: { major: 2, minor: 1 },
-  upgradeRequest: (request) => request,
-  // `own` is not a default standing in for an unknown. A host below 2.1 has
-  // no notion of a computer whose routing belongs to a team, so every policy
-  // it serves is one the caller may change, which is what `own` says.
-  upgradeResponse: (response) => ({ ...response, source: "own" }),
-});
-
-export const providersFallbackPolicyGetDowngradeV21ToV11 = defineDowngradePath<
-  typeof providersFallbackPolicyGetV21,
-  typeof providersFallbackPolicyGetV11
->({
-  from: { major: 2, minor: 1 },
-  to: { major: 1, minor: 1 },
-  downgradeRequest: (request) => ({ ok: true, value: request }),
-  downgradeResponse: (response) => {
-    // `source` is dropped with every other key major 1 does not name: the V10
-    // schema is a plain object schema, so it strips it. What is dropped is
-    // only the knowledge of whose policy it is - a major-1 client on a
-    // team-owned computer is shown the team's policy in effect, as every
-    // client is, and is simply not told so. It then mounts its editor and
-    // meets the host's write refusal on save.
-    const parsed =
-      providersFallbackPolicyGetResponseSchemaV10.safeParse(response);
-    if (!parsed.success) {
-      return { ok: false, error: FALLBACK_POLICY_REQUIRES_NEWER_CLIENT };
-    }
-    return { ok: true, value: parsed.data };
-  },
 });
 
 export const providersFallbackPolicySetV20 = defineRpcContract({

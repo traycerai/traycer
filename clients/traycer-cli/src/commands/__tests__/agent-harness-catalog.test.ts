@@ -1,10 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildAgentListHarnessesCommand } from "../agent-list-harnesses";
 import { buildAgentListHarnessModelsCommand } from "../agent-list-harness-models";
-import {
-  AGENT_LIST_HARNESS_MODELS_PROFILE_REQUIRED_HOST_VERSION,
-  AGENT_LIST_HARNESS_MODELS_TARGET_REQUIRED_HOST_VERSION,
-} from "@traycer/protocol/host/registry";
 import { buildProgram } from "../../index";
 import {
   callHostRpcAtResolvedEndpoint,
@@ -269,8 +265,7 @@ describe("agent harness catalog commands", () => {
         targetHost: "workstation",
       },
       expect.objectContaining({
-        requiredHostMethodVersion:
-          AGENT_LIST_HARNESS_MODELS_TARGET_REQUIRED_HOST_VERSION,
+        requiredHostMethodVersion: null,
       }),
     );
     expect(result.exitCode).toBe(0);
@@ -309,8 +304,7 @@ describe("agent harness catalog commands", () => {
     expect(dispatchMock).toHaveBeenCalledOnce();
     expect(dispatchMock.mock.calls[0]?.[2]).toMatchObject({
       responseTimeoutMs: 10 * 60_000,
-      requiredHostMethodVersion:
-        AGENT_LIST_HARNESS_MODELS_TARGET_REQUIRED_HOST_VERSION,
+      requiredHostMethodVersion: null,
     });
     await vi.advanceTimersByTimeAsync(FRAME_TIMEOUT_MS + 1);
     await expect(pending).resolves.toMatchObject({ exitCode: 0 });
@@ -318,8 +312,8 @@ describe("agent harness catalog commands", () => {
     expect(placedRpcMock).not.toHaveBeenCalled();
   });
 
-  it("lists models for a named profile and requires the 2.1 catalog line", async () => {
-    dispatchMock.mockResolvedValue({
+  it("lists models for a named profile", async () => {
+    rpcMock.mockResolvedValue({
       harnessId: "codex",
       profileId: "profile-work",
       models: [
@@ -343,18 +337,13 @@ describe("agent harness catalog commands", () => {
     expect(result.human).toContain(
       "gpt-5.6-codex [resolvesTo: gpt-5.6-codex-2026]",
     );
-    expect(dispatchMock).toHaveBeenCalledWith(
-      "agent.listHarnessModels",
-      expect.objectContaining({ profileId: "profile-work" }),
-      expect.objectContaining({
-        requiredHostMethodVersion:
-          AGENT_LIST_HARNESS_MODELS_PROFILE_REQUIRED_HOST_VERSION,
-      }),
-    );
-    expect(dispatchMock.mock.calls[0]?.[2]).toMatchObject({
-      responseTimeoutMs: null,
+    expect(rpcMock).toHaveBeenCalledWith("agent.listHarnessModels", {
+      epicId: null,
+      senderAgentId: null,
+      harnessId: "codex",
+      profileId: "profile-work",
     });
-    expect(rpcMock).not.toHaveBeenCalled();
+    expect(dispatchMock).not.toHaveBeenCalled();
   });
 
   it("uses the ambient catalog without requiring a newer host", async () => {

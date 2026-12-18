@@ -33,14 +33,10 @@ const STOP = {
   method: "environment.move.stop",
   version: { major: 1, minor: 2 },
 };
-const START = {
-  method: "providers.startLogin",
-  version: { major: 1, minor: 5 },
-};
-const AWAIT = {
-  method: "providers.awaitLogin",
-  version: { major: 2, minor: 4 },
-};
+const OPTIONAL_LOGIN_METHODS = [
+  { method: "providers.startLogin", version: { major: 1, minor: 8 } },
+  { method: "providers.awaitLogin", version: { major: 2, minor: 7 } },
+] as const;
 
 function supports(
   version: NegotiatedMethodVersion,
@@ -56,13 +52,24 @@ export function requirePersonalLeaveSupport(
   client: HostClient<HostRpcRegistry> | null,
 ): void {
   const hostId = client?.getActiveHostId() ?? null;
-  for (const floor of [PREVIEW, STOP, START, AWAIT]) {
+  for (const floor of [PREVIEW, STOP]) {
     const negotiated = readHostMethodSchemaVersion(hostId, floor.method);
     if (negotiatedVersionMeetsRequirement(negotiated ?? undefined, floor))
       continue;
     throw new HostMethodVersionUnsatisfiedError({
       requirement: floor,
       negotiated: negotiated ?? undefined,
+      requestId: "",
+      method: "environment.move.stopPreview",
+      hostId: hostId ?? "",
+    });
+  }
+  for (const optional of OPTIONAL_LOGIN_METHODS) {
+    const negotiated = readHostMethodSchemaVersion(hostId, optional.method);
+    if (negotiated !== null) continue;
+    throw new HostMethodVersionUnsatisfiedError({
+      requirement: optional,
+      negotiated: undefined,
       requestId: "",
       method: "environment.move.stopPreview",
       hostId: hostId ?? "",
@@ -86,8 +93,10 @@ export function usePersonalLeaveSupport(
   return (
     supports(preview, PREVIEW) &&
     supports(stop, STOP) &&
-    supports(start, START) &&
-    supports(awaitLogin, AWAIT)
+    start !== null &&
+    start !== false &&
+    awaitLogin !== null &&
+    awaitLogin !== false
   );
 }
 

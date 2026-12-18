@@ -5,17 +5,7 @@ import {
   screen,
   within,
 } from "@testing-library/react";
-import {
-  afterEach,
-  beforeEach,
-  describe,
-  expect,
-  it,
-  vi,
-  type Mock,
-} from "vitest";
-import type { SchemaVersion } from "@traycer/protocol/framework/index";
-import { ANTIGRAVITY_CLI_PICKER_REQUIRED_HOST_VERSIONS } from "@traycer/protocol/host/registry";
+import { afterEach, describe, expect, it, vi, type Mock } from "vitest";
 import type {
   ProviderAdvisory,
   ProviderCliCandidate,
@@ -67,8 +57,6 @@ type SectionMocks = {
   removeCustomPathMutate: Mock;
   ensurePackMutate: Mock;
   hostSupportsMethod: boolean | null;
-  // Optional per-method version overrides for capability-gated pickers.
-  methodSchemaVersions: Readonly<Record<string, SchemaVersion>> | null;
   useVersionManagerSupport: Mock<(hostId: string | null) => boolean | null>;
   // Concretely typed, not bare `Mock`: a bare one is `Mock<Procedure>`, whose
   // return is `any`, and the two call sites below then trip
@@ -94,7 +82,6 @@ const mocks = vi.hoisted((): SectionMocks => ({
   removeCustomPathMutate: vi.fn(),
   ensurePackMutate: vi.fn(),
   hostSupportsMethod: false,
-  methodSchemaVersions: null,
   useHostSupportsMethod: vi.fn(
     (hostId: string | null, _method: string): boolean | null => {
       // Mirrors the real boolean form: no host ⇒ not yet/never supported.
@@ -152,12 +139,6 @@ vi.mock("@/hooks/providers/use-providers-ensure-pack-mutation", () => ({
 
 // Manage versions checks capabilities on the scoped host ID passed to the panel.
 vi.mock("@/hooks/host/use-host-supports-method", () => ({
-  useHostMethodSchemaVersion: (
-    _hostId: string | null,
-    method: string,
-  ): SchemaVersion | null => {
-    return mocks.methodSchemaVersions?.[method] ?? null;
-  },
   useHostSupportsMethod: (
     hostId: string | null,
     method: string,
@@ -338,7 +319,6 @@ function renderSectionWith(
 afterEach(() => {
   cleanup();
   mocks.hostSupportsMethod = false;
-  mocks.methodSchemaVersions = null;
   mocks.lastVersionManagerProps = null;
   vi.clearAllMocks();
 });
@@ -1507,13 +1487,12 @@ describe("ProviderCliCandidatesSection: keyboard reachability", () => {
 });
 
 /**
- * Antigravity's agent runs its managed pack's own ACP server, not a CLI a
- * custom path could point at, so "Add custom path" is HELD rather than
- * hidden: the button stays where the user expects it, disabled, with a
- * tooltip explaining why - never silently offered-then-failed.
+ * On a team computer (`antigravityCliPicker` absent/false), Antigravity runs
+ * the server table and "Add custom path" is HELD rather than hidden: the button
+ * stays where the user expects it, disabled, with a tooltip explaining why.
  */
-describe("ProviderCliCandidatesSection: custom CLI path held for antigravity", () => {
-  it("holds Add custom path for antigravity, keyboard-reachable with the reason on its tooltip, and a click reveals no input", () => {
+describe("ProviderCliCandidatesSection: custom CLI path held for antigravity on team computer", () => {
+  it("holds Add custom path for antigravity when antigravityCliPicker is not active, keyboard-reachable with the reason on its tooltip, and a click reveals no input", () => {
     const state = providerState({
       providerId: "antigravity",
       selected: { kind: "path" },
@@ -1533,7 +1512,7 @@ describe("ProviderCliCandidatesSection: custom CLI path held for antigravity", (
     // opens the reason.
     expect(button.getAttribute("data-slot")).toBe("tooltip-trigger");
     expect(tooltipTextNear(button)).toBe(
-      "Antigravity runs only its own ACP server (`agy_acp_server`), not the `agy` CLI, so a custom CLI path isn't supported.",
+      "Custom CLI paths aren't available on a team computer.",
     );
 
     fireEvent.click(button);
@@ -2019,22 +1998,6 @@ describe("ProviderCliCandidatesSection: chats follow the Managed line", () => {
 });
 
 describe("ProviderCliCandidatesSection: Antigravity CLI picker (negotiated floors)", () => {
-  const CLI_PICKER_HOST_VERSIONS: Readonly<Record<string, SchemaVersion>> =
-    Object.fromEntries(
-      ANTIGRAVITY_CLI_PICKER_REQUIRED_HOST_VERSIONS.map((req) => [
-        req.method,
-        req.version,
-      ]),
-    );
-
-  beforeEach(() => {
-    mocks.methodSchemaVersions = CLI_PICKER_HOST_VERSIONS;
-  });
-
-  afterEach(() => {
-    mocks.methodSchemaVersions = null;
-  });
-
   it("enables Add custom path and opens the path input on a personal CLI host (packId='antigravity-cli')", () => {
     renderSection(
       providerState({
@@ -2187,17 +2150,7 @@ describe("ProviderCliCandidatesSection: Antigravity CLI picker (negotiated floor
 describe("ProviderCliCandidatesSection: a refused Antigravity custom path", () => {
   const REFUSAL = "That file is not the Antigravity CLI (`agy`).";
 
-  beforeEach(() => {
-    mocks.methodSchemaVersions = Object.fromEntries(
-      ANTIGRAVITY_CLI_PICKER_REQUIRED_HOST_VERSIONS.map((req) => [
-        req.method,
-        req.version,
-      ]),
-    );
-  });
-
   afterEach(() => {
-    mocks.methodSchemaVersions = null;
     mocks.detectVersionData = null;
     mocks.addCustomPathMutate.mockReset();
   });

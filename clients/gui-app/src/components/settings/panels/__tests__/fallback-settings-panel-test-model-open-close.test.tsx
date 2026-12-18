@@ -152,12 +152,9 @@ vi.mock("@/hooks/harnesses/use-gui-harness-catalog", () => ({
   useGuiHarnessModelsWarmup: () => [],
 }));
 
-const patternLines = vi.hoisted(
-  (): { patterns: boolean; blankPreviewRows: boolean } => ({
-    patterns: true,
-    blankPreviewRows: false,
-  }),
-);
+const patternLines = vi.hoisted((): { blankPreviewRows: boolean } => ({
+  blankPreviewRows: false,
+}));
 
 vi.mock("@/hooks/providers/use-fallback-policy-pattern-lines", () => ({
   useFallbackPolicyPatternLines: () => patternLines,
@@ -197,7 +194,6 @@ function renderPanel() {
 
 beforeEach(() => {
   fallbackMocks.queryData = respond(policy({}));
-  patternLines.patterns = true;
   patternLines.blankPreviewRows = false;
 });
 
@@ -206,17 +202,10 @@ afterEach(() => {
 });
 
 describe("FallbackSettingsPanel - Test a model button presence", () => {
-  it("is offered when the host reads patterns (get >= 1.1)", () => {
+  it("offers the Test a model button", () => {
     renderPanel();
     openFallbackTab("equivalentModels");
     expect(screen.getByTestId("fallback-test-model-button")).toBeTruthy();
-  });
-
-  it("is ABSENT on a get 1.0 host (patternLines.patterns === false)", () => {
-    patternLines.patterns = false;
-    renderPanel();
-    openFallbackTab("equivalentModels");
-    expect(screen.queryByTestId("fallback-test-model-button")).toBeNull();
   });
 });
 

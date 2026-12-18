@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import { downgradeResponseAcrossMajors } from "@traycer/protocol/framework/index";
 import { decodeResponsePayload } from "@traycer/protocol/host-transport/remote/rpc-codec";
 import { hostRpcRegistry } from "@traycer/protocol/host/registry";
 import {
@@ -10,10 +9,8 @@ import { hostV115MutationV20Fixtures } from "./__fixtures__/host-v1.1.5-mutation
 
 const PROVIDERS_LIST = hostRpcRegistry["providers.list"];
 const PROVIDERS_LIST_MAJOR_10 = PROVIDERS_LIST[10];
-const PROVIDERS_LIST_V12 = PROVIDERS_LIST_MAJOR_10.versions[12].contract;
-const PROVIDERS_LIST_V13 = PROVIDERS_LIST_MAJOR_10.versions[13].contract;
-const V12 = { major: 10, minor: 12 } as const;
-const V13 = { major: 10, minor: 13 } as const;
+const PROVIDERS_LIST_V18 = PROVIDERS_LIST_MAJOR_10.versions[18].contract;
+const V18 = { major: 10, minor: 18 } as const;
 const MUTATION_V21 = { major: 2, minor: 1 } as const;
 const ENVIRONMENT_ID = "environment-synthetic";
 
@@ -51,19 +48,19 @@ function expectRecordEnvironmentIdAbsent(value: unknown): void {
   expect(keys).not.toContain("recordEnvironmentId");
 }
 
-describe("providers.list@10.13 key-record environment", () => {
+describe("providers.list key-record environment", () => {
   it("roundtrips the live record environment through the codec", () => {
     const live = latestListResponse(ENVIRONMENT_ID);
-    const wire = PROVIDERS_LIST_V13.responseSchema.parse(live);
+    const wire = PROVIDERS_LIST_V18.responseSchema.parse(live);
     const decoded = decodeResponsePayload<unknown>(
       PROVIDERS_LIST,
-      V13,
-      V13,
+      V18,
+      V18,
       wire,
       "request-provider-list",
       "providers.list",
     );
-    const received = PROVIDERS_LIST_V13.responseSchema.parse(decoded);
+    const received = PROVIDERS_LIST_V18.responseSchema.parse(decoded);
 
     expect(received.providers[0]?.apiKey.recordEnvironmentId).toBe(
       ENVIRONMENT_ID,
@@ -71,61 +68,13 @@ describe("providers.list@10.13 key-record environment", () => {
     expect(received.offersSignIns).toBe(true);
   });
 
-  it.each([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] as const)(
-    "strips the list-only record environment for the 10.%s response schema",
-    (minor) => {
-      const live = latestListResponse(ENVIRONMENT_ID);
-      const received =
-        PROVIDERS_LIST_MAJOR_10.versions[minor].contract.responseSchema.parse(
-          live,
-        );
-
-      expectRecordEnvironmentIdAbsent(received);
-    },
-  );
-
-  it.each([1, 2, 3, 4, 5, 6, 7, 8, 9] as const)(
-    "strips the list-only record environment through the major-%s bridge",
-    (major) => {
-      const live = latestListResponse(ENVIRONMENT_ID);
-      const downgraded = downgradeResponseAcrossMajors(
-        PROVIDERS_LIST,
-        10,
-        major,
-        live,
-      );
-
-      expect(downgraded.ok).toBe(true);
-      if (!downgraded.ok) return;
-      expectRecordEnvironmentIdAbsent(downgraded.value);
-    },
-  );
-
-  it("adds the documented defaults when the codec upgrades a 10.12 answer", () => {
-    const v12Wire = PROVIDERS_LIST_V12.responseSchema.parse(
-      latestListResponse(ENVIRONMENT_ID),
-    );
-    const decoded = decodeResponsePayload<unknown>(
-      PROVIDERS_LIST,
-      V13,
-      V12,
-      v12Wire,
-      "request-provider-list",
-      "providers.list",
-    );
-    const received = PROVIDERS_LIST_V13.responseSchema.parse(decoded);
-
-    expect(received.providers[0]?.apiKey.recordEnvironmentId).toBeNull();
-    expect(received.offersSignIns).toBe(true);
-  });
-
-  it("preserves an explicit null record environment on the 10.13 contract", () => {
+  it("preserves an explicit null record environment on the 10.18 contract", () => {
     const live = latestListResponse(null);
-    const received = PROVIDERS_LIST_V13.responseSchema.parse(
+    const received = PROVIDERS_LIST_V18.responseSchema.parse(
       decodeResponsePayload<unknown>(
         PROVIDERS_LIST,
-        V13,
-        V13,
+        V18,
+        V18,
         live,
         "request-provider-list",
         "providers.list",

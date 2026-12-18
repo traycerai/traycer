@@ -105,9 +105,9 @@ describe("ProviderProfileScopedSection usage sign-in line", () => {
       clientMock.current = client;
       recordNegotiatedHostManifest(HOST_ID, {
         "host.getRateLimitUsage": { major: 6, minor: 1 },
-        "providers.list": { major: 10, minor: 12 },
-        "providers.startLogin": { major: 1, minor: 5 },
-        "providers.awaitLogin": { major: 2, minor: 4 },
+        "providers.list": { major: 10, minor: 18 },
+        "providers.startLogin": { major: 1, minor: 8 },
+        "providers.awaitLogin": { major: 2, minor: 7 },
       });
       const queryClient = new QueryClient({
         defaultOptions: {

@@ -1,10 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-  ANTIGRAVITY_NATIVE_LIST_REQUIRED_HOST_VERSION,
-  ANTIGRAVITY_NATIVE_MUTATE_REQUIRED_HOST_VERSION,
-  hostRpcRegistry,
-} from "@traycer/protocol/host";
-import {
   harnessIdOfProvider,
   providerIdOfHarness,
 } from "@traycer/protocol/host/environment/item-identity";
@@ -16,22 +11,10 @@ import {
 } from "@traycer/protocol/host/environment/settings-save-mapping";
 import { DEFAULT_PROVIDER_NATIVE_CAPABILITIES } from "@traycer/protocol/host/provider-native-schemas";
 import {
-  providersListRequestSchema,
   providersListRequestSchemaV1016,
   providersListResponseSchema,
-  providersListResponseSchemaV1015Preimage,
-  providersNativeMutateRequestSchemaV15,
   providersNativeMutateRequestSchemaV16,
-  stripAntigravityNativeCapabilitiesForPreV1016,
 } from "@traycer/protocol/host/provider-schemas";
-import {
-  providersListUpgradeV1015ToV1016,
-  providersListV1015,
-  providersListV1016,
-  providersNativeMutateUpgradeV15ToV16,
-  providersNativeMutateV15,
-  providersNativeMutateV16,
-} from "@traycer/protocol/host/registry";
 
 function sampleProviderState(input: {
   readonly providerId: "antigravity" | "claude-code";
@@ -99,31 +82,8 @@ function sampleProviderState(input: {
   };
 }
 
-describe("Antigravity required host method floors", () => {
-  it("pins providers.list@10.16 and providers.nativeMutate@1.6 in registry contracts", () => {
-    expect(ANTIGRAVITY_NATIVE_LIST_REQUIRED_HOST_VERSION).toEqual({
-      method: "providers.list",
-      version: { major: 10, minor: 16 },
-    });
-    expect(ANTIGRAVITY_NATIVE_MUTATE_REQUIRED_HOST_VERSION).toEqual({
-      method: "providers.nativeMutate",
-      version: { major: 1, minor: 6 },
-    });
-    expect(providersListV1015.schemaVersion).toEqual({ major: 10, minor: 15 });
-    expect(providersListV1016.schemaVersion).toEqual({ major: 10, minor: 16 });
-    expect(providersNativeMutateV15.schemaVersion).toEqual({
-      major: 1,
-      minor: 5,
-    });
-    expect(providersNativeMutateV16.schemaVersion).toEqual({
-      major: 1,
-      minor: 6,
-    });
-  });
-});
-
-describe("providers.list V1016 / V1015 Antigravity account and readOnly schemas", () => {
-  it("accepts native.account on 10.16 request arms while stripping it on 10.15", () => {
+describe("providers.list Antigravity account and readOnly schemas", () => {
+  it("accepts native.account on surviving providers.list request arms", () => {
     const queries = [
       {
         kind: "mcp" as const,
@@ -158,16 +118,10 @@ describe("providers.list V1016 / V1015 Antigravity account and readOnly schemas"
     ];
 
     for (const nativeQuery of queries) {
-      const parsed1016 = providersListRequestSchemaV1016.parse({
+      const parsed = providersListRequestSchemaV1016.parse({
         native: nativeQuery,
       });
-      expect(parsed1016.native).toEqual(nativeQuery);
-
-      const parsed1015 = providersListRequestSchema.parse({
-        native: nativeQuery,
-      });
-      expect(parsed1015.native).not.toBeNull();
-      expect("account" in (parsed1015.native ?? {})).toBe(false);
+      expect(parsed.native).toEqual(nativeQuery);
     }
 
     expect(
@@ -181,28 +135,10 @@ describe("providers.list V1016 / V1015 Antigravity account and readOnly schemas"
         },
       }).success,
     ).toBe(false);
-
-    expect(
-      providersListUpgradeV1015ToV1016.upgradeRequest({
-        native: {
-          kind: "skills",
-          providerId: "antigravity",
-          scope: "global",
-          workspaceRoot: null,
-        },
-      }),
-    ).toEqual({
-      native: {
-        kind: "skills",
-        providerId: "antigravity",
-        scope: "global",
-        workspaceRoot: null,
-      },
-    });
   });
 
-  it("carries skills.readOnly on 10.16 response, strips it on 10.15 preimage, and resets Antigravity capabilities only", () => {
-    const response1016 = {
+  it("carries skills.readOnly and Antigravity nativeCapabilities on providersListResponseSchema", () => {
+    const response = {
       providers: [
         sampleProviderState({
           providerId: "antigravity",
@@ -235,51 +171,16 @@ describe("providers.list V1016 / V1015 Antigravity account and readOnly schemas"
       },
     };
 
-    const parsed1016 = providersListResponseSchema.parse(response1016);
-    expect(parsed1016.native).toEqual(response1016.native);
-
-    const parsed1015 =
-      providersListResponseSchemaV1015Preimage.parse(response1016);
-    expect(parsed1015.native).toMatchObject({
-      ok: true,
-      kind: "skills",
-    });
-    expect("readOnly" in (parsed1015.native ?? {})).toBe(false);
-
-    const stripped = parsed1016.providers.map((row) =>
-      stripAntigravityNativeCapabilitiesForPreV1016(row),
+    const parsed = providersListResponseSchema.parse(response);
+    expect(parsed.native).toEqual(response.native);
+    expect(parsed.providers[1]?.nativeCapabilities.supportedTabs).toContain(
+      "mcp",
     );
-    expect(stripped[0]?.nativeCapabilities).toEqual(
-      DEFAULT_PROVIDER_NATIVE_CAPABILITIES,
-    );
-    expect(stripped[1]?.nativeCapabilities.supportedTabs).toContain("mcp");
-  });
-
-  it("keeps skills.readOnly through the registered 10.16 to 10.18 response upgrades", () => {
-    const versions = hostRpcRegistry["providers.list"][10].versions;
-    const upgradeFrom1016 = (readOnly: boolean | undefined) => {
-      const response1016 = versions[16].contract.responseSchema.parse({
-        providers: [],
-        native: {
-          ok: true,
-          kind: "skills",
-          skills: [],
-          ...(readOnly === undefined ? {} : { readOnly }),
-        },
-      });
-      const response1017 =
-        versions[17].upgradeFromPreviousVersion.upgradeResponse(response1016);
-      return providersListResponseSchema.parse(
-        versions[18].upgradeFromPreviousVersion.upgradeResponse(response1017),
-      ).native;
-    };
-    expect(upgradeFrom1016(true)).toMatchObject({ readOnly: true });
-    expect(upgradeFrom1016(undefined)).not.toHaveProperty("readOnly");
   });
 });
 
-describe("providers.nativeMutate V16 / V15 Antigravity account selector", () => {
-  it("accepts account selector on 1.6 while stripping on 1.5 and upgrading 1.5->1.6 with account: null", () => {
+describe("providers.nativeMutate@1.6 Antigravity account selector", () => {
+  it("accepts managed and terminal account selectors and rejects empty profileId", () => {
     const mutation = {
       kind: "mcp" as const,
       scope: "global" as const,
@@ -320,23 +221,6 @@ describe("providers.nativeMutate V16 / V15 Antigravity account selector", () => 
         expectedEnvironmentId: null,
       }).success,
     ).toBe(false);
-
-    const parsed15 = providersNativeMutateRequestSchemaV15.parse({
-      providerId: "antigravity",
-      account: { kind: "managed", profileId: "ag-prof-2" },
-      mutation,
-      executableWriteGrant: null,
-      expectedEnvironmentId: null,
-    });
-    expect("account" in parsed15).toBe(false);
-
-    const upgraded = providersNativeMutateUpgradeV15ToV16.upgradeRequest({
-      providerId: "antigravity",
-      mutation,
-      executableWriteGrant: null,
-      expectedEnvironmentId: null,
-    });
-    expect(upgraded.account).toBeNull();
   });
 });
 

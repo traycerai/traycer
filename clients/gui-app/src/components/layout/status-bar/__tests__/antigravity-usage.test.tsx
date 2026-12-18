@@ -41,7 +41,6 @@ import {
   HOST_METHOD_POLL_TABLE,
   hostRpcSchedulingPolicy,
 } from "@/lib/host-rpc-policy/host-method-policy-table";
-import { ANTIGRAVITY_USAGE_REQUIREMENT } from "@/lib/rate-limits/antigravity-usage-capability";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { createAppQueryClient } from "@/lib/query-client";
 import { queryKeys } from "@/lib/query-keys";
@@ -450,9 +449,7 @@ describe("Antigravity GUI usage capability", () => {
     const reads = antigravityReads(harness);
     expect(reads.length).toBeGreaterThan(0);
     for (const read of reads) {
-      expect(read.requiredHostMethodVersion).toEqual(
-        ANTIGRAVITY_USAGE_REQUIREMENT,
-      );
+      expect(read.requiredHostMethodVersion).toBeNull();
     }
   });
 
@@ -622,51 +619,4 @@ describe("Antigravity GUI usage capability", () => {
       expect(button.hasAttribute("disabled")).toBe(disabled);
     },
   );
-
-  it("never reads Antigravity usage from a host older than 6.1", async () => {
-    vi.useFakeTimers();
-    focusManager.setFocused(true);
-    negotiateUsageVersion(0);
-    const harness = createUsageHarness(fourBucketReading(Date.now()));
-    providerStates = [
-      managedAntigravityProvider(WORK_ACCOUNT),
-      eligibleProvider("codex"),
-      eligibleProvider("opencode"),
-    ];
-
-    renderUsage(
-      harness,
-      <>
-        <StatusBarProbe />
-        <SettingsUsage />
-        <UsagePopover onClose={() => undefined} />
-      </>,
-    );
-
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(0);
-    });
-    expect(harness.calledProviderIds).toContain("codex");
-    const opencodeCallsBeforePoll = harness.calledProviderIds.filter(
-      (providerId) => providerId === "opencode",
-    ).length;
-    expect(opencodeCallsBeforePoll).toBeGreaterThan(0);
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(
-        HOST_METHOD_POLL_TABLE["host.getRateLimitUsage"].poll.intervalMs + 1,
-      );
-    });
-    expect(
-      harness.calledProviderIds.filter(
-        (providerId) => providerId === "opencode",
-      ),
-    ).toHaveLength(opencodeCallsBeforePoll + 1);
-    expect(harness.calledProviderIds).not.toContain("antigravity");
-    expect(
-      screen.queryByTestId("status-bar-provider-segment-antigravity"),
-    ).toBeNull();
-    expect(
-      screen.queryByTestId("rate-limit-profile-card-antigravity-work"),
-    ).toBeNull();
-  });
 });

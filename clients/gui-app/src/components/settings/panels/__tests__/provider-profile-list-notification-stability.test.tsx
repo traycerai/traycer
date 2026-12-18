@@ -198,7 +198,7 @@ function renderPickerAdd(input: {
   });
   clientMock.current = client;
   recordNegotiatedHostManifest(HOST_ID, {
-    "providers.list": { major: 10, minor: 12 },
+    "providers.list": { major: 10, minor: 18 },
   });
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },

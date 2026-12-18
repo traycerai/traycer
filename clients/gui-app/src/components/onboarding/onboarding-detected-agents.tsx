@@ -1,8 +1,4 @@
-import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import type { HostRpcRegistry } from "@/lib/host";
-import type { SchemaVersion } from "@traycer/protocol/framework/index";
 import { providerLoginAcceptsCode } from "@/components/providers/provider-login-code-paste";
-import { readHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-method";
 import { useSubmittedSecretInput } from "@/hooks/use-submitted-secret-input";
 import { useProvidersLoginOwnership } from "@/hooks/providers/use-providers-login-ownership";
 import {
@@ -658,7 +654,6 @@ interface OnboardingWaitingLogin {
   readonly url: string | null;
   readonly userCode: string | null;
   readonly acceptsCode: boolean | null | undefined;
-  readonly version: SchemaVersion | null;
 }
 
 function onboardingWaitingAcceptsCode(
@@ -669,16 +664,6 @@ function onboardingWaitingAcceptsCode(
     state.providerId,
     state.loginCapability,
     waitingLogin?.acceptsCode,
-    waitingLogin?.version ?? null,
-  );
-}
-
-function onboardingStartVersion(
-  client: HostClient<HostRpcRegistry> | null,
-): SchemaVersion | null {
-  return readHostMethodSchemaVersion(
-    client?.getActiveHostId() ?? null,
-    "providers.startLogin",
   );
 }
 
@@ -917,7 +902,6 @@ function SignInToEnableButton(props: {
     manualOffSeq,
   );
   const supportsLoginOwnership = useProvidersLoginOwnership();
-  const loginClient = useOptionalHostClient();
   const startLogin = useProvidersStartLogin(undefined);
   const awaitLogin = useHostScopedProvidersAwaitLogin(undefined);
   const ensurePack = useProvidersEnsurePack(undefined);
@@ -1103,7 +1087,6 @@ function SignInToEnableButton(props: {
           url: result.url ?? null,
           userCode: result.userCode ?? null,
           acceptsCode: result.acceptsCode,
-          version: onboardingStartVersion(loginClient),
         });
         // Per-attempt budget, scoped to this closure so a later press starts
         // over with a full one - the same shape Settings' login flow gives

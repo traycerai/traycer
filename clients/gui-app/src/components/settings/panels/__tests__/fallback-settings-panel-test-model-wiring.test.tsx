@@ -296,12 +296,9 @@ vi.mock("@/hooks/host/use-addressable-host-id", () => ({
   useAddressableHostId: () => "host-a",
 }));
 
-const patternLines = vi.hoisted(
-  (): { patterns: boolean; blankPreviewRows: boolean } => ({
-    patterns: true,
-    blankPreviewRows: false,
-  }),
-);
+const patternLines = vi.hoisted((): { blankPreviewRows: boolean } => ({
+  blankPreviewRows: false,
+}));
 
 vi.mock("@/hooks/providers/use-fallback-policy-pattern-lines", () => ({
   useFallbackPolicyPatternLines: () => patternLines,
@@ -436,7 +433,6 @@ function openTestPanel(): void {
 
 beforeEach(() => {
   fallbackMocks.queryData = respond(policy({}));
-  patternLines.patterns = true;
   patternLines.blankPreviewRows = false;
   previewGroupsMocks.previewData = undefined;
   previewGroupsMocks.testQuerySpy = () => {};

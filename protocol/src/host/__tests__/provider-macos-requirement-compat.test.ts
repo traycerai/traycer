@@ -1,39 +1,17 @@
 import { describe, expect, it } from "vitest";
-import {
-  downgradeResponseAcrossMajors,
-  upgradeResponseToVersion,
-} from "@traycer/protocol/framework/versioned-rpc";
 import { hostRpcRegistry } from "@traycer/protocol/host/index";
-import * as providerSchemas from "@traycer/protocol/host/provider-schemas";
 import {
   providerCliStateSchema,
   providerMutationCliStateSchemaV21,
   providersListResponseSchema,
-  providersListResponseSchemaV101Preimage,
-  providersListResponseSchemaV102Preimage,
-  providersListResponseSchemaV103Preimage,
-  providersListResponseSchemaV104Preimage,
-  providersListResponseSchemaV105Preimage,
-  providersListResponseSchemaV106Preimage,
-  providersListResponseSchemaV107Preimage,
-  providersListResponseSchemaV108Preimage,
-  providersListResponseSchemaV109Preimage,
-  providersListResponseSchemaV1010Preimage,
-  providersListResponseSchemaV1011Preimage,
-  providersListResponseSchemaV1012Preimage,
-  providersListResponseSchemaV1013Preimage,
-  providersListResponseSchemaV1014Preimage,
-  providersListResponseSchemaV1015Preimage,
-  providersListResponseSchemaV1016Preimage,
-  providersListResponseSchemaV1017Preimage,
   providersListResponseSchemaV1018Preimage,
   providersListResponseSchemaV1019Preimage,
   providersUsePackVersionResponseSchema,
 } from "@traycer/protocol/host/provider-schemas";
 
 /**
- * `macosRequirement` rides `providers.list@10.2` and the typed
- * `macos-ineligible` refusal rides `providers.usePackVersion@1.1`. Earlier wire lines must continue to omit these additions.
+ * `macosRequirement` on `providers.list` and the `macos-ineligible` refusal on
+ * `providers.usePackVersion@1.2` (with `@2.1` mutation echo still stripped).
  */
 
 function providerState(providerId: string) {
@@ -76,20 +54,7 @@ const MACOS_INELIGIBLE = {
   runningMacos: "14.2",
 } as const;
 
-describe("providers.list@10.2 carries macosRequirement", () => {
-  it("keeps list@10.2 registered below the 10.20 head", () => {
-    const entry = hostRpcRegistry["providers.list"][10];
-    expect(entry.latestMinor).toBe(20);
-    expect(entry.versions[2].contract.schemaVersion).toEqual({
-      major: 10,
-      minor: 2,
-    });
-    // A new KEY, not value growth: no growth gate on the list minor.
-    expect(entry.versions[2]).not.toHaveProperty(
-      "responseGrowthProjectionGated",
-    );
-  });
-
+describe("providers.list carries macosRequirement", () => {
   it("parses the live state with the field, without it, and degrades a malformed value to null", () => {
     const withField = providerCliStateSchema.parse({
       ...providerState("antigravity"),
@@ -130,32 +95,6 @@ describe("providers.list@10.2 carries macosRequirement", () => {
     });
   });
 
-  it("keeps the released 10.1, 10.0, 9.2 and 9.1 lines from modelling the new key", () => {
-    const row = {
-      ...providerState("antigravity"),
-      macosRequirement: REQUIREMENT,
-    };
-    const head = providersListResponseSchema.parse({
-      providers: [row],
-      native: null,
-    });
-    expect(head.providers[0]).toHaveProperty("macosRequirement");
-
-    for (const [major, minor] of [
-      [10, 1],
-      [10, 0],
-      [9, 2],
-      [9, 1],
-    ] as const) {
-      const parsed = hostRpcRegistry["providers.list"][major].versions[
-        minor
-      ].contract.responseSchema.parse({ providers: [row], native: null });
-      expect(parsed.providers[0], `${major}.${minor}`).not.toHaveProperty(
-        "macosRequirement",
-      );
-    }
-  });
-
   it("keeps the frozen mutation echo from ever carrying macosRequirement", () => {
     const echo = providerMutationCliStateSchemaV21.parse({
       ...providerState("antigravity"),
@@ -164,26 +103,9 @@ describe("providers.list@10.2 carries macosRequirement", () => {
     expect(echo).not.toHaveProperty("macosRequirement");
   });
 
-  it("binds 10.1 through 10.19 to their own preimages and 10.20 to the live response", () => {
+  it("binds 10.18 and 10.19 to their own preimages and 10.20 to the live response", () => {
     const line = hostRpcRegistry["providers.list"][10];
     const frozen = [
-      [1, providersListResponseSchemaV101Preimage],
-      [2, providersListResponseSchemaV102Preimage],
-      [3, providersListResponseSchemaV103Preimage],
-      [4, providersListResponseSchemaV104Preimage],
-      [5, providersListResponseSchemaV105Preimage],
-      [6, providersListResponseSchemaV106Preimage],
-      [7, providersListResponseSchemaV107Preimage],
-      [8, providersListResponseSchemaV108Preimage],
-      [9, providersListResponseSchemaV109Preimage],
-      [10, providersListResponseSchemaV1010Preimage],
-      [11, providersListResponseSchemaV1011Preimage],
-      [12, providersListResponseSchemaV1012Preimage],
-      [13, providersListResponseSchemaV1013Preimage],
-      [14, providersListResponseSchemaV1014Preimage],
-      [15, providersListResponseSchemaV1015Preimage],
-      [16, providersListResponseSchemaV1016Preimage],
-      [17, providersListResponseSchemaV1017Preimage],
       [18, providersListResponseSchemaV1018Preimage],
       [19, providersListResponseSchemaV1019Preimage],
     ] as const;
@@ -196,84 +118,20 @@ describe("providers.list@10.2 carries macosRequirement", () => {
       providersListResponseSchema,
     );
   });
-
-  it("upgrades a 10.1 response by filling macosRequirement: null on every provider", () => {
-    const response = hostRpcRegistry[
-      "providers.list"
-    ][10].versions[1].contract.responseSchema.parse({
-      providers: [providerState("antigravity"), providerState("codex")],
-      native: null,
-    });
-    const upgraded = upgradeResponseToVersion(
-      hostRpcRegistry["providers.list"],
-      { major: 10, minor: 1 },
-      { major: 10, minor: 2 },
-      response,
-    );
-    expect(upgraded.providers).toHaveLength(2);
-    for (const provider of upgraded.providers) {
-      // Chained upgrades are applied by cast with no re-parse, so the key has
-      // to be present as null rather than merely absent.
-      expect(provider).toHaveProperty("macosRequirement", null);
-    }
-  });
-
-  it("strips the field when the head response is downgraded across majors", () => {
-    const response = providersListResponseSchema.parse({
-      providers: [
-        { ...providerState("antigravity"), macosRequirement: REQUIREMENT },
-      ],
-      native: null,
-    });
-    const downgraded = downgradeResponseAcrossMajors(
-      hostRpcRegistry["providers.list"],
-      10,
-      9,
-      response,
-    );
-    expect(downgraded.ok).toBe(true);
-    if (!downgraded.ok) return;
-    expect(downgraded.value.providers[0]).not.toHaveProperty(
-      "macosRequirement",
-    );
-  });
 });
 
-describe("providers.usePackVersion@1.1 carries the macos-ineligible arm", () => {
-  it("opens minor 1 with the value-growth gate declared on it alone", () => {
+describe("providers.usePackVersion@1.2 carries the macos-ineligible arm", () => {
+  it("installs 1.2 as the canonical line and accepts macos-ineligible", () => {
     const entry = hostRpcRegistry["providers.usePackVersion"][1];
     expect(entry.latestMinor).toBe(2);
-    expect(entry.versions[1].contract.schemaVersion).toEqual({
+    expect(entry.versions[2].contract.schemaVersion).toEqual({
       major: 1,
-      minor: 1,
+      minor: 2,
     });
-    expect(entry.versions[1]).toHaveProperty(
-      "responseGrowthProjectionGated",
-      true,
-    );
-    expect(entry.versions[0]).not.toHaveProperty(
-      "responseGrowthProjectionGated",
-    );
-    expect(entry.versions[2]).not.toHaveProperty(
-      "responseGrowthProjectionGated",
-    );
-  });
-
-  it("accepts the arm on the live response and refuses it on the frozen 1.0 response", () => {
     expect(
       providersUsePackVersionResponseSchema.parse({ result: MACOS_INELIGIBLE })
         .result,
     ).toEqual(MACOS_INELIGIBLE);
-    const v10 =
-      hostRpcRegistry["providers.usePackVersion"][1].versions[0].contract
-        .responseSchema;
-    expect(v10.safeParse({ result: MACOS_INELIGIBLE }).success).toBe(false);
-    // The three released codes are untouched.
-    expect(
-      v10.safeParse({
-        result: { ok: false, code: "host-ineligible", detail: null },
-      }).success,
-    ).toBe(true);
   });
 
   it("bounds both versions to the major.minor[.patch] digit form", () => {
@@ -306,39 +164,6 @@ describe("providers.usePackVersion@1.1 carries the macos-ineligible arm", () => 
           result: { ...MACOS_INELIGIBLE, requiredMacos: good },
         }).success,
       ).toBe(true);
-    }
-  });
-
-  it("projects the arm to verification-failed for a 1.0 caller and passes everything else through", () => {
-    const projector: unknown = Reflect.get(
-      providerSchemas,
-      "projectUsePackVersionResultToV10",
-    );
-    if (typeof projector !== "function") {
-      throw new Error("projectUsePackVersionResultToV10 is not exported");
-    }
-    const project = (result: unknown): unknown =>
-      Reflect.apply(projector, undefined, [result]);
-
-    const projected = project(MACOS_INELIGIBLE);
-    expect(projected).toEqual({
-      ok: false,
-      code: "verification-failed",
-      detail: null,
-    });
-    const v10 =
-      hostRpcRegistry["providers.usePackVersion"][1].versions[0].contract
-        .responseSchema;
-    expect(v10.safeParse({ result: projected }).success).toBe(true);
-
-    for (const unchanged of [
-      { ok: true, pinnedVersion: "1.2.3" },
-      { ok: true, pinnedVersion: null },
-      { ok: false, code: "below-security-floor", detail: "floor" },
-      { ok: false, code: "host-ineligible", detail: null },
-      { ok: false, code: "verification-failed", detail: "x" },
-    ]) {
-      expect(project(unchanged)).toEqual(unchanged);
     }
   });
 });

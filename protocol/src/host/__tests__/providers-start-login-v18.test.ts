@@ -1,17 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { upgradeRequestToVersion } from "@traycer/protocol/framework/index";
 import { hostRpcRegistry } from "@traycer/protocol/host/registry";
 import {
   antigravityLoginMethodSchema,
-  PROVIDERS_ANTIGRAVITY_LOGIN_METHOD_MIN_VERSION,
-  PROVIDERS_ANTIGRAVITY_LOGIN_METHOD_START_MINOR,
   providerProfileProjectionSchema,
   providersStartLoginRequestSchemaV18,
 } from "@traycer/protocol/host/provider-schemas";
 import { prepareRequestPayload } from "@traycer/protocol/host-transport/remote/rpc-codec";
 
 const startRegistry = hostRpcRegistry["providers.startLogin"];
-const startV17 = { major: 1, minor: 7 } as const;
 const startV18 = { major: 1, minor: 8 } as const;
 
 const baseRequest = {
@@ -23,13 +19,9 @@ const baseRequest = {
 };
 
 describe("providers.startLogin@1.8 antigravityMethod contract", () => {
-  it("exposes latestMinor 8 and matching version gate constants", () => {
+  it("exposes 1.8 as the sole installed minor", () => {
     expect(startRegistry[1].latestMinor).toBe(8);
-    expect(PROVIDERS_ANTIGRAVITY_LOGIN_METHOD_START_MINOR).toBe(8);
-    expect(PROVIDERS_ANTIGRAVITY_LOGIN_METHOD_MIN_VERSION).toEqual({
-      major: 1,
-      minor: 8,
-    });
+    expect(Object.keys(startRegistry[1].versions)).toEqual(["8"]);
   });
 
   it.each(["oauth-personal", "agent-platform", null] as const)(
@@ -87,21 +79,6 @@ describe("providers.startLogin@1.8 antigravityMethod contract", () => {
         antigravityMethod: invalidMethod,
       }),
     ).toThrow();
-  });
-
-  it("upgrades providers.startLogin@1.7 requests to 1.8 with antigravityMethod: null", () => {
-    const parsedV17 =
-      startRegistry[1].versions[7].contract.requestSchema.parse(baseRequest);
-    const upgraded = upgradeRequestToVersion(
-      startRegistry,
-      startV17,
-      startV18,
-      parsedV17,
-    );
-    expect(upgraded).toEqual({
-      ...baseRequest,
-      antigravityMethod: null,
-    });
   });
 });
 

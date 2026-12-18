@@ -20,7 +20,6 @@ import {
 import { useQueryClient, type UseQueryResult } from "@tanstack/react-query";
 import {
   PROVIDER_DISPLAY_NAMES,
-  stripAntigravityNativeCapabilitiesForPreV1016,
   type ProviderCliState,
 } from "@traycer/protocol/host/provider-schemas";
 import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
@@ -114,10 +113,7 @@ import { ProviderAuthBadge, ProviderAuthLine } from "./provider-auth-display";
 import { TraycerSubscriptionSection } from "./traycer-subscription-section";
 import { ProviderRateLimitForProvider } from "./provider-rate-limit-section";
 import { ProviderMcpTab } from "./provider-mcp-tab";
-import {
-  useAntigravityAccountTabsAllowed,
-  type AntigravityAccountTabContext,
-} from "./antigravity-account-selection";
+import type { AntigravityAccountTabContext } from "./antigravity-account-selection";
 import { resolveRateLimitFetchEligibility } from "@/lib/rate-limit-providers";
 import {
   AddProviderProfileDialog,
@@ -639,8 +635,6 @@ function ProvidersPanelBody({
   const view = useContext(ProvidersPanelViewContext);
   const { canReset, wholeFileUnreadable, unreadableProviderIds } =
     useProviderSettingsFileResets(hostId);
-  const antigravityAccountTabsAllowed =
-    useAntigravityAccountTabsAllowed(hostId);
   const signInWaiting = useSignInWaitingOnHost(hostId);
   const signInHolds = useProvidersPageSignInHolds();
   const localSignIn = useContext(ScopedLocalSignInContext);
@@ -799,16 +793,11 @@ function ProvidersPanelBody({
       </div>
     );
   }
-  const hostProviders = antigravityAccountTabsAllowed
-    ? list.providers
-    : list.providers.map((state) =>
-        stripAntigravityNativeCapabilitiesForPreV1016(state),
-      );
   // On MCP servers and Skills, only the providers that have that tab: the
   // permissions tab is never one of them, so its gate does not matter here.
   const providers =
     view === "providers"
-      ? hostProviders.map((state) =>
+      ? list.providers.map((state) =>
           state.profiles.some(
             (profile) =>
               profile.kind === "managed" &&
@@ -822,7 +811,7 @@ function ProvidersPanelBody({
               }
             : state,
         )
-      : hostProviders.filter(
+      : list.providers.filter(
           (state) => viewTabs(state, false, view).length > 0,
         );
   if (providers.length === 0) {

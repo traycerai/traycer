@@ -7,7 +7,6 @@ import {
 import { useProvidersList } from "@/hooks/providers/use-providers-list-query";
 import { useProvidersSetModelProviderHidden } from "@/hooks/providers/use-providers-set-model-provider-hidden-mutation";
 import { providerIdToGuiHarnessId } from "@/lib/provider-ordering";
-import { providersListReportsHiddenModelProviders } from "@/lib/providers/provider-hidden-model-providers";
 
 export type ModelProviderVisibility = {
   /** The host reads AND writes the list, so rows draw the switch. */
@@ -32,10 +31,9 @@ const NO_ECHOES: ReadonlyMap<string, VisibilityEcho> = new Map();
  * Which model providers a harness's pickers show, as the Model Providers tab's
  * switches read and write it.
  *
- * Drawn only when the host can READ the list back (`providers.list@10.10`, and
- * the row carries the field) AND WRITE it (`providers.setModelProviderHidden`,
- * an optional method). A host without either shows no switch, and its pickers
- * hide nothing.
+ * Drawn only when the host advertises `providers.list` (and the row carries
+ * `hiddenModelProviders`) AND `providers.setModelProviderHidden` (an optional
+ * method). A host without either shows no switch, and its pickers hide nothing.
  *
  * Each row holds the choice this window just made until `providers.list` reads
  * back AFTER that row's own write succeeded. Writes on one host queue behind
@@ -58,9 +56,8 @@ export function useModelProviderVisibility(args: {
     hostId,
     "providers.setModelProviderHidden",
   );
-  const readable = providersListReportsHiddenModelProviders(
-    useHostMethodSchemaVersion(hostId, "providers.list"),
-  );
+  const readable =
+    useHostMethodSchemaVersion(hostId, "providers.list") !== null;
   const supported = setSupported === true && readable && stored !== undefined;
   const harnessId = providerIdToGuiHarnessId(providerId);
   const setHidden = useProvidersSetModelProviderHidden(harnessId);

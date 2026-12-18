@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { z } from "zod";
 import {
-  defineRpcContract,
   validateVersionedRpcRegistry,
   type MethodVersionRegistry,
   type SchemaVersion,
@@ -32,13 +31,8 @@ import {
   environmentReviewV12,
 } from "@traycer/protocol/host/environment-contracts";
 import * as env from "@traycer/protocol/host/environment-schemas";
-import { providersListResponseSchema } from "@traycer/protocol/host/provider-schemas";
 import {
-  PROMOTE_TO_PERSONAL_REQUIRED_HOST_VERSION,
   hostRpcRegistry,
-  providersListV100,
-  providersNativeMutateUpgradeV12ToV13,
-  providersNativeMutateV12,
   providersSetEnvOverrideUpgradeV21ToV22,
   providersSetEnvOverrideV10,
   providersSetEnvOverrideV20,
@@ -46,24 +40,18 @@ import {
 } from "@traycer/protocol/host/registry";
 import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-floor";
 import { prepareRequestPayload } from "@traycer/protocol/host-transport/remote/rpc-codec";
-import {
-  HostMethodVersionUnsatisfiedError,
-  HostRpcError,
-  negotiatedVersionMeetsRequirement,
-} from "@traycer/protocol/host-transport/remote/rpc-types";
+import { HostRpcError } from "@traycer/protocol/host-transport/remote/rpc-types";
 import { releasedMethodNames } from "./__fixtures__/released-method-names";
 import { supportMatrix } from "./__fixtures__/support-matrix";
 import { RETIRED_SECRET_CREATE_FIELDS } from "@traycer/protocol/host/released-wire-rows";
 
 /**
  * The wire of the environment family: its methods, the
- * released request bridges, the
- * `providers.list@10.5` envelope keys, `providers.nativeMutate@1.3`'s
- * `promoteToPersonal`, and the five secret shapes, field for field.
+ * released request bridges, and the five secret shapes, field for field.
  *
- * Two kinds of negative control live here, each on a COPY (never on the
- * registry): a main assertion that can only pass is not evidence, so each shows
- * the assertion fails when the mechanism under test is removed.
+ * Negative controls live on a COPY (never on the registry): a main assertion
+ * that can only pass is not evidence, so each shows the assertion fails when
+ * the mechanism under test is removed.
  */
 
 type EnvironmentMethodName = keyof typeof ENVIRONMENT_RPC_METHODS;
@@ -256,60 +244,6 @@ describe("new methods are off every released floor", () => {
 
 // ── (b) ─────────────────────────────────────────────────────────────────────
 
-describe("a 10.0 caller of providers.list receives no scope or onHostOnly", () => {
-  const tenOne = {
-    providers: [],
-    native: null,
-    scope: "personal",
-    onHostOnly: [{ providerId: "claude-code", profileId: "p1" }],
-  };
-
-  it("keeps both envelope keys on the 10.5 response schema", () => {
-    const line = hostRpcRegistry["providers.list"][10];
-    const live = line.versions[5].contract.responseSchema.parse(tenOne);
-    expect(live.scope).toBe("personal");
-    expect(live.onHostOnly).toEqual([
-      { providerId: "claude-code", profileId: "p1" },
-    ]);
-    expect(providersListResponseSchema.parse(tenOne)).toEqual(live);
-  });
-
-  it("projects a 10.0 caller's response with neither key", () => {
-    const row = hostRpcRegistry["providers.list"][10].versions[0].contract;
-    expect(row).toBe(providersListV100);
-    expect(row.schemaVersion).toEqual({ major: 10, minor: 0 });
-    const projected = row.responseSchema.parse(tenOne);
-    expect(sortedKeys(projected)).toEqual(["native", "providers"]);
-    expect(projected).not.toHaveProperty("scope");
-    expect(projected).not.toHaveProperty("onHostOnly");
-  });
-
-  it("RED PROOF ON A COPY: the same 10.0 row with its freeze removed keeps both keys", () => {
-    const unfrozenCopy = defineRpcContract({
-      method: "providers.list",
-      schemaVersion: { major: 10, minor: 0 },
-      requestSchema: providersListV100.requestSchema,
-      responseSchema: providersListResponseSchema,
-    });
-    const leaked = unfrozenCopy.responseSchema.parse(tenOne);
-    // The main assertion above (`not.toHaveProperty`) fails on exactly this.
-    expect(leaked).toHaveProperty("scope", "personal");
-    expect(leaked).toHaveProperty("onHostOnly");
-    expect(sortedKeys(leaked)).toEqual([
-      "native",
-      "onHostOnly",
-      "providers",
-      "scope",
-    ]);
-    // And the registry's own row is not that copy.
-    expect(hostRpcRegistry["providers.list"][10].versions[0].contract).not.toBe(
-      unfrozenCopy,
-    );
-  });
-});
-
-// ── (c) ─────────────────────────────────────────────────────────────────────
-
 interface ReleasedSinkCase {
   readonly label: string;
   readonly registry: MethodVersionRegistry;
@@ -329,38 +263,6 @@ interface ReleasedSinkCase {
 }
 
 const releasedSinkCases: readonly ReleasedSinkCase[] = [
-  {
-    label: "providers.nativeMutate@1.3",
-    registry: hostRpcRegistry["providers.nativeMutate"],
-    method: "providers.nativeMutate",
-    clientVersion: { major: 1, minor: 3 },
-    latestRequestSchema:
-      hostRpcRegistry["providers.nativeMutate"][1].versions[3].contract
-        .requestSchema,
-    legacyRequest: {
-      providerId: "claude-code",
-      mutation: {
-        kind: "mcp",
-        scope: "global",
-        workspaceRoot: null,
-        mutation: { action: "remove", name: "x" },
-      },
-    },
-    hostLines: [
-      {
-        version: { major: 1, minor: 2 },
-        requestSchema: providersNativeMutateV12.requestSchema,
-      },
-    ],
-    upgradePath: providersNativeMutateUpgradeV12ToV13,
-    registeredUpgrade:
-      hostRpcRegistry["providers.nativeMutate"][1].versions[3]
-        .upgradeFromPreviousVersion,
-    upgrade: (legacy) =>
-      providersNativeMutateUpgradeV12ToV13.upgradeRequest(
-        providersNativeMutateV12.requestSchema.parse(legacy),
-      ),
-  },
   {
     label: "config.shell.set@1.1",
     registry: hostRpcRegistry["config.shell.set"],
@@ -603,139 +505,7 @@ describe("released request bridges", () => {
   });
 });
 
-// ── (d) ─────────────────────────────────────────────────────────────────────
-
-describe("promoteToPersonal toward a 1.2 host is refused, never dropped", () => {
-  const promote = {
-    kind: "promoteToPersonal",
-    entryKind: "mcp",
-    scope: "global",
-    workspaceRoot: null,
-    name: "x",
-  };
-
-  it("throws DOWNGRADE_UNSUPPORTED from 1.3 to 1.2 for a promoteToPersonal mutation", () => {
-    const params = {
-      providerId: "claude-code",
-      mutation: promote,
-      executableWriteGrant: null,
-    };
-    expect(
-      accepts(
-        hostRpcRegistry["providers.nativeMutate"][1].versions[3].contract
-          .requestSchema,
-        params,
-      ),
-    ).toBe(true);
-    expect(accepts(providersNativeMutateV12.requestSchema, params)).toBe(false);
-    expectDowngradeUnsupported(
-      captureThrown(() =>
-        prepareRequestPayload(
-          hostRpcRegistry["providers.nativeMutate"],
-          { major: 1, minor: 3 },
-          { major: 1, minor: 2 },
-          params,
-          "r-promote",
-          "providers.nativeMutate",
-        ),
-      ),
-    );
-  });
-
-  it("passes a v1.2-shaped mutation from 1.3 to 1.2 with the grant stripped", () => {
-    const legacyMutation = {
-      kind: "mcp",
-      scope: "global",
-      workspaceRoot: null,
-      mutation: { action: "remove", name: "x" },
-    };
-    const prepared = prepareRequestPayload(
-      hostRpcRegistry["providers.nativeMutate"],
-      { major: 1, minor: 3 },
-      { major: 1, minor: 2 },
-      {
-        providerId: "claude-code",
-        mutation: legacyMutation,
-        executableWriteGrant: JWT_SHAPED_GRANT,
-      },
-      "r-legacy",
-      "providers.nativeMutate",
-    );
-    expect(prepared.onWireVersion).toEqual({ major: 1, minor: 2 });
-    expect(prepared.onWirePayload).toEqual({
-      providerId: "claude-code",
-      mutation: legacyMutation,
-    });
-  });
-
-  it("delivers promoteToPersonal intact between two 1.3 peers", () => {
-    const params = {
-      providerId: "claude-code",
-      mutation: promote,
-      executableWriteGrant: JWT_SHAPED_GRANT,
-    };
-    const prepared = prepareRequestPayload(
-      hostRpcRegistry["providers.nativeMutate"],
-      { major: 1, minor: 3 },
-      { major: 1, minor: 3 },
-      params,
-      "r-same",
-      "providers.nativeMutate",
-    );
-    expect(prepared.onWirePayload).toEqual(params);
-  });
-
-  it("names the refusal with the typed floor the GUI shows in copy", () => {
-    expect(PROMOTE_TO_PERSONAL_REQUIRED_HOST_VERSION).toEqual({
-      method: "providers.nativeMutate",
-      version: { major: 1, minor: 3 },
-    });
-    expect(
-      negotiatedVersionMeetsRequirement(
-        { major: 1, minor: 2 },
-        PROMOTE_TO_PERSONAL_REQUIRED_HOST_VERSION,
-      ),
-    ).toBe(false);
-    expect(
-      negotiatedVersionMeetsRequirement(
-        { major: 1, minor: 3 },
-        PROMOTE_TO_PERSONAL_REQUIRED_HOST_VERSION,
-      ),
-    ).toBe(true);
-    expect(
-      negotiatedVersionMeetsRequirement(
-        undefined,
-        PROMOTE_TO_PERSONAL_REQUIRED_HOST_VERSION,
-      ),
-    ).toBe(false);
-    // A different major is a break, not "higher".
-    expect(
-      negotiatedVersionMeetsRequirement(
-        { major: 2, minor: 0 },
-        PROMOTE_TO_PERSONAL_REQUIRED_HOST_VERSION,
-      ),
-    ).toBe(false);
-  });
-
-  it("raises HostMethodVersionUnsatisfiedError carrying that requirement", () => {
-    const error = new HostMethodVersionUnsatisfiedError({
-      requirement: PROMOTE_TO_PERSONAL_REQUIRED_HOST_VERSION,
-      negotiated: { major: 1, minor: 0 },
-      requestId: "r",
-      method: "providers.nativeMutate",
-      hostId: "h",
-    });
-    expect(error).toBeInstanceOf(HostMethodVersionUnsatisfiedError);
-    expect(error).toBeInstanceOf(HostRpcError);
-    expect(error.requirement).toEqual(
-      PROMOTE_TO_PERSONAL_REQUIRED_HOST_VERSION,
-    );
-    expect(error.negotiated).toEqual({ major: 1, minor: 0 });
-    expect(error.code).toBe("DOWNGRADE_UNSUPPORTED");
-  });
-});
-
-// ── (e) ─────────────────────────────────────────────────────────────────────
+// ── (c) ─────────────────────────────────────────────────────────────────────
 
 const SECRET_ROTATION_STATES = [
   "accepted",
@@ -2026,75 +1796,7 @@ describe("environment.secrets.* @1.1 requests gain environmentId: null through t
   });
 });
 
-// ── (g) providers.nativeMutate@1.4 ──────────────────────────────────────────
-
-describe("providers.nativeMutate@1.3 to @1.4 fences an edit to its environment", () => {
-  const line = hostRpcRegistry["providers.nativeMutate"][1];
-  const legacyRequest = {
-    providerId: "claude-code",
-    mutation: {
-      kind: "mcp",
-      scope: "global",
-      workspaceRoot: null,
-      mutation: { action: "remove", name: "x" },
-    },
-    executableWriteGrant: null,
-  };
-  const mismatch = {
-    result: { ok: false, code: "environment_mismatch", detail: null },
-  };
-
-  it("upgrades a @1.3 request to an unfenced one: expectedEnvironmentId null", () => {
-    const v13 = line.versions[3].contract.requestSchema.parse(legacyRequest);
-    const upgraded = upgradeRequestToVersion(
-      hostRpcRegistry["providers.nativeMutate"],
-      { major: 1, minor: 3 },
-      { major: 1, minor: 4 },
-      v13,
-    );
-    expect(upgraded).toEqual({ ...v13, expectedEnvironmentId: null });
-    expect(line.versions[4].contract.requestSchema.parse(upgraded)).toEqual(
-      upgraded,
-    );
-  });
-
-  it("carries a fence on @1.4 and refuses an empty one", () => {
-    const fenced = {
-      ...legacyRequest,
-      expectedEnvironmentId: "env_01J0000000000000000000002",
-    };
-    expect(
-      line.versions[4].contract.requestSchema.parse(fenced),
-    ).toHaveProperty("expectedEnvironmentId", "env_01J0000000000000000000002");
-    expect(
-      accepts(line.versions[4].contract.requestSchema, {
-        ...legacyRequest,
-        expectedEnvironmentId: "",
-      }),
-    ).toBe(false);
-  });
-
-  it("parses the environment_mismatch refusal on @1.4 and rejects it on @1.3", () => {
-    expect(line.versions[4].contract.responseSchema.parse(mismatch)).toEqual(
-      mismatch,
-    );
-    expect(accepts(line.versions[3].contract.responseSchema, mismatch)).toBe(
-      false,
-    );
-    // Every code @1.3 answers is still answered on @1.4.
-    const stillAnswered = {
-      result: { ok: false, code: "server_not_found", detail: "x" },
-    };
-    expect(
-      accepts(line.versions[3].contract.responseSchema, stillAnswered),
-    ).toBe(true);
-    expect(
-      accepts(line.versions[4].contract.responseSchema, stillAnswered),
-    ).toBe(true);
-  });
-});
-
-// ── (h) the growth gate ─────────────────────────────────────────────────────
+// ── (g) the growth gate ─────────────────────────────────────────────────────
 
 describe("responseGrowthProjectionGated on the minors that grow a response value", () => {
   const gated: ReadonlyArray<readonly [string, MethodVersionRegistry, number]> =
@@ -2105,7 +1807,6 @@ describe("responseGrowthProjectionGated on the minors that grow a response value
         hostRpcRegistry["environment.secrets.destroy"],
         1,
       ],
-      ["providers.nativeMutate", hostRpcRegistry["providers.nativeMutate"], 4],
     ];
 
   it.each(gated)(

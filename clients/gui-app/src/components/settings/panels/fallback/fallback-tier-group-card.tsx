@@ -26,10 +26,7 @@ import {
 } from "@/components/settings/panels/fallback/fallback-removal-focus";
 import { guiHarnessIdSchema } from "@traycer/protocol/host/agent/shared";
 import { harnessLabel } from "@/components/settings/panels/fallback/fallback-harness-label";
-import type {
-  AgentReasoningEffortOption,
-  GuiAgentModelOption,
-} from "@traycer/protocol/host/index";
+import type { AgentReasoningEffortOption } from "@traycer/protocol/host/index";
 import {
   catalogModelForFamily,
   type FallbackCatalogOptions,
@@ -107,12 +104,6 @@ export interface FallbackTierGroupCardProps {
    */
   readonly catalog: FallbackCatalogOptions;
   /**
-   * Whether the host reads rows as patterns (`providers.fallbackPolicy.get`
-   * 1.1+). Below it the Model cell is the select-only cell it always was, and
-   * no row is judged by pattern rules the host does not apply.
-   */
-  readonly patternsSupported: boolean;
-  /**
    * Every "one model, one tier" conflict in the draft - rendered state, never a
    * gate. The card picks out the ones its rows take part in.
    */
@@ -188,7 +179,6 @@ export function FallbackTierGroupCard(
     preview,
     labelFor,
     catalog,
-    patternsSupported,
     conflicts,
     onChange,
     onCommit,
@@ -283,7 +273,7 @@ export function FallbackTierGroupCard(
               row's position and its try line. */}
           <span aria-hidden>#</span>
           <span>Provider</span>
-          <span>{patternsSupported ? "Model or pattern" : "Model"}</span>
+          <span>Model or pattern</span>
           <span>Effort</span>
           {/* The actions column: a header over Move up / Move down / Remove
               would name three different things at once. */}
@@ -311,12 +301,7 @@ export function FallbackTierGroupCard(
             preview={previewFor(preview, index)}
             labelFor={labelFor}
             catalog={catalog}
-            patternsSupported={patternsSupported}
-            rowConflicts={
-              patternsSupported
-                ? rowConflictsFor(conflicts, groupIndex, index)
-                : NO_ROW_CONFLICTS
-            }
+            rowConflicts={rowConflictsFor(conflicts, groupIndex, index)}
             onAnnounce={onAnnounce}
             onGoToRow={onGoToRow}
             onCommit={(next) => {
@@ -409,17 +394,11 @@ export function FallbackTierGroupCard(
           });
         }}
       >
-        {/* "or pattern" only where the host reads one: on a 1.0 host the new
-            row's cell is the select, and offering a pattern there would be a
-            promise the cell cannot keep. */}
-        {patternsSupported ? "Add model or pattern" : "Add model"}
+        Add model or pattern
       </Button>
     </div>
   );
 }
-
-/** A shared empty value, so a 1.0 host's rows do not each allocate one. */
-const NO_ROW_CONFLICTS: readonly RowConflict[] = [];
 
 /**
  * The tier container's accessible name.
@@ -566,7 +545,6 @@ function CandidateRow(props: {
   readonly preview: TierCandidatePreview | null;
   readonly labelFor: FallbackSettingsProfileLabel;
   readonly catalog: FallbackCatalogOptions;
-  readonly patternsSupported: boolean;
   readonly rowConflicts: readonly RowConflict[];
   readonly onAnnounce: (text: string) => void;
   readonly onGoToRow: (tierIndex: number, candidateIndex: number) => void;
@@ -584,7 +562,6 @@ function CandidateRow(props: {
     preview,
     labelFor,
     catalog,
-    patternsSupported,
     rowConflicts,
     onAnnounce,
     onGoToRow,
@@ -671,36 +648,26 @@ function CandidateRow(props: {
         />
       </div>
       <div className="mt-2 min-w-0 [grid-area:model] @2xl:mt-0">
-        {patternsSupported ? (
-          <FallbackModelPatternCombobox
-            id={modelId}
-            rowKey={rowKey}
-            modelFamily={candidate.modelFamily}
-            harnessId={candidate.harnessId}
-            providerLabel={providerLabel}
-            models={catalog.catalogFor(candidate.harnessId)}
-            groups={tierGroups}
-            groupIndex={groupIndex}
-            candidateIndex={index}
-            conflictCount={rowConflictModelCount(rowConflicts)}
-            // The try line below is what this cell resolves to, so it is
-            // this cell's DESCRIPTION (AX8). Dropped when there is no line
-            // rather than pointing at an element that is not rendered: a
-            // dangling `aria-describedby` is a promise of detail with nothing
-            // behind it, and the absence is itself meaningful here (D159).
-            describedBy={status === null ? undefined : previewId}
-            onChange={commitModel}
-            onAnnounce={onAnnounce}
-          />
-        ) : (
-          <ModelSelect
-            id={modelId}
-            modelFamily={candidate.modelFamily}
-            models={models}
-            describedBy={status === null ? undefined : previewId}
-            onChange={commitModel}
-          />
-        )}
+        <FallbackModelPatternCombobox
+          id={modelId}
+          rowKey={rowKey}
+          modelFamily={candidate.modelFamily}
+          harnessId={candidate.harnessId}
+          providerLabel={providerLabel}
+          models={catalog.catalogFor(candidate.harnessId)}
+          groups={tierGroups}
+          groupIndex={groupIndex}
+          candidateIndex={index}
+          conflictCount={rowConflictModelCount(rowConflicts)}
+          // The try line below is what this cell resolves to, so it is
+          // this cell's DESCRIPTION (AX8). Dropped when there is no line
+          // rather than pointing at an element that is not rendered: a
+          // dangling `aria-describedby` is a promise of detail with nothing
+          // behind it, and the absence is itself meaningful here (D159).
+          describedBy={status === null ? undefined : previewId}
+          onChange={commitModel}
+          onAnnounce={onAnnounce}
+        />
       </div>
       <div className="min-w-0 [grid-area:effort]">
         <EffortControl
@@ -749,7 +716,6 @@ function CandidateRow(props: {
               status={status}
               pattern={candidate.modelFamily.trim()}
               providerLabel={providerLabel}
-              canEdit={patternsSupported}
               editLabel={editLabel}
               onEditPattern={editPattern}
             />
@@ -786,19 +752,11 @@ function RowStatus(props: {
   readonly status: RowStatusLine;
   readonly pattern: string;
   readonly providerLabel: string;
-  readonly canEdit: boolean;
   readonly editLabel: string;
   readonly onEditPattern: () => void;
 }): ReactNode {
-  const {
-    id,
-    status,
-    pattern,
-    providerLabel,
-    canEdit,
-    editLabel,
-    onEditPattern,
-  } = props;
+  const { id, status, pattern, providerLabel, editLabel, onEditPattern } =
+    props;
   const warnings =
     status.warnings.length === 0 ? null : (
       <span>{status.warnings.join(" · ")}</span>
@@ -815,16 +773,14 @@ function RowStatus(props: {
           <code className="font-mono">{pattern}</code>. Traycer will skip this
           row.{warnings === null ? null : <> {warnings}</>}
         </p>
-        {canEdit ? (
-          <Button
-            size="inline-xs"
-            type="button"
-            variant="link"
-            onClick={onEditPattern}
-          >
-            {editLabel}
-          </Button>
-        ) : null}
+        <Button
+          size="inline-xs"
+          type="button"
+          variant="link"
+          onClick={onEditPattern}
+        >
+          {editLabel}
+        </Button>
       </div>
     );
   }
@@ -1005,116 +961,6 @@ function ConflictBlock(props: {
 }
 
 /**
- * Which model this row names, on a host whose `providers.fallbackPolicy.get`
- * line is below 1.1 - the cell exactly as it was before patterns.
- *
- * Kept rather than retired because such a host still reads a row as a family
- * WORD on word boundaries: a `*opus*` saved there is a string its matcher
- * never matches, so the pattern combobox is offered only once the negotiated
- * line says the host will read what it writes
- * (`useFallbackPolicyPatternLines`).
- *
- * A `Select` over the provider's catalog - the same models the composer's
- * picker offers, by their catalog labels, in catalog order - storing the
- * chosen SLUG. It replaced a text field that accepted anything: a user had to
- * know a slug or family spelling already, and a typo was accepted, saved as
- * policy, and then matched nothing at resolution, so the value on screen did
- * not mean the model the fallback would run.
- *
- * A stored value that is not a catalog slug still renders, PINNED as the first
- * option and selected - the same range-render rule {@link HarnessSelect} and
- * {@link EffortControl} apply, and for the same reason: silently rewriting a
- * stored value on a page someone opened to read is worse than showing them
- * what is actually saved. Two stored values reach that branch:
- *
- *  - a FAMILY name (`opus`), which the seeded groups use and which the engine
- *    resolves against the live catalog at hop time. Tagged "family" so a
- *    reader can tell it from a model, and only once the catalog has answered
- *    - with no catalog, nothing can say whether "gpt-5" is a slug or a word,
- *    and calling it a family would be a claim with nothing behind it;
- *  - a slug the catalog no longer lists, which the row's preview line then
- *    reports as matching nothing.
- *
- * The cell cannot TYPE a family any more; that is the trade the dropdown
- * makes, and the seeded families survive it because they are pinned. Blank -
- * a row just added - shows the placeholder and is marked invalid, which is
- * the same rule the wire schema applies (`modelFamily: z.string().trim()
- * .min(1)`): the draft cannot be saved until the row names something.
- */
-function ModelSelect(props: {
-  readonly id: string;
-  readonly modelFamily: string;
-  readonly models: readonly GuiAgentModelOption[];
-  readonly describedBy: string | undefined;
-  readonly onChange: (next: string) => void;
-}): ReactNode {
-  const { id, modelFamily, models, describedBy, onChange } = props;
-  const stored = modelFamily.trim();
-  const picked = catalogModelForFamily(models, stored);
-  // The catalog's own spelling when it knows the value, so the Select's value
-  // matches its item exactly - the engine lower-cases both sides, so "GPT-5"
-  // and "gpt-5" are one model to it and must select one item here.
-  const value = picked === null ? stored : picked.slug;
-  const pinned = stored !== "" && picked === null;
-  const taggedFamily = pinned && models.length > 0;
-  return (
-    <Select
-      value={value}
-      onValueChange={(next) => {
-        onChange(next);
-      }}
-    >
-      <SelectTrigger
-        id={id}
-        className="h-8 w-full"
-        aria-label="Model"
-        aria-describedby={describedBy}
-        // Stated on the cell rather than threaded down from the panel's one
-        // error line - which names the row but cannot mark it.
-        aria-invalid={stored === "" ? true : undefined}
-      >
-        <SelectValue placeholder="Choose a model" />
-      </SelectTrigger>
-      <SelectContent>
-        {pinned ? (
-          <SelectItem value={stored} data-testid="fallback-model-pinned">
-            {stored}
-            {taggedFamily ? (
-              <Badge
-                variant="outline"
-                className="ml-1"
-                data-testid="fallback-model-family-tag"
-              >
-                family
-              </Badge>
-            ) : null}
-          </SelectItem>
-        ) : null}
-        {models.map((model) => (
-          <SelectItem key={model.slug} value={model.slug}>
-            {model.label}
-          </SelectItem>
-        ))}
-        {models.length === 0 && !pinned ? (
-          // A menu with nothing in it reads as broken; a disabled line says
-          // why. `value` is never selectable, so the sentinel cannot reach
-          // `onValueChange`.
-          <SelectItem value={NO_MODELS_VALUE} disabled>
-            No models to choose from
-          </SelectItem>
-        ) : null}
-      </SelectContent>
-    </Select>
-  );
-}
-
-/**
- * The disabled placeholder item's value. Never selectable and never emitted;
- * it exists because Radix requires every item to carry a non-empty value.
- */
-const NO_MODELS_VALUE = "__no-models__";
-
-/**
  * The reasoning effort this row runs at.
  *
  * A `Select` of the levels on offer for the row's model - that model's own
@@ -1126,7 +972,7 @@ const NO_MODELS_VALUE = "__no-models__";
  *
  * A STORED value outside the set keeps an option of its own and stays
  * selected, labelled as not offered - the same range-render rule
- * {@link HarnessSelect} and {@link ModelSelect} apply. With nothing on offer at
+ * {@link HarnessSelect} applies. With nothing on offer at
  * all (an older host, a harness the user no longer has, a cold catalog slot)
  * the control still renders: disabled on "Any effort" when that is the stored
  * value, since there is nothing to pick; enabled when a value IS stored, so

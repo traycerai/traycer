@@ -266,18 +266,16 @@ import {
   type MockHostMessengerOptions,
 } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import {
-  HostMethodVersionUnsatisfiedError,
   type HostRequestOptions,
   type RequestOfMethod,
   type ResponseOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
-import {
-  AGENT_GUI_LIST_MODELS_PROFILE_REQUIRED_HOST_VERSION,
-  type GuiHarnessId,
-  type ListGuiAgentCommandsResponse,
-  type ListGuiAgentModelsResponse,
-  type ListGuiHarnessesResponse,
+import type {
+  GuiHarnessId,
+  ListGuiAgentCommandsResponse,
+  ListGuiAgentModelsResponse,
+  ListGuiHarnessesResponse,
 } from "@traycer/protocol/host/index";
 import { DEFAULT_PROVIDER_NATIVE_CAPABILITIES } from "@traycer/protocol/host/provider-native-schemas";
 import { providerSignedOutMessage } from "@traycer/protocol/host/provider-display";
@@ -435,7 +433,6 @@ interface PickerRpcFixture {
 class PickerMockHostMessenger extends MockHostMessenger<HostRpcRegistry> {
   constructor(
     options: MockHostMessengerOptions<HostRpcRegistry>,
-    private readonly refuseProfileModels: boolean,
     private readonly requiredModelFloors: Array<
       HostRequestOptions["requiredHostMethodVersion"]
     >,
@@ -468,25 +465,6 @@ class PickerMockHostMessenger extends MockHostMessenger<HostRpcRegistry> {
     if (method === "agent.gui.listModels") {
       this.requiredModelFloors.push(options.requiredHostMethodVersion);
     }
-    const requiredVersion = options.requiredHostMethodVersion;
-    if (
-      this.refuseProfileModels &&
-      method === "agent.gui.listModels" &&
-      requiredVersion !== null &&
-      requiredVersion.method ===
-        AGENT_GUI_LIST_MODELS_PROFILE_REQUIRED_HOST_VERSION.method &&
-      (requiredVersion.version.major > 1 ||
-        (requiredVersion.version.major === 1 &&
-          requiredVersion.version.minor > 1))
-    ) {
-      throw new HostMethodVersionUnsatisfiedError({
-        requirement: requiredVersion,
-        negotiated: { major: 1, minor: 1 },
-        requestId: "req-old-host-profile-models",
-        method,
-        hostId: mockLocalHostEntry.hostId,
-      });
-    }
     return super.request(method, params, options);
   }
 }
@@ -502,7 +480,6 @@ class PickerMockHostMessenger extends MockHostMessenger<HostRpcRegistry> {
 function createPickerRpcFixture(
   harnesses: ReadonlyArray<ListGuiHarnessesResponse["harnesses"][number]>,
   options: {
-    readonly refuseProfileModels?: boolean;
     readonly profileModelsErrorMessage?: string;
     readonly ambientModelsErrorMessage?: string;
     readonly providers?: ProvidersListResponse["providers"];
@@ -521,15 +498,6 @@ function createPickerRpcFixture(
     HostRequestOptions["requiredHostMethodVersion"]
   > = [];
   const queryClient = createAppQueryClient();
-  if (options.refuseProfileModels === true) {
-    // Host-version refusal is terminal for this assertion. Avoid the app's
-    // single generic query retry so the test records exactly one preflight.
-    const defaults = queryClient.getDefaultOptions();
-    queryClient.setDefaultOptions({
-      ...defaults,
-      queries: { ...defaults.queries, retry: false },
-    });
-  }
   let requestCounter = 0;
   const spine = new HostClient<HostRpcRegistry>({
     registry: hostRpcRegistry,
@@ -589,7 +557,6 @@ function createPickerRpcFixture(
           },
         },
       },
-      options.refuseProfileModels ?? false,
       requiredModelFloors,
       {
         requests: calls.listProviders,
@@ -1182,43 +1149,6 @@ describe("<HarnessModelPicker /> real-RPC intent edges", () => {
     expect(fixture.calls.listProviders).toHaveLength(2);
   });
 
-  it("shows an account-specific host update state when the host refuses profile model reads", async () => {
-    const fixture = createPickerRpcFixture([harnessEntry("codex", true)], {
-      refuseProfileModels: true,
-      providers: [codexProviderWithProfiles()],
-    });
-    renderPickerWithFixture(
-      fixture,
-      profileSelection("codex", "profile-work"),
-      null,
-    );
-    await screen.findByRole("button", { name: /^Select model/ });
-
-    await openPickerByTriggerName(/^Select model/);
-    await screen.findByText(
-      "Update this host to load models for this account.",
-    );
-    expect(fixture.requiredModelFloors).toEqual([
-      AGENT_GUI_LIST_MODELS_PROFILE_REQUIRED_HOST_VERSION,
-    ]);
-
-    expect(screen.queryByText("Loading models")).toBeNull();
-    expect(screen.queryByTestId("virtuoso-scroller")).toBeNull();
-    expect(screen.queryByText("codex Model 1")).toBeNull();
-    // The 1.1 host refusal happens before dispatch. An ambient retry would
-    // enter the mock handler, return its ambient row, and fail these checks.
-    expect(fixture.calls.listModels).toEqual([]);
-
-    fireEvent.click(screen.getByRole("button", { name: "Host updates" }));
-    expect(systemTabModalMock.openSettings).toHaveBeenCalledWith({
-      section: "host",
-      resetToGeneral: false,
-      tab: "updates",
-      draft: null,
-      hostId: mockLocalHostEntry.hostId,
-    });
-  });
-
   it("keeps the host's specific model error visible when the profile request reaches the host", async () => {
     // The app's own query retry (one retry after 1000 ms) stays real. Its
     // backoff timer is held, so the test observes the pending retry and fires
@@ -1254,9 +1184,7 @@ describe("<HarnessModelPicker /> real-RPC intent edges", () => {
           expect(pending).toHaveLength(1);
           return pending[0];
         });
-        expect(fixture.requiredModelFloors).toEqual([
-          AGENT_GUI_LIST_MODELS_PROFILE_REQUIRED_HOST_VERSION,
-        ]);
+        expect(fixture.requiredModelFloors).toEqual([null]);
         expect(countFor(fixture.calls.listModels, "codex")).toBe(1);
         expect(screen.getByText("Loading models")).toBeTruthy();
         expect(
@@ -1271,10 +1199,7 @@ describe("<HarnessModelPicker /> real-RPC intent edges", () => {
         await screen.findByRole("option", {
           name: "Account model catalog is unavailable.",
         });
-        expect(fixture.requiredModelFloors).toEqual([
-          AGENT_GUI_LIST_MODELS_PROFILE_REQUIRED_HOST_VERSION,
-          AGENT_GUI_LIST_MODELS_PROFILE_REQUIRED_HOST_VERSION,
-        ]);
+        expect(fixture.requiredModelFloors).toEqual([null, null]);
         expect(countFor(fixture.calls.listModels, "codex")).toBe(2);
         expect(screen.queryByText("Loading models")).toBeNull();
         expect(

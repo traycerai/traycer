@@ -131,7 +131,7 @@ function methodVersion(method: string): {
   readonly major: number;
   readonly minor: number;
 } {
-  if (method === "providers.list") return { major: 10, minor: 14 };
-  if (method === "providers.setEnabled") return { major: 2, minor: 1 };
+  if (method === "providers.list") return { major: 10, minor: 18 };
+  if (method === "providers.setEnabled") return { major: 2, minor: 2 };
   return { major: 1, minor: 0 };
 }

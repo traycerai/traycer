@@ -778,39 +778,18 @@ export type ListGuiHarnessesResponse = z.infer<
   typeof listGuiHarnessesResponseSchema
 >;
 
-export const listGuiAgentModelsRequestSchema = lazySchema(() =>
+/**
+ * `agent.gui.listModels@1.2` request. `opencodeLine` carries the OpenCode line
+ * of the chat the picker belongs to (absent means a chat with no line yet: the
+ * host answers with the line that chat's first send would record). `profileId`
+ * carries the account whose model list is wanted (absent or `null` is the
+ * ambient account).
+ */
+export const listGuiAgentModelsRequestSchemaV12 = lazySchema(() =>
   z.object({
     harnessId: guiHarnessIdSchema,
     workingDirectory: z.string().nullable(),
-  }),
-);
-export type ListGuiAgentModelsRequest = z.infer<
-  typeof listGuiAgentModelsRequestSchema
->;
-
-/**
- * 1.1 carries the OpenCode line of the chat the picker belongs to, so a chat
- * bound to OpenCode 2 lists OpenCode 2's models. Absent (and every 1.0
- * caller) means "a chat that has no line yet": the host answers with the line
- * that chat's first send would record.
- */
-export const listGuiAgentModelsRequestSchemaV11 = lazySchema(() =>
-  listGuiAgentModelsRequestSchema.extend({
     opencodeLine: opencodeLineSchema.optional(),
-  }),
-);
-
-/**
- * 1.2 carries the account whose model list is wanted, as
- * `listGuiAgentCommandsRequestSchemaV11` does for commands: a provider's
- * models and their speed tiers are the account's (Codex advertises a tier
- * per plan), so a picker on a managed profile asks for that profile's list.
- * Absent or `null` (and every 1.1 caller) is the ambient account; absent
- * rather than defaulted so an ambient request's bytes, and the cache slot the
- * client keys on them, are the 1.1 ones.
- */
-export const listGuiAgentModelsRequestSchemaV12 = lazySchema(() =>
-  listGuiAgentModelsRequestSchemaV11.extend({
     profileId: z.string().nullable().optional(),
   }),
 );
@@ -845,7 +824,7 @@ export const listGuiAgentCommandsRequestSchemaV11 = lazySchema(() =>
 
 /**
  * 1.2 carries the chat's OpenCode line, with the meaning (and the absence) of
- * `listGuiAgentModelsRequestSchemaV11`'s.
+ * `listGuiAgentModelsRequestSchemaV12`'s.
  */
 export const listGuiAgentCommandsRequestSchemaV12 = lazySchema(() =>
   listGuiAgentCommandsRequestSchemaV11.extend({

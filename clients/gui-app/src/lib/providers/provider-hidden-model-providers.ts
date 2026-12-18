@@ -1,32 +1,12 @@
-import type { SchemaVersion } from "@traycer/protocol/framework/index";
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
 import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
 import { providerIdToGuiHarnessId } from "@/lib/provider-ordering";
 
-const PROVIDERS_LIST_HIDDEN_MODEL_PROVIDERS_MAJOR = 10;
-const PROVIDERS_LIST_HIDDEN_MODEL_PROVIDERS_MINOR = 10;
-
 const NONE: ReadonlySet<string> = new Set();
 
 /**
- * The `providers.list` line that PUBLISHES `hiddenModelProviders`: `10.10`.
- * The major is pinned rather than compared with `>`, like every other version
- * predicate in the tree. `null` - no handshake yet - reads as not reporting.
- */
-export function providersListReportsHiddenModelProviders(
-  version: SchemaVersion | null,
-): boolean {
-  if (version === null) return false;
-  return (
-    version.major === PROVIDERS_LIST_HIDDEN_MODEL_PROVIDERS_MAJOR &&
-    version.minor >= PROVIDERS_LIST_HIDDEN_MODEL_PROVIDERS_MINOR
-  );
-}
-
-/**
  * The model provider ids a harness's pickers leave out, read off that
- * harness's `providers.list` row. Empty when the row is missing or its host is
- * too old to carry the list, so an older host hides nothing.
+ * harness's `providers.list` row. Empty when the row is missing or has none.
  */
 export function hiddenModelProvidersForHarness(
   states: ReadonlyArray<ProviderCliState> | undefined,

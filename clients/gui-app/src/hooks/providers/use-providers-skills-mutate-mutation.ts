@@ -4,8 +4,6 @@ import type {
   HostRpcError,
   RequestOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
-import { HostMethodVersionUnsatisfiedError } from "@traycer-clients/shared/host-transport/host-messenger";
-import { ANTIGRAVITY_NATIVE_MUTATE_REQUIRED_HOST_VERSION } from "@traycer/protocol/host";
 import type {
   ProvidersSkillsMutateAction,
   ProviderNativeAccountSelector,
@@ -76,8 +74,6 @@ export function useProvidersSkillsMutate(): UseMutationResult<
         cloudVerdictPreflight("providers.nativeMutate")();
       const hasAccount =
         variables.account !== undefined && variables.account !== null;
-      const requiresAccountFloor =
-        hasAccount || variables.providerId === "antigravity";
       const request: RequestOfMethod<
         HostRpcRegistry,
         "providers.nativeMutate"
@@ -93,30 +89,7 @@ export function useProvidersSkillsMutate(): UseMutationResult<
           mutation: variables.mutation,
         },
       };
-      let requiredVersion:
-        | typeof ANTIGRAVITY_NATIVE_MUTATE_REQUIRED_HOST_VERSION
-        | {
-            readonly method: "providers.nativeMutate";
-            readonly version: { readonly major: 1; readonly minor: 4 };
-          }
-        | null = null;
-      if (requiresAccountFloor) {
-        requiredVersion = ANTIGRAVITY_NATIVE_MUTATE_REQUIRED_HOST_VERSION;
-      } else if (environmentId !== null) {
-        requiredVersion = {
-          method: "providers.nativeMutate",
-          version: { major: 1, minor: 4 },
-        } as const;
-      }
-      const response =
-        requiredVersion === null
-          ? await client.request("providers.nativeMutate", request)
-          : await client.requestWithSignalRequiringHostMethodVersion(
-              "providers.nativeMutate",
-              request,
-              undefined,
-              requiredVersion,
-            );
+      const response = await client.request("providers.nativeMutate", request);
       return mapNativeMutateToSkillsMutate({ response });
     },
     onMutate: (variables) => ({
@@ -151,8 +124,6 @@ export function useProvidersSkillsMutate(): UseMutationResult<
       }
     },
     onError: (error, variables, ctx) => {
-      // A dispatch refusal wrote nothing; the tab names the update remedy.
-      if (error instanceof HostMethodVersionUnsatisfiedError) return;
       if (
         isProviderNativeRpcError(error) &&
         error.nativeCode === "environment_mismatch"

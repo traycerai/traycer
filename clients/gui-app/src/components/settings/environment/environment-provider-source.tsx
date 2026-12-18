@@ -16,16 +16,12 @@ import {
 import { CloudProviderApiKeySection } from "./cloud-provider-api-key-section";
 import {
   PROVIDER_DISPLAY_NAMES,
-  stripAntigravityNativeCapabilitiesForPreV1016,
   type ProviderCliState,
   type ProviderId,
   type ProviderProfile,
 } from "@traycer/protocol/host/provider-schemas";
 import { removedProfilesForProvider } from "@/components/providers/provider-profile-model";
-import {
-  useAntigravityAccountTabsAllowed,
-  type AntigravityAccountTabContext,
-} from "../panels/antigravity-account-selection";
+import type { AntigravityAccountTabContext } from "../panels/antigravity-account-selection";
 import { AMBIENT_PROFILE_ID_SENTINEL } from "@traycer/protocol/host/agent/shared";
 import type {
   EnvironmentOs,
@@ -927,14 +923,11 @@ function isComputerTab(tab: ProviderTabKey): boolean {
   return !ENVIRONMENT_TABS.has(tab);
 }
 
-/** Match the host panel's Antigravity capability gate and terminal-profile de-duping. */
+/** Match the host panel's terminal-profile de-duping. */
 function useNormalizedLiveProviderState(
   viewingComputer: EnvironmentProviderComputer | null,
   report: ProviderCliState | undefined,
 ): ProviderCliState | undefined {
-  const antigravityAccountTabsAllowed = useAntigravityAccountTabsAllowed(
-    viewingComputer?.hostId ?? null,
-  );
   if (
     viewingComputer?.offline !== false ||
     viewingComputer.query.isError ||
@@ -942,22 +935,19 @@ function useNormalizedLiveProviderState(
   ) {
     return undefined;
   }
-  const gated = antigravityAccountTabsAllowed
-    ? report
-    : stripAntigravityNativeCapabilitiesForPreV1016(report);
   if (
-    !gated.profiles.some(
+    !report.profiles.some(
       (profile) =>
         profile.kind === "managed" &&
         "terminalOnThisComputer" in profile &&
         profile.terminalOnThisComputer === true,
     )
   ) {
-    return gated;
+    return report;
   }
   return {
-    ...gated,
-    profiles: gated.profiles.filter((profile) => profile.kind !== "ambient"),
+    ...report,
+    profiles: report.profiles.filter((profile) => profile.kind !== "ambient"),
   };
 }
 

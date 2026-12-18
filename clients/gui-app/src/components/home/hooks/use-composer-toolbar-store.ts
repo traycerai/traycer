@@ -62,7 +62,6 @@ import { useHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-metho
 import {
   hiddenModelProvidersForHarness,
   modelProviderGroupId,
-  providersListReportsHiddenModelProviders,
   withoutHiddenModelProviders,
 } from "@/lib/providers/provider-hidden-model-providers";
 
@@ -583,9 +582,8 @@ function useShownToolbarModels(input: {
     enabled: activityEnabled,
     subscribed: activityEnabled,
   });
-  const providersListCarriesHidden = providersListReportsHiddenModelProviders(
-    useHostMethodSchemaVersion(hostId, "providers.list"),
-  );
+  const providersListCarriesHidden =
+    useHostMethodSchemaVersion(hostId, "providers.list") !== null;
   const hiddenModelProviders = useMemo(
     () =>
       hiddenModelProvidersForHarness(providersQuery.data?.providers, harnessId),

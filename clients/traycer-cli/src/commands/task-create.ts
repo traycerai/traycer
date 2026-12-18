@@ -8,10 +8,7 @@ import {
   isEpicCreateIntentChatCommitted,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
-import {
-  AGENT_LIST_HARNESS_MODELS_TARGET_REQUIRED_HOST_VERSION,
-  type HostRpcRegistry,
-} from "@traycer/protocol/host/registry";
+import type { HostRpcRegistry } from "@traycer/protocol/host/registry";
 import { CURRENT_EPIC_VERSION } from "@traycer-clients/shared/epic/epic-version";
 import { plainTextPromptContent } from "@traycer-clients/shared/epic/plain-text-content";
 import { defaultProfileForSignedOutTerminal } from "../../../shared/providers/provider-ambient-auth";
@@ -749,11 +746,7 @@ async function resolveTaskSettings(
       profileId: settings.profileId ?? undefined,
       defaultModelFor: { workingDirectory: input.workspaces[0] ?? null },
     },
-    {
-      ...PLAIN_DISPATCH,
-      requiredHostMethodVersion:
-        AGENT_LIST_HARNESS_MODELS_TARGET_REQUIRED_HOST_VERSION,
-    },
+    PLAIN_DISPATCH,
   );
   const selected = parseCanonicalHostResponse(
     "agent.listHarnessModels",

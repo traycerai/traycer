@@ -1,9 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  downgradeRequestAcrossMajors,
-  downgradeResponseAcrossMajors,
-  upgradeResponseToVersion,
-} from "@traycer/protocol/framework/versioned-rpc";
+import type { AnyVersionEntry } from "@traycer/protocol/framework/index";
 import { hostRpcRegistry } from "@traycer/protocol/host/index";
 import {
   providerCliStateSchema,
@@ -15,22 +11,17 @@ import {
   providerPackVersionInstallStateSchema,
   providerPackVersionSchema,
   providerPackVersionUnusableReasonSchema,
-  providersEnsurePackRequestSchema,
-  providersEnsurePackResponseSchema,
   providersInstallPackVersionRequestSchema,
   providersInstallPackVersionResponseSchema,
-  providersListRequestSchema,
   providersListResponseSchema,
-  providersListResponseSchemaV60,
   providersRefreshPackDiscoveryRequestSchema,
   providersRefreshPackDiscoveryResponseSchema,
   providersRemovePackVersionRequestSchema,
   providersRemovePackVersionResponseSchema,
-  providersSetPackPolicyRequestSchema,
+  providersSetPackPolicyRequestSchemaV11,
   providersSetPackPolicyResponseSchema,
-  providersUsePackVersionRequestSchema,
+  providersUsePackVersionRequestSchemaV12,
   providersUsePackVersionResponseSchema,
-  providersUsePackVersionResponseSchemaV10,
 } from "@traycer/protocol/host/provider-schemas";
 
 function providerState(providerId: string) {
@@ -91,14 +82,8 @@ function versionManagerProviderState(providerId: string) {
   };
 }
 
-describe("providers.list@7.0 carries the version manager and bridges older lines", () => {
-  it("keeps every version-manager field on the head line and strips them for a v6.0 peer", () => {
-    // This is the primary bridge guard. v7.0 is the head line and the ONLY one
-    // that models the version manager: v8.0 opened for these fields while v7.0
-    // was still unreleased, and the release collapsed the two back into one.
-    // The strip therefore happens on the v7 -> v6 hop, and v6.0 models no
-    // managed-install slot at all - so what has to hold is that the whole key
-    // set is absent, not merely that its values were blanked.
+describe("providers.list carries version-manager fields on the live line", () => {
+  it("keeps every version-manager field and populated managed-install version on the live response", () => {
     const response = providersListResponseSchema.parse({
       providers: [versionManagerProviderState("claude-code")],
       native: null,
@@ -114,166 +99,23 @@ describe("providers.list@7.0 carries the version manager and bridges older lines
       managedInstallState: { status: "installed", version: "1.2.3" },
     });
 
-    const downgraded = downgradeResponseAcrossMajors(
-      hostRpcRegistry["providers.list"],
-      10,
-      6,
-      response,
-    );
-    expect(downgraded.ok).toBe(true);
-    if (!downgraded.ok) return;
-    expect(downgraded.value.providers).toHaveLength(1);
-    for (const key of [
-      "packId",
-      "managedVersions",
-      "managedVersionsUnavailable",
-      "nextRunBinary",
-      "managedInstallState",
-    ]) {
-      expect(downgraded.value.providers[0], key).not.toHaveProperty(key);
-    }
-    expect(
-      providersListResponseSchemaV60.safeParse(downgraded.value).success,
-    ).toBe(true);
-  });
-
-  it("downgrades to v6..v1, drops huggingface below v7, and strips native below v7", () => {
-    // `huggingface` and `native` both ride v7.0; every frozen line below it has
-    // an older provider-id enum and no native carrier on the response.
-    const response = providersListResponseSchema.parse({
+    const downloading = providersListResponseSchema.parse({
       providers: [
-        versionManagerProviderState("claude-code"),
-        versionManagerProviderState("huggingface"),
-      ],
-      native: { ok: true, kind: "skills", skills: [] },
-    });
-    expect(response.providers.map((provider) => provider.providerId)).toEqual([
-      "claude-code",
-      "huggingface",
-    ]);
-
-    for (const target of [6, 5, 4, 3, 2, 1] as const) {
-      const downgraded = downgradeResponseAcrossMajors(
-        hostRpcRegistry["providers.list"],
-        10,
-        target,
-        response,
-      );
-      expect(downgraded.ok, `v${target}`).toBe(true);
-      if (!downgraded.ok) continue;
-      expect(
-        downgraded.value.providers.map((provider) => provider.providerId),
-        `v${target} provider ids`,
-      ).toEqual(["claude-code"]);
-      expect(downgraded.value).not.toHaveProperty("native");
-    }
-  });
-
-  it("reparses the request for every peer below v7 rather than passing it through", () => {
-    // v7.0 is the only line whose REQUEST models the `native` carrier, so a
-    // pass-through to any older peer would hand it a field its schema does not
-    // model. Asserting `not.toBe(request)` is what distinguishes a real reparse
-    // from an identity that happens to look equal.
-    const request = providersListRequestSchema.parse({
-      forceAuthRefresh: true,
-      native: {
-        kind: "mcp",
-        providerId: "claude-code",
-        scope: "global",
-        workspaceRoot: null,
-      },
-    });
-
-    for (const target of [6, 5, 4, 3, 2, 1] as const) {
-      const downgraded = downgradeRequestAcrossMajors(
-        hostRpcRegistry["providers.list"],
-        8,
-        target,
-        request,
-      );
-      expect(downgraded.ok, `v${target}`).toBe(true);
-      if (!downgraded.ok) continue;
-      expect(downgraded.value, `v${target} reparses`).not.toBe(request);
-      expect(downgraded.value).toEqual({ forceAuthRefresh: true });
-      expect(downgraded.value).not.toHaveProperty("native");
-    }
-  });
-});
-
-describe("providers.list@6.0 -> @7.0 upgrades", () => {
-  it("fills every version-manager field for a v6.0 host and lands on the live shape", () => {
-    // The fill used to be split across two hops - v6 -> v7 for the registry and
-    // native fields, v7 -> v8 for the version manager. Collapsing v8.0 into
-    // v7.0 merged them, and this is the guard that the second half survived the
-    // merge: deleting a version is never just deleting its contract, whatever
-    // its bridge did has to land on the surviving hop.
-    const oldResponse = providersListResponseSchemaV60.parse({
-      providers: [providerState("codex")],
-    });
-    const upgraded = upgradeResponseToVersion(
-      hostRpcRegistry["providers.list"],
-      { major: 6, minor: 0 },
-      { major: 7, minor: 0 },
-      oldResponse,
-    );
-
-    const upgradedState = upgraded.providers[0];
-    expect(upgradedState.packId).toBeNull();
-    expect(upgradedState.managedVersions).toBeNull();
-    expect(upgradedState.nextRunBinary).toBeNull();
-    // A v6.0 row can never carry a managed-install arm: v6.0 does not model the
-    // slot, and the hop's own pre-registry fill nulls it unconditionally. So
-    // the honest projection is `null` outright rather than an arm-by-arm lift.
-    expect(upgradedState.managedInstallState).toBeNull();
-    expect(upgradedState.nativeCapabilities.modelProviders).toBeNull();
-    expect(upgraded.native).toBeNull();
-    // `upgradeResponseToVersion` chains these callbacks BY CAST with no
-    // re-parse, so a missing required key would not surface at the hop - it
-    // would surface as a failed decode on whatever consumer parsed the result
-    // later. This parse is what stands in for that consumer.
-    expect(() => providersListResponseSchema.parse(upgraded)).not.toThrow();
-  });
-
-  it("keeps a populated managed-install version on the head line and off every older peer", () => {
-    // This proves only that a populated `version` survives the head schema and
-    // reaches no older peer. It does NOT prove a host producer ever populates
-    // the optional field: absence is valid at the protocol layer. The host's
-    // wire-assembly tests must assert that an in-flight download's assembled
-    // row carries a non-null version; protocol tests cannot observe host
-    // construction and must not retire that suspicion.
-    for (const managedInstallState of [
-      { status: "downloading" as const, percent: 50, version: "1.2.3" },
-      { status: "installed" as const, version: "1.2.3" },
-    ]) {
-      const response = providersListResponseSchema.parse({
-        providers: [
-          {
-            ...versionManagerProviderState("codex"),
-            managedInstallState,
+        {
+          ...versionManagerProviderState("codex"),
+          managedInstallState: {
+            status: "downloading" as const,
+            percent: 50,
+            version: "1.2.3",
           },
-        ],
-        native: null,
-      });
-      expect(response.providers[0].managedInstallState).toHaveProperty(
-        "version",
-        "1.2.3",
-      );
-
-      const downgraded = downgradeResponseAcrossMajors(
-        hostRpcRegistry["providers.list"],
-        10,
-        6,
-        response,
-      );
-      expect(downgraded.ok).toBe(true);
-      if (!downgraded.ok) continue;
-      // Asserting the WHOLE key is absent, not just `version`: v6.0 models no
-      // managed-install slot, so a `not.toHaveProperty("version")` on an
-      // already-absent object would pass without proving anything.
-      expect(downgraded.value.providers[0]).not.toHaveProperty(
-        "managedInstallState",
-      );
-    }
+        },
+      ],
+      native: null,
+    });
+    expect(downloading.providers[0].managedInstallState).toHaveProperty(
+      "version",
+      "1.2.3",
+    );
   });
 });
 
@@ -281,80 +123,65 @@ describe("per-pack RPC contracts", () => {
   const contracts = [
     {
       method: "providers.installPackVersion",
+      startMinor: 0,
       latestMinor: 0,
       requestSchema: providersInstallPackVersionRequestSchema,
       responseSchema: providersInstallPackVersionResponseSchema,
     },
     {
       method: "providers.removePackVersion",
+      startMinor: 0,
       latestMinor: 0,
       requestSchema: providersRemovePackVersionRequestSchema,
       responseSchema: providersRemovePackVersionResponseSchema,
     },
     {
       method: "providers.usePackVersion",
-      // 1.1 opened for the typed `macos-ineligible` arm and 1.2 for the
-      // stated `policy`; 1.0 is frozen at the three-code response and stays
-      // registered unchanged.
+      startMinor: 2,
       latestMinor: 2,
-      requestSchema: providersUsePackVersionRequestSchema,
-      responseSchema: providersUsePackVersionResponseSchemaV10,
+      requestSchema: providersUsePackVersionRequestSchemaV12,
+      responseSchema: providersUsePackVersionResponseSchema,
     },
     {
       method: "providers.setPackPolicy",
+      startMinor: 1,
       latestMinor: 1,
-      requestSchema: providersSetPackPolicyRequestSchema,
+      requestSchema: providersSetPackPolicyRequestSchemaV11,
       responseSchema: providersSetPackPolicyResponseSchema,
     },
     {
       method: "providers.refreshPackDiscovery",
+      startMinor: 0,
       latestMinor: 0,
       requestSchema: providersRefreshPackDiscoveryRequestSchema,
       responseSchema: providersRefreshPackDiscoveryResponseSchema,
     },
   ] as const;
 
-  it("registers each new @1.0 name with unsupported degradation", () => {
+  it("registers each pack RPC with unsupported degradation at its floor minor", () => {
     for (const expected of contracts) {
       const entry = hostRpcRegistry[expected.method];
       expect(entry).toBeDefined();
       expect(entry.degrade).toEqual({ kind: "unsupported" });
       expect(entry[1].latestMinor).toBe(expected.latestMinor);
-      expect(entry[1].versions[0].contract.method).toBe(expected.method);
-      expect(entry[1].versions[0].contract.schemaVersion).toEqual({
+      const versions: Readonly<Record<number, AnyVersionEntry>> =
+        entry[1].versions;
+      expect(Object.keys(versions)).toEqual([String(expected.startMinor)]);
+      const floorEntry = versions[expected.startMinor];
+      if (floorEntry === undefined) {
+        throw new Error(
+          `missing floor minor ${String(expected.startMinor)} on ${expected.method}`,
+        );
+      }
+      const floorContract = floorEntry.contract;
+      expect(floorContract.method).toBe(expected.method);
+      expect(floorContract.schemaVersion).toEqual({
         major: 1,
-        minor: 0,
+        minor: expected.startMinor,
       });
-      expect(entry[1].versions[0].contract.requestSchema).toBe(
-        expected.requestSchema,
-      );
-      expect(entry[1].versions[0].contract.responseSchema).toBe(
-        expected.responseSchema,
-      );
+      expect(floorContract.requestSchema).toBe(expected.requestSchema);
+      expect(floorContract.responseSchema).toBe(expected.responseSchema);
     }
-  });
-
-  it("keeps providers.ensurePack at @1.0 with its original schemas", () => {
-    const entry = hostRpcRegistry["providers.ensurePack"];
-    expect(entry[1].versions[0].contract.requestSchema).toBe(
-      providersEnsurePackRequestSchema,
-    );
-    expect(entry[1].versions[0].contract.responseSchema).toBe(
-      providersEnsurePackResponseSchema,
-    );
-    expect(entry[1].versions[0].contract.schemaVersion).toEqual({
-      major: 1,
-      minor: 0,
-    });
-    expect(
-      providersEnsurePackRequestSchema.safeParse({ providerId: "codex" })
-        .success,
-    ).toBe(true);
-    expect(
-      providersEnsurePackResponseSchema.parse({ managedInstallState: null }),
-    ).toEqual({
-      managedInstallState: null,
-    });
   });
 
   it("accepts valid requests/responses, rejects malformed payloads, and round-trips every typed error", () => {
@@ -439,9 +266,10 @@ describe("per-pack RPC contracts", () => {
     ).toBe(false);
 
     expect(
-      providersUsePackVersionRequestSchema.safeParse({
+      providersUsePackVersionRequestSchemaV12.safeParse({
         packId: "pack-shared",
         version: null,
+        policy: null,
       }).success,
     ).toBe(true);
     expect(
@@ -460,16 +288,18 @@ describe("per-pack RPC contracts", () => {
       expect(parsed.result).toEqual({ ok: false, code, detail: "refused" });
     }
     expect(
-      providersUsePackVersionRequestSchema.safeParse({
+      providersUsePackVersionRequestSchemaV12.safeParse({
         packId: "pack-shared",
         version: 123,
+        policy: null,
       }).success,
     ).toBe(false);
 
     expect(
-      providersSetPackPolicyRequestSchema.safeParse({
+      providersSetPackPolicyRequestSchemaV11.safeParse({
         packId: "pack-shared",
         autoDownload: false,
+        policy: null,
       }).success,
     ).toBe(true);
     expect(
@@ -481,9 +311,10 @@ describe("per-pack RPC contracts", () => {
       }).success,
     ).toBe(false);
     expect(
-      providersSetPackPolicyRequestSchema.safeParse({
+      providersSetPackPolicyRequestSchemaV11.safeParse({
         packId: "pack-shared",
         autoDownload: "yes",
+        policy: null,
       }).success,
     ).toBe(false);
   });

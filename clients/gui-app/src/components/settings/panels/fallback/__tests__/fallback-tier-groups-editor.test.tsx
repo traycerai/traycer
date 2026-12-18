@@ -152,7 +152,6 @@ function Harness(props: {
       // that rather than pretending a label was produced.
       labelFor={(profileId) => profileId}
       catalog={NO_CATALOG}
-      patternsSupported={false}
       conflicts={[]}
       previewPending={previewPending}
       previewUnavailable={previewUnavailable}
@@ -202,7 +201,6 @@ function CommitCarryHarness(props: {
       preview={null}
       labelFor={(profileId) => profileId}
       catalog={NO_CATALOG}
-      patternsSupported={false}
       conflicts={[]}
       previewPending={false}
       previewUnavailable={false}
@@ -246,7 +244,7 @@ describe("FallbackTierGroupsEditor - candidate identity survives a reorder", () 
     // family renders PINNED, as its own trigger text, so this still reads
     // the row's family off the DOM without depending on any catalog data.
     const modelControls = (): HTMLElement[] =>
-      screen.getAllByRole("combobox", { name: "Model" });
+      screen.getAllByRole("combobox", { name: /^Model or pattern/ });
     expect(modelControls().map((control) => control.textContent)).toEqual([
       "opus",
       "sonnet",
@@ -488,7 +486,7 @@ describe("FallbackTierGroupsEditor - F24 removal focus, candidate removal", () =
     expect(document.activeElement).toBe(survivor);
   });
 
-  it("removing the only remaining candidate focuses 'Add model'", () => {
+  it("removing the only remaining candidate focuses 'Add model or pattern'", () => {
     const groups = [tierGroup("g1", [candidate("alpha")])];
     render(
       <Harness
@@ -501,7 +499,7 @@ describe("FallbackTierGroupsEditor - F24 removal focus, candidate removal", () =
     );
     fireEvent.click(screen.getByRole("button", { name: "Remove alpha" }));
     expect(document.activeElement).toBe(
-      screen.getByRole("button", { name: "Add model" }),
+      screen.getByRole("button", { name: "Add model or pattern" }),
     );
   });
 });
@@ -678,7 +676,6 @@ describe("FallbackTierGroupsEditor - a duplicated group NAME withholds the previ
         preview={preview}
         labelFor={(profileId) => profileId}
         catalog={NO_CATALOG}
-        patternsSupported={false}
         conflicts={[]}
         previewPending={false}
         previewUnavailable={false}
@@ -775,7 +772,6 @@ describe("FallbackTierGroupsEditor - default tier group", () => {
         preview={null}
         labelFor={(profileId) => profileId}
         catalog={NO_CATALOG}
-        patternsSupported={false}
         conflicts={[]}
         previewPending={false}
         previewUnavailable={false}
@@ -812,7 +808,6 @@ describe("FallbackTierGroupsEditor - default tier group", () => {
         preview={null}
         labelFor={(profileId) => profileId}
         catalog={NO_CATALOG}
-        patternsSupported={false}
         conflicts={[]}
         previewPending={false}
         previewUnavailable={false}
@@ -852,7 +847,6 @@ describe("FallbackTierGroupsEditor - default tier group", () => {
         preview={null}
         labelFor={(profileId) => profileId}
         catalog={NO_CATALOG}
-        patternsSupported={false}
         conflicts={[]}
         previewPending={false}
         previewUnavailable={false}
@@ -898,7 +892,6 @@ describe("FallbackTierGroupsEditor - default tier group", () => {
         preview={null}
         labelFor={(profileId) => profileId}
         catalog={NO_CATALOG}
-        patternsSupported={false}
         conflicts={[]}
         previewPending={false}
         previewUnavailable={false}
@@ -969,7 +962,6 @@ describe("FallbackTierGroupsEditor - default tier group", () => {
         preview={null}
         labelFor={(profileId) => profileId}
         catalog={NO_CATALOG}
-        patternsSupported={false}
         conflicts={[]}
         previewPending={false}
         previewUnavailable={false}
@@ -1023,7 +1015,6 @@ describe("FallbackTierGroupsEditor - default tier group", () => {
         preview={null}
         labelFor={(profileId) => profileId}
         catalog={NO_CATALOG}
-        patternsSupported={false}
         conflicts={[]}
         previewPending={false}
         previewUnavailable={false}
@@ -1067,7 +1058,6 @@ describe("FallbackTierGroupsEditor - default tier group", () => {
         preview={null}
         labelFor={(profileId) => profileId}
         catalog={NO_CATALOG}
-        patternsSupported={false}
         conflicts={[]}
         previewPending={false}
         previewUnavailable={false}
@@ -1103,7 +1093,6 @@ describe("FallbackTierGroupsEditor - default tier group", () => {
         preview={null}
         labelFor={(profileId) => profileId}
         catalog={NO_CATALOG}
-        patternsSupported={false}
         conflicts={[]}
         previewPending={false}
         previewUnavailable={false}
@@ -1162,7 +1151,6 @@ function RenameCarryHarness(props: {
       preview={null}
       labelFor={(profileId) => profileId}
       catalog={NO_CATALOG}
-      patternsSupported={false}
       conflicts={[]}
       previewPending={false}
       previewUnavailable={false}
@@ -1244,7 +1232,6 @@ describe("FallbackTierGroupsEditor - P2 a rename must not steal the default mark
 function RestoreHarness(props: {
   readonly restorePending: boolean;
   readonly onRestoreDefaults: () => void;
-  readonly patternsSupported: boolean;
 }): ReactNode {
   const groups: TierGroup[] = [
     tierGroup("frontier", []),
@@ -1258,7 +1245,6 @@ function RestoreHarness(props: {
       preview={null}
       labelFor={(profileId) => profileId}
       catalog={NO_CATALOG}
-      patternsSupported={props.patternsSupported}
       conflicts={[]}
       previewPending={false}
       previewUnavailable={false}
@@ -1282,7 +1268,6 @@ describe("FallbackTierGroupsEditor - Pin 8: 'Restore the default tiers' confirm 
       <RestoreHarness
         restorePending={false}
         onRestoreDefaults={onRestoreDefaults}
-        patternsSupported
       />,
     );
     fireEvent.click(screen.getByTestId("fallback-tier-groups-restore"));
@@ -1306,7 +1291,6 @@ describe("FallbackTierGroupsEditor - Pin 8: 'Restore the default tiers' confirm 
       <RestoreHarness
         restorePending={false}
         onRestoreDefaults={onRestoreDefaults}
-        patternsSupported
       />,
     );
     const restoreButton = screen.getByTestId("fallback-tier-groups-restore");
@@ -1338,7 +1322,6 @@ describe("FallbackTierGroupsEditor - Pin 8: 'Restore the default tiers' confirm 
       <RestoreHarness
         restorePending={false}
         onRestoreDefaults={onRestoreDefaults}
-        patternsSupported
       />,
     );
     fireEvent.click(screen.getByTestId("fallback-tier-groups-restore"));
@@ -1354,11 +1337,7 @@ describe("FallbackTierGroupsEditor - Pin 8: 'Restore the default tiers' confirm 
     // landing focus on `document.body`.
     act(() => {
       view.rerender(
-        <RestoreHarness
-          restorePending
-          onRestoreDefaults={onRestoreDefaults}
-          patternsSupported
-        />,
+        <RestoreHarness restorePending onRestoreDefaults={onRestoreDefaults} />,
       );
     });
     await act(async () => {
@@ -1373,7 +1352,6 @@ describe("FallbackTierGroupsEditor - Pin 8: 'Restore the default tiers' confirm 
         <RestoreHarness
           restorePending={false}
           onRestoreDefaults={onRestoreDefaults}
-          patternsSupported
         />,
       );
     });
@@ -1399,7 +1377,6 @@ describe("FallbackTierGroupsEditor - Pin 8: 'Restore the default tiers' confirm 
         preview={null}
         labelFor={(profileId) => profileId}
         catalog={NO_CATALOG}
-        patternsSupported={false}
         conflicts={[]}
         previewPending={false}
         previewUnavailable={false}
@@ -1426,23 +1403,7 @@ describe("FallbackTierGroupsEditor - Pin 8: 'Restore the default tiers' confirm 
   });
 });
 
-/**
- * R5 - the populated-list footer "Restore the default tiers" currently
- * renders on every host (`groups.length === 0 ? null : <RestoreDefaultTiers …
- * />` in `fallback-tier-groups-editor.tsx`, with no `patternsSupported`
- * check). A get@1.0 host's restore writes the OLD two tiers and KEEPS the
- * existing default, and REJECTS the restore when the default names a custom
- * tier - so the confirm's promise ("the default Frontier, Flagship and
- * Standard tiers", "sets the default tier to flagship") is false on that
- * host, and the released GUI never offered this footer control at all. The
- * fix renders it only when `patternsSupported` is true; the empty state's
- * direct button is unaffected (GUARD E).
- */
-describe("FallbackTierGroupsEditor - R5: a get@1.0 host keeps the released populated-list behaviour", () => {
-  function legacyGroups(): TierGroup[] {
-    return [tierGroup("frontier", []), tierGroup("standard", [])];
-  }
-
+describe("FallbackTierGroupsEditor - restore controls for empty vs populated tiers", () => {
   function legacyGroupsWithCustomDefault(): TierGroup[] {
     return [
       tierGroup("frontier", []),
@@ -1452,7 +1413,6 @@ describe("FallbackTierGroupsEditor - R5: a get@1.0 host keeps the released popul
   }
 
   function renderEditor(props: {
-    readonly patternsSupported: boolean;
     readonly groups: readonly TierGroup[];
     readonly defaultTierGroupId: string | null;
     readonly onRestoreDefaults: () => void;
@@ -1468,7 +1428,6 @@ describe("FallbackTierGroupsEditor - R5: a get@1.0 host keeps the released popul
         preview={null}
         labelFor={(profileId) => profileId}
         catalog={NO_CATALOG}
-        patternsSupported={props.patternsSupported}
         conflicts={[]}
         previewPending={false}
         previewUnavailable={false}
@@ -1485,44 +1444,9 @@ describe("FallbackTierGroupsEditor - R5: a get@1.0 host keeps the released popul
     );
   }
 
-  it("RED 3: patternsSupported false, a legacy two-tier policy with no custom default - no footer restore control", () => {
-    renderEditor({
-      patternsSupported: false,
-      groups: legacyGroups(),
-      defaultTierGroupId: null,
-      onRestoreDefaults: () => {},
-    });
-    // Falsification: this is RED on the unmodified editor, which renders
-    // `RestoreDefaultTiers` whenever `groups.length > 0` with no
-    // `patternsSupported` check at all.
-    expect(screen.queryByTestId("fallback-tier-groups-restore")).toBeNull();
-    expect(
-      screen.queryByRole("button", { name: "Restore the default tiers" }),
-    ).toBeNull();
-  });
-
-  it("RED 4: patternsSupported false, a custom tier as the default - still no footer restore control, and it is never invoked", () => {
+  it("the empty state's own direct button calls onRestoreDefaults in one click without a confirm dialog", () => {
     const onRestoreDefaults = vi.fn();
     renderEditor({
-      patternsSupported: false,
-      groups: legacyGroupsWithCustomDefault(),
-      defaultTierGroupId: "cheap",
-      onRestoreDefaults,
-    });
-    // Falsification: same as RED 3. A get@1.0 host's restore also REJECTS
-    // outright here, because the default names a tier the released two-tier
-    // seed does not have - this case is where offering the control is worst.
-    expect(screen.queryByTestId("fallback-tier-groups-restore")).toBeNull();
-    expect(
-      screen.queryByRole("button", { name: "Restore the default tiers" }),
-    ).toBeNull();
-    expect(onRestoreDefaults).toHaveBeenCalledTimes(0);
-  });
-
-  it("GUARD E: patternsSupported false, the EMPTY state's own direct button is unaffected - one click, no confirm dialog", () => {
-    const onRestoreDefaults = vi.fn();
-    renderEditor({
-      patternsSupported: false,
       groups: [],
       defaultTierGroupId: null,
       onRestoreDefaults,
@@ -1530,28 +1454,18 @@ describe("FallbackTierGroupsEditor - R5: a get@1.0 host keeps the released popul
     fireEvent.click(
       screen.getByRole("button", { name: "Restore the default tiers" }),
     );
-    // The empty state (`EmptyGroups`) is a different component from the
-    // footer `RestoreDefaultTiers` this describe is about, and it calls
-    // `onRestoreDefaults` directly with no confirm - unchanged by the
-    // `patternsSupported` gate the fix adds to the footer alone.
     expect(onRestoreDefaults).toHaveBeenCalledTimes(1);
     expect(screen.queryByTestId("confirm-destructive-dialog")).toBeNull();
   });
 
-  it("GUARD F: patternsSupported true, a custom tier as the default - the footer restore IS present, and opening it shows the Frontier/Flagship/Standard title", () => {
+  it("populated tiers with a custom default show the footer restore button and open the Frontier/Flagship/Standard confirm dialog", () => {
     renderEditor({
-      patternsSupported: true,
       groups: legacyGroupsWithCustomDefault(),
       defaultTierGroupId: "cheap",
       onRestoreDefaults: () => {},
     });
     const restoreButton = screen.getByTestId("fallback-tier-groups-restore");
     fireEvent.click(restoreButton);
-    // Falsification: gate the footer on something other than
-    // `patternsSupported` (e.g. always render it) - this guard would still
-    // pass, but RED 3/4 above would catch that instead; gate it the OTHER
-    // way (render only when `patternsSupported` is false) and this guard is
-    // what catches a 1.1 host silently losing its own restore control.
     expect(
       screen.getByText(
         "Replace your 3 tiers with the default Frontier, Flagship and Standard tiers?",
@@ -1736,7 +1650,6 @@ describe("FallbackTierGroupsEditor - seeded three-tier policy, end to end", () =
         preview={null}
         labelFor={(profileId) => profileId}
         catalog={seededCatalog()}
-        patternsSupported
         conflicts={conflicts}
         previewPending={false}
         previewUnavailable={false}
@@ -1935,7 +1848,6 @@ describe("FallbackTierGroupsEditor - the Test a model slot (ticket 05)", () => {
         preview={null}
         labelFor={(profileId) => profileId}
         catalog={NO_CATALOG}
-        patternsSupported
         conflicts={[]}
         previewPending={false}
         previewUnavailable={false}

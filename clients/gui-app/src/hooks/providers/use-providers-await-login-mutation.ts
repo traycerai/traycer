@@ -1,8 +1,6 @@
 import { type UseMutationResult } from "@tanstack/react-query";
 import {
   HostRpcError,
-  HostMethodVersionUnsatisfiedError,
-  type RequiredHostMethodVersion,
   type RequestOfMethod,
   type ResponseOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
@@ -49,11 +47,6 @@ import {
   retireProfileUsage,
   retireProfileUsageForRecord,
 } from "@/lib/rate-limits/retire-profile-usage";
-import {
-  ANTIGRAVITY_USAGE_REQUIREMENT,
-  supportsAntigravityUsage,
-} from "@/lib/rate-limits/antigravity-usage-capability";
-import { readNegotiatedMethodVersion } from "@/lib/host/read-negotiated-method-version";
 import { commitProvidersListPatch } from "@/hooks/providers/commit-authoritative-providers-list";
 import {
   selectMutationContext,
@@ -363,14 +356,13 @@ async function awaitWithRecording(
   variables: AwaitLoginVariables,
   recordSignInRequest: SignInRequestRecorder,
   call: {
-    readonly targeted: boolean;
     readonly ambientReconnect: boolean;
     readonly press: WritePress;
     readonly hostId: string | null;
     readonly admitDispatch?: (() => Promise<HostDispatchAdmission>) | undefined;
   },
 ): Promise<AwaitLoginAnswer> {
-  const { targeted, ambientReconnect, press } = call;
+  const { ambientReconnect, press } = call;
   let guardedAnswer = false;
   const ask = (request: AwaitLoginRequest): Promise<AwaitLoginResponse> =>
     askAcrossHostAway(client, call.hostId, variables.signal, async () => {
@@ -379,57 +371,34 @@ async function awaitWithRecording(
         ambientReconnect &&
         request.providerId === "antigravity" &&
         request.profileId === null &&
-        hostId !== null &&
-        supportsAntigravityUsage(
-          readNegotiatedMethodVersion(hostId, "host.getRateLimitUsage"),
-        );
+        hostId !== null;
       updateAmbientRetention(variables.signal, guarded ? hostId : null);
-      function requirement(
-        requireCapability: boolean,
-      ): RequiredHostMethodVersion | null {
-        if (requireCapability) return ANTIGRAVITY_USAGE_REQUIREMENT;
-        if (targeted)
-          return {
-            method: "providers.awaitLogin",
-            version: { major: 2, minor: 4 },
-          };
-        return null;
-      }
-      const send = async (
-        requireCapability: boolean,
-      ): Promise<AwaitLoginResponse> => {
-        variables.signal.throwIfAborted();
-        const admission =
-          call.admitDispatch === undefined
-            ? undefined
-            : await call.admitDispatch();
-        try {
-          admission?.signal.throwIfAborted();
-          return await sendOnPress(press, "providers.awaitLogin", null, () =>
+      variables.signal.throwIfAborted();
+      const admission =
+        call.admitDispatch === undefined
+          ? undefined
+          : await call.admitDispatch();
+      try {
+        admission?.signal.throwIfAborted();
+        const response = await sendOnPress(
+          press,
+          "providers.awaitLogin",
+          null,
+          () =>
             client.requestWithOptions("providers.awaitLogin", request, {
               responseTimeoutMs: PROVIDERS_AWAIT_LOGIN_RESPONSE_BUDGET_MS,
               idempotencyKey: null,
-              requiredHostMethodVersion: requirement(requireCapability),
+              requiredHostMethodVersion: null,
               signal: variables.signal,
               ...(admission === undefined
                 ? {}
                 : { dispatchSignal: admission.signal }),
             }),
-          );
-        } finally {
-          admission?.release();
-        }
-      };
-      try {
-        const response = await send(guarded);
+        );
         guardedAnswer = guarded;
         return response;
-      } catch (error) {
-        if (!guarded || !(error instanceof HostMethodVersionUnsatisfiedError))
-          throw error;
-        guardedAnswer = false;
-        if (discardAmbientRetention(variables.signal)) throw error;
-        return send(false);
+      } finally {
+        admission?.release();
       }
     });
   function answerWithProof(
@@ -755,7 +724,6 @@ function useProvidersAwaitLoginCore(
           }
         }
         return awaitWithRecording(client, variables, recordSignInRequest, {
-          targeted,
           ambientReconnect,
           press: write,
           hostId: client.getActiveHostId() ?? args.getCacheHostId(),

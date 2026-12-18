@@ -3,6 +3,7 @@ import { hostRpcRegistry } from "@traycer/protocol/host/index";
 import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-floor";
 import {
   providerCliStateSchema,
+  providersListResponseSchema,
   providersSetNativeSubagentsRequestSchema,
 } from "@traycer/protocol/host/provider-schemas";
 
@@ -32,20 +33,14 @@ describe("native subagents protocol surface", () => {
     expect(entry[1].latestMinor).toBe(0);
   });
 
-  it("publishes nativeSubagents from providers.list 10.5 and strips it on 10.4", () => {
-    const majorTen = hostRpcRegistry["providers.list"][10];
+  it("publishes nativeSubagents on the live providers.list response", () => {
     const withValue = {
       providers: [{ ...providerStateFixture(), nativeSubagents: false }],
       native: null,
     };
 
-    const published =
-      majorTen.versions[5].contract.responseSchema.parse(withValue);
+    const published = providersListResponseSchema.parse(withValue);
     expect(published.providers[0].nativeSubagents).toBe(false);
-
-    const frozen =
-      majorTen.versions[4].contract.responseSchema.parse(withValue);
-    expect(Object.hasOwn(frozen.providers[0], "nativeSubagents")).toBe(false);
   });
 
   it("leaves nativeSubagents absent rather than defaulted", () => {

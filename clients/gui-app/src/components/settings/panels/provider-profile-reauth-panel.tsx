@@ -8,11 +8,10 @@ import {
   type ReactNode,
 } from "react";
 import { AlertTriangle } from "lucide-react";
-import {
-  PROVIDERS_LISTED_SIGN_IN_START_MINOR,
-  type AntigravityLoginMethod,
-  type ProviderCliState,
-  type ProviderProfile,
+import type {
+  AntigravityLoginMethod,
+  ProviderCliState,
+  ProviderProfile,
 } from "@traycer/protocol/host/provider-schemas";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
@@ -58,7 +57,6 @@ import { profileSignInReconnects } from "@/components/providers/provider-profile
 import type { CachedProviderProfilesReader } from "@/hooks/providers/use-cached-providers-list";
 import { useAddressableHostId } from "@/hooks/host/use-addressable-host-id";
 import type { HostDispatchAdmission } from "@/hooks/host/use-host-query";
-import { readHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-method";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import {
   ADD_AS_NEW_PROFILE_TEXT,
@@ -146,14 +144,9 @@ export function ProviderProfileReauthPanel({
     environmentId: recordEnvironmentId ?? null,
   }));
   const supportsLoginOwnership = useProvidersLoginOwnership();
-  const loginVersion = readHostMethodSchemaVersion(
-    signInHostId,
-    "providers.startLogin",
-  );
   const antigravityChooserSupported = supportsAntigravitySignInMethodChooser({
     providerId: state.providerId,
     antigravityCli: state.antigravityCli,
-    loginVersion,
     isManagedProfile: entryProfile.kind === "managed",
     isEnvironmentTarget: environmentId !== null,
   });
@@ -168,15 +161,10 @@ export function ProviderProfileReauthPanel({
     {
       hostBlock,
       supportsLoginOwnership,
-      startLoginHostId: signInHostId,
       mode: "reauth",
       providerId: state.providerId,
       existingProfileId: entryProfile.profileId,
-      listedEnvironmentId:
-        loginVersion?.major === 1 &&
-        loginVersion.minor >= PROVIDERS_LISTED_SIGN_IN_START_MINOR
-          ? environmentId
-          : null,
+      listedEnvironmentId: environmentId,
       loginCapability: state.loginCapability,
       startLogin,
       awaitLogin,

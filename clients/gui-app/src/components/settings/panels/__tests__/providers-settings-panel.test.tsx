@@ -1801,7 +1801,7 @@ interface AccountEnablementPageOptions {
   readonly profile: ProviderProfile;
   readonly additionalProfiles: readonly ProviderProfile[];
   readonly offersSignIns: boolean | undefined;
-  readonly providersListMinor: number;
+  readonly hasProfileRecordsEnvironmentId: boolean;
   readonly statusVersion: {
     readonly major: number;
     readonly minor: number;
@@ -1877,7 +1877,7 @@ function renderAccountEnablementPage(options: AccountEnablementPageOptions) {
         return {
           providers: [scopedProvider],
           native: null,
-          ...(options.providersListMinor >= 14
+          ...(options.hasProfileRecordsEnvironmentId
             ? { profileRecordsEnvironmentId: "record-environment" }
             : {}),
           ...(options.offersSignIns === undefined
@@ -1920,12 +1920,12 @@ function renderAccountEnablementPage(options: AccountEnablementPageOptions) {
     options.hostId,
     options.statusVersion === null
       ? {
-          "providers.list": { major: 10, minor: options.providersListMinor },
+          "providers.list": { major: 10, minor: 18 },
           "providers.setProfileEnabled": { major: 1, minor: 0 },
           "environment.host.read": { major: 1, minor: 1 },
         }
       : {
-          "providers.list": { major: 10, minor: options.providersListMinor },
+          "providers.list": { major: 10, minor: 18 },
           "providers.setProfileEnabled": { major: 1, minor: 0 },
           "environment.status": options.statusVersion,
           "environment.host.read": { major: 1, minor: 1 },
@@ -1973,8 +1973,8 @@ function useLocalHostRequester(): void {
   providerMocks.liveClient = client;
   hostScopeMocks.client = { getActiveHostId: () => "local" };
   recordNegotiatedHostManifest("local", {
-    "providers.startLogin": { major: 1, minor: 5 },
-    "providers.awaitLogin": { major: 2, minor: 4 },
+    "providers.startLogin": { major: 1, minor: 8 },
+    "providers.awaitLogin": { major: 2, minor: 7 },
   });
 }
 
@@ -2488,7 +2488,7 @@ describe("<ProvidersSettingsPanel />", () => {
       profile: recordProfile,
       additionalProfiles: [],
       offersSignIns: true,
-      providersListMinor: 14,
+      hasProfileRecordsEnvironmentId: true,
       statusVersion: { major: 1, minor: 1 },
       status: () =>
         Promise.resolve(
@@ -2554,7 +2554,7 @@ describe("<ProvidersSettingsPanel />", () => {
       profile: accountProfile("record-profile", "Work", true, []),
       additionalProfiles: [],
       offersSignIns: true,
-      providersListMinor: 14,
+      hasProfileRecordsEnvironmentId: true,
       statusVersion: { major: 1, minor: 1 },
       status: () =>
         Promise.resolve(
@@ -2594,7 +2594,7 @@ describe("<ProvidersSettingsPanel />", () => {
       profile: accountProfile("record-profile", "Work", true, []),
       additionalProfiles: [],
       offersSignIns: true,
-      providersListMinor: 14,
+      hasProfileRecordsEnvironmentId: true,
       statusVersion: { major: 1, minor: 1 },
       status: () =>
         Promise.resolve(
@@ -2644,7 +2644,7 @@ describe("<ProvidersSettingsPanel />", () => {
         accountProfile("other-enabled-profile", "Other", true, undefined),
       ],
       offersSignIns: true,
-      providersListMinor: 14,
+      hasProfileRecordsEnvironmentId: true,
       statusVersion: null,
       status: () =>
         Promise.reject(new Error("Unexpected environment status request")),
@@ -2714,7 +2714,7 @@ describe("<ProvidersSettingsPanel />", () => {
       profile: ambientOnly,
       additionalProfiles: [],
       offersSignIns: true,
-      providersListMinor: 14,
+      hasProfileRecordsEnvironmentId: true,
       statusVersion: null,
       status: () =>
         Promise.reject(new Error("Unexpected environment status request")),
@@ -2754,7 +2754,7 @@ describe("<ProvidersSettingsPanel />", () => {
       profile: accountProfile("record-profile", "Work", true, []),
       additionalProfiles: [],
       offersSignIns: undefined,
-      providersListMinor: 11,
+      hasProfileRecordsEnvironmentId: false,
       statusVersion: { major: 1, minor: 1 },
       status: () =>
         Promise.resolve(
@@ -2799,7 +2799,7 @@ describe("<ProvidersSettingsPanel />", () => {
       profile: accountProfile("record-profile", "Work", true, []),
       additionalProfiles: [],
       offersSignIns: true,
-      providersListMinor: 14,
+      hasProfileRecordsEnvironmentId: true,
       statusVersion: { major: 1, minor: 1 },
       status: () =>
         Promise.resolve(
@@ -2863,7 +2863,7 @@ describe("<ProvidersSettingsPanel />", () => {
         profile: accountProfile("record-profile", "Work", true, []),
         additionalProfiles: [],
         offersSignIns: true,
-        providersListMinor: 14,
+        hasProfileRecordsEnvironmentId: true,
         statusVersion: { major: 1, minor: 1 },
         status: () =>
           Promise.resolve(
@@ -2941,7 +2941,7 @@ describe("<ProvidersSettingsPanel />", () => {
         pick: { kind: "local", hostId, hostName: "dev-box" },
       });
       recordNegotiatedHostManifest(hostId, {
-        "providers.list": { major: 10, minor: 12 },
+        "providers.list": { major: 10, minor: 18 },
         "agent.gui.listHarnesses": agentGuiListHarnessesV91.schemaVersion,
       });
       const queryClient = new QueryClient({
@@ -3062,9 +3062,9 @@ describe("<ProvidersSettingsPanel />", () => {
       pick: { kind: "local", hostId, hostName: "dev-box" },
     });
     recordNegotiatedHostManifest(hostId, {
-      "providers.list": { major: 10, minor: 12 },
-      "providers.startLogin": { major: 1, minor: 5 },
-      "providers.awaitLogin": { major: 2, minor: 4 },
+      "providers.list": { major: 10, minor: 18 },
+      "providers.startLogin": { major: 1, minor: 8 },
+      "providers.awaitLogin": { major: 2, minor: 7 },
     });
 
     render(
@@ -3330,9 +3330,9 @@ describe("<ProvidersSettingsPanel />", () => {
     hostScopeMocks.hostId = "host-1";
     hostScopeMocks.client = { getActiveHostId: () => "host-1" };
     recordNegotiatedHostManifest("host-1", {
-      "providers.list": { major: 10, minor: 14 },
-      "providers.startLogin": { major: 1, minor: 5 },
-      "providers.awaitLogin": { major: 2, minor: 6 },
+      "providers.list": { major: 10, minor: 18 },
+      "providers.startLogin": { major: 1, minor: 8 },
+      "providers.awaitLogin": { major: 2, minor: 7 },
     });
     providerMocks.startLoginMutate.mockImplementation((_variables, options) => {
       options.onSuccess({
@@ -3605,9 +3605,9 @@ describe("<ProvidersSettingsPanel />", () => {
       startSignIn: true,
     });
     recordNegotiatedHostManifest("host-reauth-page", {
-      "providers.list": { major: 10, minor: 14 },
-      "providers.startLogin": { major: 1, minor: 5 },
-      "providers.awaitLogin": { major: 2, minor: 6 },
+      "providers.list": { major: 10, minor: 18 },
+      "providers.startLogin": { major: 1, minor: 8 },
+      "providers.awaitLogin": { major: 2, minor: 7 },
     });
     providerMocks.startLoginMutate.mockImplementation((variables, options) => {
       options.onSuccess({
@@ -4353,9 +4353,9 @@ describe("<ProvidersSettingsPanel />", () => {
       pick: { kind: "local", hostId, hostName: "dev-box" },
     });
     recordNegotiatedHostManifest(hostId, {
-      "providers.list": { major: 10, minor: 14 },
-      "providers.startLogin": { major: 1, minor: 5 },
-      "providers.awaitLogin": { major: 2, minor: 6 },
+      "providers.list": { major: 10, minor: 18 },
+      "providers.startLogin": { major: 1, minor: 8 },
+      "providers.awaitLogin": { major: 2, minor: 7 },
     });
     providerMocks.startLoginMutate.mockImplementation((_variables, options) => {
       options.onSuccess({
@@ -7423,8 +7423,8 @@ describe("<ProvidersSettingsPanel />", () => {
       });
       recordNegotiatedHostManifest(hostId, {
         "providers.list": { major: 10, minor: 20 },
-        "providers.startLogin": { major: 1, minor: 5 },
-        "providers.awaitLogin": { major: 2, minor: 4 },
+        "providers.startLogin": { major: 1, minor: 8 },
+        "providers.awaitLogin": { major: 2, minor: 7 },
       });
 
       const pageQueryClient = new QueryClient({
@@ -7745,8 +7745,8 @@ describe("<ProvidersSettingsPanel />", () => {
     });
     recordNegotiatedHostManifest(hostId, {
       "providers.list": { major: 10, minor: 20 },
-      "providers.startLogin": { major: 1, minor: 5 },
-      "providers.awaitLogin": { major: 2, minor: 4 },
+      "providers.startLogin": { major: 1, minor: 8 },
+      "providers.awaitLogin": { major: 2, minor: 7 },
       "providers.cancelLogin": { major: 1, minor: 1 },
     });
 

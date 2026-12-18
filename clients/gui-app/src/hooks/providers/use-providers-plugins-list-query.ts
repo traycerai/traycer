@@ -1,7 +1,6 @@
 import { useEffect } from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
-import { ANTIGRAVITY_NATIVE_LIST_REQUIRED_HOST_VERSION } from "@traycer/protocol/host";
 import type {
   ProviderNativeAccountSelector,
   ProviderNativeScope,
@@ -33,9 +32,6 @@ export function useProvidersPluginsList(args: {
     workspaceRoot: args.workspaceRoot,
     account: args.account,
   };
-  const requiresAccountFloor =
-    (args.account !== undefined && args.account !== null) ||
-    args.providerId === "antigravity";
   const query = useHostQueryWithResponseMap<
     HostRpcRegistry,
     "providers.list",
@@ -45,10 +41,6 @@ export function useProvidersPluginsList(args: {
     client,
     method: "providers.list",
     params: nativePluginsListParams(listParams),
-    requiredHostMethodVersion: () =>
-      requiresAccountFloor
-        ? ANTIGRAVITY_NATIVE_LIST_REQUIRED_HOST_VERSION
-        : null,
     mapResponse: ({ response }) => mapProvidersListToPlugins({ response }),
     options: {
       enabled: args.enabled,

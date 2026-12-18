@@ -2,9 +2,6 @@ import { describe, expect, it } from "vitest";
 import {
   findTierConflicts,
   modelMatchesPattern,
-  providersFallbackPolicyGetUpgradeV10ToV11,
-  providersFallbackPolicyGetV10,
-  providersFallbackPolicyGetV11,
   providersFallbackPolicyPreviewTierGroupsRequestSchema,
   providersFallbackPolicyPreviewTierGroupsRequestSchemaV10,
   providersFallbackPolicyPreviewTierGroupsResponseSchema,
@@ -31,13 +28,10 @@ import {
   SEED_GROUPS,
 } from "./fallback-model-patterns-fixtures";
 
-// Old behaviour that fails these: get/set/previewTierGroups topped out at
+// Old behaviour that fails these: set/previewTierGroups topped out at
 // 1.0 (`latestMinor: 0`), with no 1.1 contract and no upgrade path.
 describe("registry lines and contract identity", () => {
-  it("get, set and previewTierGroups are on latestMinor 1", () => {
-    expect(hostRpcRegistry["providers.fallbackPolicy.get"][1].latestMinor).toBe(
-      1,
-    );
+  it("set and previewTierGroups are on latestMinor 1", () => {
     expect(hostRpcRegistry["providers.fallbackPolicy.set"][1].latestMinor).toBe(
       1,
     );
@@ -48,13 +42,6 @@ describe("registry lines and contract identity", () => {
   });
 
   it("each registry version holds the matching contract and upgrade path", () => {
-    const get = hostRpcRegistry["providers.fallbackPolicy.get"][1].versions;
-    expect(get[0].contract).toBe(providersFallbackPolicyGetV10);
-    expect(get[0].upgradeFromPreviousVersion).toBeNull();
-    expect(get[1].contract).toBe(providersFallbackPolicyGetV11);
-    expect(get[1].upgradeFromPreviousVersion).toBe(
-      providersFallbackPolicyGetUpgradeV10ToV11,
-    );
     const set = hostRpcRegistry["providers.fallbackPolicy.set"][1].versions;
     expect(set[0].contract).toBe(providersFallbackPolicySetV10);
     expect(set[1].contract).toBe(providersFallbackPolicySetV11);
@@ -75,14 +62,6 @@ describe("registry lines and contract identity", () => {
   });
 
   it("contracts carry their own method and version", () => {
-    expect(providersFallbackPolicyGetV10.schemaVersion).toEqual({
-      major: 1,
-      minor: 0,
-    });
-    expect(providersFallbackPolicyGetV11.schemaVersion).toEqual({
-      major: 1,
-      minor: 1,
-    });
     expect(providersFallbackPolicySetV10.schemaVersion).toEqual({
       major: 1,
       minor: 0,
@@ -99,9 +78,6 @@ describe("registry lines and contract identity", () => {
       major: 1,
       minor: 1,
     });
-    expect(providersFallbackPolicyGetV11.method).toBe(
-      "providers.fallbackPolicy.get",
-    );
     expect(providersFallbackPolicySetV11.method).toBe(
       "providers.fallbackPolicy.set",
     );
@@ -111,24 +87,10 @@ describe("registry lines and contract identity", () => {
   });
 });
 
-describe("get and set upgrade paths are identities", () => {
+describe("set upgrade paths are identities", () => {
   // The 1.0 -> 1.1 upgrades take the FROZEN 1.0 policy, so the live default is
   // parsed through the frozen schema (it is representable: no commandcode row).
   const policy = fallbackPolicySchemaV10.parse(createDefaultFallbackPolicy());
-
-  it("get: request and response pass through equal", () => {
-    expect(
-      providersFallbackPolicyGetUpgradeV10ToV11.upgradeRequest({}),
-    ).toEqual({});
-    const response = {
-      policy,
-      storedPolicyUnreadable: false,
-      inFlightCount: 2,
-    };
-    expect(
-      providersFallbackPolicyGetUpgradeV10ToV11.upgradeResponse(response),
-    ).toEqual(response);
-  });
 
   it("set: request and response pass through equal", () => {
     expect(

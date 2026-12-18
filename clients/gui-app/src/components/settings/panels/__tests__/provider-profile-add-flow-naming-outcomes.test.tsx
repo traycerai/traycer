@@ -54,7 +54,7 @@ describe("Add a profile around one sign-in", () => {
     expect(harness.created).not.toHaveBeenCalled();
   });
 
-  it.each([true, "10.11"] as const)(
+  it.each([true, false] as const)(
     "finishes a distinct-email sign-in without a naming step when offersSignIns is %s",
     async (offers) => {
       const row: ProviderProfile = {
@@ -71,10 +71,9 @@ describe("Add a profile around one sign-in", () => {
         offers,
         profilesBefore: [],
         profilesAfter: [row],
-        outcome:
-          offers === true
-            ? { kind: "signed-in", profileId: MINTED_PROFILE_ID }
-            : null,
+        outcome: offers
+          ? { kind: "signed-in", profileId: MINTED_PROFILE_ID }
+          : null,
         echoedProfiles: [row],
         echoedExistingProfileId: null,
         seedCache: true,
@@ -99,28 +98,26 @@ describe("Add a profile around one sign-in", () => {
     },
   );
 
-  it.each([true, "10.11"] as const)(
+  it.each([true, false] as const)(
     "names a same-email distinct profile through the real dialog with offersSignIns %s",
     async (offers) => {
       const { existing, created } = sameEmailRenameProfiles();
-      const auth =
-        offers === true
-          ? await createAddProfileNameAuthFixture("accepted")
-          : null;
+      const auth = offers
+        ? await createAddProfileNameAuthFixture("accepted")
+        : null;
       const harness = renderAddFlow({
         ...ADD_FLOW_DEFAULTS,
         offers,
         profilesBefore: [existing],
         profilesAfter: [existing, created],
-        outcome:
-          offers === true
-            ? { kind: "signed-in", profileId: MINTED_PROFILE_ID }
-            : null,
-        echoedProfiles: offers === true ? undefined : [existing, created],
+        outcome: offers
+          ? { kind: "signed-in", profileId: MINTED_PROFILE_ID }
+          : null,
+        echoedProfiles: offers ? undefined : [existing, created],
         echoedExistingProfileId: null,
-        seedCache: offers === true,
+        seedCache: offers,
         authService: auth?.service ?? null,
-        recordEnvironment: offers === true,
+        recordEnvironment: offers,
       });
       profileNameTransport.onAccepted = (name) =>
         harness.updateProfileName(MINTED_PROFILE_ID, name);
@@ -130,7 +127,7 @@ describe("Add a profile around one sign-in", () => {
           "Local sign-in already uses this email. Name this profile so you can tell them apart.",
         ),
       ).toBeTruthy();
-      if (offers === true) {
+      if (offers) {
         expect(methodCount(harness.messenger.calls, "providers.list")).toBe(1);
         expect(
           methodCount(harness.messenger.calls, "providers.setEnabled"),
@@ -145,8 +142,8 @@ describe("Add a profile around one sign-in", () => {
         expect(screen.queryByRole("dialog")).toBeNull();
         expect(
           methodCount(harness.messenger.calls, "providers.setEnabled"),
-        ).toBe(offers === true ? 0 : 1);
-        if (offers === true) {
+        ).toBe(offers ? 0 : 1);
+        if (offers) {
           expect(methodCount(harness.messenger.calls, "providers.list")).toBe(
             2,
           );
@@ -162,9 +159,9 @@ describe("Add a profile around one sign-in", () => {
         harness.calls
           .filter((call) => call.method === "providers.setEnabled")
           .map((call) => renamedLabel(call.params)),
-      ).toEqual(offers === true ? [] : ["Personal"]);
+      ).toEqual(offers ? [] : ["Personal"]);
       expect(auth?.requests ?? []).toEqual(
-        offers === true
+        offers
           ? [
               {
                 url: PROFILE_RECORD_URL,
@@ -180,29 +177,27 @@ describe("Add a profile around one sign-in", () => {
     },
   );
 
-  it.each([true, "10.11"] as const)(
+  it.each([true, false] as const)(
     "keeps the naming step open after a failed save and allows retry with offersSignIns %s",
     async (offers) => {
       const { existing, created } = sameEmailRenameProfiles();
-      const auth =
-        offers === true
-          ? await createAddProfileNameAuthFixture("retry-once")
-          : null;
+      const auth = offers
+        ? await createAddProfileNameAuthFixture("retry-once")
+        : null;
       const harness = renderAddFlow({
         ...ADD_FLOW_DEFAULTS,
         offers,
         profilesBefore: [existing],
         profilesAfter: [existing, created],
-        outcome:
-          offers === true
-            ? { kind: "signed-in", profileId: MINTED_PROFILE_ID }
-            : null,
+        outcome: offers
+          ? { kind: "signed-in", profileId: MINTED_PROFILE_ID }
+          : null,
         echoedProfiles: [existing, created],
         echoedExistingProfileId: null,
-        renameFailures: offers === "10.11" ? 1 : 0,
-        seedCache: offers === true,
+        renameFailures: !offers ? 1 : 0,
+        seedCache: offers,
         authService: auth?.service ?? null,
-        recordEnvironment: offers === true,
+        recordEnvironment: offers,
       });
       profileNameTransport.onAccepted = (name) =>
         harness.updateProfileName(MINTED_PROFILE_ID, name);
@@ -214,10 +209,9 @@ describe("Add a profile around one sign-in", () => {
         target: { value: "Personal" },
       });
       fireEvent.click(screen.getByRole("button", { name: "Save profile" }));
-      const retryMessage =
-        offers === true
-          ? "Couldn't rename profile."
-          : "Couldn't save the name. Try again.";
+      const retryMessage = offers
+        ? "Couldn't rename profile."
+        : "Couldn't save the name. Try again.";
       expect(await screen.findByText(retryMessage)).toBeTruthy();
       expect(screen.getByRole("dialog")).toBeTruthy();
       expect(screen.getByRole("button", { name: "Save profile" })).toBeTruthy();
@@ -232,9 +226,9 @@ describe("Add a profile around one sign-in", () => {
         harness.calls
           .filter((call) => call.method === "providers.setEnabled")
           .map((call) => renamedLabel(call.params)),
-      ).toEqual(offers === true ? [] : ["Personal", "Personal"]);
+      ).toEqual(offers ? [] : ["Personal", "Personal"]);
       expect(auth?.requests ?? []).toEqual(
-        offers === true
+        offers
           ? [
               {
                 url: PROFILE_RECORD_URL,
@@ -252,28 +246,26 @@ describe("Add a profile around one sign-in", () => {
     },
   );
 
-  it.each([true, "10.11"] as const)(
+  it.each([true, false] as const)(
     "renames and recolors a same-email distinct profile with offersSignIns %s",
     async (offers) => {
       const { existing, created } = sameEmailRenameProfiles();
-      const auth =
-        offers === true
-          ? await createAddProfileNameAuthFixture("accepted")
-          : null;
+      const auth = offers
+        ? await createAddProfileNameAuthFixture("accepted")
+        : null;
       const harness = renderAddFlow({
         ...ADD_FLOW_DEFAULTS,
         offers,
         profilesBefore: [existing],
         profilesAfter: [existing, created],
-        outcome:
-          offers === true
-            ? { kind: "signed-in", profileId: MINTED_PROFILE_ID }
-            : null,
+        outcome: offers
+          ? { kind: "signed-in", profileId: MINTED_PROFILE_ID }
+          : null,
         echoedProfiles: [existing, created],
         echoedExistingProfileId: null,
         seedCache: true,
         authService: auth?.service ?? null,
-        recordEnvironment: offers === true,
+        recordEnvironment: offers,
       });
       profileNameTransport.onAccepted = (name) =>
         harness.updateProfileName(MINTED_PROFILE_ID, name);
@@ -283,7 +275,7 @@ describe("Add a profile around one sign-in", () => {
           "Local sign-in already uses this email. Name this profile so you can tell them apart.",
         ),
       ).toBeTruthy();
-      if (offers === true) {
+      if (offers) {
         expect(harness.listsAfterAwait()).toBe(1);
         expect(methodCount(harness.messenger.calls, "providers.list")).toBe(1);
       }
@@ -298,7 +290,7 @@ describe("Add a profile around one sign-in", () => {
       fireEvent.click(screen.getByRole("button", { name: "Save profile" }));
       await waitFor(() => {
         expect(methodCount(harness.calls, "providers.setEnabled")).toBe(
-          offers === true ? 1 : 2,
+          offers ? 1 : 2,
         );
       });
       const setEnabledCalls = harness.calls.filter(
@@ -307,7 +299,7 @@ describe("Add a profile around one sign-in", () => {
       expect(
         setEnabledCalls.map((call) => setEnabledActionDetails(call.params)),
       ).toEqual(
-        offers === true
+        offers
           ? [{ label: null, accentColor: pickedColor }]
           : [
               { label: "Personal", accentColor: null },
@@ -315,7 +307,7 @@ describe("Add a profile around one sign-in", () => {
             ],
       );
       expect(auth?.requests ?? []).toEqual(
-        offers === true
+        offers
           ? [
               {
                 url: PROFILE_RECORD_URL,
@@ -325,7 +317,7 @@ describe("Add a profile around one sign-in", () => {
             ]
           : [],
       );
-      if (offers === true) {
+      if (offers) {
         expect(harness.listsAfterAwait()).toBe(2);
         expect(methodCount(harness.messenger.calls, "providers.list")).toBe(2);
       }
@@ -334,7 +326,7 @@ describe("Add a profile around one sign-in", () => {
         expect(harness.created).toHaveBeenCalledWith(MINTED_PROFILE_ID);
         expect(screen.queryByRole("dialog")).toBeNull();
       });
-      if (offers === true) {
+      if (offers) {
         expect(harness.listsAfterAwait()).toBe(3);
         expect(methodCount(harness.messenger.calls, "providers.list")).toBe(3);
       }

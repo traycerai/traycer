@@ -86,7 +86,7 @@ export function useProvidersUsePackVersionForClient(
         ),
       // The service took the pin; it stands only once a row that reads the
       // pack on this computer shows it. A pin or clear no row confirms is
-      // refused as `projectUsePackVersionResultToV10` refuses one: not kept.
+      // refused as not kept.
       answerSaved: async ({ request, client: savedOn }) => {
         const { providers } = await savedOn.request("providers.list", {
           native: null,

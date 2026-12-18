@@ -4,7 +4,7 @@ import type {
 } from "@traycer/protocol/host/provider-native-schemas";
 import type {
   ProvidersListRequest,
-  ProvidersNativeMutateResponse,
+  ProvidersNativeMutateResponseV15,
   ProvidersListResponse,
 } from "@traycer/protocol/host/provider-schemas";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
@@ -228,7 +228,7 @@ function listResponse(
 
 function mutateResponse(
   servers: readonly ProviderMcpServer[],
-): ProvidersNativeMutateResponse {
+): ProvidersNativeMutateResponseV15 {
   return { result: { ok: true, kind: "mcp", servers: [...servers] } };
 }
 
@@ -259,7 +259,7 @@ type MutationOutcome =
   | { readonly kind: "error"; readonly error: Error }
   | {
       readonly kind: "pending";
-      readonly promise: Promise<ProvidersNativeMutateResponse>;
+      readonly promise: Promise<ProvidersNativeMutateResponseV15>;
     };
 
 type DiscoverOutcome =
@@ -579,7 +579,7 @@ describe("<ProviderMcpTab /> stale MCP refresh integration", () => {
     let rejectMutation: ((reason: Error) => void) | null = null;
     fixture.enqueueMutate({
       kind: "pending",
-      promise: new Promise<ProvidersNativeMutateResponse>(
+      promise: new Promise<ProvidersNativeMutateResponseV15>(
         (_resolve, reject) => {
           rejectMutation = (reason: Error) => reject(reason);
         },
@@ -753,11 +753,11 @@ describe("<ProviderMcpTab /> stale MCP refresh integration", () => {
       }),
     });
     let resolveToggle:
-      | ((response: ProvidersNativeMutateResponse) => void)
+      | ((response: ProvidersNativeMutateResponseV15) => void)
       | null = null;
     fixture.enqueueMutate({
       kind: "pending",
-      promise: new Promise<ProvidersNativeMutateResponse>((resolve) => {
+      promise: new Promise<ProvidersNativeMutateResponseV15>((resolve) => {
         resolveToggle = resolve;
       }),
     });
@@ -823,11 +823,11 @@ describe("<ProviderMcpTab /> stale MCP refresh integration", () => {
       error: new Error("retry list refresh failed"),
     });
     let resolveToggle:
-      | ((response: ProvidersNativeMutateResponse) => void)
+      | ((response: ProvidersNativeMutateResponseV15) => void)
       | null = null;
     fixture.enqueueMutate({
       kind: "pending",
-      promise: new Promise<ProvidersNativeMutateResponse>((resolve) => {
+      promise: new Promise<ProvidersNativeMutateResponseV15>((resolve) => {
         resolveToggle = resolve;
       }),
     });
@@ -889,20 +889,20 @@ describe("<ProviderMcpTab /> stale MCP refresh integration", () => {
       error: new Error("list refresh failed after mutations"),
     });
     let resolveFirst:
-      | ((response: ProvidersNativeMutateResponse) => void)
+      | ((response: ProvidersNativeMutateResponseV15) => void)
       | null = null;
     let resolveSecond:
-      | ((response: ProvidersNativeMutateResponse) => void)
+      | ((response: ProvidersNativeMutateResponseV15) => void)
       | null = null;
     fixture.enqueueMutate({
       kind: "pending",
-      promise: new Promise<ProvidersNativeMutateResponse>((resolve) => {
+      promise: new Promise<ProvidersNativeMutateResponseV15>((resolve) => {
         resolveFirst = resolve;
       }),
     });
     fixture.enqueueMutate({
       kind: "pending",
-      promise: new Promise<ProvidersNativeMutateResponse>((resolve) => {
+      promise: new Promise<ProvidersNativeMutateResponseV15>((resolve) => {
         resolveSecond = resolve;
       }),
     });
@@ -993,9 +993,11 @@ describe("<ProviderMcpTab /> stale MCP refresh integration", () => {
       servers: [server("server-a")],
     });
     interface PendingResponses {
-      firstMutation: ((response: ProvidersNativeMutateResponse) => void) | null;
+      firstMutation:
+        | ((response: ProvidersNativeMutateResponseV15) => void)
+        | null;
       secondMutation:
-        | ((response: ProvidersNativeMutateResponse) => void)
+        | ((response: ProvidersNativeMutateResponseV15) => void)
         | null;
       list: ((response: ProvidersListResponse) => void) | null;
     }
@@ -1006,13 +1008,13 @@ describe("<ProviderMcpTab /> stale MCP refresh integration", () => {
     };
     fixture.enqueueMutate({
       kind: "pending",
-      promise: new Promise<ProvidersNativeMutateResponse>((resolve) => {
+      promise: new Promise<ProvidersNativeMutateResponseV15>((resolve) => {
         pending.firstMutation = resolve;
       }),
     });
     fixture.enqueueMutate({
       kind: "pending",
-      promise: new Promise<ProvidersNativeMutateResponse>((resolve) => {
+      promise: new Promise<ProvidersNativeMutateResponseV15>((resolve) => {
         pending.secondMutation = resolve;
       }),
     });
@@ -1090,20 +1092,20 @@ describe("<ProviderMcpTab /> stale MCP refresh integration", () => {
       error: new Error("concurrent reconciliation failed"),
     });
     let resolveFirst:
-      | ((response: ProvidersNativeMutateResponse) => void)
+      | ((response: ProvidersNativeMutateResponseV15) => void)
       | null = null;
     let resolveSecond:
-      | ((response: ProvidersNativeMutateResponse) => void)
+      | ((response: ProvidersNativeMutateResponseV15) => void)
       | null = null;
     fixture.enqueueMutate({
       kind: "pending",
-      promise: new Promise<ProvidersNativeMutateResponse>((resolve) => {
+      promise: new Promise<ProvidersNativeMutateResponseV15>((resolve) => {
         resolveFirst = resolve;
       }),
     });
     fixture.enqueueMutate({
       kind: "pending",
-      promise: new Promise<ProvidersNativeMutateResponse>((resolve) => {
+      promise: new Promise<ProvidersNativeMutateResponseV15>((resolve) => {
         resolveSecond = resolve;
       }),
     });
@@ -1497,11 +1499,11 @@ describe("<ProviderMcpTab /> stale MCP refresh integration", () => {
       }),
     });
     let resolveMutation:
-      | ((response: ProvidersNativeMutateResponse) => void)
+      | ((response: ProvidersNativeMutateResponseV15) => void)
       | null = null;
     fixture.enqueueMutate({
       kind: "pending",
-      promise: new Promise<ProvidersNativeMutateResponse>((resolve) => {
+      promise: new Promise<ProvidersNativeMutateResponseV15>((resolve) => {
         resolveMutation = resolve;
       }),
     });

@@ -1,31 +1,17 @@
 import { describe, expect, it } from "vitest";
 
-import { downgradeResponseAcrossMajors } from "@traycer/protocol/framework/index";
 import { providersListResponseSchema } from "@traycer/protocol/host/provider-schemas";
-
-import {
-  providersListV70,
-  providersListV90,
-  providersListV91,
-  providersListV92,
-  providersListV100,
-  providersListV101,
-  providersListV102,
-  providersListV103,
-  providersNativeMutateV10,
-  providersNativeMutateV11,
-  providersNativeMutateV12,
-  hostRpcRegistry,
-} from "@traycer/protocol/host/registry";
+import { hostRpcRegistry } from "@traycer/protocol/host/registry";
 import { providerNativeErrorCodeSchema } from "@traycer/protocol/host/provider-native-schemas";
 
+const LIST_V1018 = hostRpcRegistry["providers.list"][10].versions[18].contract;
+const NATIVE_MUTATE_V16 =
+  hostRpcRegistry["providers.nativeMutate"][1].versions[6].contract;
+
 /**
- * KiloCode native MCP carriers (design: kilocode-native-mcp-support, mutation
- * delivery A36-A38, A44). `origin`, `coverage`, `decidedBy` and the codes
- * `server_not_found` / `change_shadowed` exist only on list@10.3 and
- * nativeMutate@1.2. Every earlier line keeps the shape it shipped: the field
- * is stripped and the new code is rejected, so a released reader never sees
- * something it cannot spell.
+ * KiloCode native MCP carriers (`origin`, `coverage`, `decidedBy`, and the
+ * `server_not_found` / `change_shadowed` error codes) on the surviving
+ * `providers.list@10.18..10.20` and `providers.nativeMutate@1.6` contracts.
  */
 
 const ORIGIN = {
@@ -121,21 +107,6 @@ function mutateMcp(toolOverrides: Record<string, unknown>) {
   };
 }
 
-const OLD_LIST_LINES = [
-  ["7.0", providersListV70],
-  ["9.0", providersListV90],
-  ["9.1", providersListV91],
-  ["9.2", providersListV92],
-  ["10.0", providersListV100],
-  ["10.1", providersListV101],
-  ["10.2", providersListV102],
-] as const;
-
-const OLD_MUTATE_LINES = [
-  ["1.0", providersNativeMutateV10],
-  ["1.1", providersNativeMutateV11],
-] as const;
-
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -158,9 +129,9 @@ function firstTool(row: Record<string, unknown>): Record<string, unknown> {
   return firstOf(row["tools"]);
 }
 
-describe("list@10.3 carries origin, coverage and decidedBy", () => {
+describe("providers.list carries origin, coverage and decidedBy", () => {
   it("keeps all three on the mcp arm", () => {
-    const parsed = providersListV103.responseSchema.parse(
+    const parsed = LIST_V1018.responseSchema.parse(
       listMcp({ decidedBy: DECIDED_BY }),
     );
     const native = parsed.native;
@@ -171,7 +142,7 @@ describe("list@10.3 carries origin, coverage and decidedBy", () => {
   });
 
   it("keeps all three on the mcpDiscover arm", () => {
-    const parsed = providersListV103.responseSchema.parse(
+    const parsed = LIST_V1018.responseSchema.parse(
       listDiscover({ decidedBy: DECIDED_BY }),
     );
     const row = firstServer(parsed.native);
@@ -180,11 +151,11 @@ describe("list@10.3 carries origin, coverage and decidedBy", () => {
   });
 
   it("accepts a tool with no matching rule as decidedBy null (A44)", () => {
-    const withNull = providersListV103.responseSchema.parse(
+    const withNull = LIST_V1018.responseSchema.parse(
       listMcp({ decidedBy: null }),
     );
     expect(firstTool(firstServer(withNull.native))["decidedBy"]).toBeNull();
-    const discoverNull = providersListV103.responseSchema.parse(
+    const discoverNull = LIST_V1018.responseSchema.parse(
       listDiscover({ decidedBy: null }),
     );
     expect(firstTool(firstServer(discoverNull.native))["decidedBy"]).toBeNull();
@@ -192,7 +163,7 @@ describe("list@10.3 carries origin, coverage and decidedBy", () => {
 
   it("reads an absent decidedBy, origin and coverage as null (old host)", () => {
     const bare = server({}, undefined);
-    const parsed = providersListV103.responseSchema.parse({
+    const parsed = LIST_V1018.responseSchema.parse({
       providers: [],
       native: { ok: true, kind: "mcp", servers: [bare] },
     });
@@ -212,9 +183,7 @@ describe("list@10.3 carries origin, coverage and decidedBy", () => {
         servers: [server({}, { ...ORIGIN, scope: "nowhere" })],
       },
     };
-    expect(providersListV103.responseSchema.safeParse(badOrigin).success).toBe(
-      false,
-    );
+    expect(LIST_V1018.responseSchema.safeParse(badOrigin).success).toBe(false);
     const badCoverage = {
       ...listMcp({}),
       native: {
@@ -225,36 +194,16 @@ describe("list@10.3 carries origin, coverage and decidedBy", () => {
         },
       },
     };
-    expect(
-      providersListV103.responseSchema.safeParse(badCoverage).success,
-    ).toBe(false);
+    expect(LIST_V1018.responseSchema.safeParse(badCoverage).success).toBe(
+      false,
+    );
   });
 });
 
-describe("released list lines strip the new fields (A44)", () => {
-  for (const [label, contract] of OLD_LIST_LINES) {
-    it(`list@${label} drops origin, coverage and decidedBy`, () => {
-      for (const body of [
-        listMcp({ decidedBy: DECIDED_BY }),
-        listMcp({ decidedBy: null }),
-        listDiscover({ decidedBy: DECIDED_BY }),
-      ]) {
-        const parsed = contract.responseSchema.parse(body);
-        const native: unknown = parsed.native;
-        expect(isRecord(native)).toBe(true);
-        expect(native).not.toHaveProperty("coverage");
-        const row = firstServer(native);
-        expect(row).not.toHaveProperty("origin");
-        expect(firstTool(row)).not.toHaveProperty("decidedBy");
-      }
-    });
-  }
-});
-
-describe("nativeMutate@1.2 carries the new fields; 1.0 and 1.1 strip them", () => {
-  it("keeps origin, coverage and decidedBy (null and set) on 1.2", () => {
+describe("providers.nativeMutate@1.6 carries the new fields", () => {
+  it("keeps origin, coverage and decidedBy (null and set) on 1.6", () => {
     for (const decidedBy of [DECIDED_BY, null]) {
-      const parsed = providersNativeMutateV12.responseSchema.parse(
+      const parsed = NATIVE_MUTATE_V16.responseSchema.parse(
         mutateMcp({ decidedBy }),
       );
       expect(parsed.result).toMatchObject({ kind: "mcp", coverage: COVERAGE });
@@ -263,21 +212,9 @@ describe("nativeMutate@1.2 carries the new fields; 1.0 and 1.1 strip them", () =
       expect(firstTool(row)["decidedBy"]).toEqual(decidedBy);
     }
   });
-
-  for (const [label, contract] of OLD_MUTATE_LINES) {
-    it(`nativeMutate@${label} drops them`, () => {
-      const parsed = contract.responseSchema.parse(
-        mutateMcp({ decidedBy: DECIDED_BY }),
-      );
-      expect(parsed.result).not.toHaveProperty("coverage");
-      const row = firstServer(parsed.result);
-      expect(row).not.toHaveProperty("origin");
-      expect(firstTool(row)).not.toHaveProperty("decidedBy");
-    });
-  }
 });
 
-describe("new error codes exist only on list@10.3 and nativeMutate@1.2 (A37)", () => {
+describe("new error codes on providers.list and providers.nativeMutate (A37)", () => {
   const NEW_CODES = ["server_not_found", "change_shadowed"] as const;
 
   it("the live enum includes both", () => {
@@ -286,97 +223,24 @@ describe("new error codes exist only on list@10.3 and nativeMutate@1.2 (A37)", (
     }
   });
 
-  it("10.3 and 1.2 accept them as typed refusals", () => {
+  it("providers.list@10.18..10.20 and providers.nativeMutate@1.6 accept them as typed refusals", () => {
     for (const code of NEW_CODES) {
       const refusal = { ok: false, code, detail: "Not changed." };
       expect(
-        providersListV103.responseSchema.safeParse({
+        providersListResponseSchema.safeParse({
           providers: [],
           native: refusal,
         }).success,
       ).toBe(true);
       expect(
-        providersNativeMutateV12.responseSchema.safeParse({ result: refusal })
-          .success,
+        LIST_V1018.responseSchema.safeParse({
+          providers: [],
+          native: refusal,
+        }).success,
       ).toBe(true);
-    }
-  });
-
-  it("every earlier list and mutate line rejects them", () => {
-    for (const code of NEW_CODES) {
-      const refusal = { ok: false, code, detail: null };
-      for (const [label, contract] of OLD_LIST_LINES) {
-        expect(
-          contract.responseSchema.safeParse({ providers: [], native: refusal })
-            .success,
-          `list@${label} must reject ${code}`,
-        ).toBe(false);
-      }
-      for (const [label, contract] of OLD_MUTATE_LINES) {
-        expect(
-          contract.responseSchema.safeParse({ result: refusal }).success,
-          `nativeMutate@${label} must reject ${code}`,
-        ).toBe(false);
-      }
-    }
-  });
-
-  it("earlier lines still accept every code they shipped", () => {
-    const refusal = { ok: false, code: "unsupported_action", detail: "x" };
-    for (const [, contract] of OLD_LIST_LINES) {
       expect(
-        contract.responseSchema.safeParse({ providers: [], native: refusal })
-          .success,
-      ).toBe(true);
-    }
-    for (const [, contract] of OLD_MUTATE_LINES) {
-      expect(
-        contract.responseSchema.safeParse({ result: refusal }).success,
+        NATIVE_MUTATE_V16.responseSchema.safeParse({ result: refusal }).success,
       ).toBe(true);
     }
   });
-});
-
-describe("list@10.3 -> 9.2 / 8.0 / 7.0 bridges map the new codes (A38)", () => {
-  const TARGET_MAJORS = [9, 8, 7] as const;
-
-  function downgradeNative(
-    major: (typeof TARGET_MAJORS)[number],
-    native: unknown,
-  ): unknown {
-    const downgraded = downgradeResponseAcrossMajors(
-      hostRpcRegistry["providers.list"],
-      10,
-      major,
-      providersListResponseSchema.parse({ providers: [], native }),
-    );
-    expect(downgraded.ok).toBe(true);
-    return downgraded.ok ? downgraded.value.native : undefined;
-  }
-
-  for (const major of TARGET_MAJORS) {
-    for (const code of ["server_not_found", "change_shadowed"] as const) {
-      it(`${code} reaches a v${major} caller as unsupported_action with its detail`, () => {
-        expect(
-          downgradeNative(major, { ok: false, code, detail: "Not changed." }),
-        ).toEqual({
-          ok: false,
-          code: "unsupported_action",
-          detail: "Not changed.",
-        });
-      });
-    }
-
-    it(`v${major}: an old code and a success pass through unchanged`, () => {
-      const oldCode = { ok: false, code: "duplicate_name", detail: "x" };
-      expect(downgradeNative(major, oldCode)).toEqual(oldCode);
-      const success = downgradeNative(major, {
-        ok: true,
-        kind: "mcp",
-        servers: [],
-        notices: [],
-      });
-      expect(success).toMatchObject({ ok: true, kind: "mcp", servers: [] });
-    });
-  }
 });

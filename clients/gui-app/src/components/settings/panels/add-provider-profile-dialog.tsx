@@ -96,7 +96,6 @@ import {
   type ProviderProfileLoginFlowState,
   type ProviderTargetLoginResult,
 } from "./use-provider-profile-login-flow";
-import { readHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-method";
 import { AntigravitySignInMethodStepSection } from "./antigravity-sign-in-method-chooser";
 import {
   antigravityMethodForStartRequest,
@@ -251,14 +250,9 @@ function ProviderProfileSignInDialog({
   const [label, setLabel] = useState("New profile");
   const [antigravityMethod, setAntigravityMethod] =
     useState<AntigravityLoginMethod>("oauth-personal");
-  const loginVersion = readHostMethodSchemaVersion(
-    signInHostId,
-    "providers.startLogin",
-  );
   const antigravityChooserSupported = supportsAntigravitySignInMethodChooser({
     providerId: state.providerId,
     antigravityCli: state.antigravityCli,
-    loginVersion,
     isManagedProfile: true,
     loginTarget: target,
   });
@@ -313,7 +307,6 @@ function ProviderProfileSignInDialog({
     {
       hostBlock,
       supportsLoginOwnership,
-      startLoginHostId: signInHostId,
       mode: "create",
       providerId: state.providerId,
       existingProfileId: null,

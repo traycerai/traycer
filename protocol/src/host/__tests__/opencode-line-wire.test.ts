@@ -2,8 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   agentGuiListCommandsV11,
   agentGuiListCommandsV12,
-  agentGuiListModelsV10,
-  agentGuiListModelsV11,
+  agentGuiListModelsV12,
 } from "@traycer/protocol/host/agent/gui/contracts";
 import {
   epicCreateChatV12,
@@ -11,11 +10,10 @@ import {
 } from "@traycer/protocol/host/epic/contracts";
 import {
   hostRpcRegistry,
-  providersSetSelectionV10,
-  providersSetSelectionV21,
-  providersSetSelectionV22,
+  providersSetSelectionV24,
 } from "@traycer/protocol/host/registry";
 import { chatSchema } from "@traycer/protocol/persistence/epic/chat";
+import { providersListResponseSchema } from "@traycer/protocol/host/provider-schemas";
 import { hostStreamRpcRegistry } from "@traycer/protocol/host/index";
 import { z } from "zod";
 import { readFileSync } from "node:fs";
@@ -33,24 +31,15 @@ describe("providers.setSelection line", () => {
     selection: { kind: "bundled", line: 1 },
   };
 
-  it("keeps line on the bundled arm at 2.2", () => {
-    expect(providersSetSelectionV22.requestSchema.parse(request)).toEqual(
+  it("keeps line on the bundled arm at 2.4", () => {
+    expect(providersSetSelectionV24.requestSchema.parse(request)).toEqual(
       request,
     );
   });
 
-  it.each([
-    ["2.1", providersSetSelectionV21],
-    ["1.0", providersSetSelectionV10],
-  ])("strips line at %s", (_label, contract) => {
-    expect(contract.requestSchema.parse(request).selection).toEqual({
-      kind: "bundled",
-    });
-  });
-
   it("rejects a line outside 1 and 2", () => {
     expect(
-      providersSetSelectionV22.requestSchema.safeParse({
+      providersSetSelectionV24.requestSchema.safeParse({
         ...request,
         selection: { kind: "bundled", line: 3 },
       }).success,
@@ -78,16 +67,10 @@ describe("providers.setSelection echo", () => {
     },
   };
 
-  it("echoes the chosen line at 2.2", () => {
+  it("echoes the chosen line at 2.4", () => {
     expect(
-      providersSetSelectionV22.responseSchema.parse(response).state.selected,
+      providersSetSelectionV24.responseSchema.parse(response).state.selected,
     ).toEqual({ kind: "bundled", line: 1 });
-  });
-
-  it("strips it at 2.1", () => {
-    expect(
-      providersSetSelectionV21.responseSchema.parse(response).state.selected,
-    ).toEqual({ kind: "bundled" });
   });
 });
 
@@ -121,16 +104,10 @@ describe("agent.gui catalog opencodeLine", () => {
     opencodeLine: 2,
   };
 
-  it("listModels@1.1 keeps it and 1.0 strips it", () => {
-    expect(agentGuiListModelsV11.requestSchema.parse(models)).toMatchObject({
+  it("listModels@1.2 keeps opencodeLine", () => {
+    expect(agentGuiListModelsV12.requestSchema.parse(models)).toMatchObject({
       opencodeLine: 2,
     });
-    expect(
-      Object.hasOwn(
-        agentGuiListModelsV10.requestSchema.parse(models),
-        "opencodeLine",
-      ),
-    ).toBe(false);
   });
 
   it("listCommands@1.2 keeps it and 1.1 strips it", () => {
@@ -199,33 +176,12 @@ describe("chat record opencodeLine", () => {
   });
 });
 
-describe("providers.setSelection@2.3 and @2.4 head", () => {
-  const request = {
-    providerId: "opencode",
-    selection: { kind: "bundled", line: 1 },
-  };
+describe("providers.setSelection@2.4 head", () => {
   const entry = hostRpcRegistry["providers.setSelection"][2];
 
-  const version = {
-    3: (): (typeof entry.versions)[3]["contract"] => entry.versions[3].contract,
-    4: (): (typeof entry.versions)[4]["contract"] => entry.versions[4].contract,
-  } as const;
-
-  it("registers 2.4 as the head while keeping 2.3", () => {
+  it("registers 2.4 as latestMinor without pre-boundary minors", () => {
     expect(entry.latestMinor).toBe(4);
-    expect(version[3]().schemaVersion).toEqual({ major: 2, minor: 3 });
-    expect(version[4]().schemaVersion).toEqual({ major: 2, minor: 4 });
-  });
-
-  it("strips line on the downgrade from the head to 1.0", () => {
-    const downgrade = entry.downgradePathsFromLatest[1];
-    expect(downgrade.from).toEqual({ major: 2, minor: 4 });
-    const result = downgrade.downgradeRequest(
-      version[4]().requestSchema.parse(request),
-    );
-    expect(result.ok).toBe(true);
-    if (!result.ok) return;
-    expect(result.value.selection).toEqual({ kind: "bundled" });
+    expect(entry.versions[4].contract).toBe(providersSetSelectionV24);
   });
 });
 
@@ -328,7 +284,7 @@ describe("chat.subscribe@1.38 opencodeLineHeld", () => {
   });
 });
 
-describe("providers.list@10.7 chatsFollow", () => {
+describe("providers.list chatsFollow", () => {
   const row = {
     providerId: "cursor",
     enabled: true,
@@ -351,46 +307,21 @@ describe("providers.list@10.7 chatsFollow", () => {
     },
     chatsFollow: true,
   };
-  const entry = hostRpcRegistry["providers.list"][10];
 
-  const listContract = {
-    6: (): (typeof entry.versions)[6]["contract"] => entry.versions[6].contract,
-    7: (): (typeof entry.versions)[7]["contract"] => entry.versions[7].contract,
-  } as const;
-
-  it("keeps the row's chatsFollow at 10.7 and strips it at 10.6", () => {
+  it("keeps the row's chatsFollow on providersListResponseSchema", () => {
     expect(
-      listContract[7]().responseSchema.parse({ providers: [row] }).providers[0]
-        ?.chatsFollow,
+      providersListResponseSchema.parse({ providers: [row], native: null })
+        .providers[0]?.chatsFollow,
     ).toBe(true);
-    const older = listContract[6]().responseSchema.parse({ providers: [row] })
-      .providers[0];
-    expect(older).toBeDefined();
-    expect(older).not.toHaveProperty("chatsFollow");
-  });
-
-  it("keeps the row and drops the key on the 1.0 downgrade", () => {
-    const response = listContract[7]().responseSchema.parse({
-      providers: [row],
-    });
-    expect(response.providers[0]).toHaveProperty("chatsFollow", true);
-    const result =
-      entry.downgradePathsFromLatest[1].downgradeResponse(response);
-    expect(result.ok).toBe(true);
-    if (!result.ok) return;
-    expect(result.value.providers).toHaveLength(1);
-    expect(result.value.providers[0]?.providerId).toBe("cursor");
-    expect(result.value.providers[0]).not.toHaveProperty("chatsFollow");
   });
 });
 
 /**
- * The released lines never see the three new keys: the canonical line of each
- * method in the released baseline names none of them, in its request, response
- * or frames. A new key reaching a released line would be growth a shipped peer
- * cannot read.
+ * The released stream line never sees `opencodeLineHeld`: the canonical line
+ * in the released baseline names none of it in its frames. A new key reaching
+ * a released line would be growth a shipped peer cannot read.
  */
-describe("released lines hold back the chats-follow keys", () => {
+describe("released lines hold back opencodeLineHeld", () => {
   const baseline: unknown = JSON.parse(
     readFileSync(
       join(import.meta.dirname, "__fixtures__/released-baseline-surface.json"),
@@ -434,19 +365,6 @@ describe("released lines hold back the chats-follow keys", () => {
       )
       .join("\n");
   }
-
-  it("providers.list's released line names no chatsFollow", () => {
-    const { major, minor } = releasedCanonical("unary", "providers.list");
-    const line = hostRpcRegistry["providers.list"][10];
-    expect(major).toBe(10);
-    const version = Object.entries(line.versions).find(
-      ([key]) => Number(key) === minor,
-    )?.[1];
-    if (version === undefined) throw new Error(`no providers.list@10.${minor}`);
-    expect(schemaText([version.contract.responseSchema])).not.toContain(
-      '"chatsFollow":',
-    );
-  });
 
   it("chat.subscribe's released line names no opencodeLineHeld", () => {
     const { major, minor } = releasedCanonical("stream", "chat.subscribe");

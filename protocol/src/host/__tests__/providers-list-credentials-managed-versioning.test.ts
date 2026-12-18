@@ -1,34 +1,11 @@
 import { describe, expect, it } from "vitest";
-import {
-  hostRpcRegistry,
-  providersListV104,
-  providersListV105,
-  providersListV106,
-} from "@traycer/protocol/host/registry";
-import {
-  providersListResponseSchema,
-  providersListResponseSchemaV104Preimage,
-  providersListResponseSchemaV105Preimage,
-} from "@traycer/protocol/host/provider-schemas";
+import { providersListResponseSchema } from "@traycer/protocol/host/provider-schemas";
 
 /**
- * `providers.list@10.5` added the legacy `credentialsManagedInAccount` key.
- * The frozen 10.4 response strips it on the within-major re-parse.
+ * `providers.list` carries the legacy `credentialsManagedInAccount` key as an
+ * optional boolean and parses `managedLines` / `selected.line` with defensive
+ * fallbacks for malformed or non-bundled line entries.
  */
-
-describe("providers.list@10.5 registry binding", () => {
-  it("opens 10.5 above a frozen 10.4", () => {
-    const line = hostRpcRegistry["providers.list"][10];
-    expect(line.versions[4].contract).toBe(providersListV104);
-    expect(line.versions[5].contract).toBe(providersListV105);
-    expect(providersListV105.responseSchema).toBe(
-      providersListResponseSchemaV105Preimage,
-    );
-    expect(providersListV104.responseSchema).toBe(
-      providersListResponseSchemaV104Preimage,
-    );
-  });
-});
 
 describe("providers.list live response", () => {
   it.each([true, false])("keeps credentialsManagedInAccount %s", (flag) => {
@@ -43,17 +20,6 @@ describe("providers.list live response", () => {
     const parsed = providersListResponseSchema.parse({ providers: [] });
     expect(parsed.providers).toEqual([]);
     expect(parsed.credentialsManagedInAccount).toBeUndefined();
-  });
-});
-
-describe("providers.list frozen 10.4 response", () => {
-  it.each([true, false])("strips credentialsManagedInAccount %s", (flag) => {
-    const parsed = providersListResponseSchemaV104Preimage.parse({
-      providers: [],
-      credentialsManagedInAccount: flag,
-    });
-    expect(Object.hasOwn(parsed, "credentialsManagedInAccount")).toBe(false);
-    expect(parsed.providers).toEqual([]);
   });
 });
 
@@ -97,7 +63,7 @@ function opencodeRow(extra: Record<string, unknown>) {
   };
 }
 
-describe("providers.list@10.6 managedLines and selected.line", () => {
+describe("providers.list managedLines and selected.line", () => {
   const payload = {
     providers: [
       opencodeRow({
@@ -106,26 +72,14 @@ describe("providers.list@10.6 managedLines and selected.line", () => {
     ],
   };
 
-  it("registers 10.6 over the 10.5 preimage", () => {
-    const line = hostRpcRegistry["providers.list"][10];
-    expect(line.versions[6].contract).toBe(providersListV106);
-    expect(line.versions[5].contract).toBe(providersListV105);
-  });
-
-  it("keeps managedLines and selected.line at 10.6", () => {
-    const row = providersListV106.responseSchema.parse(payload).providers[0];
+  it("keeps managedLines and selected.line on live providers.list", () => {
+    const row = providersListResponseSchema.parse(payload).providers[0];
     expect(row?.managedLines?.map((entry) => entry.line)).toEqual([1, 2]);
     expect(row?.selected).toEqual({ kind: "bundled", line: 1 });
   });
 
-  it("strips both at the 10.5 re-parse", () => {
-    const row = providersListV105.responseSchema.parse(payload).providers[0];
-    expect(row !== undefined && Object.hasOwn(row, "managedLines")).toBe(false);
-    expect(row?.selected).toEqual({ kind: "bundled" });
-  });
-
   it("refuses a managed line whose candidate is not the bundled one", () => {
-    const row = providersListV106.responseSchema.parse({
+    const row = providersListResponseSchema.parse({
       providers: [
         opencodeRow({
           managedLines: [
@@ -141,7 +95,7 @@ describe("providers.list@10.6 managedLines and selected.line", () => {
   });
 
   it("reads a malformed managedLines as empty", () => {
-    const row = providersListV106.responseSchema.parse({
+    const row = providersListResponseSchema.parse({
       providers: [opencodeRow({ managedLines: "nope" })],
     }).providers[0];
     expect(row?.managedLines).toEqual([]);

@@ -806,7 +806,6 @@ function TeamRoutingEditor(props: {
           preview={preview.data?.candidates ?? null}
           labelFor={labelFor}
           catalog={catalog}
-          patternsSupported
           conflicts={findTierConflicts(
             policy.tierGroups,
             catalog.catalogsByHarness,

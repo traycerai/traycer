@@ -107,7 +107,7 @@ export const LIST_KEY = hostQueryKeys.method<HostRpcRegistry, "providers.list">(
   { native: null },
 );
 
-type Offers = true | false | "absent" | "10.11";
+type Offers = true | false | "absent";
 type ProfileNameReply =
   | "accepted"
   | "unauthorized"
@@ -164,13 +164,11 @@ export const ADD_FLOW_DEFAULTS = {
   renameFailures: 0,
   submitOutcome: "accepted",
   listFailuresAfterAwait: 0,
-  ownership: false,
   seedCache: false,
   cacheSeed: undefined,
   holdListRefresh: false,
   unknownProfileOutcome: false,
   codePaste: false,
-  startMinor: 5,
   acceptsCode: null,
   holdStart: false,
   holdAwait: false,
@@ -189,7 +187,6 @@ export const ADD_FLOW_DEFAULTS = {
   readonly renameFailures: number;
   readonly submitOutcome: SubmitLoginCodeResponse["outcome"];
   readonly listFailuresAfterAwait: number;
-  readonly ownership: boolean;
   readonly seedCache: boolean;
   readonly cacheSeed:
     | (ListResponse & { readonly futureKey: string })
@@ -197,7 +194,6 @@ export const ADD_FLOW_DEFAULTS = {
   readonly holdListRefresh: boolean;
   readonly unknownProfileOutcome: boolean;
   readonly codePaste: boolean;
-  readonly startMinor: number;
   readonly acceptsCode: boolean | null;
   readonly holdStart: boolean;
   readonly holdAwait: boolean;
@@ -349,7 +345,7 @@ export function listBody(
     ],
     native: null,
   };
-  if (offers === "absent" || offers === "10.11") return body;
+  if (offers === "absent") return body;
   return {
     ...body,
     offersSignIns: offers,
@@ -450,7 +446,6 @@ export function renderAddFlow(input: {
   readonly echoedExistingProfileId: string | null | undefined;
   readonly renameFailures: number;
   readonly listFailuresAfterAwait: number;
-  readonly ownership: boolean;
   readonly seedCache: boolean;
   readonly cacheSeed:
     | (ListResponse & { readonly futureKey: string })
@@ -458,7 +453,6 @@ export function renderAddFlow(input: {
   readonly holdListRefresh: boolean;
   readonly unknownProfileOutcome: boolean;
   readonly codePaste: boolean;
-  readonly startMinor: number;
   readonly acceptsCode: boolean | null;
   readonly holdStart: boolean;
   readonly holdAwait: boolean;
@@ -637,30 +631,12 @@ export function renderAddFlow(input: {
     authServiceForTest = input.authService;
   }
   recordNegotiatedHostManifest(HOST_ID, {
-    "providers.list": {
-      major: 10,
-      minor: input.offers === "10.11" || input.offers === "absent" ? 11 : 14,
-    },
-    "providers.startLogin": {
-      major: 1,
-      minor:
-        input.offers === "10.11" || input.offers === "absent"
-          ? 4
-          : input.startMinor,
-    },
-    "providers.awaitLogin": {
-      major: 2,
-      minor: input.offers === "10.11" || input.offers === "absent" ? 2 : 7,
-    },
+    "providers.list": { major: 10, minor: 18 },
+    "providers.startLogin": { major: 1, minor: 8 },
+    "providers.awaitLogin": { major: 2, minor: 7 },
     "providers.cancelLogin": { major: 1, minor: 2 },
     "providers.submitLoginCode": { major: 1, minor: 0 },
     "providers.touchLogin": { major: 1, minor: 0 },
-    ...(input.ownership
-      ? {
-          "providers.startLogin": { major: 1, minor: 4 },
-          "providers.cancelLogin": { major: 1, minor: 2 },
-        }
-      : {}),
     ...(input.recordEnvironment
       ? {
           "environment.status": { major: 1, minor: 2 },

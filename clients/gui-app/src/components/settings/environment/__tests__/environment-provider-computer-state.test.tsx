@@ -10,10 +10,6 @@ import {
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
-import {
-  ANTIGRAVITY_NATIVE_LIST_REQUIRED_HOST_VERSION,
-  ANTIGRAVITY_NATIVE_MUTATE_REQUIRED_HOST_VERSION,
-} from "@traycer/protocol/host";
 import type {
   ProviderCliState,
   ProviderManagedVersions,
@@ -55,15 +51,15 @@ import {
 const PACK_METHODS = {
   "providers.installPackVersion": { major: 1, minor: 0 },
   "providers.removePackVersion": { major: 1, minor: 0 },
-  "providers.usePackVersion": { major: 1, minor: 0 },
-  "providers.setPackPolicy": { major: 1, minor: 0 },
+  "providers.usePackVersion": { major: 1, minor: 2 },
+  "providers.setPackPolicy": { major: 1, minor: 1 },
 } as const;
 const AUTO_MODE_CATALOG = {
   "agent.gui.listHarnesses": { major: 10, minor: 0 },
 } as const;
 const LOGIN_METHODS = {
-  "providers.startLogin": { major: 1, minor: 5 },
-  "providers.awaitLogin": { major: 2, minor: 5 },
+  "providers.startLogin": { major: 1, minor: 8 },
+  "providers.awaitLogin": { major: 2, minor: 7 },
 } as const;
 
 function managedVersions(): ProviderManagedVersions {
@@ -200,8 +196,7 @@ async function mountEnvironmentWith(
   );
   const methods = {
     "providers.list": listVersion,
-    "providers.nativeMutate":
-      ANTIGRAVITY_NATIVE_MUTATE_REQUIRED_HOST_VERSION.version,
+    "providers.nativeMutate": { major: 1, minor: 6 },
     ...PACK_METHODS,
     ...AUTO_MODE_CATALOG,
     "host.getRateLimitUsage": { major: 6, minor: 1 },
@@ -474,7 +469,7 @@ describe("an environment's Providers page shows the viewed computer's state", ()
         [antigravityWithAccount()],
         "editor",
         NATIVE_HANDLERS,
-        ANTIGRAVITY_NATIVE_LIST_REQUIRED_HOST_VERSION.version,
+        { major: 10, minor: 18 },
       );
 
       await userEvent.click(
@@ -538,7 +533,7 @@ describe("an environment's Providers page shows the viewed computer's state", ()
         [ambientAntigravity],
         "editor",
         NATIVE_HANDLERS,
-        ANTIGRAVITY_NATIVE_LIST_REQUIRED_HOST_VERSION.version,
+        { major: 10, minor: 18 },
       );
 
       await userEvent.click(
@@ -603,22 +598,6 @@ describe("an environment's Providers page shows the viewed computer's state", ()
             .getAttribute("data-state"),
         ).toBe("active");
       });
-    });
-
-    it("hides Antigravity's Plugins and Skills tabs when the viewed computer is below v10.16", async () => {
-      await mountEnvironmentWith(
-        [antigravityWithAccount()],
-        "editor",
-        NATIVE_HANDLERS,
-        { major: 10, minor: 15 },
-      );
-
-      await userEvent.click(
-        await screen.findByRole("button", { name: /^Antigravity/ }),
-      );
-      await screen.findByRole("tab", { name: "Profiles" });
-      expect(screen.queryByRole("tab", { name: "Plugins" })).toBeNull();
-      expect(screen.queryByRole("tab", { name: "Skills" })).toBeNull();
     });
   });
 });

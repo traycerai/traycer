@@ -173,7 +173,6 @@ function LocalProviderBrowserLogin(
   const flow = useProviderProfileLoginFlow({
     hostBlock: providerHostBlock(state, "sign-in"),
     supportsLoginOwnership,
-    startLoginHostId: hostId,
     mode: "reauth",
     providerId: state.providerId,
     existingProfileId: null,

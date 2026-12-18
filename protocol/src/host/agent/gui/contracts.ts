@@ -10,8 +10,6 @@ import {
   listGuiAgentCommandsRequestSchemaV11,
   listGuiAgentCommandsRequestSchemaV12,
   listGuiAgentCommandsResponseSchema,
-  listGuiAgentModelsRequestSchema,
-  listGuiAgentModelsRequestSchemaV11,
   listGuiAgentModelsRequestSchemaV12,
   listGuiAgentModelsResponseSchema,
   listGuiHarnessesRequestSchema,
@@ -1412,54 +1410,15 @@ export const agentGuiListHarnessesDowngradeV7ToV1 = defineDowngradePath<
   }),
 });
 
-export const agentGuiListModelsV10 = defineRpcContract({
-  method: "agent.gui.listModels",
-  schemaVersion: { major: 1, minor: 0 } as const,
-  requestSchema: listGuiAgentModelsRequestSchema,
-  responseSchema: listGuiAgentModelsResponseSchema,
-});
-
 /**
- * `agent.gui.listModels@1.1`: the chat's OpenCode line, a new optional request
- * key stripped for a host below it like `agent.gui.listCommands@1.2`'s.
- */
-export const agentGuiListModelsV11 = defineRpcContract({
-  method: "agent.gui.listModels",
-  schemaVersion: { major: 1, minor: 1 } as const,
-  requestSchema: listGuiAgentModelsRequestSchemaV11,
-  responseSchema: listGuiAgentModelsResponseSchema,
-});
-
-export const agentGuiListModelsUpgradeV10ToV11 = defineUpgradePath<
-  typeof agentGuiListModelsV10,
-  typeof agentGuiListModelsV11
->({
-  from: { major: 1, minor: 0 },
-  to: { major: 1, minor: 1 },
-  upgradeRequest: (request) => request,
-  upgradeResponse: (response) => response,
-});
-
-/**
- * `agent.gui.listModels@1.2`: the account whose models are listed, like
- * `agent.gui.listCommands@1.1`'s. A 1.1 request is the ambient account's; a
- * host below 1.2 lists the ambient account's whatever the client asked.
+ * `agent.gui.listModels` starts at 1.2, the minor every peer that passes the
+ * compatibility epoch speaks (carries the account whose models are listed).
  */
 export const agentGuiListModelsV12 = defineRpcContract({
   method: "agent.gui.listModels",
   schemaVersion: { major: 1, minor: 2 } as const,
   requestSchema: listGuiAgentModelsRequestSchemaV12,
   responseSchema: listGuiAgentModelsResponseSchema,
-});
-
-export const agentGuiListModelsUpgradeV11ToV12 = defineUpgradePath<
-  typeof agentGuiListModelsV11,
-  typeof agentGuiListModelsV12
->({
-  from: { major: 1, minor: 1 },
-  to: { major: 1, minor: 2 },
-  upgradeRequest: (request) => request,
-  upgradeResponse: (response) => response,
 });
 
 export const agentGuiListCommandsV10 = defineRpcContract({

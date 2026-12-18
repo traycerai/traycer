@@ -69,7 +69,6 @@ import {
   type FallbackCatalogOptions,
 } from "@/components/settings/panels/fallback/fallback-catalog-options";
 import { useFallbackPolicyPatternLines } from "@/hooks/providers/use-fallback-policy-pattern-lines";
-import { legacyFamilyTiersNameDestinationFor } from "@/components/settings/panels/fallback/fallback-legacy-family-routing";
 import { useProvidersList } from "@/hooks/providers/use-providers-list-query";
 import { useAddressableHostId } from "@/hooks/host/use-addressable-host-id";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
@@ -232,9 +231,6 @@ function fallbackPanelDescription(scope: HostScope): string {
   if (scope.host === null) return base;
   return `${base} Applies to your agents using the message interface on ${scope.hostLabel}.`;
 }
-
-/** A host that does not read patterns has no pattern conflicts to draw. */
-const NO_TIER_CONFLICTS: readonly TierConflict[] = [];
 
 /**
  * The tier list the editor's preview may ask about, or `null` for "ask
@@ -527,26 +523,18 @@ function FallbackPolicyEditor(props: {
   // Same shape, same reason: one model-catalog read per distinct harness in the
   // draft serves every row's Model and Effort cells.
   const catalog = useFallbackCatalogOptions(state.draft.tierGroups);
-  // What this host does with a tier row, off the NEGOTIATED lines (never off a
-  // response): the pattern combobox and the conflict rendering need `get`@1.1,
-  // and a blank draft row may ride the preview only on `previewTierGroups`@1.1.
+  // What this host does with a blank draft row in a preview request, off the
+  // NEGOTIATED `previewTierGroups` line (never off a response).
   const patternLines = useFallbackPolicyPatternLines();
   /**
    * Every model two tiers of the DRAFT both claim, over the catalogs the editor
    * already holds - rendered on the rows involved and never a gate: nothing
-   * here stops a save, the master switch or the timings (spec decision 2). A
-   * host that does not read patterns gets none, because "one model, one tier"
-   * is a pattern-era rule and a 1.0 host routes by its own word matcher.
+   * here stops a save, the master switch or the timings (spec decision 2).
    */
   const conflicts = useMemo<readonly TierConflict[]>(
     () =>
-      patternLines.patterns
-        ? fallbackTierConflicts(
-            state.draft.tierGroups,
-            catalog.catalogsByHarness,
-          )
-        : NO_TIER_CONFLICTS,
-    [patternLines.patterns, state.draft.tierGroups, catalog.catalogsByHarness],
+      fallbackTierConflicts(state.draft.tierGroups, catalog.catalogsByHarness),
+    [state.draft.tierGroups, catalog.catalogsByHarness],
   );
 
   const previewHostId = useAddressableHostId();
@@ -565,11 +553,7 @@ function FallbackPolicyEditor(props: {
    * panel's own controls are about to unmount, so the browser would otherwise
    * drop focus on the body.
    *
-   * Offered only where the host reads rows as patterns (`get`@1.1). Its tier
-   * verdict is the protocol's pattern router, and on a 1.0 host - whose rows
-   * are family WORDS on its own word matcher - that router would confidently
-   * name the wrong tier; the editor draws no conflicts there for the same
-   * reason. The older-host fallback inside the panel is for a `previewTierGroups`
+   * The older-host fallback inside the panel is for a `previewTierGroups`
    * line below 1.1, which cannot run the walk for a blocked tuple.
    */
   const [testOpen, setTestOpen] = useState(false);
@@ -581,28 +565,25 @@ function FallbackPolicyEditor(props: {
   }, []);
   const renderTestPanel = (
     goToRow: (tierIndex: number, candidateIndex: number) => void,
-  ): ReactNode =>
-    // The gate again, not only on the button: a host whose lines are
-    // renegotiated while the panel is open must not keep a pattern verdict up.
-    patternLines.patterns ? (
-      <FallbackTestModelPanel
-        id={testPanelId}
-        // The DRAFT, as the editor shows it - blank rows, an unsaved default
-        // tier and all - never the stored policy. Routing and the header read
-        // it live; the dry run is asked about the tiers as last committed.
-        policy={state.draft}
-        committedTiers={state.committedTiers}
-        catalog={catalog}
-        conflicts={conflicts}
-        labelFor={profileLabelFor}
-        // The negotiated `previewTierGroups` line, which is the same bit that
-        // lets a blank row travel (execution-run deviation 1).
-        simulates={patternLines.blankPreviewRows}
-        unsimulatedPreview={previewQuery.data?.candidates ?? null}
-        onClose={closeTest}
-        onGoToRow={goToRow}
-      />
-    ) : null;
+  ): ReactNode => (
+    <FallbackTestModelPanel
+      id={testPanelId}
+      // The DRAFT, as the editor shows it - blank rows, an unsaved default
+      // tier and all - never the stored policy. Routing and the header read
+      // it live; the dry run is asked about the tiers as last committed.
+      policy={state.draft}
+      committedTiers={state.committedTiers}
+      catalog={catalog}
+      conflicts={conflicts}
+      labelFor={profileLabelFor}
+      // The negotiated `previewTierGroups` line, which is the same bit that
+      // lets a blank row travel (execution-run deviation 1).
+      simulates={patternLines.blankPreviewRows}
+      unsimulatedPreview={previewQuery.data?.candidates ?? null}
+      onClose={closeTest}
+      onGoToRow={goToRow}
+    />
+  );
 
   /**
    * A keystroke in a TEXT field: the draft moves and the inline validation
@@ -1256,11 +1237,7 @@ function FallbackPolicyEditor(props: {
                 // moment the user adds a destination for their own model. A host
                 // call could only answer for what is saved.
                 tierStepHint={
-                  <TierStepHint
-                    policy={state.draft}
-                    catalog={catalog}
-                    patternsSupported={patternLines.patterns}
-                  />
+                  <TierStepHint policy={state.draft} catalog={catalog} />
                 }
               />
               {saveStatusFor("ladder", "mt-3")}
@@ -1294,7 +1271,6 @@ function FallbackPolicyEditor(props: {
             preview={previewQuery.data?.candidates ?? null}
             labelFor={profileLabelFor}
             catalog={catalog}
-            patternsSupported={patternLines.patterns}
             conflicts={conflicts}
             previewPending={previewQuery.isFetching}
             // The distinction `preview` cannot make (FC9). `preview` is
@@ -1327,7 +1303,7 @@ function FallbackPolicyEditor(props: {
             status={saveStatusFor("tierGroups", "mt-3")}
             headerAction={
               <FallbackTestModelButton
-                offered={patternLines.patterns}
+                offered
                 open={testOpen}
                 panelId={testPanelId}
                 buttonRef={testButtonRef}
@@ -1843,14 +1819,6 @@ function ProfileStepHint(): ReactNode {
  * protocol FOR this call site: the question is asked about a draft that has
  * never been saved, which no RPC can answer.
  *
- * That holds only on a host that routes by patterns. A host whose `get` line
- * is 1.0 reads the same row as a family WORD, and the pattern predicate then
- * contradicts it: the old seed's `gpt` row routes `gpt-6-sol` to a tier with a
- * Claude model on that host, while the exact matcher finds no tier and this
- * sentence would say nothing is set up. So below 1.1 the question goes to the
- * released rule (`legacyFamilyTiersNameDestinationFor`), the same line the
- * editor and the Test panel already gate on.
- *
  * ## Which catalog the predicate is given
  *
  * The editor's cached one for the last-run harness (`catalogFor`), or `null`
@@ -1861,8 +1829,7 @@ function ProfileStepHint(): ReactNode {
  * exactly a draft whose harness set - the editor's read - includes it. With no
  * such row the answer comes from the default tier and the catalog changes
  * nothing. `null` is the protocol's ID-only answer, the safe direction it
- * documents. The released rule takes no catalog at all: a 1.0 host matched
- * the model's ID and never its name.
+ * documents.
  *
  * ## Why the model label is its own read
  *
@@ -1885,18 +1852,9 @@ function ProfileStepHint(): ReactNode {
 function TierStepHint({
   policy,
   catalog,
-  patternsSupported,
 }: {
   readonly policy: FallbackPolicy;
   readonly catalog: FallbackCatalogOptions;
-  /**
-   * The negotiated `providers.fallbackPolicy.get` line reaches 1.1, so the
-   * host reads a row as a PATTERN. Below it the row is a family word, and the
-   * question is asked of the released rule instead - see
-   * `legacyFamilyTiersNameDestinationFor` for why the pattern answer is wrong
-   * there, not merely different.
-   */
-  readonly patternsSupported: boolean;
 }): ReactNode {
   const hostId = useAddressableHostId();
   // `useOptionalHostClient()`, not `useHostClient()`, and the reason is this
@@ -1933,20 +1891,13 @@ function TierStepHint({
     resolvable,
   );
   if (lastRun === null) return null;
-  const namesDestination = patternsSupported
-    ? tierGroupsNameDestinationFor({
-        groups: policy.tierGroups,
-        defaultTierGroupId: policy.defaultTierGroupId,
-        harnessId: lastRun.harnessId,
-        model: lastRun.model,
-        catalog: catalog.catalogFor(lastRun.harnessId),
-      })
-    : legacyFamilyTiersNameDestinationFor({
-        groups: policy.tierGroups,
-        defaultTierGroupId: policy.defaultTierGroupId,
-        harnessId: lastRun.harnessId,
-        model: lastRun.model,
-      });
+  const namesDestination = tierGroupsNameDestinationFor({
+    groups: policy.tierGroups,
+    defaultTierGroupId: policy.defaultTierGroupId,
+    harnessId: lastRun.harnessId,
+    model: lastRun.model,
+    catalog: catalog.catalogFor(lastRun.harnessId),
+  });
   if (namesDestination) return null;
   return (
     <p className="text-ui-sm text-muted-foreground">

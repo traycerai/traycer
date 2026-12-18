@@ -390,8 +390,8 @@ export function personalClaudeSignInHandlers(
   for (const { hostId } of hosts) {
     negotiateMethodsOn(hostId, {
       "providers.list": { major: 10, minor: 20 },
-      "providers.startLogin": { major: 1, minor: 5 },
-      "providers.awaitLogin": { major: 2, minor: 5 },
+      "providers.startLogin": { major: 1, minor: 8 },
+      "providers.awaitLogin": { major: 2, minor: 7 },
     });
   }
   return {

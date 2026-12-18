@@ -1,7 +1,5 @@
-import type { SchemaVersion } from "@traycer/protocol/framework/index";
 import {
   ANTIGRAVITY_LOGIN_METHODS,
-  PROVIDERS_ANTIGRAVITY_LOGIN_METHOD_START_MINOR,
   type AntigravityLoginMethod,
   type ProviderCliState,
   type ProviderId,
@@ -20,13 +18,11 @@ export function isAntigravityLoginMethod(
  * - only for managed Antigravity profiles (not the shared Terminal account),
  * - never for an environment or team target (`target.kind === "environment"`,
  *   `recordEnvironmentId !== null`),
- * - only when the host reports a CLI `agy` (`state.antigravityCli !== null`),
- * - only when the host negotiates `providers.startLogin@1.8` or newer.
+ * - only when the host reports a CLI `agy` (`state.antigravityCli !== null`).
  */
 export function supportsAntigravitySignInMethodChooser(input: {
   readonly providerId: ProviderId;
   readonly antigravityCli: ProviderCliState["antigravityCli"];
-  readonly loginVersion: SchemaVersion | null;
   readonly isManagedProfile: boolean;
   readonly isEnvironmentTarget?: boolean;
   readonly loginTarget?: ProviderLoginTarget | null;
@@ -38,9 +34,7 @@ export function supportsAntigravitySignInMethodChooser(input: {
     input.providerId === "antigravity" &&
     input.isManagedProfile &&
     !environmentTarget &&
-    (input.antigravityCli ?? null) !== null &&
-    input.loginVersion?.major === 1 &&
-    input.loginVersion.minor >= PROVIDERS_ANTIGRAVITY_LOGIN_METHOD_START_MINOR
+    (input.antigravityCli ?? null) !== null
   );
 }
 

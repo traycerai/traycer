@@ -1,6 +1,3 @@
-import { useHostNegotiatedMethodVersion } from "@/hooks/host/use-host-negotiated-method-version";
-import { useHostClient } from "@/lib/host";
-import { supportsAntigravityUsage } from "@/lib/rate-limits/antigravity-usage-capability";
 import type { ReactNode } from "react";
 import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
 import { RefreshIconButton } from "@/components/refresh-icon-button";
@@ -38,13 +35,7 @@ export function ProviderRateLimitForProvider({
   readonly onOpenModelProviders?: () => void;
   readonly onSignIn?: (() => void) | null;
 }): ReactNode {
-  const version = useHostNegotiatedMethodVersion(
-    useHostClient(),
-    "host.getRateLimitUsage",
-  );
   if (!isRateLimitCapableProvider(providerId)) return null;
-  if (providerId === "antigravity" && !supportsAntigravityUsage(version))
-    return null;
   return (
     <ProviderRateLimitSettingsCard
       providerId={providerId}
@@ -146,13 +137,7 @@ export function EmbeddedProviderRateLimitForProvider({
   readonly hostName?: string | null;
   readonly canResetCredit: boolean;
 }): ReactNode {
-  const version = useHostNegotiatedMethodVersion(
-    useHostClient(),
-    "host.getRateLimitUsage",
-  );
   if (!isRateLimitCapableProvider(providerId)) return null;
-  if (providerId === "antigravity" && !supportsAntigravityUsage(version))
-    return null;
   return (
     <EmbeddedProviderRateLimitSettingsCard
       providerId={providerId}

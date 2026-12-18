@@ -740,11 +740,9 @@ function OAuthReauthForm({
   const ensurePack = useProvidersEnsurePack(undefined);
 
   const supportsLoginOwnership = useProvidersLoginOwnership();
-  const tabHostId = useTabHostId();
   const flow = useProviderProfileLoginFlow({
     hostBlock,
     supportsLoginOwnership,
-    startLoginHostId: tabHostId,
     mode: "reauth",
     providerId,
     // No profile picker yet - re-auth always targets the ambient login, not

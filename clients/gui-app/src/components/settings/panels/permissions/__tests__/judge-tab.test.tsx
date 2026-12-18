@@ -87,18 +87,11 @@ const support = vi.hoisted((): { get: boolean | null; set: boolean } => ({
   get: true,
   set: true,
 }));
-// `providers.list` line the pointer reads. `{ major: 9, minor: 1 }` is the
-// only version that can report `autoJudge`; 9.0 and `null` must hide it.
-const providersListVersion = vi.hoisted(
-  (): { current: { major: number; minor: number } | null } => ({
-    current: { major: 9, minor: 1 },
-  }),
-);
-// `autoJudge.get` / `autoJudge.set` lines, answered separately from
-// `providers.list` above: `1.3` is the line that carries a reasoning effort
-// (`autoJudgeGetKnowsReasoningEffort` / `autoJudgeSetStoresReasoningEffort`).
-// Both default to `9.1` - the same "no effort" line every other test in this
-// file already assumes - and only the "effort footer" suite below moves them.
+// `autoJudge.get` / `autoJudge.set` lines: `1.3` is the line that carries a
+// reasoning effort (`autoJudgeGetKnowsReasoningEffort` /
+// `autoJudgeSetStoresReasoningEffort`). Both default to `9.1` - the same "no
+// effort" line every other test in this file already assumes - and only the
+// "effort footer" suite below moves them.
 const autoJudgeGetVersion = vi.hoisted(
   (): { current: { major: number; minor: number } | null } => ({
     current: { major: 9, minor: 1 },
@@ -117,7 +110,7 @@ vi.mock("@/hooks/host/use-host-supports-method", () => ({
   useHostMethodSchemaVersion: (_hostId: string | null, method: string) => {
     if (method === "autoJudge.get") return autoJudgeGetVersion.current;
     if (method === "autoJudge.set") return autoJudgeSetVersion.current;
-    return providersListVersion.current;
+    return null;
   },
 }));
 
@@ -241,7 +234,6 @@ const CODEX_LAST: AutoJudgeSelection = {
 beforeEach(() => {
   support.get = true;
   support.set = true;
-  providersListVersion.current = { major: 9, minor: 1 };
   autoJudgeGetVersion.current = { major: 9, minor: 1 };
   autoJudgeSetVersion.current = { major: 9, minor: 1 };
   judgeRecord.current = { selection: null };
@@ -1374,22 +1366,6 @@ describe("JudgeTab", () => {
     });
 
     it("is hidden when the native provider's autoJudge is absent", () => {
-      renderTab();
-
-      expect(screen.queryByTestId("auto-judge-reviewer-pointer")).toBeNull();
-    });
-
-    it("is hidden on a providers.list 9.0 line even when the state says provider", () => {
-      providersListVersion.current = { major: 9, minor: 0 };
-      selfReviewingClaude();
-      renderTab();
-
-      expect(screen.queryByTestId("auto-judge-reviewer-pointer")).toBeNull();
-    });
-
-    it("is hidden when the providers.list version is unknown even when the state says provider", () => {
-      providersListVersion.current = null;
-      selfReviewingClaude();
       renderTab();
 
       expect(screen.queryByTestId("auto-judge-reviewer-pointer")).toBeNull();

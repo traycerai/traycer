@@ -2,72 +2,40 @@ import { describe, expect, it } from "vitest";
 
 import {
   DEFAULT_PROVIDER_NATIVE_CAPABILITIES,
-  DEFAULT_PROVIDER_NATIVE_CAPABILITIES_V70_PREIMAGE,
   downgradeProviderCliStateToV10,
   providerCliStateSchema,
-  providerMutationCliStateSchemaV20,
   providerCliStateSchemaV10,
-  providerCliStateSchemaV20,
-  providersAddCustomPathRequestSchema,
-  providersAddCustomPathResponseSchemaV20,
-  providersAwaitLoginRequestSchema,
-  providersAwaitLoginRequestSchemaV20,
-  providersAwaitLoginResponseSchema,
-  providersAwaitLoginResponseSchemaV20,
+  providerMutationCliStateSchemaV20,
   providersClearApiKeyRequestSchema,
   providersClearApiKeyResponseSchemaV20,
   providersDeleteEnvOverrideRequestSchema,
   providersDeleteEnvOverrideResponseSchemaV20,
-  providersListRequestSchema,
-  providersListRequestSchemaBeforeV70,
+  providersListRequestSchemaV1016,
   providersListResponseSchema,
-  providersListResponseSchemaV92,
-  providersListResponseSchemaV70Preimage,
-  providersListResponseSchemaV10,
-  providersListResponseSchemaV20,
-  providersListResponseSchemaV30,
-  providersListResponseSchemaV50,
-  providersListResponseSchemaV60,
-  providersRemoveCustomPathRequestSchema,
-  providersRemoveCustomPathResponseSchemaV20,
   providersSetApiKeyRequestSchema,
   providersSetApiKeyResponseSchemaV20,
-  providersSetEnabledRequestSchema,
+  providersSetEnabledRequestSchemaV22,
+  providersSetEnabledResponseSchema,
   providersMcpAuthRequestSchema,
   providersMcpAuthResponseSchema,
   providersAwaitMcpAuthRequestSchema,
   providersAwaitMcpAuthResponseSchema,
   providersNativeMutateRequestSchema,
-  providersNativeMutateResponseSchema,
-  providersSetEnabledRequestSchemaV20,
-  providersSetEnabledResponseSchema,
-  providersSetEnabledResponseSchemaV20,
+  providersNativeMutateResponseSchemaV15,
   providersSetEnvOverrideRequestSchemaV21,
   providersSetEnvOverrideResponseSchemaV20,
-  providersSetSelectionRequestSchema,
-  providersSetSelectionResponseSchemaV20,
-  providersStartLoginRequestSchema,
-  providersStartLoginResponseSchema,
-  providersStartLoginResponseSchemaV12,
+  providersStartLoginRequestSchemaV18,
+  providersStartLoginResponseSchemaV17,
+  providersAwaitLoginRequestSchema,
+  providersAwaitLoginResponseSchema,
   providersCancelLoginRequestSchema,
   providersCancelLoginResponseSchema,
+  providerIdSchemaV70,
 } from "@traycer/protocol/host/provider-schemas";
 import {
   hostRpcRegistry,
-  providersListDowngradeV8ToV6,
-  providersListDowngradeV9ToV1,
-  providersListDowngradeV9ToV2,
-  providersListDowngradeV9ToV3,
-  providersListDowngradeV9ToV6,
-  providersListUpgradeV3ToV4,
-  providersListUpgradeV5ToV6,
-  providersListUpgradeV6ToV7,
-  providersSetEnabledDowngradeV21ToV20,
-  providersSetEnabledUpgradeV20ToV21,
-  providersStartLoginUpgradeV10ToV11,
-  providersStartLoginUpgradeV11ToV12,
   providersCancelLoginUpgradeV10ToV11,
-  providersAwaitLoginUpgradeV20ToV21,
+  providersCancelLoginUpgradeV11ToV12,
 } from "@traycer/protocol/host/registry";
 import {
   nativeAuthActionSchema,
@@ -116,22 +84,6 @@ const MUTATION_V20_RESPONSE_SCHEMA_BY_METHOD: Record<
   string,
   { schema: MutationV20Schema; nullableState: boolean }
 > = {
-  "providers.setSelection": {
-    schema: providersSetSelectionResponseSchemaV20,
-    nullableState: false,
-  },
-  "providers.addCustomPath": {
-    schema: providersAddCustomPathResponseSchemaV20,
-    nullableState: false,
-  },
-  "providers.removeCustomPath": {
-    schema: providersRemoveCustomPathResponseSchemaV20,
-    nullableState: false,
-  },
-  "providers.setEnabled": {
-    schema: providersSetEnabledResponseSchemaV20,
-    nullableState: false,
-  },
   "providers.setApiKey": {
     schema: providersSetApiKeyResponseSchemaV20,
     nullableState: false,
@@ -148,25 +100,16 @@ const MUTATION_V20_RESPONSE_SCHEMA_BY_METHOD: Record<
     schema: providersDeleteEnvOverrideResponseSchemaV20,
     nullableState: false,
   },
-  "providers.awaitLogin": {
-    schema: providersAwaitLoginResponseSchemaV20,
-    nullableState: true,
-  },
 };
 
 const MUTATION_V20_REQUEST_PARSER_BY_METHOD: Record<
   string,
   { parse: (value: unknown) => unknown }
 > = {
-  "providers.setSelection": providersSetSelectionRequestSchema,
-  "providers.addCustomPath": providersAddCustomPathRequestSchema,
-  "providers.removeCustomPath": providersRemoveCustomPathRequestSchema,
-  "providers.setEnabled": providersSetEnabledRequestSchemaV20,
   "providers.setApiKey": providersSetApiKeyRequestSchema,
   "providers.clearApiKey": providersClearApiKeyRequestSchema,
   "providers.setEnvOverride": providersSetEnvOverrideRequestSchemaV21,
   "providers.deleteEnvOverride": providersDeleteEnvOverrideRequestSchema,
-  "providers.awaitLogin": providersAwaitLoginRequestSchemaV20,
 };
 
 /**
@@ -266,247 +209,8 @@ describe("nativeCapabilities on ProviderCliState", () => {
   });
 });
 
-describe("providers.list@7.0 upgrade/downgrade bridges", () => {
-  // `cli-v1.1.9` froze v6.0, so its schema models neither `nativeCapabilities`
-  // nor `native`. `upgradeResponseToVersion` chains these callbacks by cast
-  // with no re-parse, so filling here would not fail loudly - it would put the
-  // fields on a released wire that never carried them. The fill has to wait
-  // for v6.0 -> v7.0, and this pins the hop as a pass-through so a future
-  // "helpful" fill here has to argue with a red test first.
-  it("fills nothing on the v5.0 -> v6.0 hop (target is frozen)", () => {
-    const v50 = providersListResponseSchemaV50.parse({
-      providers: [baseState("amp")],
-    });
-    const upgraded = providersListUpgradeV5ToV6.upgradeResponse(v50);
-    expect(upgraded.providers[0]).not.toHaveProperty("nativeCapabilities");
-    expect(upgraded).not.toHaveProperty("native");
-    expect(() => providersListResponseSchemaV60.parse(upgraded)).not.toThrow();
-  });
-
-  it("upgrades v6.0 responses with the default descriptor and native:null", () => {
-    const v60 = providersListResponseSchemaV60.parse({
-      providers: [baseState("amp")],
-    });
-    const upgraded = providersListUpgradeV6ToV7.upgradeResponse(v60);
-    // The v7-era default plus `modelProviders: null` on top. Two fills, in one
-    // hop: this bridge absorbed the v7 -> v8 hop's when that unreleased major
-    // collapsed into v7.0, and the composition has to survive the merge.
-    expect(upgraded.providers[0]?.nativeCapabilities).toEqual({
-      ...DEFAULT_PROVIDER_NATIVE_CAPABILITIES_V70_PREIMAGE,
-      modelProviders: null,
-    });
-    expect(upgraded.native).toBeNull();
-    // The bridge's result also satisfies the current domain shape. Released
-    // v7.0 retains its preimage; its older shape alone would not check the fill.
-    expect(() => providersListResponseSchema.parse(upgraded)).not.toThrow();
-  });
-
-  // `native` rides v7.0 ALONE. It was authored against the live request object
-  // while v6.0 was unreleased, so it silently grew the already-shipped
-  // v4.0/v5.0/v6.0 request lines too - and `host-v1.1.10` then froze those
-  // three lines WITHOUT it, because the commit that added it missed the
-  // release cherry-pick. These three tests pin where the carrier is allowed to
-  // exist, so the same drift cannot come back through a "helpful" fill.
-  it("keeps native off every released request line below v7.0", () => {
-    expect(
-      providersListRequestSchemaBeforeV70.parse({
-        forceAuthRefresh: true,
-        native: {
-          kind: "mcp",
-          providerId: "claude-code",
-          scope: "global",
-          workspaceRoot: null,
-        },
-      }),
-    ).not.toHaveProperty("native");
-    expect(providersListRequestSchema.parse({}).native).toBeNull();
-  });
-
-  it("upgrades v3.0 requests as identity (both lines predate native)", () => {
-    const upgraded = providersListUpgradeV3ToV4.upgradeRequest({
-      forceAuthRefresh: true,
-    });
-    expect(upgraded).not.toHaveProperty("native");
-    expect(upgraded.forceAuthRefresh).toBe(true);
-  });
-
-  it("upgrades v6.0 requests with native:null", () => {
-    const upgraded = providersListUpgradeV6ToV7.upgradeRequest({});
-    expect(upgraded.native).toBeNull();
-  });
-
-  it("downgrades v7.0 → v6.0 requests by stripping native", () => {
-    const result = providersListDowngradeV8ToV6.downgradeRequest(
-      providersListRequestSchema.parse({
-        forceAuthRefresh: true,
-        native: {
-          kind: "mcp",
-          providerId: "claude-code",
-          scope: "global",
-          workspaceRoot: null,
-        },
-      }),
-    );
-    expect(result.ok).toBe(true);
-    if (!result.ok) return;
-    expect(result.value).not.toHaveProperty("native");
-    expect(result.value.forceAuthRefresh).toBe(true);
-  });
-
-  // The adjacent hop, and the one most likely to rot: v6.0 is a RELEASED line
-  // (`cli-v1.1.9`) that never carried either field, so it is the first client
-  // a leak would actually reach. The far downgrades below cover v3/v2/v1.
-  it("downgrades v7.0 → v6.0 by stripping nativeCapabilities and native", () => {
-    const v70 = providersListResponseSchema.parse({
-      providers: [
-        {
-          ...baseState("amp"),
-          nativeCapabilities: DEFAULT_PROVIDER_NATIVE_CAPABILITIES,
-        },
-      ],
-      native: { ok: true, kind: "mcp", servers: [] },
-    });
-    const result = providersListDowngradeV9ToV6.downgradeResponse(
-      providersListResponseSchemaV92.parse(v70),
-    );
-    expect(result.ok).toBe(true);
-    if (!result.ok) return;
-    expect(result.value.providers[0]).not.toHaveProperty("nativeCapabilities");
-    expect(result.value).not.toHaveProperty("native");
-    expect(() =>
-      providersListResponseSchemaV60.parse(result.value),
-    ).not.toThrow();
-  });
-
-  it("downgrades v7.0 → v3.0 by stripping nativeCapabilities and native", () => {
-    const v31 = providersListResponseSchema.parse({
-      providers: [
-        {
-          ...baseState("amp"),
-          nativeCapabilities: {
-            supportedTabs: ["general", "mcp", "plugins"],
-            mcp: sampleMcpCapabilities,
-            plugins: {
-              addModes: ["file-drop"],
-              marketplaceBrowse: false,
-              actionScopes: {
-                list: ["global"],
-                add: ["global"],
-                remove: ["global"],
-                setEnabled: [],
-              },
-              traycerSessionToolsNotice: true,
-              openChatsApplyNextMessage: false,
-            },
-            skills: null,
-            modelProviders: null,
-          },
-        },
-      ],
-    });
-    const result = providersListDowngradeV9ToV3.downgradeResponse(
-      providersListResponseSchemaV92.parse(v31),
-    );
-    expect(result.ok).toBe(true);
-    if (!result.ok) return;
-    expect(result.value.providers[0]).not.toHaveProperty("nativeCapabilities");
-    expect(result.value).not.toHaveProperty("native");
-    expect(() =>
-      providersListResponseSchemaV30.parse(result.value),
-    ).not.toThrow();
-  });
-
-  it("downgrades v7.0 → v2.0 dropping Amp and nativeCapabilities", () => {
-    const v31 = providersListResponseSchema.parse({
-      providers: [
-        {
-          ...baseState("cursor"),
-          nativeCapabilities: DEFAULT_PROVIDER_NATIVE_CAPABILITIES,
-        },
-        {
-          ...baseState("amp"),
-          nativeCapabilities: DEFAULT_PROVIDER_NATIVE_CAPABILITIES,
-        },
-      ],
-    });
-    const result = providersListDowngradeV9ToV2.downgradeResponse(
-      providersListResponseSchemaV92.parse(v31),
-    );
-    expect(result.ok).toBe(true);
-    if (!result.ok) return;
-    expect(
-      result.value.providers.map((provider) => provider.providerId),
-    ).toEqual(["cursor"]);
-    expect(result.value.providers[0]).not.toHaveProperty("nativeCapabilities");
-    expect(() =>
-      providersListResponseSchemaV20.parse(result.value),
-    ).not.toThrow();
-  });
-
-  it("strips nativeCapabilities in V10 strictObject downgrade (silent-data-loss trap)", () => {
-    const latest = providerCliStateSchema.parse({
-      ...baseState("cursor"),
-      nativeCapabilities: {
-        supportedTabs: ["general", "mcp"],
-        mcp: sampleMcpCapabilities,
-        plugins: null,
-        skills: null,
-        modelProviders: null,
-      },
-    });
-    const downgraded = downgradeProviderCliStateToV10(latest);
-    expect(downgraded).not.toBeNull();
-    if (downgraded === null) return;
-    expect(downgraded).not.toHaveProperty("nativeCapabilities");
-    expect(downgraded).not.toHaveProperty("availabilityPending");
-    expect(() => providerCliStateSchemaV10.parse(downgraded)).not.toThrow();
-
-    const list = providersListResponseSchema.parse({
-      providers: [latest],
-    });
-    const listResult = providersListDowngradeV9ToV1.downgradeResponse(
-      providersListResponseSchemaV92.parse(list),
-    );
-    expect(listResult.ok).toBe(true);
-    if (!listResult.ok) return;
-    expect(listResult.value.providers[0]).not.toHaveProperty(
-      "nativeCapabilities",
-    );
-    expect(() =>
-      providersListResponseSchemaV10.parse(listResult.value),
-    ).not.toThrow();
-  });
-
-  it("dispatcher path: frozen list@3.0 / mutation@2.0 schemas strip nativeCapabilities", () => {
-    const latestList = providersListResponseSchema.parse({
-      providers: [
-        {
-          ...baseState("cursor"),
-          nativeCapabilities: {
-            supportedTabs: ["general", "mcp"],
-            mcp: sampleMcpCapabilities,
-            plugins: null,
-            skills: null,
-            modelProviders: null,
-          },
-        },
-      ],
-      native: {
-        ok: true,
-        kind: "mcp",
-        servers: [],
-      },
-    });
-    expect(latestList.providers[0]).toHaveProperty("nativeCapabilities");
-    expect(latestList.native).not.toBeNull();
-
-    const asV30 = providersListResponseSchemaV30.parse({
-      providers: latestList.providers,
-    });
-    expect(asV30.providers[0]).not.toHaveProperty("nativeCapabilities");
-    expect(asV30.providers[0]?.providerId).toBe("cursor");
-    expect(asV30).not.toHaveProperty("native");
-
+describe("providers mutation@2.0 strips nativeCapabilities", () => {
+  it("strips nativeCapabilities on surviving mutation@2.0 echo responses", () => {
     const latestMutation = {
       state: providerCliStateSchema.parse({
         ...baseState("cursor"),
@@ -527,7 +231,7 @@ describe("providers.list@7.0 upgrade/downgrade bridges", () => {
 });
 
 describe("carrier envelopes (object-preserving, no unions)", () => {
-  it("accepts native list query on providers.list@3.1", () => {
+  it("accepts native list query on live providers.list", () => {
     const query = nativeListQuerySchema.parse({
       kind: "mcp",
       providerId: "claude-code",
@@ -536,41 +240,34 @@ describe("carrier envelopes (object-preserving, no unions)", () => {
     });
     expect(query.kind).toBe("mcp");
     expect(
-      providersListRequestSchema.parse({
+      providersListRequestSchemaV1016.parse({
         native: query,
       }).native?.kind,
     ).toBe("mcp");
   });
 
-  // Regression guard for the compat break this surface originally shipped:
-  // `native` was folded onto the RELEASED `providers.setEnabled@2.1` and
-  // `enabled` was demoted to optional so native-only callers could omit it.
-  // Both are wire breaks against every `cli-v1.1.7+` / `host-v1.1.7+` peer.
-  // Native mutations live on `providers.nativeMutate@1.0` now.
-  it("keeps setEnabled@2.1 at its released shape: enabled required, no native", () => {
+  // Native mutations live on `providers.nativeMutate@1.6` now; setEnabled@2.2+
+  // requires `enabled` and carries no `native` field.
+  it("keeps setEnabled@2.2+ at its shape: enabled required, no native", () => {
     expect(
-      providersSetEnabledRequestSchema.safeParse({
+      providersSetEnabledRequestSchemaV22.safeParse({
         providerId: "claude-code",
         enabled: true,
       }).success,
     ).toBe(true);
-    // Omitting `enabled` must FAIL. If this ever passes, this tree emits
-    // payloads a released peer cannot parse.
     expect(
-      providersSetEnabledRequestSchema.safeParse({
+      providersSetEnabledRequestSchemaV22.safeParse({
         providerId: "claude-code",
       }).success,
     ).toBe(false);
     expect(
-      providersSetEnabledRequestSchema.safeParse({
+      providersSetEnabledRequestSchemaV22.safeParse({
         providerId: "claude-code",
         enabled: null,
       }).success,
     ).toBe(false);
-    // `native` is not part of this carrier - a non-strict object ignores it
-    // rather than rejecting, so assert it is dropped, not carried.
     expect(
-      providersSetEnabledRequestSchema.parse({
+      providersSetEnabledRequestSchemaV22.parse({
         providerId: "claude-code",
         enabled: true,
         native: {
@@ -587,37 +284,6 @@ describe("carrier envelopes (object-preserving, no unions)", () => {
         native: { ok: true, kind: "mcp", servers: [] },
       }),
     ).not.toHaveProperty("native");
-  });
-
-  it("upgrades setEnabled 2.0→2.1 without a native field", () => {
-    const classic = providersSetEnabledRequestSchemaV20.parse({
-      providerId: "cursor",
-      enabled: false,
-    });
-    const upgraded = providersSetEnabledUpgradeV20ToV21.upgradeRequest(classic);
-    expect(upgraded).toEqual({
-      providerId: "cursor",
-      enabled: false,
-      profileAction: null,
-    });
-    const upgradedResp = providersSetEnabledUpgradeV20ToV21.upgradeResponse({
-      state: providerMutationCliStateSchemaV20.parse(baseState("cursor")),
-    });
-    expect(upgradedResp).not.toHaveProperty("native");
-    // The mutation echo is pinned to the frozen `providerMutationCliStateSchemaV21`,
-    // which deliberately does NOT model `nativeCapabilities` - a state echo
-    // cannot change what is installed, so capability facts ride
-    // `providers.list` only.
-    expect(upgradedResp.state).not.toHaveProperty("nativeCapabilities");
-  });
-
-  it("downgrades a classic setEnabled 2.1 request to 2.0", () => {
-    const result = providersSetEnabledDowngradeV21ToV20.downgradeRequest({
-      providerId: "claude-code",
-      enabled: true,
-      profileAction: null,
-    });
-    expect(result.ok).toBe(true);
   });
 
   it("models full NativeAuthAction set and result variants", () => {
@@ -660,45 +326,21 @@ describe("carrier envelopes (object-preserving, no unions)", () => {
     }
   });
 
-  // Companion guard to the setEnabled one above: the three released login
-  // minors must not grow a native field either.
+  // Companion guard: the login carriers must not grow an `mcpAuth` field.
   it("keeps the login family carriers free of mcpAuth", () => {
-    expect(
-      providersStartLoginUpgradeV10ToV11.upgradeRequest({
-        providerId: "claude-code",
-      }),
-    ).not.toHaveProperty("mcpAuth");
-    expect(
-      providersStartLoginUpgradeV10ToV11.upgradeResponse({
-        url: null,
-        started: true,
-      }),
-    ).not.toHaveProperty("mcpAuth");
-    expect(
-      providersStartLoginUpgradeV11ToV12.upgradeResponse({
-        url: null,
-        started: true,
-        profileId: null,
-      }),
-    ).not.toHaveProperty("mcpAuth");
     expect(
       providersCancelLoginUpgradeV10ToV11.upgradeRequest({
         providerId: "claude-code",
       }),
     ).not.toHaveProperty("mcpAuth");
     expect(
-      providersAwaitLoginUpgradeV20ToV21.upgradeRequest({
+      providersCancelLoginUpgradeV11ToV12.upgradeRequest({
         providerId: "claude-code",
+        profileId: null,
       }),
     ).not.toHaveProperty("mcpAuth");
-    // Non-strict objects ignore unknown keys, so prove the field is DROPPED
-    // by the parse rather than merely unvalidated. Every carrier the compat
-    // gate flagged is asserted here, request AND response: a `.default(null)`
-    // field reintroduced on any one of them re-breaks the released line, and
-    // the upgrade-path assertions above cannot see that (they spread a plain
-    // object and never run the schema).
     expect(
-      providersStartLoginRequestSchema.parse({
+      providersStartLoginRequestSchemaV18.parse({
         providerId: "droid",
         mcpAuth: {
           action: "login",
@@ -709,19 +351,13 @@ describe("carrier envelopes (object-preserving, no unions)", () => {
       }),
     ).not.toHaveProperty("mcpAuth");
     expect(
-      providersStartLoginResponseSchema.parse({
-        url: null,
-        started: false,
-        mcpAuth: { kind: "done" },
-      }),
-    ).not.toHaveProperty("mcpAuth");
-    expect(
-      providersStartLoginResponseSchemaV12.parse({
+      providersStartLoginResponseSchemaV17.parse({
         url: null,
         started: false,
         profileId: null,
         userCode: "ABCD-1234",
         failure: null,
+        acceptsCode: null,
         mcpAuth: { kind: "done" },
       }),
     ).not.toHaveProperty("mcpAuth");
@@ -794,7 +430,7 @@ describe("carrier envelopes (object-preserving, no unions)", () => {
       }).mutation.kind,
     ).toBe("mcp");
     expect(
-      providersNativeMutateResponseSchema.parse({
+      providersNativeMutateResponseSchemaV15.parse({
         result: { ok: true, kind: "mcp", servers: [] },
       }).result,
     ).toEqual({
@@ -813,7 +449,7 @@ describe("carrier envelopes (object-preserving, no unions)", () => {
     expect(providersAwaitMcpAuthResponseSchema.safeParse({}).success).toBe(
       false,
     );
-    expect(providersNativeMutateResponseSchema.safeParse({}).success).toBe(
+    expect(providersNativeMutateResponseSchemaV15.safeParse({}).success).toBe(
       false,
     );
   });
@@ -927,7 +563,7 @@ describe("carrier envelopes (object-preserving, no unions)", () => {
     }
     expect(mutation.mutation.transport.type).toBe("stdio");
 
-    const result = providersNativeMutateResponseSchema.parse({
+    const result = providersNativeMutateResponseSchemaV15.parse({
       result: {
         ok: true,
         kind: "mcp",
@@ -1026,7 +662,18 @@ describe("B1: mutation@2.0 is amp-inclusive (host-v1.1.5 oracle)", () => {
   // host-v1.1.5 shipped `providers.setTerminalAgentArgs`; terminal agents
   // were retired in 2.0 and the method left the registry, so the live
   // schemas below have nothing to compare it against.
-  const retired = new Set(["providers.setTerminalAgentArgs"]);
+  // Methods whose @2.0 line was swept at the epoch-5 cut (`providers.setEnabled`,
+  // `providers.setSelection`, `providers.addCustomPath`, `providers.removeCustomPath`,
+  // `providers.awaitLogin`) now start at newer minors; the four surviving @2.0
+  // mutation methods are compared against the host-v1.1.5 oracle below.
+  const retired = new Set([
+    "providers.setTerminalAgentArgs",
+    "providers.setEnabled",
+    "providers.setSelection",
+    "providers.addCustomPath",
+    "providers.removeCustomPath",
+    "providers.awaitLogin",
+  ]);
   const responseMethods = fixtures.mutationResponseMethods.filter(
     (method) => !retired.has(method),
   );
@@ -1105,8 +752,8 @@ describe("B1: mutation@2.0 is amp-inclusive (host-v1.1.5 oracle)", () => {
     30_000,
   );
 
-  it("covers all nine live tag-derived @2.0 request samples with amp", () => {
-    expect(requestMethods).toHaveLength(9);
+  it("covers all four surviving @2.0 request samples with amp", () => {
+    expect(requestMethods).toHaveLength(4);
     for (const method of requestMethods) {
       const sample =
         fixtures.requestSamplesByMethod[
@@ -1120,10 +767,10 @@ describe("B1: mutation@2.0 is amp-inclusive (host-v1.1.5 oracle)", () => {
     }
   });
 
-  it("accepts amp on all nine live state-returning @2.0 mutation responses", () => {
+  it("accepts amp on all four surviving state-returning @2.0 mutation responses", () => {
     const ampState = providerMutationCliStateSchemaV20.parse(baseState("amp"));
     expect(ampState.providerId).toBe("amp");
-    expect(responseMethods).toHaveLength(9);
+    expect(responseMethods).toHaveLength(4);
     for (const method of responseMethods) {
       const entry = MUTATION_V20_RESPONSE_SCHEMA_BY_METHOD[method];
       expect(entry, method).toBeDefined();
@@ -1138,7 +785,7 @@ describe("B1: mutation@2.0 is amp-inclusive (host-v1.1.5 oracle)", () => {
     }
   });
 
-  it("amp-accept matrix: every tag-derived provider × all nine live @2.0 responses", () => {
+  it("amp-accept matrix: every tag-derived provider × all four surviving @2.0 responses", () => {
     // The tag-derived set is a snapshot of what host-v1.1.5 shipped, so it
     // may be a strict subset of the live enum (which has since grown, e.g.
     // Devin/Pi) - it must never be empty or contain an id the live schema
@@ -1157,18 +804,6 @@ describe("B1: mutation@2.0 is amp-inclusive (host-v1.1.5 oracle)", () => {
         ).toBe(true);
       }
     }
-  });
-
-  it("list@2.0 remains pre-amp (providerIdSchemaV20 freeze from tag)", () => {
-    // amp is in the mutation enum (tag latest) but not list@2.0's frozen set
-    expect(fixtures.listV20ProviderIds).not.toContain("amp");
-    expect(providerCliStateSchemaV20.safeParse(baseState("amp")).success).toBe(
-      false,
-    );
-    const preAmpId = fixtures.listV20ProviderIds[0];
-    expect(
-      providerCliStateSchemaV20.safeParse(baseState(preAmpId)).success,
-    ).toBe(true);
   });
 
   it("@2.1-only fields strip for @2.0 callers via non-strict parse", () => {
@@ -1221,9 +856,10 @@ describe("registry method-name fold", () => {
     }
   });
 
-  // The list/discover surface still rides `providers.list`, but on a brand-new
-  // MAJOR (7.0), which is additive rather than a change to a released line.
-  it("carries native list/discover on an unreleased providers.list major", () => {
+  // The list/discover surface rides `providers.list` at an unreleased line
+  // starting past the epoch-5 floor, which is additive rather than a change
+  // to an earlier line.
+  it("carries native list/discover on providers.list past major 6", () => {
     const listMajors = Object.keys(hostRpcRegistry["providers.list"])
       .filter((key) => /^\d+$/.test(key))
       .map(Number);
@@ -1241,5 +877,186 @@ describe("registry method-name fold", () => {
       expect(names).toContain(method);
     }
     expect(releasedMethodNames).toEqual(["host.status"]);
+  });
+});
+
+const FULLY_POPULATED_PROFILE_FOR_V10 = {
+  profileId: "profile-1",
+  kind: "managed" as const,
+  authType: "oauth" as const,
+  label: "Work",
+  auth: {
+    status: "authenticated" as const,
+    badgeText: "OK",
+    label: "Signed in",
+    detail: null,
+  },
+  identity: { email: "a@example.com", tier: "pro", accountUuid: "uuid-1" },
+  usageUpdatedAt: 1_700_000_000_000,
+  rateLimitStatus: "near_limit" as const,
+  rateLimitLimitedScopes: [
+    { family: "sonnet", severity: "near_limit" as const },
+  ],
+  duplicateOfProfileId: "profile-0",
+  ambientDriftNotice: {
+    previousEmail: "old@example.com",
+    changedAt: 1_699_999_999_999,
+  },
+  accentColor: "#ef4444" as const,
+  reusedTombstone: { label: "Old", accentColor: "#f97316" as const },
+};
+
+function fullyPopulatedV10BaseProviderState(providerId: string) {
+  return {
+    providerId,
+    enabled: true,
+    disabledBy: { userId: "u1", handle: "hardik", at: 1_700_000_000_000 },
+    selected: { kind: "custom" as const, path: "/usr/local/bin/foo" },
+    candidates: [
+      {
+        kind: "bundled" as const,
+        path: "/bundled/foo",
+        version: "1.0.0",
+        available: true,
+        versionPending: false,
+      },
+      {
+        kind: "path" as const,
+        path: "/usr/bin/foo",
+        version: null,
+        available: false,
+        versionPending: true,
+      },
+    ],
+    authPending: false,
+    checkedAt: 1_700_000_000_000,
+    apiKey: { supported: true, configured: true, source: "stored" as const },
+    terminalAgentArgs: "--verbose",
+    envOverrides: [
+      { key: "FOO", value: "bar" },
+      { key: "BAZ", value: null },
+    ],
+    loginCapability: {
+      oauthArgs: ["login"],
+      token: { vars: ["API_KEY"] },
+      codePaste: {},
+      terminalLogin: {},
+    },
+    availabilityPending: false,
+    profiles: [FULLY_POPULATED_PROFILE_FOR_V10],
+    managedInstallState: {
+      status: "error" as const,
+      reason: "network" as const,
+      message: "registry unreachable",
+      retryAtMs: 1_700_000_000_000,
+    },
+    versionVisibility: { differingSessionCount: 2 },
+    advisory: { kind: "yank-rollback" as const, detail: "channel yanked" },
+    cliBinaryResolved: true,
+    auth: {
+      status: "authenticated" as const,
+      badgeText: "Signed in",
+      label: "Provider label",
+      detail: null,
+    },
+    nativeCapabilities: DEFAULT_PROVIDER_NATIVE_CAPABILITIES,
+  };
+}
+
+describe("downgradeProviderCliStateToV10 strips every later-than-v1.0 field", () => {
+  const laterThanV10 = Object.keys(providerCliStateSchema.shape).filter(
+    (key) => !(key in providerCliStateSchemaV10.shape),
+  );
+
+  const everyLaterFieldPresent = () =>
+    providerCliStateSchema.parse({
+      ...fullyPopulatedV10BaseProviderState("claude-code"),
+      packId: "pack-claude-code",
+      managedVersions: {
+        autoDownload: true,
+        pinnedVersion: null,
+        updateAvailable: null,
+        sharedWithProviders: ["codex"],
+        totalSizeBytes: null,
+        available: [],
+      },
+      managedVersionsUnavailable: { reason: "network" },
+      nextRunBinary: {
+        kind: "managed",
+        path: "/managed/claude-code/1.2.3/bin",
+        version: "1.2.3",
+      },
+      cliBinaryResolved: false,
+      antigravityCliPicker: true,
+      antigravityCli: { path: "/usr/local/bin/agy", version: "1.5.23" },
+      autoJudge: "traycer",
+      nativeSubagents: true,
+      managedLines: [
+        {
+          line: 1,
+          candidate: {
+            kind: "bundled",
+            path: "",
+            version: null,
+            available: false,
+            versionPending: false,
+          },
+          packId: null,
+          managedInstallState: null,
+          managedVersions: null,
+          managedVersionsUnavailable: null,
+        },
+      ],
+      macosRequirement: {
+        runningMacos: "13.6",
+        managed: { requiredMacos: "14.0" },
+        launch: { requiredMacos: "14.0" },
+        refusedVersions: [{ version: "2.0.0", requiredMacos: "15.0" }],
+      },
+      chatsFollow: true,
+      nativeMemory: false,
+      nativeMemorySupported: true,
+      hiddenModelProviders: ["openrouter"],
+    });
+
+  it("has a non-empty obligation set, so nothing below can pass vacuously", () => {
+    expect(laterThanV10.length).toBeGreaterThan(0);
+  });
+
+  it("the fixture carries every one of them - else the strip check is hollow", () => {
+    const live = everyLaterFieldPresent();
+    expect(laterThanV10.filter((key) => key in live).sort()).toEqual(
+      [...laterThanV10].sort(),
+    );
+    expect(live.macosRequirement).toEqual({
+      runningMacos: "13.6",
+      managed: { requiredMacos: "14.0" },
+      launch: { requiredMacos: "14.0" },
+      refusedVersions: [{ version: "2.0.0", requiredMacos: "15.0" }],
+    });
+  });
+
+  it("downgrades without vanishing, and none of them survive", () => {
+    const downgraded = downgradeProviderCliStateToV10(everyLaterFieldPresent());
+    expect(downgraded).not.toBeNull();
+    for (const key of laterThanV10) {
+      expect(downgraded).not.toHaveProperty(key);
+    }
+    expect(providerCliStateSchemaV10.safeParse(downgraded).success).toBe(true);
+  });
+
+  it("every live provider id is either in providerIdSchemaV70 or a stated post-v7.0 id", () => {
+    const POST_V70_PROVIDER_IDS = [
+      "reasonix",
+      "antigravity",
+      "commandcode",
+    ] as const;
+    expect(providerIdSchemaV70.options).toContain("huggingface");
+    expect([...providerIdSchema.options].sort()).toEqual(
+      [...providerIdSchemaV70.options, ...POST_V70_PROVIDER_IDS].sort(),
+    );
+    for (const id of POST_V70_PROVIDER_IDS) {
+      expect(providerIdSchemaV70.options).not.toContain(id);
+    }
   });
 });

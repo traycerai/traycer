@@ -34,21 +34,11 @@ import {
   type SettingsSaveMapping,
 } from "@traycer/protocol/host/environment/settings-save-mapping";
 import { hostRpcRegistry } from "@traycer/protocol/host/index";
+import { type ProvidersListEnvironmentItems } from "@traycer/protocol/host/provider-schemas";
 import {
-  providersSetEnabledRequestSchemaV21,
-  providersSetPackPolicyRequestSchema,
-  providersUsePackVersionRequestSchema,
-  type ProvidersListEnvironmentItems,
-} from "@traycer/protocol/host/provider-schemas";
-import {
-  providersSetEnabledDowngradeV22ToV10,
-  providersSetEnabledDowngradeV23ToV10,
-  providersSetEnabledUpgradeV21ToV22,
   providersSetEnabledV22,
   providersSetEnabledV23,
-  providersSetPackPolicyUpgradeV10ToV11,
   providersSetPackPolicyV11,
-  providersUsePackVersionUpgradeV11ToV12,
   providersUsePackVersionV12,
 } from "@traycer/protocol/host/registry";
 
@@ -823,11 +813,12 @@ describe("settingsSaveItemEdit", () => {
       ).toEqual(packPut(WAITING_POLICY, WAITING_POLICY_CANONICAL));
     });
 
-    it("leaves an older usePackVersion caller local_only after upgrading its request", () => {
-      const request = providersUsePackVersionUpgradeV11ToV12.upgradeRequest({
+    it("leaves a usePackVersion request without a policy local_only", () => {
+      const request = {
         packId: "traycer-cli",
         version: "1.2.3",
-      });
+        policy: null,
+      };
       expect(
         settingsSaveItemEdit(
           { method: "providers.usePackVersion", request },
@@ -906,26 +897,6 @@ describe("settingsSaveItemEdit", () => {
               },
             },
           },
-          PROFILE_ROW,
-        ),
-      ).toEqual(LOCAL_ONLY);
-    });
-
-    it("keeps a recolor from an older caller local_only after upgrading its request", () => {
-      const recolor = {
-        providerId: "claude-code" as const,
-        enabled: false,
-        profileAction: {
-          type: "recolor" as const,
-          profileId: "profile-1",
-          accentColor: "#3b82f6" as const,
-        },
-      };
-      const recolorUpgraded =
-        providersSetEnabledUpgradeV21ToV22.upgradeRequest(recolor);
-      expect(
-        settingsSaveItemEdit(
-          { method: "providers.setEnabled", request: recolorUpgraded },
           PROFILE_ROW,
         ),
       ).toEqual(LOCAL_ONLY);
@@ -1577,139 +1548,11 @@ describe("version bridges", () => {
     );
   });
 
-  it("states no pack policy when an older pack save is read as the newer minor", () => {
-    const usePack = { packId: "traycer-cli", version: "1.2.3" };
-    const usePackUpgraded =
-      providersUsePackVersionUpgradeV11ToV12.upgradeRequest(usePack);
-    expect(usePackUpgraded).toEqual({ ...usePack, policy: null });
-    expect(providersUsePackVersionRequestSchema.parse(usePackUpgraded)).toEqual(
-      usePack,
-    );
-
-    const setPolicy = { packId: "traycer-cli", autoDownload: true };
-    const setPolicyUpgraded =
-      providersSetPackPolicyUpgradeV10ToV11.upgradeRequest(setPolicy);
-    expect(setPolicyUpgraded).toEqual({ ...setPolicy, policy: null });
-    expect(
-      providersSetPackPolicyRequestSchema.parse(setPolicyUpgraded),
-    ).toEqual(setPolicy);
-  });
-
   it("answers no remembered shells when a 1.0 shell get is read as 1.1", () => {
     const response = { path: "/bin/zsh", args: ["-l"], synthesised: false };
     const upgraded = configShellGetUpgradeV10ToV11.upgradeResponse(response);
     expect(upgraded).toEqual({ ...response, entries: [] });
     expect(configShellGetResponseSchema.parse(upgraded)).toEqual(response);
-  });
-
-  it("names no environment profile when a 2.1 profile action is read as 2.2", () => {
-    const rename = {
-      providerId: "claude-code" as const,
-      enabled: false,
-      profileAction: {
-        type: "rename" as const,
-        profileId: "profile-1",
-        label: "Desk",
-      },
-    };
-    const renameUpgraded =
-      providersSetEnabledUpgradeV21ToV22.upgradeRequest(rename);
-    expect(renameUpgraded).toEqual({
-      providerId: "claude-code",
-      enabled: false,
-      profileAction: {
-        type: "rename",
-        profileId: "profile-1",
-        label: "Desk",
-        environmentProfileId: null,
-      },
-    });
-    expect(providersSetEnabledRequestSchemaV21.parse(renameUpgraded)).toEqual(
-      rename,
-    );
-
-    const recolor = {
-      providerId: "claude-code" as const,
-      enabled: false,
-      profileAction: {
-        type: "recolor" as const,
-        profileId: "profile-1",
-        accentColor: "#3b82f6" as const,
-      },
-    };
-    const recolorUpgraded =
-      providersSetEnabledUpgradeV21ToV22.upgradeRequest(recolor);
-    expect(recolorUpgraded).toEqual({
-      providerId: "claude-code",
-      enabled: false,
-      profileAction: {
-        type: "recolor",
-        profileId: "profile-1",
-        accentColor: "#3b82f6",
-        environmentProfileId: null,
-      },
-    });
-    expect(providersSetEnabledRequestSchemaV21.parse(recolorUpgraded)).toEqual(
-      recolor,
-    );
-
-    const remove = {
-      providerId: "claude-code" as const,
-      enabled: false,
-      profileAction: { type: "remove" as const, profileId: "profile-1" },
-    };
-    expect(providersSetEnabledUpgradeV21ToV22.upgradeRequest(remove)).toEqual(
-      remove,
-    );
-
-    const acknowledge = {
-      providerId: "claude-code" as const,
-      enabled: false,
-      profileAction: { type: "acknowledgeAmbientDrift" as const },
-    };
-    expect(
-      providersSetEnabledUpgradeV21ToV22.upgradeRequest(acknowledge),
-    ).toEqual(acknowledge);
-
-    const plain = {
-      providerId: "claude-code" as const,
-      enabled: true,
-      profileAction: null,
-    };
-    expect(providersSetEnabledUpgradeV21ToV22.upgradeRequest(plain)).toEqual(
-      plain,
-    );
-  });
-
-  it("drops the profile action when a 2.2 enable save is read as 1.0", () => {
-    expect(
-      providersSetEnabledDowngradeV22ToV10.downgradeRequest({
-        providerId: "claude-code",
-        enabled: true,
-        profileAction: {
-          type: "rename",
-          profileId: "profile-1",
-          label: "Desk",
-          environmentProfileId: "env-profile-1",
-        },
-      }),
-    ).toEqual({
-      ok: true,
-      value: { providerId: "claude-code", enabled: true },
-    });
-    expect(
-      providersSetEnabledDowngradeV22ToV10.downgradeRequest({
-        providerId: "grok",
-        enabled: true,
-        profileAction: null,
-      }),
-    ).toEqual({
-      ok: false,
-      error: {
-        code: "DOWNGRADE_UNSUPPORTED",
-        message: "Provider grok is not available in providers.*@1.0",
-      },
-    });
   });
 });
 
@@ -1771,57 +1614,6 @@ describe("stated-item contracts", () => {
     ).toThrow();
   });
 
-  it("projects a valid v2.2 setEnabled response to the v1.0 response", () => {
-    const state = {
-      providerId: "claude-code" as const,
-      enabled: true,
-      disabledBy: null,
-      selected: { kind: "bundled" as const },
-      candidates: [],
-      authPending: false,
-      checkedAt: null,
-      apiKey: { supported: false, configured: false, source: null },
-      terminalAgentArgs: "",
-      envOverrides: [],
-      loginCapability: null,
-      auth: {
-        status: "unknown" as const,
-        badgeText: null,
-        label: null,
-        detail: null,
-      },
-      availabilityPending: false,
-      profiles: [],
-    };
-    const response = providersSetEnabledV22.responseSchema.parse({ state });
-    expect(
-      providersSetEnabledDowngradeV22ToV10.downgradeResponse(response),
-    ).toEqual({
-      ok: true,
-      value: {
-        state: {
-          providerId: "claude-code",
-          enabled: true,
-          disabledBy: null,
-          selected: { kind: "bundled" },
-          candidates: [],
-          authPending: false,
-          checkedAt: null,
-          apiKey: { supported: false, configured: false, source: null },
-          terminalAgentArgs: "",
-          envOverrides: [],
-          loginCapability: null,
-          auth: {
-            status: "unknown",
-            badgeText: null,
-            label: null,
-            detail: null,
-          },
-        },
-      },
-    });
-  });
-
   it("registers each stated-item version as its method's latest", () => {
     const shellGet = hostRpcRegistry["config.shell.get"][1];
     expect(shellGet.latestMinor).toEqual(1);
@@ -1858,9 +1650,6 @@ describe("stated-item contracts", () => {
     expect(setEnabled.latestMinor).toEqual(3);
     expect(setEnabled.versions[2].contract).toBe(providersSetEnabledV22);
     expect(setEnabled.versions[3].contract).toBe(providersSetEnabledV23);
-    expect(setEnabled.downgradePathsFromLatest[1]).toBe(
-      providersSetEnabledDowngradeV23ToV10,
-    );
   });
 
   it("upgrades a 1.0 shell set to the registered 1.2 with no selection stated", () => {

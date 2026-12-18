@@ -55,8 +55,8 @@ const VERSION_ROW_COUNT = 12;
 recordNegotiatedHostManifest(FIXTURE_HOST.hostId, {
   "providers.installPackVersion": { major: 1, minor: 0 },
   "providers.removePackVersion": { major: 1, minor: 0 },
-  "providers.usePackVersion": { major: 1, minor: 0 },
-  "providers.setPackPolicy": { major: 1, minor: 0 },
+  "providers.usePackVersion": { major: 1, minor: 2 },
+  "providers.setPackPolicy": { major: 1, minor: 1 },
   "providers.refreshPackDiscovery": { major: 1, minor: 0 },
 });
 

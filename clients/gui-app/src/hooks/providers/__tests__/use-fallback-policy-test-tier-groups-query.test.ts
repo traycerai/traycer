@@ -50,7 +50,6 @@ vi.mock("@/hooks/host/use-host-supports-method", () => ({
 /** The negotiated lines; `blankPreviewRows` is `previewTierGroups` at 1.1 or later. */
 const patternLines = vi.hoisted(
   (): { -readonly [K in keyof FallbackPolicyPatternLines]: boolean } => ({
-    patterns: true,
     blankPreviewRows: true,
   }),
 );
@@ -64,7 +63,6 @@ vi.mock("@/hooks/providers/use-fallback-policy-pattern-lines", () => ({
 afterEach(() => {
   queryMocks.params = [];
   queryMocks.enabled = [];
-  patternLines.patterns = true;
   patternLines.blankPreviewRows = true;
   vi.clearAllMocks();
 });

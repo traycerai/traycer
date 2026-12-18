@@ -63,7 +63,7 @@ vi.mock("@/hooks/providers/use-providers-list-query", () => ({
 beforeEach(() => {
   recordNegotiatedHostManifest(HOST_ID, {
     "providers.setNativeSubagents": { major: 1, minor: 0 },
-    "providers.list": { major: 10, minor: 5 },
+    "providers.list": { major: 10, minor: 18 },
   });
 });
 
@@ -111,18 +111,7 @@ function nativeSwitch(): HTMLElement {
 describe("<ProviderNativeSubagentsGroup />", () => {
   it("renders nothing when the host does not advertise providers.setNativeSubagents", () => {
     recordNegotiatedHostManifest(HOST_ID, {
-      "providers.list": { major: 10, minor: 5 },
-    });
-
-    render(<ProviderNativeSubagentsGroup state={providerState({})} />);
-
-    expect(screen.queryByTestId("provider-native-subagents-group")).toBeNull();
-  });
-
-  it("renders nothing when providers.list is negotiated below the line that publishes the value", () => {
-    recordNegotiatedHostManifest(HOST_ID, {
-      "providers.setNativeSubagents": { major: 1, minor: 0 },
-      "providers.list": { major: 10, minor: 4 },
+      "providers.list": { major: 10, minor: 18 },
     });
 
     render(<ProviderNativeSubagentsGroup state={providerState({})} />);

@@ -30,22 +30,9 @@ import {
   type GuiHarnessOption,
 } from "@traycer/protocol/host/agent/gui/unary-schemas";
 import {
-  providersListDowngradeV7ToV1,
-  providersListDowngradeV7ToV2,
-  providersListDowngradeV7ToV6,
-  providersSetEnabledDowngradeV22ToV10,
-  providersSetEnabledDowngradeV23ToV10,
-} from "@traycer/protocol/host/registry";
-import {
   providerCliStateSchema,
   providersListResponseSchema,
-  providersListResponseSchemaV10,
-  providersListResponseSchemaV20,
-  providersListResponseSchemaV60,
-  providersListResponseSchemaV70,
   providersSetEnabledRequestSchema,
-  providersSetEnabledRequestSchemaV10,
-  providersSetEnabledRequestSchemaV21,
   providersSetEnabledRequestSchemaV22,
 } from "@traycer/protocol/host/provider-schemas";
 
@@ -322,10 +309,10 @@ describe("enablement carries no derived-mode field on any line", () => {
 
   it("providers.setEnabled's live request is providerId + enabled, with no mode", () => {
     expect(providersSetEnabledRequestSchema.shape).not.toHaveProperty("mode");
-    expect(providersSetEnabledRequestSchemaV21.shape).not.toHaveProperty(
+    expect(providersSetEnabledRequestSchemaV22.shape).not.toHaveProperty(
       "mode",
     );
-    const parsed = providersSetEnabledRequestSchemaV21.parse({
+    const parsed = providersSetEnabledRequestSchemaV22.parse({
       providerId: "claude-code",
       enabled: false,
       profileAction: null,
@@ -336,97 +323,9 @@ describe("enablement carries no derived-mode field on any line", () => {
     expect(parsed).not.toHaveProperty("mode");
     expect(parsed.enabled).toBe(false);
   });
-
-  it("the 2.2 -> v1.0 downgrade drops profileAction - v1.0's strict request would otherwise reject the whole call", () => {
-    const v22Request = providersSetEnabledRequestSchemaV22.parse({
-      providerId: "claude-code",
-      enabled: false,
-      profileAction: null,
-    });
-    // A leaked key fails v1.0's strict parse outright.
-    expect(
-      providersSetEnabledRequestSchemaV10.safeParse(v22Request).success,
-    ).toBe(false);
-
-    const downgraded =
-      providersSetEnabledDowngradeV22ToV10.downgradeRequest(v22Request);
-    expect(downgraded).toMatchObject({
-      ok: true,
-      value: { providerId: "claude-code", enabled: false },
-    });
-    if (!downgraded.ok) return;
-    expect(downgraded.value).not.toHaveProperty("profileAction");
-    expect(() =>
-      providersSetEnabledRequestSchemaV10.parse(downgraded.value),
-    ).not.toThrow();
-  });
 });
 
-// ── 3. providers.list keeps its v7 bridges after 7.1 went away ─────────────
-
-describe("providers.list major 7 downgrades still carry rows after the 7.1 line was removed", () => {
-  // The six v7 -> older bridges were declared `from: 7.1` while that minor
-  // existed; they now start at 7.0, which is what the registry's
-  // "a downgrade must start at the line's latest minor" load check enforces.
-  // These exercise the two ends of that range, plus the v1.0 strict-parse trap.
-  it("7.0 -> v6.0 preserves the row and its effective enabled flag", () => {
-    const v70Response = providersListResponseSchemaV70.parse({
-      providers: [providerState("claude-code")],
-      native: null,
-    });
-    const result = providersListDowngradeV7ToV6.downgradeResponse(v70Response);
-    expect(result.ok).toBe(true);
-    if (!result.ok) return;
-    expect(result.value.providers[0]?.enabled).toBe(true);
-    expect(() =>
-      providersListResponseSchemaV60.parse(result.value),
-    ).not.toThrow();
-  });
-
-  it("7.0 -> v2.0 preserves the row", () => {
-    const result = providersListDowngradeV7ToV2.downgradeResponse(
-      providersListResponseSchemaV70.parse({
-        providers: [providerState("claude-code")],
-        native: null,
-      }),
-    );
-    expect(result.ok).toBe(true);
-    if (!result.ok) return;
-    expect(result.value.providers.map((p) => p.providerId)).toEqual([
-      "claude-code",
-    ]);
-    expect(() =>
-      providersListResponseSchemaV20.parse(result.value),
-    ).not.toThrow();
-  });
-
-  // REGRESSION PIN for a defect this suite caught. `downgradeProviderCliStateToV10`
-  // destructures every post-v1.0 field off the row before the STRICT
-  // `providerCliStateSchemaV10` parse, and its own comment warns that a field
-  // left out of that destructure "does not fail loudly - it empties the provider
-  // list for v1.0 clients". The (now removed) enablement pair was duly forgotten
-  // on its first pass and the WHOLE ROW vanished. So this asserts
-  // stripped-NOT-vanished, which is the distinction the defect turned on and the
-  // one a future field will get wrong the same way.
-  it("7.0 -> v1.0 PRESERVES a decodable row, dropping only the post-v1.0 provider", () => {
-    const result = providersListDowngradeV7ToV1.downgradeResponse(
-      providersListResponseSchemaV70.parse({
-        providers: [providerState("claude-code"), providerState("grok")],
-        native: null,
-      }),
-    );
-    expect(result.ok).toBe(true);
-    if (!result.ok) return;
-    expect(result.value.providers.map((p) => p.providerId)).toEqual([
-      "claude-code",
-    ]);
-    expect(() =>
-      providersListResponseSchemaV10.parse(result.value),
-    ).not.toThrow();
-  });
-});
-
-// ── 4. Registry loads with the expected latestMinor per line ───────────────
+// ── 3. Registry loads with the expected latestMinor per line ───────────────
 
 describe("hostRpcRegistry loads with the catalog lines at their expected latestMinor", () => {
   // Construction is structural-only. The full validator still enforces
@@ -449,20 +348,10 @@ describe("hostRpcRegistry loads with the catalog lines at their expected latestM
     ).toBeDefined();
   });
 
-  it("providers.list major 7 -> latestMinor 0 (no 7.1 line exists)", () => {
-    expect(hostRpcRegistry["providers.list"][7].latestMinor).toBe(0);
-    expect(Object.keys(hostRpcRegistry["providers.list"][7].versions)).toEqual([
-      "0",
-    ]);
-  });
-
   it("providers.setEnabled major 2 -> latestMinor 3 (local binding guard)", () => {
     expect(hostRpcRegistry["providers.setEnabled"][2].latestMinor).toBe(3);
     expect(
       Object.keys(hostRpcRegistry["providers.setEnabled"][2].versions),
-    ).toEqual(["0", "1", "2", "3"]);
-    expect(
-      hostRpcRegistry["providers.setEnabled"][2].downgradePathsFromLatest[1],
-    ).toBe(providersSetEnabledDowngradeV23ToV10);
+    ).toEqual(["2", "3"]);
   });
 });

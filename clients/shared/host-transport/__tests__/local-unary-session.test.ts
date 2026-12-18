@@ -3076,6 +3076,44 @@ describe("local unary session", () => {
     },
   );
 
+  it("refuses providers.list against a host advertising removed minor 10.17 before sending", async () => {
+    const { factory, sockets } = makeFactory();
+    const client = makeClientFor<VersionedRpcRegistry>(
+      hostRpcRegistry,
+      factory,
+    );
+    const bearer = new MutableBearerLease("token-a", USER_A);
+    const refusal = captureRejection(
+      client.request(
+        "providers.list",
+        { native: null },
+        optionsFor(bearer, new AbortController().signal, null, false, null),
+      ),
+    );
+    const connection = sockets[0];
+    if (connection === undefined) throw new Error("expected the socket");
+    const opened = connection.socket.nextSend();
+    connection.socket.fireOpen();
+    await opened;
+    const open = openFrames(connection)[0];
+    if (open === undefined) throw new Error("expected the open");
+    connection.socket.fireMessage({
+      ...sessionAck(true),
+      manifest: open.manifest,
+      optionalManifest: {
+        ...open.optionalManifest,
+        "providers.list": { major: 10, minor: 17 },
+      },
+    });
+    const error = await refusal;
+    expect(error).toBeInstanceOf(HostRpcError);
+    if (!(error instanceof HostRpcError)) throw new Error("unreachable");
+    expect(error.code).toBe("RPC_ERROR");
+    expect(error.message).toContain("providers.list");
+    expect(error.message).toContain("10.17");
+    expect(requestFrames(connection)).toEqual([]);
+  });
+
   it("closes a released session when the version floor fails before send", async () => {
     const { factory, sockets } = makeFactory();
     const client = makeClient(factory, 0);

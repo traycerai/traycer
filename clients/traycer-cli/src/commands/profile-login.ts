@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { createInterface } from "node:readline";
 import {
-  PROVIDERS_LISTED_SIGN_IN_START_MINOR,
   PROVIDERS_AWAIT_LOGIN_RESPONSE_BUDGET_MS,
   listedProviderSignInTarget,
   providerLoginProfileOutcomeSchema,
@@ -18,7 +17,6 @@ import type {
   RequestOfMethod,
   ResponseOfMethod,
 } from "../../../shared/host-transport/host-messenger";
-import { HostMethodVersionUnsatisfiedError } from "../../../shared/host-transport/host-messenger";
 import {
   recordSignInRequestOnce,
   recordSignInRequestViaHttp,
@@ -187,17 +185,9 @@ export const PROCESS_PROFILE_LOGIN_IO: ProfileLoginIo = {
   },
 };
 
-/**
- * `profileId` reached `providers.awaitLogin` at 2.1. Below it the field is
- * dropped and the wait lands on the ambient login, not the profile being
- * signed in, so the wait names its floor like the start and the cancel do.
- */
 const AWAIT_LOGIN_DISPATCH: HostRpcDispatch = {
   responseTimeoutMs: PROVIDERS_AWAIT_LOGIN_RESPONSE_BUDGET_MS,
-  requiredHostMethodVersion: {
-    method: "providers.awaitLogin",
-    version: { major: 2, minor: 1 },
-  },
+  requiredHostMethodVersion: null,
   signal: null,
   failFast: false,
   reauthenticate: "always",
@@ -207,9 +197,7 @@ const AWAIT_LOGIN_DISPATCH: HostRpcDispatch = {
 /**
  * The start and its cancel both carry this command's holder id, so a Ctrl+C
  * here releases this command's claim and cannot end a sign-in the GUI started
- * for the same profile. Holder ids arrived with `startLogin@1.4` and
- * `cancelLogin@1.2`; below either the field is stripped and the cancel widens
- * to everyone's login, so both calls name their floor.
+ * for the same profile. `cancelLogin` still requires 1.2 for holder ids.
  */
 const START_LOGIN_RESPONSE_TIMEOUT_MS = 30_000;
 const START_LOGIN_DISPATCH: HostRpcDispatch = {
@@ -218,21 +206,11 @@ const START_LOGIN_DISPATCH: HostRpcDispatch = {
   // The transport's 15s default would abandon a start the host was about to
   // answer.
   responseTimeoutMs: START_LOGIN_RESPONSE_TIMEOUT_MS,
-  requiredHostMethodVersion: {
-    method: "providers.startLogin",
-    version: { major: 1, minor: 4 },
-  },
+  requiredHostMethodVersion: null,
   signal: null,
   failFast: false,
   reauthenticate: "always",
   idempotencyKey: null,
-};
-const LISTED_START_LOGIN_DISPATCH: HostRpcDispatch = {
-  ...START_LOGIN_DISPATCH,
-  requiredHostMethodVersion: {
-    method: "providers.startLogin",
-    version: { major: 1, minor: PROVIDERS_LISTED_SIGN_IN_START_MINOR },
-  },
 };
 const CANCEL_LOGIN_DISPATCH: HostRpcDispatch = {
   responseTimeoutMs: null,
@@ -668,38 +646,20 @@ async function startUntilSettled(
 ): Promise<StartLoginAnswer> {
   let stillStarting = 0;
   let packRetried = false;
-  let params = request;
-  let witnessed = listedProviderSignInTarget(params) !== null;
-  let receivedAnswer = false;
+  const witnessed = listedProviderSignInTarget(request) !== null;
   for (;;) {
     const answer = await toAgentCliError(
       callHostRpcWithDispatch(
         "providers.startLogin",
-        params,
+        request,
         // The host can hold this call for most of its response budget, so
         // Ctrl+C aborts it instead of waiting for the answer.
         {
-          ...(witnessed ? LISTED_START_LOGIN_DISPATCH : START_LOGIN_DISPATCH),
-          signal,
-        },
-      ).catch((error: unknown) => {
-        if (
-          !witnessed ||
-          receivedAnswer ||
-          !(error instanceof HostMethodVersionUnsatisfiedError)
-        )
-          throw error;
-        // The connection refused the method floor before dispatch. An
-        // uncertain retry ending is a different error and cannot fall back.
-        witnessed = false;
-        params = { ...params, target: null };
-        return callHostRpcWithDispatch("providers.startLogin", params, {
           ...START_LOGIN_DISPATCH,
           signal,
-        });
-      }),
+        },
+      ),
     );
-    receivedAnswer = true;
     onAnswer(answer, witnessed);
     if (
       answer.pending === null &&
@@ -1260,13 +1220,7 @@ async function nameNewProfile(
           environmentProfileId: null,
         },
       },
-      {
-        ...PLAIN_DISPATCH,
-        requiredHostMethodVersion: {
-          method: "providers.setEnabled",
-          version: { major: 2, minor: 1 },
-        },
-      },
+      PLAIN_DISPATCH,
     );
     return { ...profile, label };
   } catch {

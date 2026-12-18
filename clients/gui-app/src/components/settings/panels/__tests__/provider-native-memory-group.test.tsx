@@ -62,7 +62,7 @@ vi.mock("@/hooks/providers/use-providers-list-query", () => ({
 beforeEach(() => {
   recordNegotiatedHostManifest(HOST_ID, {
     "providers.setNativeMemory": { major: 1, minor: 0 },
-    "providers.list": { major: 10, minor: 8 },
+    "providers.list": { major: 10, minor: 18 },
   });
 });
 
@@ -111,7 +111,7 @@ function nativeSwitch(): HTMLElement {
 describe("<ProviderNativeMemoryGroup />", () => {
   it("renders nothing when the host does not advertise providers.setNativeMemory", () => {
     recordNegotiatedHostManifest(HOST_ID, {
-      "providers.list": { major: 10, minor: 8 },
+      "providers.list": { major: 10, minor: 18 },
     });
 
     render(<ProviderNativeMemoryGroup state={providerState({})} />);
@@ -119,22 +119,7 @@ describe("<ProviderNativeMemoryGroup />", () => {
     expect(screen.queryByTestId("provider-native-memory-group")).toBeNull();
   });
 
-  it("renders nothing when providers.list reports 10.7, even with nativeMemorySupported: true", () => {
-    recordNegotiatedHostManifest(HOST_ID, {
-      "providers.setNativeMemory": { major: 1, minor: 0 },
-      "providers.list": { major: 10, minor: 7 },
-    });
-
-    render(
-      <ProviderNativeMemoryGroup
-        state={providerState({ nativeMemorySupported: true })}
-      />,
-    );
-
-    expect(screen.queryByTestId("provider-native-memory-group")).toBeNull();
-  });
-
-  it("renders nothing when nativeMemorySupported is absent, even on a 10.8 host that supports the method", () => {
+  it("renders nothing when nativeMemorySupported is absent", () => {
     render(
       <ProviderNativeMemoryGroup
         state={providerState({ nativeMemorySupported: undefined })}

@@ -7,14 +7,10 @@ import { Info } from "lucide-react";
 import type { GuiHarnessOption } from "@traycer/protocol/host/index";
 import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
 import { Button } from "@/components/ui/button";
-import { useHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-method";
 import { useGuiHarnessesQuery } from "@/hooks/harnesses/use-gui-harness-catalog";
 import { useProvidersList } from "@/hooks/providers/use-providers-list-query";
 import { providerForHarness } from "@/components/settings/panels/auto-judge-selection";
-import {
-  providerAutoJudgeFor,
-  providersListReportsAutoJudge,
-} from "@/lib/providers/provider-auto-judge";
+import { providerAutoJudgeFor } from "@/lib/providers/provider-auto-judge";
 import { providerIdToGuiHarnessId } from "@/lib/provider-ordering";
 import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
 import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
@@ -27,22 +23,15 @@ import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
  * Read the way `ProviderJudgeSwitch` reads it: catalog rows with
  * `nativeAutoJudge` whose `providers.list` state is `"provider"` through
  * `providerAutoJudgeFor`. It never states a guess, so it renders nothing while
- * either list is loading, and nothing on a `providers.list` line too old to
- * report `autoJudge`, where every provider would read `"traycer"` whatever is
- * stored.
+ * either list is loading.
  */
-export function BuiltInReviewerPointer(props: {
-  readonly hostId: string | null;
-}): ReactNode {
-  const judgeReadable = providersListReportsAutoJudge(
-    useHostMethodSchemaVersion(props.hostId, "providers.list"),
-  );
+export function BuiltInReviewerPointer(): ReactNode {
   const harnesses = useGuiHarnessesQuery({ enabled: true, subscribed: true })
     .data?.harnesses;
   const providers = useProvidersList({ enabled: true, subscribed: true }).data
     ?.providers;
   const openProviderPermissions = useOpenProviderPermissions();
-  if (!judgeReadable || harnesses === undefined || providers === undefined) {
+  if (harnesses === undefined || providers === undefined) {
     return null;
   }
   const rows = selfReviewingRows(harnesses, providers);

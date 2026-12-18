@@ -510,7 +510,7 @@ describe("<RateLimitPopover /> Traycer provider enablement (integrated)", () => 
       },
     ]);
     recordNegotiatedHostManifest(mockLocalHostEntry.hostId, {
-      "providers.list": { major: 10, minor: 14 },
+      "providers.list": { major: 10, minor: 18 },
       "environment.status": { major: 1, minor: 1 },
       "environment.host.read": { major: 1, minor: 1 },
     });

@@ -36,21 +36,9 @@ describe("providerCustomCliPathHeldReason", () => {
 });
 
 describe("antigravityCliCustomPathHeldReason", () => {
-  it("returns the legacy agy_acp_server refusal when the host does not meet the CLI picker floors", () => {
-    const reason = antigravityCliCustomPathHeldReason({
-      hostSupportsCliPicker: false,
-      isServerPackTable: false,
-    });
-    expect(reason).toBe(
-      "Antigravity runs only its own ACP server (`agy_acp_server`), not the `agy` CLI, so a custom CLI path isn't supported.",
-    );
-    expect(reason).not.toMatch(/download/iu);
-  });
-
   it("returns the team-computer refusal when the host serves the legacy server pack table", () => {
     expect(
       antigravityCliCustomPathHeldReason({
-        hostSupportsCliPicker: true,
         isServerPackTable: true,
       }),
     ).toBe("Custom CLI paths aren't available on a team computer.");
@@ -59,7 +47,6 @@ describe("antigravityCliCustomPathHeldReason", () => {
   it("returns null on an active personal CLI host", () => {
     expect(
       antigravityCliCustomPathHeldReason({
-        hostSupportsCliPicker: true,
         isServerPackTable: false,
       }),
     ).toBeNull();

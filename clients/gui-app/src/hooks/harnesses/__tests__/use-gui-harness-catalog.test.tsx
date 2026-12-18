@@ -18,12 +18,7 @@ import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/moc
 import {
   MockHostMessenger,
   type MockMethodHandler,
-  type MockHostMessengerOptions,
 } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
-import {
-  HostMethodVersionUnsatisfiedError,
-  type HostRequestOptions,
-} from "@traycer-clients/shared/host-transport/host-messenger";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import type {
   GuiHarnessId,
@@ -31,7 +26,6 @@ import type {
   ListGuiAgentCommandsResponse,
   ListGuiAgentModelsResponse,
 } from "@traycer/protocol/host/index";
-import { AGENT_GUI_LIST_MODELS_PROFILE_REQUIRED_HOST_VERSION } from "@traycer/protocol/host";
 import type {
   RequestOfMethod,
   ResponseOfMethod,
@@ -1618,49 +1612,6 @@ describe('useGuiHarnessCatalogForClient modelsFetch: "cached-only"', () => {
     readonly queryClient: QueryClient;
     /** Harness ids of every `agent.gui.listModels` request, in arrival order. */
     readonly modelCalls: GuiHarnessId[];
-    readonly requiredModelFloors: Array<
-      HostRequestOptions["requiredHostMethodVersion"]
-    >;
-  }
-
-  class ScopedCatalogMessenger extends MockHostMessenger<HostRpcRegistry> {
-    constructor(
-      options: MockHostMessengerOptions<HostRpcRegistry>,
-      private readonly oldHost: boolean,
-      private readonly requiredModelFloors: Array<
-        HostRequestOptions["requiredHostMethodVersion"]
-      >,
-    ) {
-      super(options);
-    }
-
-    override async request<Method extends keyof HostRpcRegistry & string>(
-      method: Method,
-      params: RequestOfMethod<HostRpcRegistry, Method>,
-      options: HostRequestOptions,
-    ): Promise<ResponseOfMethod<HostRpcRegistry, Method>> {
-      const requirement = options.requiredHostMethodVersion;
-      if (method === "agent.gui.listModels") {
-        this.requiredModelFloors.push(requirement);
-        if (
-          this.oldHost &&
-          requirement !== null &&
-          requirement.method ===
-            AGENT_GUI_LIST_MODELS_PROFILE_REQUIRED_HOST_VERSION.method &&
-          (requirement.version.major > 1 ||
-            (requirement.version.major === 1 && requirement.version.minor > 1))
-        ) {
-          throw new HostMethodVersionUnsatisfiedError({
-            requirement,
-            negotiated: { major: 1, minor: 1 },
-            requestId: "req-old-host-managed-models",
-            method,
-            hostId: mockLocalHostEntry.hostId,
-          });
-        }
-      }
-      return super.request(method, params, options);
-    }
   }
 
   function createScopedFixture(
@@ -1671,15 +1622,11 @@ describe('useGuiHarnessCatalogForClient modelsFetch: "cached-only"', () => {
         ) => Promise<ListGuiAgentModelsResponse> | ListGuiAgentModelsResponse)
       | null,
     options: {
-      readonly oldHost?: boolean;
       readonly harnessRows?: ListGuiHarnessesResponse["harnesses"];
     },
   ): ScopedFixture {
     const queryClient = createAppQueryClient();
     const modelCalls: GuiHarnessId[] = [];
-    const requiredModelFloors: Array<
-      HostRequestOptions["requiredHostMethodVersion"]
-    > = [];
     let requestCounter = 0;
     const spine = new HostClient<HostRpcRegistry>({
       registry: hostRpcRegistry,
@@ -1688,28 +1635,24 @@ describe('useGuiHarnessCatalogForClient modelsFetch: "cached-only"', () => {
       invalidator: createHostQueryInvalidator(queryClient),
       findHostById: (hostId) =>
         hostId === mockLocalHostEntry.hostId ? mockLocalHostEntry : null,
-      messenger: new ScopedCatalogMessenger(
-        {
-          registry: hostRpcRegistry,
-          requestId: () => {
-            requestCounter += 1;
-            return `req-${String(requestCounter)}`;
-          },
-          handlers: {
-            "agent.gui.listHarnesses": () => ({
-              harnesses: options.harnessRows ?? harnesses(ids),
-            }),
-            "agent.gui.listModels": (params) => {
-              modelCalls.push(params.harnessId);
-              return listModelsHandler === null
-                ? modelsResponse(1)
-                : listModelsHandler(params);
-            },
+      messenger: new MockHostMessenger<HostRpcRegistry>({
+        registry: hostRpcRegistry,
+        requestId: () => {
+          requestCounter += 1;
+          return `req-${String(requestCounter)}`;
+        },
+        handlers: {
+          "agent.gui.listHarnesses": () => ({
+            harnesses: options.harnessRows ?? harnesses(ids),
+          }),
+          "agent.gui.listModels": (params) => {
+            modelCalls.push(params.harnessId);
+            return listModelsHandler === null
+              ? modelsResponse(1)
+              : listModelsHandler(params);
           },
         },
-        options.oldHost ?? false,
-        requiredModelFloors,
-      ),
+      }),
     });
     spine.setRequestContext(
       createRequestContextFixture({ origin: "renderer", bearerToken: "tok-1" }),
@@ -1720,7 +1663,7 @@ describe('useGuiHarnessCatalogForClient modelsFetch: "cached-only"', () => {
         {props.children}
       </QueryClientProvider>
     );
-    return { Wrapper, client, queryClient, modelCalls, requiredModelFloors };
+    return { Wrapper, client, queryClient, modelCalls };
   }
 
   function scopedModelsResponse(
@@ -1899,203 +1842,6 @@ describe('useGuiHarnessCatalogForClient modelsFetch: "cached-only"', () => {
     );
     expect(claude?.models).toHaveLength(0);
     expect(claude?.modelsLoading).toBe(false);
-  });
-
-  it("rechecks the per-request floor on invalidation, rejecting only managed rows while ambient rows stay usable", async () => {
-    const fixture = createScopedFixture(
-      ["opencode", "claude"],
-      scopedModelsResponse,
-      { oldHost: true },
-    );
-    const { result } = renderHook(
-      () =>
-        useGuiHarnessCatalogForClient(fixture.client, null, {
-          enabled: true,
-          subscribed: true,
-          modelsFetch: "all-harnesses",
-          modelProfile: { harnessId: "opencode", profileId: "profile-b" },
-        }),
-      { wrapper: fixture.Wrapper },
-    );
-
-    await waitFor(() => {
-      expect(
-        result.current.harnesses.find((entry) => entry.id === "claude")?.models,
-      ).toMatchObject([{ slug: "ambient-claude" }]);
-      expect(
-        result.current.harnesses.find((entry) => entry.id === "opencode")
-          ?.models,
-      ).toEqual([]);
-    });
-    expect(fixture.modelCalls).toEqual(["claude"]);
-    expect(fixture.requiredModelFloors).toEqual(
-      expect.arrayContaining([
-        null,
-        AGENT_GUI_LIST_MODELS_PROFILE_REQUIRED_HOST_VERSION,
-      ]),
-    );
-
-    await fixture.queryClient.invalidateQueries({
-      queryKey: hostQueryKeys.methodScope(
-        mockLocalHostEntry.hostId,
-        "agent.gui.listModels",
-      ),
-    });
-    await waitFor(() => {
-      expect(fixture.modelCalls).toEqual(["claude", "claude"]);
-      expect(
-        fixture.requiredModelFloors.filter(
-          (floor) =>
-            floor?.method ===
-              AGENT_GUI_LIST_MODELS_PROFILE_REQUIRED_HOST_VERSION.method &&
-            floor.version.major ===
-              AGENT_GUI_LIST_MODELS_PROFILE_REQUIRED_HOST_VERSION.version
-                .major &&
-            floor.version.minor ===
-              AGENT_GUI_LIST_MODELS_PROFILE_REQUIRED_HOST_VERSION.version.minor,
-        ),
-      ).toHaveLength(2);
-    });
-    expect(
-      result.current.harnesses.find((entry) => entry.id === "claude")?.models,
-    ).toMatchObject([{ slug: "ambient-claude" }]);
-    expect(
-      result.current.harnesses.find((entry) => entry.id === "opencode")?.models,
-    ).toEqual([]);
-  });
-
-  it("keeps a pending cached-only observer on the managed slot instead of borrowing warm ambient models", async () => {
-    const [pendingOpenCode] = harnesses(["opencode"]);
-    const [availableClaude] = harnesses(["claude"]);
-    const fixture = createScopedFixture(
-      ["opencode", "claude"],
-      scopedModelsResponse,
-      {
-        oldHost: true,
-        harnessRows: [
-          {
-            ...pendingOpenCode,
-            available: false,
-            availabilityPending: true,
-          },
-          availableClaude,
-        ],
-      },
-    );
-    const ambientOpenCode = renderHook(
-      () =>
-        useGuiHarnessModelsQueryForClient(fixture.client, "opencode", null, {
-          profileId: null,
-          enabled: true,
-          subscribed: true,
-        }),
-      { wrapper: fixture.Wrapper },
-    );
-    await waitFor(() => {
-      expect(ambientOpenCode.result.current.data?.models).toMatchObject([
-        { slug: "ambient-opencode" },
-      ]);
-    });
-    ambientOpenCode.unmount();
-    // This case is about the per-request host floor. App queries retry one
-    // generic failure after a delay, which would hide the terminal old-host
-    // rejection beyond waitFor's default window. Keep the tested request path
-    // intact and disable only query-level retries for this focused fixture.
-    const queryDefaults = fixture.queryClient.getDefaultOptions();
-    fixture.queryClient.setDefaultOptions({
-      ...queryDefaults,
-      queries: { ...queryDefaults.queries, retry: false },
-    });
-
-    const { result } = renderHook(
-      () => {
-        const managedOpenCode = useGuiHarnessModelsQueryForClient(
-          fixture.client,
-          "opencode",
-          null,
-          { profileId: "profile-b", enabled: true, subscribed: true },
-        );
-        const ambientClaude = useGuiHarnessModelsQueryForClient(
-          fixture.client,
-          "claude",
-          null,
-          { profileId: null, enabled: true, subscribed: true },
-        );
-        // Mount the cached-only catalog last so its disabled pending observer
-        // owns the shared query's final refetch options for the managed slot.
-        const catalog = useGuiHarnessCatalogForClient(fixture.client, null, {
-          enabled: true,
-          subscribed: true,
-          modelsFetch: "cached-only",
-          modelProfile: { harnessId: "opencode", profileId: "profile-b" },
-        });
-        return { managedOpenCode, ambientClaude, catalog };
-      },
-      { wrapper: fixture.Wrapper },
-    );
-
-    await waitFor(() => {
-      expect(result.current.managedOpenCode.error).toBeInstanceOf(
-        HostMethodVersionUnsatisfiedError,
-      );
-      expect(result.current.ambientClaude.data?.models).toMatchObject([
-        { slug: "ambient-claude" },
-      ]);
-    });
-    expect(
-      fixture.requiredModelFloors.filter(
-        (floor) =>
-          floor?.method ===
-            AGENT_GUI_LIST_MODELS_PROFILE_REQUIRED_HOST_VERSION.method &&
-          floor.version.major ===
-            AGENT_GUI_LIST_MODELS_PROFILE_REQUIRED_HOST_VERSION.version.major &&
-          floor.version.minor ===
-            AGENT_GUI_LIST_MODELS_PROFILE_REQUIRED_HOST_VERSION.version.minor,
-      ),
-    ).toHaveLength(1);
-    expect(
-      fixture.modelCalls.filter((harnessId) => harnessId === "opencode"),
-    ).toHaveLength(1);
-    const pendingEntry = result.current.catalog.harnesses.find(
-      (entry) => entry.id === "opencode",
-    );
-    expect(pendingEntry?.models).toEqual([]);
-    expect(pendingEntry?.available).toBe(false);
-
-    await fixture.queryClient.invalidateQueries({
-      queryKey: hostQueryKeys.methodScope(
-        mockLocalHostEntry.hostId,
-        "agent.gui.listModels",
-      ),
-    });
-    await waitFor(() => {
-      expect(
-        fixture.requiredModelFloors.filter(
-          (floor) =>
-            floor?.method ===
-              AGENT_GUI_LIST_MODELS_PROFILE_REQUIRED_HOST_VERSION.method &&
-            floor.version.major ===
-              AGENT_GUI_LIST_MODELS_PROFILE_REQUIRED_HOST_VERSION.version
-                .major &&
-            floor.version.minor ===
-              AGENT_GUI_LIST_MODELS_PROFILE_REQUIRED_HOST_VERSION.version.minor,
-        ),
-      ).toHaveLength(2);
-      expect(
-        fixture.modelCalls.filter((harnessId) => harnessId === "claude"),
-      ).toHaveLength(2);
-      expect(
-        fixture.modelCalls.filter((harnessId) => harnessId === "opencode"),
-      ).toHaveLength(1);
-    });
-    expect(
-      result.current.catalog.harnesses.find((entry) => entry.id === "opencode")
-        ?.models,
-    ).toEqual([]);
-    expect(
-      result.current.catalog.harnesses.find((entry) => entry.id === "claude")
-        ?.models,
-    ).toMatchObject([{ slug: "ambient-claude" }]);
   });
 
   it("reports modelsLoading for exactly the harness a targeted fetch is filling, while it is in flight", async () => {

@@ -1,8 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  downgradeRequestAcrossMajors,
-  upgradeRequestToVersion,
-} from "@traycer/protocol/framework/index";
+import { upgradeRequestToVersion } from "@traycer/protocol/framework/index";
 import { hostRpcRegistry } from "@traycer/protocol/host/index";
 import {
   providersListResponseSchema,
@@ -167,17 +164,6 @@ describe("the guarded profile writes", () => {
     expect(
       providersSetProfileEnabledRequestSchema.parse({ ...TOGGLE, ...PAIR }),
     ).toEqual(TOGGLE);
-  });
-
-  it("refuses to downgrade a guarded setEnabled request to major 1", () => {
-    expect(
-      downgradeRequestAcrossMajors(
-        hostRpcRegistry["providers.setEnabled"],
-        2,
-        1,
-        { ...REMOVE, ...PAIR },
-      ),
-    ).toMatchObject({ ok: false, error: { code: "DOWNGRADE_UNSUPPORTED" } });
   });
 });
 

@@ -38,6 +38,40 @@ vi.mock("@/hooks/environment/use-environment-host-read-query", () => ({
 vi.mock("@/hooks/environment/use-environment-list-query", () => ({
   useEnvironmentListQuery: () => servedEnvironmentPermission.environmentList,
 }));
+vi.mock(
+  "@/hooks/environment/use-environment-cloud",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/hooks/environment/use-environment-cloud")
+    >()),
+    useEnvironmentCloud: () => () => ({
+      authnBaseUrl: "https://authn.example.test/",
+      bearer: {
+        kind: "cloud" as const,
+        getBearerToken: () => "synthetic-test-bearer",
+      },
+      transport: (request: { readonly method: string }) =>
+        Promise.resolve(
+          request.method === "POST"
+            ? {
+                status: 201,
+                text: JSON.stringify({
+                  operationId: "00000000-0000-4000-8000-000000000001",
+                  endsAt: 2_000_000_000,
+                }),
+              }
+            : {
+                status: 200,
+                text: JSON.stringify({
+                  state: "consumed",
+                  mcpServerId: "00000000-0000-4000-8000-000000000002",
+                }),
+              },
+        ),
+      onOriginSignIn: () => true,
+    }),
+  }),
+);
 
 vi.mock("@/lib/host", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/host")>();
@@ -382,7 +416,7 @@ interface Rig {
 }
 
 const READY_HOST: HostOptions = {
-  nativeMutate: { major: 1, minor: 3 },
+  nativeMutate: { major: 1, minor: 6 },
   applied: [],
   promote: "ok",
 };
@@ -481,6 +515,14 @@ function renderPage(
     appliedAtRead: { status: [], providers: [] },
   };
   const handlers: MockHandlerMap<HostRpcRegistry> = {
+    "environment.host.read": () => ({
+      hostId: HOST_ID,
+      environment: served,
+      explicit: true,
+      enrolledByUserId: "user-me",
+      canUnbind: false,
+      sharingGeneration: 1,
+    }),
     "environment.status": () => {
       rig.appliedAtRead.status.push(rig.applied.length);
       return environmentStatusFixture({
@@ -893,39 +935,6 @@ describe("A `claude mcp add` entry on a provider's MCP tab", () => {
     expect(within(linear).queryByTestId(PERSONAL)).toBeNull();
   });
 
-  it("says where the entry is, with no button, on a host at nativeMutate 1.0", async () => {
-    listMock.servers = [mcpServer("github")];
-    const rig = renderPage("providers", mcpPage(), {
-      ...READY_HOST,
-      nativeMutate: { major: 1, minor: 0 },
-    });
-
-    const mark = await within(await mcpRow("github")).findByTestId(MARK);
-    expect(mark.textContent).toContain(`On ${HOST_NAME} only`);
-    expect(
-      within(mark).queryByRole("button", { name: "Add to Personal" }),
-    ).toBeNull();
-    await settle();
-    expect(rig.sent).toEqual([]);
-  });
-
-  // 1.2 is the line below `promoteToPersonal`, which refuses it.
-  it("says where the entry is, with no button, on a host at nativeMutate 1.2", async () => {
-    listMock.servers = [mcpServer("github")];
-    const rig = renderPage("providers", mcpPage(), {
-      ...READY_HOST,
-      nativeMutate: { major: 1, minor: 2 },
-    });
-
-    const mark = await within(await mcpRow("github")).findByTestId(MARK);
-    expect(mark.textContent).toContain(`On ${HOST_NAME} only`);
-    expect(
-      within(mark).queryByRole("button", { name: "Add to Personal" }),
-    ).toBeNull();
-    await settle();
-    expect(rig.sent).toEqual([]);
-  });
-
   it("offers no button on a host that does not negotiate providers.nativeMutate", async () => {
     listMock.servers = [mcpServer("github")];
     renderPage("providers", mcpPage(), {
@@ -1004,11 +1013,11 @@ describe("A skill on a provider's Skills tab", () => {
     expect(open.contains(mark)).toBe(false);
   });
 
-  it("says where the skill is, with no button, on a host at nativeMutate 1.0", async () => {
+  it("says where the skill is, with no button, on a host that does not negotiate providers.nativeMutate", async () => {
     listMock.skills = [skill("deploy")];
     const rig = renderPage("providers", skillsPage(), {
       ...READY_HOST,
-      nativeMutate: { major: 1, minor: 0 },
+      nativeMutate: null,
     });
 
     const mark = await within(await skillRow("deploy")).findByTestId(MARK);

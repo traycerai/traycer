@@ -20,18 +20,16 @@ import {
 } from "@/hooks/host/use-host-supports-method";
 import { useProvidersSetNativeSubagents } from "@/hooks/providers/use-providers-set-native-subagents-mutation";
 import { useProvidersList } from "@/hooks/providers/use-providers-list-query";
-import { providersListReportsNativeSubagents } from "@/lib/providers/provider-native-subagents";
 import { providerIdToGuiHarnessId } from "@/lib/provider-ordering";
 
 /**
  * Whether one provider's agents may start the provider's own built-in
  * subagents. Providers ▸ {provider} ▸ General is its only home.
  *
- * Drawn only when the surface's host can both READ the value back
- * (`providers.list@10.5`) and WRITE it (`providers.setNativeSubagents`, an
- * optional method): a switch the host cannot honour is worse than none, and
- * an older host has nothing new to configure. Both gates hold the render
- * until they can answer.
+ * Drawn only when the surface's host advertises both `providers.list` and
+ * `providers.setNativeSubagents` (an optional method): a switch the host
+ * cannot honour is worse than none. Both gates hold the render until they can
+ * answer.
  *
  * Holds the choice this window just made until the host's own echo of it
  * comes back through `providers.list`, exactly as `ProviderJudgeSwitch` does
@@ -48,9 +46,8 @@ export function ProviderNativeSubagentsGroup(props: {
     hostId,
     "providers.setNativeSubagents",
   );
-  const readable = providersListReportsNativeSubagents(
-    useHostMethodSchemaVersion(hostId, "providers.list"),
-  );
+  const readable =
+    useHostMethodSchemaVersion(hostId, "providers.list") !== null;
   const harnessId = providerIdToGuiHarnessId(providerId);
   const setNativeSubagents = useProvidersSetNativeSubagents(harnessId);
   const stored = props.state.nativeSubagents ?? true;

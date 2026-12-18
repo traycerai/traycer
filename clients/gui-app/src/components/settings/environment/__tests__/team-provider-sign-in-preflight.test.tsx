@@ -59,8 +59,8 @@ describe("Team Providers sign-in preflight", () => {
         "providers",
       );
       negotiateMethods({
-        "providers.startLogin": { major: 1, minor: 5 },
-        "providers.awaitLogin": { major: 2, minor: 5 },
+        "providers.startLogin": { major: 1, minor: 8 },
+        "providers.awaitLogin": { major: 2, minor: 7 },
       });
       await renderAdmittedTeamPage(harness);
 
@@ -115,8 +115,8 @@ describe("Team Providers sign-in preflight", () => {
       "providers",
     );
     negotiateMethods({
-      "providers.startLogin": { major: 1, minor: 5 },
-      "providers.awaitLogin": { major: 2, minor: 5 },
+      "providers.startLogin": { major: 1, minor: 8 },
+      "providers.awaitLogin": { major: 2, minor: 7 },
     });
     await renderAdmittedTeamPage(harness);
 
@@ -178,8 +178,8 @@ describe("Team Providers sign-in preflight", () => {
       "providers",
     );
     negotiateMethods({
-      "providers.startLogin": { major: 1, minor: 5 },
-      "providers.awaitLogin": { major: 2, minor: 5 },
+      "providers.startLogin": { major: 1, minor: 8 },
+      "providers.awaitLogin": { major: 2, minor: 7 },
     });
     await renderAdmittedTeamPage(harness);
 
@@ -228,8 +228,8 @@ describe("Team Providers sign-in preflight", () => {
         "providers",
       );
       negotiateMethods({
-        "providers.startLogin": { major: 1, minor: 5 },
-        "providers.awaitLogin": { major: 2, minor: 5 },
+        "providers.startLogin": { major: 1, minor: 8 },
+        "providers.awaitLogin": { major: 2, minor: 7 },
       });
       await renderAdmittedTeamPage(harness);
 

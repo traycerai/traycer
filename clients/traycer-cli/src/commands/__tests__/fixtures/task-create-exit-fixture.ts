@@ -112,7 +112,7 @@ const manifests = splitConnectionManifest(
 relay.floorRpcManifest = manifests.manifest;
 relay.optionalRpcManifest = manifests.optionalManifest;
 if (mode === "remote-incompatible") {
-  relay.optionalRpcManifest["agent.listHarnessModels"] = { major: 2, minor: 2 };
+  relay.optionalRpcManifest["agent.listHarnessModels"] = { major: 1, minor: 0 };
 }
 relay.unaryResponseFor = ({ method }) => ({
   result:
@@ -285,8 +285,8 @@ const server = Bun.serve({
         const optionalManifest = recordSchema.parse(frame.optionalManifest);
         if (mode === "remote-incompatible") {
           optionalManifest["agent.listHarnessModels"] = {
-            major: 2,
-            minor: 2,
+            major: 1,
+            minor: 0,
           };
         }
         socket.send(

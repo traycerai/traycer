@@ -158,7 +158,7 @@ describe("StopSharingSession over the real remote session", () => {
     },
   );
 
-  it("sends byte-identical legacy requests to a 10.11 computer and never reads providers.list", async () => {
+  it("sends byte-identical legacy requests when leave floors are absent and never reads providers.list", async () => {
     const harness = makeHarness(({ method }) => {
       if (method === "environment.move.stopPreview") {
         return successful(preview(null));
@@ -179,15 +179,15 @@ describe("StopSharingSession over the real remote session", () => {
     });
     setAdvertisedMethodVersion(harness.relay, "providers.startLogin", {
       major: 1,
-      minor: 4,
+      minor: 8,
     });
     setAdvertisedMethodVersion(harness.relay, "providers.awaitLogin", {
       major: 2,
-      minor: 3,
+      minor: 7,
     });
     setAdvertisedMethodVersion(harness.relay, "providers.list", {
       major: 10,
-      minor: 11,
+      minor: 18,
     });
     await renderSession(
       harness.client,
@@ -1446,86 +1446,70 @@ describe("Skip at Stop sharing removes only a shared account", () => {
 });
 
 describe("RemoteSession rechecks the leave floors after reconnect", () => {
-  it.each([
-    {
-      label: "the Preview 1.3 floor",
+  it("preflight-refuses the retained keep-mode Preview when the Preview 1.3 floor is withdrawn", async () => {
+    const method = "environment.move.stopPreview";
+    const version = { major: 1, minor: 2 };
+    const requirement = {
       method: "environment.move.stopPreview",
-      version: { major: 1, minor: 2 },
-      requirement: {
+      version: { major: 1, minor: 3 },
+    };
+    const harness = makeHarness(({ method: requestMethod }) => {
+      if (requestMethod === "environment.move.stopPreview")
+        return successful(preview([]));
+      if (requestMethod === "providers.list")
+        return successful(providerList([]));
+      return failed("E_UNEXPECTED", `unexpected method: ${requestMethod}`);
+    });
+    cacheProvidersList(harness, []);
+    await renderSession(
+      harness.client,
+      {
+        showListAfterStop: false,
+        showToaster: false,
+      },
+      null,
+    );
+    await screen.findByTestId("stop-sharing-managed-empty");
+    const keepPreviewKey = hostQueryKeys.method<
+      HostRpcRegistry,
+      "environment.move.stopPreview"
+    >(HOST_ID, "environment.move.stopPreview", {
+      profileMode: "keep-personal",
+    });
+    expect(harness.queryClient.getQueryData(keepPreviewKey)).toEqual(
+      preview([]),
+    );
+    expect(harness.observedHostRequests).toContainEqual({
+      method: "environment.move.stopPreview",
+      params: { profileMode: "keep-personal" },
+      requiredHostMethodVersion: {
         method: "environment.move.stopPreview",
         version: { major: 1, minor: 3 },
       },
-    },
-    {
-      label: "the separate targeted Await 2.4 prerequisite",
-      method: "providers.awaitLogin",
-      version: { major: 2, minor: 3 },
-      requirement: {
-        method: "providers.awaitLogin",
-        version: { major: 2, minor: 4 },
-      },
-    },
-  ] as const)(
-    "preflight-refuses the retained keep-mode Preview when $label is withdrawn",
-    async ({ method, version, requirement }) => {
-      const harness = makeHarness(({ method: requestMethod }) => {
-        if (requestMethod === "environment.move.stopPreview")
-          return successful(preview([]));
-        if (requestMethod === "providers.list")
-          return successful(providerList([]));
-        return failed("E_UNEXPECTED", `unexpected method: ${requestMethod}`);
-      });
-      cacheProvidersList(harness, []);
-      await renderSession(
-        harness.client,
-        {
-          showListAfterStop: false,
-          showToaster: false,
-        },
-        null,
-      );
-      await screen.findByTestId("stop-sharing-managed-empty");
-      const keepPreviewKey = hostQueryKeys.method<
-        HostRpcRegistry,
-        "environment.move.stopPreview"
-      >(HOST_ID, "environment.move.stopPreview", {
-        profileMode: "keep-personal",
-      });
-      expect(harness.queryClient.getQueryData(keepPreviewKey)).toEqual(
-        preview([]),
-      );
-      expect(harness.observedHostRequests).toContainEqual({
-        method: "environment.move.stopPreview",
-        params: { profileMode: "keep-personal" },
-        requiredHostMethodVersion: {
-          method: "environment.move.stopPreview",
-          version: { major: 1, minor: 3 },
-        },
-      });
+    });
 
-      cleanup();
-      await redialAtAdvertisedFloor(harness, method, version);
-      const previewCallsBeforeRetry = requestCount(
-        harness.relay,
-        "environment.move.stopPreview",
-      );
-      const hostCallsBeforeRetry = harness.observedHostRequests.length;
-      await harness.queryClient.refetchQueries({
-        queryKey: keepPreviewKey,
-        type: "all",
-      });
-      const refusal = harness.queryClient.getQueryState(keepPreviewKey)?.error;
-      expect(refusal).toBeInstanceOf(HostMethodVersionUnsatisfiedError);
-      expect(refusal).toMatchObject({ requirement, negotiated: version });
-      expect(requestCount(harness.relay, "environment.move.stopPreview")).toBe(
-        previewCallsBeforeRetry,
-      );
-      expect(harness.observedHostRequests).toHaveLength(hostCallsBeforeRetry);
-      expect(harness.queryClient.getQueryData(keepPreviewKey)).toEqual(
-        preview([]),
-      );
-    },
-  );
+    cleanup();
+    await redialAtAdvertisedFloor(harness, method, version);
+    const previewCallsBeforeRetry = requestCount(
+      harness.relay,
+      "environment.move.stopPreview",
+    );
+    const hostCallsBeforeRetry = harness.observedHostRequests.length;
+    await harness.queryClient.refetchQueries({
+      queryKey: keepPreviewKey,
+      type: "all",
+    });
+    const refusal = harness.queryClient.getQueryState(keepPreviewKey)?.error;
+    expect(refusal).toBeInstanceOf(HostMethodVersionUnsatisfiedError);
+    expect(refusal).toMatchObject({ requirement, negotiated: version });
+    expect(requestCount(harness.relay, "environment.move.stopPreview")).toBe(
+      previewCallsBeforeRetry,
+    );
+    expect(harness.observedHostRequests).toHaveLength(hostCallsBeforeRetry);
+    expect(harness.queryClient.getQueryData(keepPreviewKey)).toEqual(
+      preview([]),
+    );
+  });
 
   it("refuses Stop below 1.2 on the redialed connection through the real sheet mutation", async () => {
     const harness = makeHarness(({ method }) => {
@@ -1584,99 +1568,6 @@ describe("RemoteSession rechecks the leave floors after reconnect", () => {
           request.method === "environment.move.stop",
       ),
     ).toBe(false);
-  });
-
-  it("refuses targeted Start below 1.5 on the redialed connection through the real Add dialog", async () => {
-    const harness = makeHarness(({ method }) => {
-      if (method === "providers.cancelLogin")
-        return successful({ cancelled: true });
-      if (method === "providers.list") return successful(providerList([]));
-      return failed("E_UNEXPECTED", `unexpected method: ${method}`);
-    });
-    harness.session.start();
-    await vi.waitFor(() => expect(harness.session.isReady()).toBe(true));
-    mountLeaveTargetAddDialog(harness, "folder-one");
-    const addDialog = await screen.findByRole("dialog", {
-      name: "Add a profile",
-    });
-    const signIn = await within(addDialog).findByRole("button", {
-      name: "Sign in",
-    });
-    harness.armFloorDowngrade("providers.startLogin", {
-      major: 1,
-      minor: 4,
-    });
-
-    fireEvent.click(signIn);
-    await expectFloorRefusalAfterReconnect(harness, {
-      method: "providers.startLogin",
-      version: { major: 1, minor: 5 },
-    });
-    expect(harness.capturedFloorCalls).toHaveLength(1);
-    expect(harness.capturedFloorCalls[0]).toMatchObject({
-      method: "providers.startLogin",
-      params: {
-        target: { kind: "leave-to-local", profileId: "folder-one" },
-      },
-    });
-    expect(
-      harness.relay.unaryRequests.some(
-        (request, index) =>
-          harness.relay.unaryRequestConnectionIds[index] === 1 &&
-          request.method === "providers.startLogin",
-      ),
-    ).toBe(false);
-    expect(screen.getByRole("dialog", { name: "Add a profile" })).toBeTruthy();
-    expect(requestCount(harness.relay, "providers.list")).toBe(0);
-  });
-
-  it("refuses targeted Await below 2.4 on the redialed connection through the real Add dialog", async () => {
-    const harness = makeHarness(({ method }) => {
-      if (method === "providers.startLogin")
-        return successful(started("admission-one", null));
-      if (method === "providers.awaitLogin")
-        return successful(staged("folder-one"));
-      if (method === "providers.cancelLogin")
-        return successful({ cancelled: true });
-      if (method === "providers.list") return successful(providerList([]));
-      return failed("E_UNEXPECTED", `unexpected method: ${method}`);
-    });
-    harness.session.start();
-    await vi.waitFor(() => expect(harness.session.isReady()).toBe(true));
-    mountLeaveTargetAddDialog(harness, "folder-one");
-    const addDialog = await screen.findByRole("dialog", {
-      name: "Add a profile",
-    });
-    const signIn = await within(addDialog).findByRole("button", {
-      name: "Sign in",
-    });
-    harness.armFloorDowngrade("providers.awaitLogin", {
-      major: 2,
-      minor: 3,
-    });
-
-    fireEvent.click(signIn);
-    await expectFloorRefusalAfterReconnect(harness, {
-      method: "providers.awaitLogin",
-      version: { major: 2, minor: 4 },
-    });
-    expect(harness.capturedFloorCalls).toHaveLength(1);
-    expect(harness.capturedFloorCalls[0]?.method).toBe("providers.awaitLogin");
-    const startRequest = harness.relay.unaryRequests.find(
-      (request) => request.method === "providers.startLogin",
-    );
-    expect(startRequest?.params).toMatchObject({
-      target: { kind: "leave-to-local", profileId: "folder-one" },
-    });
-    expect(
-      harness.relay.unaryRequests.some(
-        (request, index) =>
-          harness.relay.unaryRequestConnectionIds[index] === 1 &&
-          request.method === "providers.awaitLogin",
-      ),
-    ).toBe(false);
-    expect(screen.getByRole("dialog", { name: "Add a profile" })).toBeTruthy();
-    expect(requestCount(harness.relay, "providers.list")).toBe(0);
   });
 
   it("carries a null-outcome reader wait through to a staged leave result", async () => {

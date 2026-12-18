@@ -55,9 +55,6 @@ vi.mock("@/hooks/host/use-reactive-host-readiness", () => ({
 const useHostSupportsMethodMock = vi.hoisted(() =>
   vi.fn((_hostId: string | null, _method: string): boolean => true),
 );
-const providersListVersion = vi.hoisted(() => ({
-  current: { major: 9, minor: 1 } as { major: number; minor: number } | null,
-}));
 const listHarnessesVersion = vi.hoisted(() => ({
   current: { major: 9, minor: 1 } as { major: number; minor: number } | null,
 }));
@@ -73,7 +70,6 @@ vi.mock("@/hooks/host/use-host-supports-method", () => ({
   useHostSupportsMethod: (hostId: string | null, method: string) =>
     useHostSupportsMethodMock(hostId, method),
   useHostMethodSchemaVersion: (_hostId: string | null, method: string) => {
-    if (method === "providers.list") return providersListVersion.current;
     if (method === "agent.gui.listHarnesses")
       return listHarnessesVersion.current;
     if (method === "autoJudge.get") return judgeGetVersion.current;
@@ -258,7 +254,6 @@ function providerProfile(profileId: string): ProviderProfile {
 
 afterEach(() => {
   vi.clearAllMocks();
-  providersListVersion.current = { major: 9, minor: 1 };
   listHarnessesVersion.current = { major: 9, minor: 1 };
   judgeGetVersion.current = null;
   useHostSupportsMethodMock.mockImplementation(() => true);
@@ -717,49 +712,6 @@ describe("useAutoJudgeBilling", () => {
     );
 
     expect(result.current).toBeNull();
-  });
-
-  describe("the writable-but-unreadable provider judge (providers.list stuck at 9.0)", () => {
-    it("returns null when the harness has a native judge but providers.list cannot report it", () => {
-      autoJudgeGetData = { selection: null };
-      providersListData = {
-        providers: [providerState({ autoJudge: "provider" })],
-      };
-      harnessesData = { harnesses: [harnessRow(true, null)] };
-      providersListVersion.current = { major: 9, minor: 0 };
-
-      const { result } = renderHook(() =>
-        useAutoJudgeBilling("host-b", CLAUDE_HARNESS_ID, "", null),
-      );
-
-      expect(result.current).toBeNull();
-    });
-
-    it("is unaffected by the same stuck providers.list when the harness has no native judge", () => {
-      autoJudgeGetData = {
-        selection: null,
-        effective: {
-          harnessId: "traycer",
-          model: JUDGE_MODEL_SLUG,
-          source: "default",
-        },
-      };
-      providersListData = {
-        providers: [providerState({ autoJudge: "provider" })],
-      };
-      harnessesData = { harnesses: [harnessRow(false, null)] };
-      providersListVersion.current = { major: 9, minor: 0 };
-
-      const { result } = renderHook(() =>
-        useAutoJudgeBilling("host-b", CLAUDE_HARNESS_ID, "", null),
-      );
-
-      expect(result.current).toEqual({
-        kind: "traycer",
-        modelLabel: JUDGE_MODEL_SLUG,
-        effortLabel: null,
-      });
-    });
   });
 
   describe("resolves the provider-native path from the catalog alone, without autoJudge.get", () => {

@@ -356,7 +356,7 @@ describe("Team Providers boundary and sign-in", () => {
       "providers",
     );
     negotiateMethods({
-      "providers.list": { major: 10, minor: 13 },
+      "providers.list": { major: 10, minor: 18 },
     });
     await waitFor(() => {
       expect(useAuthStore.getState().contextMetadata?.userId).toBe(
@@ -385,14 +385,9 @@ describe("Team Providers boundary and sign-in", () => {
     expect(screen.queryByRole("button", { name: "Manage" })).toBeNull();
   });
 
-  it.each([
-    { flow: "add", awaitMinor: 4, proceeds: false },
-    { flow: "add", awaitMinor: 5, proceeds: true },
-    { flow: "reauth", awaitMinor: 4, proceeds: false },
-    { flow: "reauth", awaitMinor: 5, proceeds: true },
-  ] as const)(
-    "requires awaitLogin 2.5 for team $flow (minor $awaitMinor)",
-    async ({ flow, awaitMinor, proceeds }) => {
+  it.each(["add", "reauth"] as const)(
+    "runs team %s sign-in with an environment target",
+    async (flow) => {
       teamProfileRecordHttpBoundary.list = {
         status: 200,
         body: teamProfileRecordsBody(
@@ -428,8 +423,8 @@ describe("Team Providers boundary and sign-in", () => {
         "providers",
       );
       negotiateMethods({
-        "providers.startLogin": { major: 1, minor: 5 },
-        "providers.awaitLogin": { major: 2, minor: awaitMinor },
+        "providers.startLogin": { major: 1, minor: 8 },
+        "providers.awaitLogin": { major: 2, minor: 7 },
       });
       await waitFor(() => {
         expect(useAuthStore.getState().contextMetadata?.userId).toBe(
@@ -446,19 +441,6 @@ describe("Team Providers boundary and sign-in", () => {
       const dialog = await screen.findByRole("dialog", {
         name: flow === "add" ? "Add a profile" : "Sign in again",
       });
-      if (!proceeds) {
-        expect(
-          within(dialog).getByText(
-            "This computer can't sign in for Acme. Use another computer.",
-          ),
-        ).toBeTruthy();
-        expect(
-          within(dialog).getByRole("button", { name: "Done" }),
-        ).toBeTruthy();
-        expect(harness.paramsOf("providers.startLogin")).toEqual([]);
-        expect(teamProfileRecordReadCount()).toBe(1);
-        return;
-      }
       if (flow === "add") {
         await userEvent.click(
           within(dialog).getByRole("button", { name: "Sign in" }),
@@ -518,7 +500,7 @@ describe("Team Providers boundary and sign-in", () => {
           "providers",
         );
         negotiateMethods({
-          "providers.startLogin": { major: 1, minor: 5 },
+          "providers.startLogin": { major: 1, minor: 8 },
           "providers.awaitLogin": { major: 2, minor: 7 },
         });
         await waitFor(() => {
@@ -615,7 +597,7 @@ describe("Team Providers boundary and sign-in", () => {
         "providers",
       );
       negotiateMethods({
-        "providers.startLogin": { major: 1, minor: 5 },
+        "providers.startLogin": { major: 1, minor: 8 },
         "providers.awaitLogin": { major: 2, minor: 7 },
       });
       await waitFor(() => {
@@ -696,8 +678,8 @@ describe("Team Providers boundary and sign-in", () => {
         "providers",
       );
       negotiateMethods({
-        "providers.startLogin": { major: 1, minor: 5 },
-        "providers.awaitLogin": { major: 2, minor: 5 },
+        "providers.startLogin": { major: 1, minor: 8 },
+        "providers.awaitLogin": { major: 2, minor: 7 },
       });
       await waitFor(() => {
         expect(useAuthStore.getState().contextMetadata?.userId).toBe(

@@ -6,7 +6,6 @@ import {
   type ReactNode,
   type SetStateAction,
 } from "react";
-import { AGENT_GUI_LIST_MODELS_PROFILE_REQUIRED_HOST_VERSION } from "@traycer/protocol/host";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import { GET_CHAT_RUN_SETTINGS_BATCH_MAX_IDS } from "@traycer/protocol/host/epic/chat-records";
 import type {
@@ -143,10 +142,6 @@ function HostWorkerModelsReader(props: {
     client,
     cacheKeyIdentity: undefined,
     requests: modelsRequests,
-    requiredHostMethodVersion: (request) =>
-      request.params.profileId === undefined
-        ? null
-        : AGENT_GUI_LIST_MODELS_PROFILE_REQUIRED_HOST_VERSION,
     responseTimeoutMs: CATALOG_LIST_RESPONSE_TIMEOUT_MS,
     options: {
       // A list once read is kept as the composer's are; a failed one is asked

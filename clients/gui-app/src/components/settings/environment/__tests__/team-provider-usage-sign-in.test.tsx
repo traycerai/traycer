@@ -228,8 +228,8 @@ async function mountTeamAntigravity(
   const providerMethodVersions = {
     "providers.list": { major: 10, minor: 20 },
     "host.getRateLimitUsage": { major: 6, minor: 1 },
-    "providers.startLogin": { major: 1, minor: 5 },
-    "providers.awaitLogin": { major: 2, minor: 5 },
+    "providers.startLogin": { major: 1, minor: 8 },
+    "providers.awaitLogin": { major: 2, minor: 7 },
     "providers.setProfileEnabled": { major: 1, minor: 1 },
   } as const;
   negotiateMethods(providerMethodVersions);

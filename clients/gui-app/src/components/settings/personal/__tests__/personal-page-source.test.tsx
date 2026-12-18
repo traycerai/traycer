@@ -470,15 +470,18 @@ function mountSection(options: {
   };
   windowHost.fakeAuthn = fakeAuthn;
   if (options.methods !== null) {
+    const versionForMethod = (
+      method: string,
+    ): { readonly major: number; readonly minor: number } => {
+      if (method === "providers.list") return { major: 10, minor: 20 };
+      if (method === "providers.fallbackPolicy.get")
+        return { major: 2, minor: 1 };
+      return { major: 1, minor: method === "environment.status" ? 1 : 0 };
+    };
     recordNegotiatedHostManifest(
       HOST_ID,
       Object.fromEntries(
-        options.methods.map((method) => [
-          method,
-          method === "providers.list"
-            ? { major: 10, minor: 20 }
-            : { major: 1, minor: method === "environment.status" ? 1 : 0 },
-        ]),
+        options.methods.map((method) => [method, versionForMethod(method)]),
       ),
     );
   }

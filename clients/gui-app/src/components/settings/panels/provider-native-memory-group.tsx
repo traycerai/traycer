@@ -21,22 +21,19 @@ import {
 } from "@/hooks/host/use-host-supports-method";
 import { useProvidersSetNativeMemory } from "@/hooks/providers/use-providers-set-native-memory-mutation";
 import { useProvidersList } from "@/hooks/providers/use-providers-list-query";
-import { providersListReportsNativeMemory } from "@/lib/providers/provider-native-memory";
 import { providerIdToGuiHarnessId } from "@/lib/provider-ordering";
 
 /**
  * Whether one provider's own memory is left as it ships for the sessions
  * Traycer launches. Providers ▸ {provider} ▸ General is its only home.
  *
- * Drawn only when the surface's host can READ the value back
- * (`providers.list@10.8`), WRITE it (`providers.setNativeMemory`, an optional
- * method), AND says it can enforce it for this provider
- * (`nativeMemorySupported`). The third gate is the one this switch adds over
- * its subagents neighbour, and it is the point: there is no prompt-level
- * fallback for memory, so a provider the host has no contract for must show
- * no control rather than one that would store a preference nothing acts on.
- * All three hold the render until they can answer, and an absent
- * `nativeMemorySupported` - every host below 10.8 - reads as cannot.
+ * Drawn only when the surface's host advertises `providers.list` and
+ * `providers.setNativeMemory` (an optional method), AND says it can enforce
+ * it for this provider (`nativeMemorySupported`). The third gate is the one
+ * this switch adds over its subagents neighbour, and it is the point: there
+ * is no prompt-level fallback for memory, so a provider the host has no
+ * contract for must show no control rather than one that would store a
+ * preference nothing acts on. All three hold the render until they can answer.
  *
  * That third answer is about the EXECUTABLE, not only the provider: the host
  * judges the binary it would actually run and reports cannot for a version
@@ -69,9 +66,8 @@ export function ProviderNativeMemoryGroup(props: {
     hostId,
     "providers.setNativeMemory",
   );
-  const readable = providersListReportsNativeMemory(
-    useHostMethodSchemaVersion(hostId, "providers.list"),
-  );
+  const readable =
+    useHostMethodSchemaVersion(hostId, "providers.list") !== null;
   const harnessId = providerIdToGuiHarnessId(providerId);
   const setNativeMemory = useProvidersSetNativeMemory(harnessId);
   const stored = props.state.nativeMemory ?? true;

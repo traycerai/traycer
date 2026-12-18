@@ -64,7 +64,7 @@ describe("Add a profile around one sign-in", () => {
     expect(auth.requests).toEqual([]);
   });
 
-  it.each([true, "10.11"] as const)(
+  it.each([true, false] as const)(
     "shows the existing account without recoloring it when offersSignIns is %s",
     async (offers) => {
       const row = workProfile();
@@ -73,15 +73,14 @@ describe("Add a profile around one sign-in", () => {
         offers,
         profilesBefore: [row],
         profilesAfter: [row],
-        outcome:
-          offers === true
-            ? { kind: "already-signed-in", profileId: PROFILE_ID }
-            : null,
+        outcome: offers
+          ? { kind: "already-signed-in", profileId: PROFILE_ID }
+          : null,
         echoedProfiles: [row],
         echoedExistingProfileId: PROFILE_ID,
       });
       await pressAccount();
-      if (offers === true) {
+      if (offers) {
         expect(await screen.findByText(ALREADY_SIGNED_IN)).toBeTruthy();
         expect(harness.listsAfterAwait()).toBe(1);
         expect(methodCount(harness.messenger.calls, "providers.list")).toBe(2);
@@ -204,7 +203,6 @@ describe("Add a profile around one sign-in", () => {
         profilesBefore: [],
         profilesAfter: [],
         outcome,
-        ownership: true,
       });
       await pressAccount();
       await expectAddDidNotFinish(harness);
@@ -222,7 +220,6 @@ describe("Add a profile around one sign-in", () => {
         profilesAfter: [],
         outcome,
         echoedProfiles: [signedIn],
-        ownership: true,
       });
       await pressAccount();
       await expectAddDidNotFinish(harness);
