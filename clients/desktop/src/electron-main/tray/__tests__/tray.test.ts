@@ -1079,6 +1079,49 @@ describe("DesktopTrayController menu structure", () => {
   // destroyed the native tray. Electron throws "Object has been destroyed"
   // on any call into a destroyed Tray, so every setter above must check
   // `this.tray.isDestroyed()` first and become a no-op rather than crash.
+  it("rebuilds for an epic change but skips equivalent snapshots", () => {
+    const controller = new DesktopTrayController(makeWindow(), trayImage(), {
+      onEpicSelected: null,
+      onCommand: null,
+    });
+    const tray = mostRecentTray();
+    const epic = { epicId: "e1", title: "Project", subtitle: "Running" };
+    controller.setEpics([epic]);
+    const menus = tray.contextMenus.length;
+
+    controller.setEpics([{ ...epic }]);
+    expect(tray.contextMenus).toHaveLength(menus);
+
+    controller.setEpics([{ ...epic, subtitle: "Finished" }]);
+    expect(tray.contextMenus).toHaveLength(menus + 1);
+  });
+
+  it("rebuilds for a presentation change but skips equivalent snapshots", () => {
+    const controller = new DesktopTrayController(makeWindow(), trayImage(), {
+      onEpicSelected: null,
+      onCommand: null,
+    });
+    const tray = mostRecentTray();
+    const account = { name: "Example", email: "person@example.invalid" };
+    const presentation = {
+      authStatus: "signed-in" as const,
+      account,
+      canCheckForUpdates: true,
+      hostUpdateAvailableVersion: null,
+    };
+    controller.setPresentation(presentation);
+    const menus = tray.contextMenus.length;
+
+    controller.setPresentation({ ...presentation, account: { ...account } });
+    expect(tray.contextMenus).toHaveLength(menus);
+
+    controller.setPresentation({
+      ...presentation,
+      hostUpdateAvailableVersion: "1.6.0",
+    });
+    expect(tray.contextMenus).toHaveLength(menus + 1);
+  });
+
   describe("dispose", () => {
     it("drives the native tray before dispose() - control for the no-op assertions below", () => {
       const controller = new DesktopTrayController(makeWindow(), trayImage(), {
