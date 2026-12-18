@@ -549,7 +549,7 @@ describe("SideStripNavRows", () => {
       ).toBe("Notifications");
     });
 
-    describe("over skill decisions and changed-without-approval notices", () => {
+    describe("over skill decisions and changed-without-approval lines", () => {
       afterEach(() => {
         resetSkillBell();
       });
@@ -563,6 +563,7 @@ describe("SideStripNavRows", () => {
           label: "Notifications, 1 needs attention",
           count: "1",
           tone: "attention",
+          quietDot: false,
         },
         {
           mix: "decisions and failures",
@@ -572,24 +573,27 @@ describe("SideStripNavRows", () => {
           label: "Notifications, 3 need attention",
           count: "3",
           tone: "attention",
+          quietDot: false,
         },
         {
-          mix: "notices only",
+          mix: "lines only",
           decisions: 0,
           notices: 2,
           failures: 0,
-          label: "Notifications, 2 changed without approval",
-          count: "2",
-          tone: "needs-you",
+          label: "Notifications, unread activity",
+          count: null,
+          tone: null,
+          quietDot: true,
         },
         {
-          mix: "decisions, notices and a failure",
+          mix: "decisions, lines and a failure",
           decisions: 1,
           notices: 2,
           failures: 1,
-          label: "Notifications, 2 changed without approval",
+          label: "Notifications, 2 need attention",
           count: "2",
-          tone: "needs-you",
+          tone: "attention",
+          quietDot: false,
         },
         {
           mix: "none",
@@ -599,10 +603,19 @@ describe("SideStripNavRows", () => {
           label: "Notifications",
           count: null,
           tone: null,
+          quietDot: false,
         },
       ])(
-        "$mix: says $label, with the count $count in $tone",
-        async ({ decisions, notices, failures, label, count, tone }) => {
+        "$mix: says $label, with the count $count in $tone and a quiet dot $quietDot",
+        async ({
+          decisions,
+          notices,
+          failures,
+          label,
+          count,
+          tone,
+          quietDot,
+        }) => {
           // A known summary: an unknown one adds "status unavailable" to the label.
           act(() => {
             useHostNotificationsStore.getState().applySnapshot({
@@ -619,8 +632,27 @@ describe("SideStripNavRows", () => {
           const pill = within(row).queryByTestId("side-strip-inbox-count");
           expect(pill?.textContent ?? null).toBe(count);
           expect(pill?.dataset.tone ?? null).toBe(tone);
+          expect(
+            within(row).queryByTestId("side-strip-inbox-quiet-dot") !== null,
+          ).toBe(quietDot);
         },
       );
+
+      it("counts only the tasks in amber when lines wait beside them", async () => {
+        renderStrip("left");
+        await screen.findByTestId("side-tab-strip");
+        seedApprovals(3);
+        act(() => {
+          seedSkillBell("test-user", { decisions: 0, notices: 2 });
+        });
+
+        const row = screen.getByRole("button", {
+          name: "Notifications, 3 need you",
+        });
+        const pill = within(row).getByTestId("side-strip-inbox-count");
+        expect(pill.textContent).toBe("3");
+        expect(pill.dataset.tone).toBe("needs-you");
+      });
     });
 
     it("shows the All tasks shortcut only when a binding exists", async () => {

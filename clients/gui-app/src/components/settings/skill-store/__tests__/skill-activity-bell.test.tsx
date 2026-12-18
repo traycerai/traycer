@@ -90,6 +90,7 @@ afterEach(() => {
   unmountSkillsPage();
   hasFocus?.mockRestore();
   hasFocus = null;
+  __resetHostNotificationsStoreForTests();
   useSkillChangeLinesStore.setState({ userId: null, lines: [] });
   useSettingsOpenIntentStore.setState({ intent: null, lastId: 0 });
 });
@@ -679,7 +680,7 @@ describe("while a changed-without-approval line's read is on its way", () => {
 });
 
 describe("the bell's Changed without approval line", () => {
-  it("names one skill, counts the line once, opens Activity, and then the line is gone", async () => {
+  it("names one skill, gives the bell its quiet dot and no number, opens Activity, and then the line is gone", async () => {
     const shell = new SkillStoreShell();
     const { readAt, at } = clock();
     showChanges(
@@ -698,6 +699,7 @@ describe("the bell's Changed without approval line", () => {
       ]),
     );
     shell.skills = [skillOn(TEAM_OWNER, "migrations", [WHOLE_ENVIRONMENT])];
+    knownEmptyFeed();
     mountBell(shell, [PERSONAL, TRAYCERAI]);
     const user = userEvent.setup();
 
@@ -709,11 +711,19 @@ describe("the bell's Changed without approval line", () => {
         name: "Integration head updated migrations",
       }),
     ).toEqual([line]);
+    // An unread line is unread activity: the bell's quiet dot, in no number.
+    const bell = screen.getByRole("button", {
+      name: "Notifications, unread activity",
+    });
     expect(
-      screen.getByRole("button", {
-        name: "Notifications, 1 changed without approval, status unavailable",
-      }),
+      within(bell).getByTestId("mobile-notifications-quiet-dot"),
     ).toBeTruthy();
+    expect(
+      within(bell).queryByTestId("mobile-notifications-attention-badge"),
+    ).toBeNull();
+    expect(
+      within(bell).queryByTestId("mobile-notifications-needs-you-badge"),
+    ).toBeNull();
     expect(document.querySelector("[data-sonner-toast]")).toBeNull();
 
     await user.click(line);
@@ -744,15 +754,11 @@ describe("the bell's Changed without approval line", () => {
         "You're all caught up",
       ),
     ).toBeTruthy();
-    // Still on the page, and named without the notice.
-    expect(
-      screen.getByRole("button", {
-        name: "Notifications, status unavailable",
-      }),
-    ).toBeTruthy();
+    // Still on the page, and named without the dot.
+    expect(screen.getByRole("button", { name: "Notifications" })).toBeTruthy();
   });
 
-  it("counts two skills as one line, and leaves out a change that does not count", async () => {
+  it("draws two skills as one line, and leaves out a change that does not count", async () => {
     const shell = new SkillStoreShell();
     const { readAt, at } = clock();
     showChanges(
@@ -795,6 +801,7 @@ describe("the bell's Changed without approval line", () => {
         ],
       ]),
     );
+    knownEmptyFeed();
     mountBell(shell, [PERSONAL, TRAYCERAI]);
 
     expect(
@@ -805,11 +812,9 @@ describe("the bell's Changed without approval line", () => {
     expect(
       screen.queryByRole("button", { name: /updated migrations/ }),
     ).toBeNull();
-    // Two skills are one line, so the bell says 1, not 2.
+    expect(screen.getAllByTestId("skill-change-line")).toHaveLength(1);
     expect(
-      screen.getByRole("button", {
-        name: "Notifications, 1 changed without approval, status unavailable",
-      }),
+      screen.getByRole("button", { name: "Notifications, unread activity" }),
     ).toBeTruthy();
   });
 
@@ -955,6 +960,7 @@ describe("the bell's Changed without approval line", () => {
         ],
       ]),
     );
+    knownEmptyFeed();
     mountBell(shell, [PERSONAL, TRAYCERAI, restored, places]);
 
     expect(
@@ -978,9 +984,7 @@ describe("the bell's Changed without approval line", () => {
       }),
     ).toBeTruthy();
     expect(
-      screen.getByRole("button", {
-        name: "Notifications, 4 changed without approval, status unavailable",
-      }),
+      screen.getByRole("button", { name: "Notifications, unread activity" }),
     ).toBeTruthy();
     expect(document.querySelector("[data-sonner-toast]")).toBeNull();
   });
@@ -1139,10 +1143,8 @@ describe("the bell's row for several skills waiting in one environment", () => {
     expect(
       within(group).getByText("traycerai · latest from Linter"),
     ).toBeTruthy();
-    // The newest change's age, not the older one's 30m.
-    expect(within(group).getByText("10m")).toBeTruthy();
-    // One Review for the row, not one for each skill.
-    expect(within(group).getByText("Review")).toBeTruthy();
+    // The newest change's age, not the older one's 30m, beside the body.
+    expect(within(rowAround(group)).getByText("10m")).toBeTruthy();
     const rows = within(needsAttentionSection()).getAllByTestId(
       /^skill-review(-environment)?-item$/,
     );
@@ -1271,7 +1273,7 @@ describe("the bell's row for several skills waiting in one environment", () => {
     ).toEqual(rows);
   });
 
-  it("keeps two team skills that only Personal has listed as two rows, and Review opens the change itself", async () => {
+  it("keeps two team skills that only Personal has listed as two rows, and pressing one opens the change itself", async () => {
     const shell = new SkillStoreShell();
     // Personal lists a team's skill that applies everywhere before the team's
     // own list holds it, but only the team's Needs approval list shows it.
@@ -1521,7 +1523,40 @@ describe("the bell's waiting rows, read by the person's seen moment", () => {
     expect(seenUpTo(world.shell, ENVIRONMENT_ID)).toEqual([world.at(10)]);
   });
 
-  it("reads an unread row when its Review opens, and the review opens", async () => {
+  it("draws a row without a Review button: its one button is named by its title and described by its detail", async () => {
+    mountWaitingWorld(waitingWorld());
+
+    const team = await waitingRowIn("Needs attention", ENVIRONMENT_ROW);
+    const personal = await waitingRowIn("Needs attention", REQUEST_ROW);
+
+    // The Skills page beside the bell has buttons of its own, Review among them.
+    const bell = within(needsAttentionSection());
+    expect(
+      bell.getByRole("button", {
+        name: "2 skills waiting for approval",
+        description: "traycerai · latest from Linter",
+      }),
+    ).toBe(team);
+    expect(bell.getByRole("button", { name: "journal" })).toBe(personal);
+    expect(bell.queryByText("Review")).toBeNull();
+  });
+
+  it("reads an unread environment row when it is pressed, and opens the team's Needs approval list", async () => {
+    const world = waitingWorld();
+    mountWaitingWorld(world);
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+
+    await user.click(await waitingRowIn("Needs attention", ENVIRONMENT_ROW));
+
+    expect(
+      await screen.findByRole("region", { name: "Needs approval" }),
+    ).toBeTruthy();
+    await waitFor(() =>
+      expect(seenUpTo(world.shell, ENVIRONMENT_ID)).toEqual([world.at(10)]),
+    );
+  });
+
+  it("reads an unread request's row when it is pressed, and opens its review", async () => {
     const world = waitingWorld();
     mountWaitingWorld(world);
     const user = userEvent.setup({ pointerEventsCheck: 0 });

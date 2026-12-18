@@ -12,7 +12,7 @@ import {
 export interface SkillBellMix {
   /** Changes waiting for the person's decision: each needs them. */
   readonly decisions: number;
-  /** Environments with a changed-without-approval line: each is counted, none needs a decision. */
+  /** Environments with a changed-without-approval line: each is unread activity, counted in no number. */
   readonly notices: number;
 }
 

@@ -18,6 +18,10 @@ import { createFakeRunnerHost } from "../../../../__tests__/create-fake-runner-h
 import { TestRouterProvider } from "../../../__tests__/with-test-router";
 import { NotificationEmissionController } from "@/components/layout/bridges/notification-emission-controller";
 import { createPhoneNotificationRig } from "@/components/layout/__tests__/phone-notification-test-rig";
+import {
+  resetSkillBell,
+  seedSkillBell,
+} from "@/components/notifications/__tests__/skill-bell-fixtures";
 import { NotificationsBell } from "@/components/notifications/notifications-bell";
 import { MobileNotificationsButton } from "@/components/notifications/mobile-notifications-button";
 import { MobileNavDrawer } from "@/components/layout/shell/mobile-nav-drawer";
@@ -139,6 +143,7 @@ function resetPlanes(): void {
   __resetAppLocalNotificationsStoreForTests();
   useCloudNotificationsStore.getState().reset();
   useNeedsYouTaskCountStore.setState({ count: 0 });
+  resetSkillBell();
   useSettingsStore.setState({
     notificationNotify: DEFAULT_NOTIFICATION_NOTIFY,
   });
@@ -400,6 +405,34 @@ describe("useAppIconBadge", () => {
     expectNoBellNumber();
     expect(screen.queryByTestId("notifications-quiet-dot")).toBeNull();
     expect(screen.queryByTestId("notifications-unknown-indicator")).toBeNull();
+    await expectPublished(counts, 0);
+  });
+
+  it("publishes the tasks alone while changed-without-approval lines wait, and nothing for the lines", async () => {
+    const counts: number[] = [];
+    await renderPublisher({
+      countSource: "bell",
+      drawer: false,
+      setCount: (count) => {
+        counts.push(count);
+        return Promise.resolve();
+      },
+    });
+
+    act(() => {
+      applyHostSummary(0, 0);
+      seedSkillBell(SIGNED_IN_PROFILE.userId, { decisions: 0, notices: 2 });
+      useNeedsYouTaskCountStore.setState({ count: NEEDS_YOU });
+    });
+    expect(renderedInteger("notifications-needs-you-count")).toBe(NEEDS_YOU);
+    await expectPublished(counts, NEEDS_YOU);
+
+    act(() => {
+      useNeedsYouTaskCountStore.setState({ count: 0 });
+    });
+    // The lines are left: a dot, which the icon does not carry.
+    expect(screen.getByTestId("notifications-quiet-dot")).toBeTruthy();
+    expectNoBellNumber();
     await expectPublished(counts, 0);
   });
 

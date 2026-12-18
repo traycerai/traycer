@@ -624,7 +624,11 @@ describe("the bell's skill requests", () => {
       screen.getByRole("listitem", { name: "Draft w-old env-team" }),
     ).toBeTruthy();
     expect(screen.queryByText("Quiet")).toBeNull();
-    expect(screen.getAllByRole("button", { name: "Review" })).toHaveLength(3);
+    // Each row's one button is named by its title: no Review button beside it.
+    expect(
+      screen.getAllByRole("button", { name: /^(Notes|Draft)$/ }),
+    ).toHaveLength(3);
+    expect(screen.queryByRole("button", { name: "Review" })).toBeNull();
   });
 
   it("shows the bell's list on the Skills page while that page's own read is still out", async () => {

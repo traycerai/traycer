@@ -2619,7 +2619,7 @@ describe("NotificationsPopover feed controls (T05)", () => {
         await screen.findByText("Needs attention"),
       );
       const unread = within(attention).getByTestId("skill-review-item");
-      expect(lookOf(unread, "notes")).toEqual({
+      expect(lookOf(feedRowOf(unread), "notes")).toEqual({
         dot: "shown",
         title: "medium",
       });
@@ -2638,7 +2638,7 @@ describe("NotificationsPopover feed controls (T05)", () => {
         "host:older",
       ]);
       const read = within(recent).getByTestId("skill-review-item");
-      expect(lookOf(read, "journal")).toEqual({
+      expect(lookOf(feedRowOf(read), "journal")).toEqual({
         dot: "hidden",
         title: "normal",
       });
@@ -2986,17 +2986,17 @@ function personalWaitingRequestOf(
 
 /** A waiting row's dot and the weight of its title, which say whether the person has read it. */
 function lookOf(
-  body: HTMLElement,
+  row: HTMLElement,
   title: string,
 ): {
   readonly dot: "shown" | "hidden";
   readonly title: "normal" | "medium";
 } {
-  const dot = body.querySelector(".bg-info");
+  const dot = row.querySelector(".bg-info");
   if (dot === null) throw new Error("A waiting row has no dot");
   return {
     dot: dot.classList.contains("invisible") ? "hidden" : "shown",
-    title: within(body).getByText(title).classList.contains("font-normal")
+    title: within(row).getByText(title).classList.contains("font-normal")
       ? "normal"
       : "medium",
   };

@@ -556,7 +556,7 @@ describe("MobileNavDrawer", () => {
       expect(row.querySelectorAll("[aria-hidden]:not(svg)")).toHaveLength(0);
     });
 
-    describe("over skill decisions and changed-without-approval notices", () => {
+    describe("over skill decisions and changed-without-approval lines", () => {
       beforeEach(() => {
         useAuthStore.setState({
           contextMetadata: { userId: "u1", username: "devansh" },
@@ -574,8 +574,8 @@ describe("MobileNavDrawer", () => {
           notices: 0,
           failures: 0,
           label: "Notifications, 1 notification needs attention",
-          amber: null,
           red: "1",
+          quietDot: false,
         },
         {
           mix: "decisions and failures",
@@ -583,26 +583,26 @@ describe("MobileNavDrawer", () => {
           notices: 0,
           failures: 2,
           label: "Notifications, 3 notifications need attention",
-          amber: null,
           red: "3",
+          quietDot: false,
         },
         {
-          mix: "notices only",
+          mix: "lines only",
           decisions: 0,
           notices: 2,
           failures: 0,
-          label: "Notifications, 2 changed without approval",
-          amber: "2",
+          label: "Notifications, unread activity",
           red: null,
+          quietDot: true,
         },
         {
-          mix: "decisions, notices and a failure",
+          mix: "decisions, lines and a failure",
           decisions: 1,
           notices: 2,
           failures: 1,
-          label: "Notifications, 2 changed without approval",
-          amber: "2",
-          red: null,
+          label: "Notifications, 2 notifications need attention",
+          red: "2",
+          quietDot: false,
         },
         {
           mix: "none",
@@ -610,12 +610,12 @@ describe("MobileNavDrawer", () => {
           notices: 0,
           failures: 0,
           label: "Notifications",
-          amber: null,
           red: null,
+          quietDot: false,
         },
       ])(
-        "$mix: says $label, amber $amber and red $red",
-        async ({ decisions, notices, failures, label, amber, red }) => {
+        "$mix: says $label, no amber, red $red and a quiet dot $quietDot",
+        async ({ decisions, notices, failures, label, red, quietDot }) => {
           seedSkillBell("u1", { decisions, notices });
           testState.bellState =
             failures === 0
@@ -624,14 +624,20 @@ describe("MobileNavDrawer", () => {
           renderDrawer();
 
           const row = await screen.findByRole("button", { name: label });
-          const amberCount = within(row).queryByTestId(
-            "mobile-nav-notifications-needs-you-count",
-          );
+          // The phone counts no tasks, and no line makes a number.
+          expect(
+            within(row).queryByTestId(
+              "mobile-nav-notifications-needs-you-count",
+            ),
+          ).toBeNull();
           const redCount = within(row).queryByTestId(
             "mobile-nav-notifications-attention-count",
           );
-          expect(amberCount?.textContent ?? null).toBe(amber);
           expect(redCount?.textContent ?? null).toBe(red);
+          expect(
+            within(row).queryByTestId("mobile-nav-notifications-quiet-dot") !==
+              null,
+          ).toBe(quietDot);
         },
       );
     });

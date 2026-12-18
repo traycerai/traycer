@@ -575,7 +575,7 @@ describe("NotificationsBell", () => {
     expect(screen.queryByTestId("notifications-needs-you-badge")).toBeNull();
   });
 
-  describe("over skill decisions and changed-without-approval notices", () => {
+  describe("over skill decisions and changed-without-approval lines", () => {
     beforeEach(() => {
       signInAsSkillBellUser();
     });
@@ -592,8 +592,8 @@ describe("NotificationsBell", () => {
         notices: 0,
         failures: 0,
         label: "Notifications, 1 notification needs attention",
-        amber: null,
         red: "1",
+        quietDot: false,
       },
       {
         mix: "decisions and failures",
@@ -601,26 +601,26 @@ describe("NotificationsBell", () => {
         notices: 0,
         failures: 2,
         label: "Notifications, 3 notifications need attention",
-        amber: null,
         red: "3",
+        quietDot: false,
       },
       {
-        mix: "notices only",
+        mix: "lines only",
         decisions: 0,
         notices: 2,
         failures: 0,
-        label: "Notifications, 2 changed without approval",
-        amber: "2",
+        label: "Notifications, unread activity",
         red: null,
+        quietDot: true,
       },
       {
-        mix: "decisions, notices and a failure",
+        mix: "decisions, lines and a failure",
         decisions: 1,
         notices: 2,
         failures: 1,
-        label: "Notifications, 2 changed without approval",
-        amber: "2",
-        red: null,
+        label: "Notifications, 2 notifications need attention",
+        red: "2",
+        quietDot: false,
       },
       {
         mix: "none",
@@ -628,12 +628,12 @@ describe("NotificationsBell", () => {
         notices: 0,
         failures: 0,
         label: "Notifications",
-        amber: null,
         red: null,
+        quietDot: false,
       },
     ])(
-      "$mix: says $label, amber $amber and red $red",
-      ({ decisions, notices, failures, label, amber, red }) => {
+      "$mix: says $label, no amber, red $red and a quiet dot $quietDot",
+      ({ decisions, notices, failures, label, red, quietDot }) => {
         seedSkillBell(SKILL_BELL_USER_ID, { decisions, notices });
         // A known summary: an unknown one adds "status unavailable" to the label.
         useHostNotificationsStore.getState().applySnapshot({
@@ -644,16 +644,37 @@ describe("NotificationsBell", () => {
         mountBell(createRunnerHost(), undefined);
 
         const bell = screen.getByRole("button", { name: label });
-        const amberBadge = within(bell).queryByTestId(
-          "notifications-needs-you-badge",
-        );
+        // No task needs the person, so no line makes an amber number.
+        expect(
+          within(bell).queryByTestId("notifications-needs-you-badge"),
+        ).toBeNull();
         const redBadge = within(bell).queryByTestId(
           "notifications-attention-badge",
         );
-        expect(amberBadge?.textContent ?? null).toBe(amber);
         expect(redBadge?.textContent ?? null).toBe(red);
+        expect(
+          within(bell).queryByTestId("notifications-quiet-dot") !== null,
+        ).toBe(quietDot);
       },
     );
+
+    it("counts only the tasks in amber when lines wait beside them", () => {
+      seedSkillBell(SKILL_BELL_USER_ID, { decisions: 0, notices: 2 });
+      useNeedsYouTaskCountStore.setState({ count: 3 });
+      useHostNotificationsStore.getState().applySnapshot({
+        attention: { entries: [], nextCursor: null },
+        recent: { entries: [], nextCursor: null },
+        summary: { unreadCount: 0, attentionCount: 0 },
+      });
+      mountBell(createRunnerHost(), undefined);
+
+      const bell = screen.getByRole("button", {
+        name: "Notifications, 3 need you",
+      });
+      expect(
+        within(bell).getByTestId("notifications-needs-you-badge").textContent,
+      ).toBe("3");
+    });
   });
 
   it("prints the number up to 99 and 99+ above it, on the failures' badge", () => {
