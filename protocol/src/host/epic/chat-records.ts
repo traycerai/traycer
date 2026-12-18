@@ -856,7 +856,7 @@ export type ChatRecordSummaryV113 = z.infer<typeof chatRecordSummaryV113Schema>;
  * Optional, and an ABSENT key is not `null`: it is a peer that does not say,
  * which a reader treats as written, so no row is hidden on a guess.
  */
-const chatRecordFirstMessageAtSchema = lazySchema(() =>
+export const chatRecordFirstMessageAtSchema = lazySchema(() =>
   z.number().int().nonnegative().nullable().optional(),
 );
 

@@ -3,6 +3,7 @@ import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import {
   chatKindSchema,
   chatOldHistorySchema,
+  chatRecordFirstMessageAtSchema,
 } from "@traycer/protocol/host/epic/chat-records";
 import {
   cloudChatSummarySchema,
@@ -44,6 +45,29 @@ export const listCloudChatsResponseV13Schema = lazySchema(() =>
 );
 export type ListCloudChatsResponseV13 = z.infer<
   typeof listCloudChatsResponseV13Schema
+>;
+
+/**
+ * The `@1.4` cloud chat summary: the `@1.3` summary plus `firstMessageAt`, as
+ * the owning host stated it on the chat's record row
+ * (`chatRecordFirstMessageAtSchema`): `null` when nothing was ever sent in the
+ * chat. Absent from a server or host that does not say, which a reader treats
+ * as written.
+ */
+export const cloudChatSummaryV14Schema = lazySchema(() =>
+  cloudChatSummaryV13Schema.extend({
+    firstMessageAt: chatRecordFirstMessageAtSchema,
+  }),
+);
+export type CloudChatSummaryV14 = z.infer<typeof cloudChatSummaryV14Schema>;
+
+export const listCloudChatsResponseV14Schema = lazySchema(() =>
+  z.object({
+    chats: z.array(cloudChatSummaryV14Schema),
+  }),
+);
+export type ListCloudChatsResponseV14 = z.infer<
+  typeof listCloudChatsResponseV14Schema
 >;
 
 export const resolveCloudChatHeadResponseV13Schema = lazySchema(() =>

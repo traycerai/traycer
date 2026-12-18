@@ -204,6 +204,12 @@ every peer that passes the compatibility epoch speaks it. On
 `epic.resolveCloudChatHead`, a 1.2 peer sends none of these keys and the 1.2
 summary is unchanged.
 
+`epic.listCloudChats` 1.4 adds optional `firstMessageAt` to a cloud chat
+summary, copied from the cloud row as the owning host stated it on the chat's
+record row (`epic.listChatRecords` 1.14, `host.chatRecords.subscribe` 1.13):
+`null` when nothing was ever sent in the chat. A 1.3 peer's rows upgrade with
+the key absent, which a caller reads as written, never as unwritten.
+
 ## Frozen epic-schema guard
 
 `epic-schema-surface-compat.test.ts` resolves the latest epic schema through the
