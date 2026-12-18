@@ -970,7 +970,7 @@ describe("the bell row's line for a waiting change", () => {
       line: "New skill · Scribe",
     },
     {
-      what: "a removal, though its place is all it changes",
+      what: "a removal that reads as a change of where it applies",
       change: { gone: true, changes: { text: false, places: true } },
       skill: {},
       line: "Removal · Scribe",

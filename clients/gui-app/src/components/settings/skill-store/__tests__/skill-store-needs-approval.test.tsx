@@ -122,8 +122,14 @@ describe("the Needs approval strip", () => {
         version: "w-b",
         by: byPerson("Dana"),
         gone: true,
-        places: [RELEASE_TASK],
         at: minutesAgo(15),
+      }),
+      waitingOn("gamma", {
+        version: "w-c",
+        by: byPerson("Dana"),
+        places: [RELEASE_TASK],
+        changes: { text: false, places: true },
+        at: minutesAgo(3),
       }),
     ];
     mountSkillsPageForPick(
@@ -135,19 +141,22 @@ describe("the Needs approval strip", () => {
 
     const strip = await screen.findByRole("region", { name: "Needs approval" });
     const bot = lineOf(strip, "alpha");
-    const person = lineOf(strip, "beta");
+    const removal = lineOf(strip, "beta");
+    const moved = lineOf(strip, "gamma");
 
     expect(bot.textContent).toMatch(
       /Change\s·\sScribe\s·\sfor Release bot\s·\s5m/,
     );
-    expect(person.textContent).toMatch(
-      /Removal\s·\sDana\s·\sin Release 2\.1\s·\s15m/,
+    expect(removal.textContent).toMatch(/Removal\s·\sDana\s·\s15m/);
+    expect(moved.textContent).toMatch(
+      /Where it applies\s·\sDana\s·\sin Release 2\.1\s·\s3m/,
     );
     // The mark sits beside the name of an agent who asked, and a person has none.
     expect(
       bot.querySelector(".lucide-bot")?.nextElementSibling?.textContent,
     ).toBe("Scribe · for Release bot");
-    expect(person.querySelector(".lucide-bot")).toBeNull();
+    expect(removal.querySelector(".lucide-bot")).toBeNull();
+    expect(moved.querySelector(".lucide-bot")).toBeNull();
   });
 
   it("opens the skill from its name on a line", async () => {
