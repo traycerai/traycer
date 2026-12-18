@@ -217,6 +217,9 @@ export function useSkillStoreWrite<TVariables>(
       queryClient.isMutating({
         mutationKey: skillStoreMutationKeys.onSkill(skillId),
       }) !== 0 ||
+      queryClient.isMutating({
+        mutationKey: skillStoreMutationKeys.bulkSettle(environmentId),
+      }) !== 0 ||
       (otherSkillId !== null &&
         queryClient.isMutating({
           mutationKey: skillStoreMutationKeys.onSkill(otherSkillId),
@@ -235,10 +238,13 @@ export function useSkillStoreWrite<TVariables>(
  * else's.
  */
 export function useSkillWriteOnItsWay(skillId: string | null): boolean {
-  return (
+  const single =
     useIsMutatingOf({ mutationKey: skillStoreMutationKeys.onSkill(skillId) }) >
-    0
-  );
+    0;
+  const bulk =
+    useIsMutatingOf({ mutationKey: skillStoreMutationKeys.anyBulkSettle() }) >
+    0;
+  return single || bulk;
 }
 
 function changedNotice(
@@ -734,6 +740,19 @@ export function useSkillBulkSettle(
     SkillBulkSettleInput
   > = (variables, options) => {
     if (queryClient.isMutating({ mutationKey }) !== 0) return;
+    const targetIds =
+      variables.choice === "accept"
+        ? variables.targets.map((target) => target.skill.skillId)
+        : variables.skills.map((skill) => skill.skillId);
+    if (
+      targetIds.some(
+        (id) =>
+          queryClient.isMutating({
+            mutationKey: skillStoreMutationKeys.onSkill(id),
+          }) !== 0,
+      )
+    )
+      return;
     written.mutate(variables, options);
   };
   return { ...written, mutate };

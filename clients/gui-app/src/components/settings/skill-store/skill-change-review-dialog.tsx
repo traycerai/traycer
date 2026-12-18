@@ -546,7 +546,14 @@ function CompetingNewSkillReview(props: {
                 ]}
                 onChange={(next) => setFrozen(next === "frozen")}
                 ariaLabel={ONCE_ACCEPTED}
-                disabled={!props.skill.reviewer}
+                disabled={!props.skill.reviewer || props.writing}
+              />
+              <InfoTip
+                label={
+                  props.skill.reviewer ? LOCK_TOOLTIP_ADMIN : LOCK_TOOLTIP_MEMBER
+                }
+                mark="info"
+                side="bottom"
               />
             </span>
           </div>

@@ -180,7 +180,7 @@ export function NeedsApproval(props: {
   }
   return (
     <AdminNeedsApproval
-      pickKey={props.pickKey}
+      key={props.pickKey}
       environment={props.environment}
       rows={props.rows}
       selectableRows={selectableRows}
@@ -229,7 +229,6 @@ function MemberNeedsApproval(props: {
 }
 
 function AdminNeedsApproval(props: {
-  readonly pickKey: string;
   readonly environment: SkillsPickEnvironment;
   readonly rows: readonly WaitingRow[];
   readonly selectableRows: readonly WaitingRow[];
@@ -242,12 +241,6 @@ function AdminNeedsApproval(props: {
   const [confirmState, setConfirmState] = useState<BulkConfirmState | null>(
     null,
   );
-  const [trackedPickKey, setTrackedPickKey] = useState(props.pickKey);
-  if (trackedPickKey !== props.pickKey) {
-    setTrackedPickKey(props.pickKey);
-    setSelectedIds(new Set());
-    setConfirmState(null);
-  }
   const bulkSettle = useSkillBulkSettle(environment.environmentId);
   const bulkPendingElsewhere = useSkillBulkSettlePending(
     environment.environmentId,
@@ -531,7 +524,7 @@ function NeedsApprovalRow(props: {
   return (
     <div
       className={cn(
-        "flex min-w-0 items-start gap-2.5 border-t border-border/60 px-3 py-1.5 hover:bg-foreground/5 @min-[40rem]/approval:min-h-10 @min-[40rem]/approval:items-center @min-[40rem]/approval:py-0",
+        "flex min-w-0 items-start gap-2.5 border-t border-border/60 px-3 py-1.5 hover:bg-foreground/5 @min-[47.5rem]/approval:min-h-10 @min-[47.5rem]/approval:items-center @min-[47.5rem]/approval:py-0",
         props.selected && "bg-foreground/5",
       )}
     >
@@ -540,7 +533,7 @@ function NeedsApprovalRow(props: {
           checked={props.selected}
           disabled={props.disabled}
           aria-label={`Select ${name}`}
-          className="mt-1 @min-[40rem]/approval:mt-0"
+          className="mt-1 @min-[47.5rem]/approval:mt-0"
           onCheckedChange={props.onToggle}
         />
       ) : null}
@@ -548,7 +541,7 @@ function NeedsApprovalRow(props: {
         type="button"
         disabled={props.disabled}
         onClick={props.onOpenReview}
-        className="grid min-w-0 flex-1 grid-cols-[minmax(0,max-content)_minmax(4.5rem,1fr)] items-center gap-x-2.5 gap-y-0.5 py-0.5 text-left text-ui-sm outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 @min-[40rem]/approval:min-h-10 @min-[40rem]/approval:grid-cols-[min(9.5rem,22%)_minmax(0,min(13rem,28%))_minmax(0,1fr)_minmax(0,min(11rem,22%))_minmax(4.5rem,min(22%,11rem))] @min-[40rem]/approval:py-1.5"
+        className="grid min-w-0 flex-1 grid-cols-[minmax(0,max-content)_minmax(4.5rem,1fr)] items-center gap-x-2.5 gap-y-0.5 py-0.5 text-left text-ui-sm outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 @min-[47.5rem]/approval:min-h-10 @min-[47.5rem]/approval:grid-cols-[min(9rem,20%)_minmax(0,min(12rem,24%))_minmax(0,1fr)_auto_auto] @min-[47.5rem]/approval:py-1.5"
       >
         <span
           className={cn(
@@ -558,7 +551,7 @@ function NeedsApprovalRow(props: {
         >
           {kindLabel}
         </span>
-        <span className="col-span-2 col-start-1 row-start-2 flex min-w-0 flex-wrap items-center gap-1.5 @min-[40rem]/approval:col-span-1 @min-[40rem]/approval:col-start-2 @min-[40rem]/approval:row-start-1 @min-[40rem]/approval:flex-nowrap">
+        <span className="col-span-2 col-start-1 row-start-2 flex min-w-0 flex-wrap items-center gap-1.5 @min-[47.5rem]/approval:col-span-1 @min-[47.5rem]/approval:col-start-2 @min-[47.5rem]/approval:row-start-1 @min-[47.5rem]/approval:flex-nowrap">
           <span className="min-w-0 truncate font-medium">{name}</span>
           {row.customized ? (
             <TooltipWrapper
@@ -573,10 +566,10 @@ function NeedsApprovalRow(props: {
             </TooltipWrapper>
           ) : null}
         </span>
-        <span className="col-span-2 col-start-1 row-start-3 min-w-0 truncate text-ui-xs text-muted-foreground @min-[40rem]/approval:col-span-1 @min-[40rem]/approval:col-start-3 @min-[40rem]/approval:row-start-1">
+        <span className="col-span-2 col-start-1 row-start-3 min-w-0 truncate text-ui-xs text-muted-foreground @min-[47.5rem]/approval:col-span-1 @min-[47.5rem]/approval:col-start-3 @min-[47.5rem]/approval:row-start-1">
           {row.descriptionLine}
         </span>
-        <span className="col-span-2 col-start-1 row-start-4 flex max-w-full min-w-0 justify-self-start overflow-hidden @min-[40rem]/approval:col-span-1 @min-[40rem]/approval:col-start-4 @min-[40rem]/approval:row-start-1 @min-[40rem]/approval:justify-self-end">
+        <span className="col-span-2 col-start-1 row-start-4 flex max-w-full min-w-0 justify-self-start overflow-hidden @min-[47.5rem]/approval:col-span-1 @min-[47.5rem]/approval:col-start-4 @min-[47.5rem]/approval:row-start-1 @min-[47.5rem]/approval:max-w-36 @min-[47.5rem]/approval:justify-self-end @min-[58rem]/approval:max-w-44">
           {reachPlaces === null ? null : (
             <SkillPlaceChip places={reachPlaces} owner={row.skill.owner} />
           )}
@@ -594,7 +587,7 @@ function WaitingRowAuthors(props: {
 }): ReactNode {
   const age = useCompactRelativeTime(props.latestAt);
   return (
-    <span className="col-start-2 row-start-1 flex max-w-full min-w-0 items-center justify-end overflow-hidden text-ui-xs whitespace-nowrap text-muted-foreground @min-[40rem]/approval:col-start-5">
+    <span className="col-start-2 row-start-1 flex max-w-full min-w-0 items-center justify-end overflow-hidden text-ui-xs whitespace-nowrap text-muted-foreground @min-[47.5rem]/approval:col-start-5 @min-[47.5rem]/approval:min-w-[4.5rem] @min-[47.5rem]/approval:max-w-36 @min-[58rem]/approval:max-w-44">
       <span className="flex min-w-0 items-center overflow-hidden">
         {props.changes.map((change, index) => (
           <Fragment key={change.version}>

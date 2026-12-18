@@ -703,13 +703,13 @@ function useReviewQueue(input: {
   const [decided, setDecided] = useState<ReviewShown | null>(null);
   const held = useHeldReview(input.open, input.shown, input.writing, decided);
   if (decided !== null) setDecided(null);
-  const shown = input.shown ?? held;
+  const shown = held ?? input.shown;
   const review = shown?.kind === "review" ? shown : null;
   // A held review has left the list, and keeps its place until it moves on.
   const counted =
     review !== null &&
     rows !== undefined &&
-    (held !== null || isListed(review, rows));
+    ((input.shown === null && held !== null) || isListed(review, rows));
   return {
     shown,
     steps: counted
@@ -756,17 +756,27 @@ function useHeldReview(
 ): ReviewShown | null {
   const [lastShown, setLastShown] = useState<ReviewShown | null>(null);
   const review = shown?.kind === "review" ? shown : null;
+  // Keep the review body and footer stable while its own decision is in flight,
+  // even if a background refetch adds or removes a sibling waiting change.
+  if (writing && reviewOf(lastShown, open)) return lastShown;
   if (review !== null && !sameChange(review, lastShown)) setLastShown(review);
   if (review !== null) return null;
   if (decided !== null) return decided;
-  return writing && reviewOf(lastShown, open) ? lastShown : null;
+  return null;
 }
 
 function sameChange(review: ReviewShown, other: ReviewShown | null): boolean {
+  if (other === null) return false;
+  if (
+    review.skill.skillId !== other.skill.skillId ||
+    review.change.version !== other.change.version
+  )
+    return false;
+  const a = review.skill.waiting;
+  const b = other.skill.waiting;
   return (
-    other !== null &&
-    review.skill.skillId === other.skill.skillId &&
-    review.change.version === other.change.version
+    a.length === b.length &&
+    a.every((entry, index) => entry.version === b[index].version)
   );
 }
 
