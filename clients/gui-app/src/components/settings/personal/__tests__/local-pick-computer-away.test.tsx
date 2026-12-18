@@ -92,7 +92,10 @@ import {
   usePersonalHostScope,
 } from "@/components/settings/host-scope/use-host-scope";
 import { PersonalPageFrame } from "@/components/settings/personal/personal-page-frame";
-import { ProvidersSettingsPanel } from "@/components/settings/panels/providers-settings-panel";
+import {
+  McpServersSettingsPanel,
+  ProvidersSettingsPanel,
+} from "@/components/settings/panels/providers-settings-panel";
 import { serveComputer } from "@/lib/host/test-support/serving-computer";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { SettingsPanelForSection } from "@/components/settings/settings-modal-content";
@@ -312,6 +315,13 @@ const PAGES: readonly EnvironmentPage[] = [
     Panel: ShellSettingsPanel,
     ownFailure: "Couldn't read this host's shell settings.",
     body: () => screen.findByRole("button", { name: "Add a variable" }),
+  },
+  {
+    name: "Connectors",
+    section: "mcp-servers",
+    Panel: McpServersSettingsPanel,
+    ownFailure: "Connecting to the remote host…",
+    body: () => screen.findByText("No providers reported by the host."),
   },
 ];
 
@@ -671,7 +681,7 @@ const MOVE_IN_PROGRESS_CASES: ReadonlyArray<{
     line: "the move's progress",
     testId: "host-settings-card-progress",
     status: environmentStatusFixture({
-      principal: { kind: "personal" },
+      principal: null,
       planes: { records: "local", broker: "local", room: "local" },
       consent: null,
       setup: { stage: "moving_settings", state: "running" },

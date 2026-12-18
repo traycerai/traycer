@@ -604,7 +604,19 @@ export function updateCheckManifest(version: string): HostAvailableManifest {
   };
 }
 
-export function overviewHostDirectoryFixture() {
+/** The slice of a host binding's directory the Overview's hooks read. */
+export interface OverviewHostDirectory {
+  readonly findById: (hostId: string) => HostDirectoryEntry | null;
+  readonly getLocalEntry: () => HostDirectoryEntry | null;
+  readonly getLocalHostId: () => string | null;
+  readonly list: () => Promise<readonly HostDirectoryEntry[]>;
+  readonly onChange: (listener: () => void) => {
+    readonly dispose: () => void;
+  };
+  readonly refresh: () => Promise<readonly HostDirectoryEntry[]>;
+}
+
+export function overviewHostDirectoryFixture(): OverviewHostDirectory {
   return {
     findById: (_hostId: string): HostDirectoryEntry | null => null,
     getLocalEntry: () => null,

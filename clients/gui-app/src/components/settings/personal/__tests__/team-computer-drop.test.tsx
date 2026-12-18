@@ -481,6 +481,7 @@ function expectNoReplacement(frames: PageFrames): void {
     [],
   );
   expect(frames.mentionsOfOther).toEqual([]);
+  expect(frames.openRowsNamingOther).toEqual([]);
 }
 
 /** The omission is written while the page's read is held; then the read ends. */

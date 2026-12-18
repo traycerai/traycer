@@ -475,6 +475,11 @@ export interface PageFrames {
    * team by design.
    */
   readonly mentionsOfOther: readonly string[];
+  /**
+   * Every time the host list marked D's row as the open one (`aria-current`),
+   * which is the list's own statement of which computer the page shows.
+   */
+  readonly openRowsNamingOther: readonly string[];
 }
 
 /** The text a node adds inside the host detail pane, outside the list. */
@@ -486,6 +491,22 @@ function detailPaneText(node: Node): string {
   return Array.from(element.querySelectorAll(selector))
     .map((pane) => pane.textContent)
     .join(" ");
+}
+
+const OPEN_ROW_SELECTOR =
+  '[data-testid^="hosts-list-row-"][aria-current="true"]';
+
+/** The text of each open host-list row at or under `node` that names D. */
+function openRowsNamingOther(node: Node): readonly string[] {
+  const element = node instanceof Element ? node : node.parentElement;
+  if (element === null) return [];
+  const rows = [
+    ...(element.matches(OPEN_ROW_SELECTOR) ? [element] : []),
+    ...Array.from(element.querySelectorAll(OPEN_ROW_SELECTOR)),
+  ];
+  return rows
+    .map((row) => row.textContent)
+    .filter((text) => text.includes(OTHER_HOST_NAME));
 }
 
 /**
@@ -504,6 +525,7 @@ export function watchPage(): {
     notices: [],
     hostNames: [],
     mentionsOfOther: [],
+    openRowsNamingOther: [],
   };
   let dropped: PageFrames | null = null;
   const noteName = (node: Node): void => {
@@ -530,24 +552,30 @@ export function watchPage(): {
     const detailText = detailPaneText(node);
     if (detailText.includes(OTHER_HOST_NAME))
       frames.mentionsOfOther.push(detailText);
+    frames.openRowsNamingOther.push(...openRowsNamingOther(node));
     noteName(node);
   };
-  const observer = new MutationObserver((records) => {
-    for (const record of records) {
-      if (record.type === "characterData") note(record.target);
-      record.addedNodes.forEach(note);
+  // The open marker moves by attribute: the row is already in the list.
+  const noteRecord = (record: MutationRecord): void => {
+    if (record.type === "attributes") {
+      frames.openRowsNamingOther.push(...openRowsNamingOther(record.target));
+      return;
     }
+    if (record.type === "characterData") note(record.target);
+    record.addedNodes.forEach(note);
+  };
+  const observer = new MutationObserver((records) => {
+    records.forEach(noteRecord);
   });
   observer.observe(document.body, {
     childList: true,
     subtree: true,
     characterData: true,
+    attributes: true,
+    attributeFilter: ["aria-current"],
   });
   const drain = (): void => {
-    observer.takeRecords().forEach((record) => {
-      if (record.type === "characterData") note(record.target);
-      record.addedNodes.forEach(note);
-    });
+    observer.takeRecords().forEach(noteRecord);
   };
   // The store changes before React renders for it, so the DOM drained here is
   // still the page that showed the choice.
@@ -563,6 +591,7 @@ export function watchPage(): {
       notices: [...frames.notices],
       hostNames: [...frames.hostNames],
       mentionsOfOther: [...frames.mentionsOfOther],
+      openRowsNamingOther: [...frames.openRowsNamingOther],
     };
   });
   pageWatchers.push(() => {
@@ -589,6 +618,9 @@ export function watchPage(): {
         hostNames: frames.hostNames.slice(dropped?.hostNames.length ?? 0),
         mentionsOfOther: frames.mentionsOfOther.slice(
           dropped?.mentionsOfOther.length ?? 0,
+        ),
+        openRowsNamingOther: frames.openRowsNamingOther.slice(
+          dropped?.openRowsNamingOther.length ?? 0,
         ),
       };
     },

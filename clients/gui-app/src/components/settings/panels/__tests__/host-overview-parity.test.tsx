@@ -18,12 +18,25 @@ vi.mock("@/components/settings/host-scope/use-host-scope", async () => {
   const { hostScopeFixture } =
     await import("@/components/settings/host-scope/host-scope-fixture");
   return {
+    WINDOW_HOST_SELECTION: {
+      scopedHostId: null,
+      setScopedHostId: () => undefined,
+      defaultsToFirstHost: false,
+    },
     useHostScope: () => hostScopeFixture(scopeOverrides.current),
+    // The Overview's upgrade card counts the window's computers through the
+    // scope for the window's own selection.
+    useHostScopeFor: () => hostScopeFixture(scopeOverrides.current),
   };
 });
 
 const hostBindingMock = vi.hoisted(
-  (): { current: { readonly hostClient: unknown } | null } => ({
+  (): {
+    current: {
+      readonly hostClient: unknown;
+      readonly directory: OverviewHostDirectory;
+    } | null;
+  } => ({
     current: null,
   }),
 );
@@ -51,7 +64,9 @@ import { HostSettingsPanel } from "@/components/settings/panels/host-settings-pa
 import { HOST_OVERVIEW_TABS } from "@/components/settings/panels/host-overview.definitions";
 import {
   buildOverviewHostFixture,
+  overviewHostDirectoryFixture,
   selectHostOverviewTab,
+  type OverviewHostDirectory,
 } from "@/components/settings/panels/__tests__/host-overview-test-support";
 
 afterEach(() => {
@@ -304,7 +319,10 @@ async function renderOverviewSnapshot(options: {
     status: "ready",
     client: fixture.client,
   };
-  hostBindingMock.current = { hostClient: fixture.client };
+  hostBindingMock.current = {
+    hostClient: fixture.client,
+    directory: overviewHostDirectoryFixture(),
+  };
 
   const runnerHost: IRunnerHost = new MockRunnerHost({
     signInUrl: "https://example.invalid/signin",

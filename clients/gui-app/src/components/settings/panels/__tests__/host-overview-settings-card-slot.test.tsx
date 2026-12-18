@@ -1,6 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { EnvironmentStatusResponseV11 } from "@traycer/protocol/host/environment-schemas";
 import type { EnvironmentHostBinding } from "@traycer/protocol/host/environment/contracts";
@@ -43,6 +43,23 @@ vi.mock("@/hooks/host/use-host-supports-method", () => ({
   useHostMethodSupport: () => reads.bindingSupport,
   useHostMethodSchemaVersion: () => null,
 }));
+
+// The upgrade card counts the window's hosts through the scope, which needs a
+// runner host this suite does not mount.
+vi.mock(
+  "@/components/settings/host-scope/use-host-scope",
+  async (importOriginal) => {
+    const { hostScopeFixture } =
+      await import("@/components/settings/host-scope/host-scope-fixture");
+    const scope = hostScopeFixture({});
+    return {
+      ...(await importOriginal<
+        typeof import("@/components/settings/host-scope/use-host-scope")
+      >()),
+      useHostScopeFor: () => scope,
+    };
+  },
+);
 
 const BINDING: EnvironmentHostBinding = {
   hostId: "host-a",
@@ -210,11 +227,10 @@ describe("<HostOverviewSettingsCardSlot />", () => {
 
     mount(true, "host-a");
 
-    expect(
-      screen.getByText("Runs its own settings, not in Personal yet"),
-    ).toBeTruthy();
-    fireEvent.click(screen.getByRole("combobox", { name: "Environment" }));
-    expect(screen.getByText("Personal")).toBeTruthy();
+    expect(screen.getByTestId("host-settings-source").textContent).toContain(
+      "Local · settings stay on A computer",
+    );
+    expect(screen.getByTestId("host-environment-move-personal")).toBeTruthy();
   });
 
   it("renders a Local row when status is supported and host binding is unsupported", () => {
@@ -227,9 +243,9 @@ describe("<HostOverviewSettingsCardSlot />", () => {
 
     mount(true, "host-a");
 
-    expect(
-      screen.getByText("Runs its own settings, not in Personal yet"),
-    ).toBeTruthy();
+    expect(screen.getByTestId("host-settings-source").textContent).toContain(
+      "Local · settings stay on A computer",
+    );
   });
 
   it("keeps the row's skeleton while binding support is unknown", () => {
