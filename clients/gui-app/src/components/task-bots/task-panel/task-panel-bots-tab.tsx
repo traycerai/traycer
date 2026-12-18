@@ -19,7 +19,7 @@ import { useMutationStateOf } from "@/hooks/use-mutation-state-of";
 import { Lock, Plus } from "lucide-react";
 import { WorkingDots } from "@/components/layout/tabs/side-strip/task-list-row";
 import { UnreadWord } from "@/components/layout/tabs/side-strip/unread-word";
-import { useSurfaceNotificationIndicatorState } from "@/components/notifications/notification-indicator-context";
+import { useUnreadReply } from "@/components/notifications/notification-indicator-context";
 import {
   rowControlSize,
   SIDEBAR_REVEAL_HIGHLIGHT_CLASS,
@@ -936,10 +936,10 @@ function TaskBotFlatRow(props: {
   // Read under the chat's own host, as its Failed is; a chat with none is not.
   const rowChat = thread?.chat ?? bot.chat;
   const unreadReply =
-    useSurfaceNotificationIndicatorState(
+    useUnreadReply(
       { epicId: props.epicId, chatId: rowChat.id },
       rowChat.hostId,
-    ).unreadDone && rowChat.hostId !== null;
+    ) && rowChat.hostId !== null;
   const unread = useThreadReadStore((state) =>
     thread === null
       ? unreadReply
@@ -1115,8 +1115,14 @@ function TaskBotRow(props: {
         >
           <div className="flex min-w-0 items-center gap-1.5">
             {powers === "set-aside" ? (
-              <span className="min-w-0 truncate text-ui-sm text-foreground">
+              <span
+                className={cn(
+                  "min-w-0 truncate text-ui-sm text-foreground",
+                  props.unread && "font-semibold",
+                )}
+              >
                 {title}
+                {props.unread ? <UnreadWord /> : null}
               </span>
             ) : (
               <NeedsYouRowTooltip label={needsYouLabel(bot.state, powers)}>
@@ -1245,6 +1251,11 @@ function ArchivedThreadsRow(props: {
   );
 }
 
+/** A thread row's tone: bold at full strength for an unread reply, else muted. */
+function threadToneClass(unread: boolean): string {
+  return unread ? "font-semibold text-foreground" : "text-foreground/75";
+}
+
 function TaskThreadRow(props: {
   readonly epicId: string;
   readonly tabId: string;
@@ -1301,7 +1312,7 @@ function TaskThreadRow(props: {
           THREAD_ROW_ELBOW_CLASS,
           props.first && THREAD_FIRST_CLASS,
           THREAD_ROW_BODY_CLASS,
-          "text-foreground/75",
+          threadToneClass(props.unread),
           cursorClass,
           isDragging && "opacity-60",
         )}
@@ -1310,6 +1321,7 @@ function TaskThreadRow(props: {
         <Lock className="size-3 shrink-0" aria-hidden />
         {externalMark}
         <ThreadRowTitle title={title} powers={powers} shown={inDrawer} />
+        {props.unread ? <UnreadWord /> : null}
         <span className="contents" onPointerDown={stopRowDrag}>
           <ReportIssueAction
             context={setAsideReportContext("thread")}
@@ -1343,7 +1355,7 @@ function TaskThreadRow(props: {
           inDrawer && "pe-10",
           "hover:bg-foreground/6 focus-visible:ring-3 focus-visible:ring-ring/50",
           SIDEBAR_REVEAL_HIGHLIGHT_CLASS,
-          props.unread ? "font-semibold text-foreground" : "text-foreground/75",
+          threadToneClass(props.unread),
           inFront && !props.outranked && "bg-foreground/6",
           cursorClass,
           isDragging && "opacity-60",

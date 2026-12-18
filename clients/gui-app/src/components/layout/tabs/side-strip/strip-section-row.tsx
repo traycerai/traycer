@@ -36,11 +36,11 @@ export function needsYouLineOf(
 
 /**
  * How a section styles a row: a Needs you or failed To review row is a
- * two-line row with a bold title, a Working row one line of normal weight, an
- * Idle row one line of muted text. An unread reply's To review row is one line
- * with a bold title, which says it. An expanded Needs you row whose agents
- * below say every request is one line too. A split pair's half keeps the
- * weight and draws no second line: its pair's row carries that.
+ * two-line row, a Working row one line, an Idle row one line of muted text.
+ * An unread reply's To review row is one line: its bold title says it. An
+ * expanded Needs you row whose agents below say every request is one line
+ * too. A split pair's half draws no second line: its pair's row carries that.
+ * No section makes a title bold; only an unread reply does.
  */
 export function sectionStyleOf(
   row: StripTaskRow,
@@ -51,13 +51,13 @@ export function sectionStyleOf(
     case "needs-you": {
       const line = half ? null : needsYouLineOf(row, group);
       return {
-        title: "strong",
+        title: "normal",
         detail: line === null ? null : <NeedsYouDetail row={line} />,
       };
     }
     case "to-review":
       return {
-        title: "strong",
+        title: "normal",
         detail:
           half || row.outcome === "done" ? null : <ToReviewDetail row={row} />,
       };

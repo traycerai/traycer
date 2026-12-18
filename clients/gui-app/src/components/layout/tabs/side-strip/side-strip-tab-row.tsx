@@ -214,7 +214,9 @@ export function SideStripTabRow(props: {
 /**
  * The card body a row or tile opens when it is not showing the title alone. The
  * Activity rail's tile has no second line of its own, so the card of a task
- * that needs the person carries the one its row would.
+ * that needs the person carries the one its row would. An expanded row's card
+ * leaves out an unread reply: the row's bold title says it, and the card is
+ * the row's description, so saying it again would repeat it.
  */
 function fullCardOf(input: {
   readonly tab: HeaderTab;
@@ -244,7 +246,11 @@ function fullCardOf(input: {
     <SideTabHoverCardBody
       title={title}
       epicId={tab.kind === "epic" ? tab.epicId : null}
-      badge={input.badge}
+      badge={
+        input.variant === "expanded" && input.badge === "unread"
+          ? null
+          : input.badge
+      }
       agents={input.agents}
     />
   );

@@ -74,12 +74,13 @@ export interface SideTabDisclosure {
 
 /**
  * What the Activity view's sections change about an expanded row: the title's
- * weight and tone, and, on a Needs you or To review row, the second line that
- * makes it a 52px two-line row. The Layered view passes `null`.
+ * tone, and, on a Needs you or failed To review row, the second line that
+ * makes it a 52px two-line row. The title's weight is never the section's: it
+ * is bold for an unread reply alone (`unread`). The Layered view passes `null`.
  */
 export interface SideRowSection {
-  /** `strong` is a loud row's bold title, `muted` an idle one's. */
-  readonly title: "strong" | "normal" | "muted";
+  /** `muted` is an idle row's title. */
+  readonly title: "normal" | "muted";
   /** The second line, or `null` on a one-line row. */
   readonly detail: ReactNode | null;
 }
@@ -585,7 +586,7 @@ function ExpandedContent(
         SIDE_TAB_TITLE_CLASS,
         "flex min-w-0 items-center",
         detail === null && "flex-1",
-        (props.section?.title === "strong" || props.unread) && "font-semibold",
+        props.unread && "font-semibold",
       )}
     >
       {typeof props.title === "string" ? (
