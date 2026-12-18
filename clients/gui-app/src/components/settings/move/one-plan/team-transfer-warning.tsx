@@ -12,13 +12,18 @@ import {
  * of the review's "move out later" line. A pointer resting on it, a press or a
  * tap, and Enter or Space each open it; Escape or a press outside closes it.
  * Focus alone never opens it: Radix gives focus back to the mark when it
- * closes, and the dialog may focus the mark first.
+ * closes, and the dialog may focus the mark first. A hover-opened one leaves
+ * focus where it was, on opening and on closing.
  */
 export function TeamTransferWarning(): ReactNode {
   const [open, setOpen] = useState(false);
   // Opened by a resting pointer, and closed again when it leaves; a press
   // keeps it open.
   const byHover = useRef(false);
+  // How this opening began, still true once the pointer has left: a pointer
+  // that only rested on the mark never moved focus, so closing must not move
+  // it to the mark either.
+  const openedByHover = useRef(false);
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
@@ -30,6 +35,7 @@ export function TeamTransferWarning(): ReactNode {
           onPointerEnter={(event) => {
             if (event.pointerType !== "mouse") return;
             byHover.current = true;
+            openedByHover.current = true;
             setOpen(true);
           }}
           onPointerLeave={() => {
@@ -41,6 +47,7 @@ export function TeamTransferWarning(): ReactNode {
             // A press opens it and keeps it open, never toggles it shut.
             event.preventDefault();
             byHover.current = false;
+            openedByHover.current = false;
             setOpen(true);
           }}
         >
@@ -52,6 +59,11 @@ export function TeamTransferWarning(): ReactNode {
         onOpenAutoFocus={(event) => {
           // A resting pointer reads it; it must not take the keyboard's place.
           if (byHover.current) event.preventDefault();
+        }}
+        onCloseAutoFocus={(event) => {
+          // Radix gives focus to the mark on close; after a hover it was
+          // never there, so the control that had it keeps it.
+          if (openedByHover.current) event.preventDefault();
         }}
         data-testid="one-plan-move-team-warning-content"
       >

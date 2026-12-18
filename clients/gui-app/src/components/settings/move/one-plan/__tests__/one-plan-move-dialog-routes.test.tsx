@@ -936,13 +936,21 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
     await macrotask();
     expect(closed()).toBe(true);
 
-    // A resting pointer opens it, and leaving closes it for good.
+    // A resting pointer opens it, and leaving closes it for good. Focus stays
+    // on the control that had it, not pulled to the mark.
+    const confirm = screen.getByTestId("one-plan-move-confirm");
+    act(() => {
+      confirm.focus();
+    });
+    expect(document.activeElement).toBe(confirm);
     await user.hover(mark);
     await expectOpen();
+    expect(document.activeElement).toBe(confirm);
     await user.unhover(mark);
     await macrotask();
     await macrotask();
     expect(closed()).toBe(true);
+    expect(document.activeElement).toBe(confirm);
   });
 
   it.each([
