@@ -19,7 +19,10 @@ import {
   type MessageSessionHarness,
 } from "./message-session-harness";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
-import { conflictChatNotice } from "@/lib/bots-in-tasks/chat-powers";
+import {
+  conflictChatNotice,
+  unavailableAccessNotice,
+} from "@/lib/bots-in-tasks/chat-powers";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import { usePendingSandboxSendStore } from "@/stores/sandboxes/pending-sandbox-send-store";
 import { CHAT_KIND_CONFLICT_CODE } from "@traycer/protocol/host/agent/gui/subscribe";
@@ -210,6 +213,38 @@ describe("PendingSandboxSends access verdict dispatch gating", () => {
       expect(warnSpy).toHaveBeenCalledTimes(1);
       const [toastMessage, toastOptions] = warnSpy.mock.calls[0] ?? [];
       expect(toastMessage).toBe(conflictChatNotice("chat"));
+      expect(toastOptions?.cancel).toMatchObject({ label: "Report issue" });
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it("surfaces a reportable unavailable-access toast and refuses the pending send on CHAT_ACCESS_UNAVAILABLE", async () => {
+    useDesktopDialogStore.setState({ reportIssueAvailable: true });
+    const warnSpy = vi.spyOn(toast, "warning");
+    try {
+      session.openAsOwner();
+
+      mountInChat();
+      await waitFor(() => {
+        expect(sendFrames()).toHaveLength(1);
+      });
+      const sent = sendFrames()[0];
+
+      session.rejectSend(
+        sent.clientActionId,
+        "Chat access unavailable",
+        "CHAT_ACCESS_UNAVAILABLE",
+      );
+
+      await waitFor(() => {
+        expect(
+          usePendingSandboxSendStore.getState().sends[SEND_ID]?.dispatch,
+        ).toBeNull();
+      });
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      const [toastMessage, toastOptions] = warnSpy.mock.calls[0] ?? [];
+      expect(toastMessage).toBe(unavailableAccessNotice("chat"));
       expect(toastOptions?.cancel).toMatchObject({ label: "Report issue" });
     } finally {
       warnSpy.mockRestore();

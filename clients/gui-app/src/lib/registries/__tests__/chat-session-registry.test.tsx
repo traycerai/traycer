@@ -1370,7 +1370,8 @@ const STORE_READS: Record<
     s.queuedSteerRestartConfirmationSupported(),
   queuedWorktreeIntentProtocolSupported: (s) =>
     s.queuedWorktreeIntentProtocolSupported,
-  accessPublicationProtocolSupported: (s) => s.accessVerdict.kind === "pending",
+  accessPublicationProtocolSupported: (s) =>
+    s.publication?.kind === "unavailable",
 };
 
 describe("the production chat stream client factory forwards every probe", () => {
@@ -1602,10 +1603,44 @@ describe("the production chat stream client factory forwards every probe", () =>
         .spyOn(ChatStreamClient.prototype, probe)
         .mockReturnValue(true);
       const fake = new FakeStreamClient(true);
-      const handle = await openChat(`chat-probe-${probe}`, fake);
+      const chatId = `chat-probe-${probe}`;
+      const handle = await openChat(chatId, fake);
 
       await waitFor(() => {
         expect(handle.store.getState().connectionStatus).toBe("open");
+      });
+      const baseSnapshot = snapshotEnvelope([], []);
+      const parsedSnapshot = openChatWindowedSnapshotSchema.parse(
+        baseSnapshot.snapshot,
+      );
+      act(() => {
+        fake.sessions[0]?.emit(
+          {
+            kind: "snapshot",
+            hasBinaryPayload: false,
+            epicId: handle.epicId,
+            chatId,
+            snapshot: {
+              chat: {
+                ...parsedSnapshot.chat,
+                id: chatId,
+                messages: [],
+                events: [],
+              },
+              access: parsedSnapshot.access,
+              queue: parsedSnapshot.queue,
+              runStatus: "idle",
+              activeTurn: null,
+              pendingApprovals: [],
+              pendingInterviews: [],
+              worktreeBinding: null,
+              missingWorktreePaths: [],
+              pendingFileEditApprovals: [],
+              accumulatedFileChanges: [],
+            },
+          },
+          null,
+        );
       });
       expect(STORE_READS[probe](handle.store.getState())).toBe(true);
       expect(spy).toHaveBeenCalled();

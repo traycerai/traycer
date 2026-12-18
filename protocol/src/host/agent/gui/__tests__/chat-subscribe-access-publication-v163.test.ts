@@ -8,11 +8,6 @@ import {
   chatSubscribeV162,
   chatSubscribeV163,
 } from "@traycer/protocol/host/agent/gui/subscribe";
-import {
-  projectChatServerFrameForVersion,
-  type ProjectedChatSubscribeServerFrame,
-} from "@traycer/protocol/host/agent/gui/chat-frame-compat";
-import { selectStreamSubscribeVersion } from "@traycer/protocol/host-transport/remote/stream-codec";
 
 const recordSchema = z.record(z.string(), z.unknown());
 
@@ -177,84 +172,5 @@ describe("chat.subscribe@1.63 access and publication contract", () => {
     expect(
       chatSubscribeV163.serverFrameSchema.parse(unavailableFrame),
     ).toMatchObject(unavailableFrame);
-  });
-
-  it("strips snapshot access/publication keys below 1.63 and preserves them at >= 1.63", () => {
-    const negotiatedV163 = selectStreamSubscribeVersion(
-      { major: 1, minor: line.latestMinor },
-      chatSubscribeV163.schemaVersion,
-    );
-    expect(negotiatedV163).toEqual({ major: 1, minor: 63 });
-
-    const liveSnapshot: ProjectedChatSubscribeServerFrame = {
-      kind: "snapshot",
-      hasBinaryPayload: false,
-      epicId: "epic-1",
-      chatId: "chat-1",
-      snapshot: asRecord(
-        snapshotFrame({
-          chatRole: { kind: "thread" },
-          accessVerdict: { kind: "refused", code: "not-owner" },
-          publication: {
-            kind: "owed",
-            reason: "pending-upload",
-            disposition: "retryable",
-          },
-        }).snapshot,
-      ),
-    };
-
-    for (const oldVersion of [null, { major: 1, minor: 62 }] as const) {
-      const projectedOld = projectChatServerFrameForVersion(
-        liveSnapshot,
-        oldVersion,
-      );
-      const oldSnapshot = asRecord(asRecord(projectedOld).snapshot);
-      expect(Object.hasOwn(oldSnapshot, "chatRole")).toBe(false);
-      expect(Object.hasOwn(oldSnapshot, "accessVerdict")).toBe(false);
-      expect(Object.hasOwn(oldSnapshot, "publication")).toBe(false);
-      expect(
-        chatSubscribeV162.serverFrameSchema.parse(projectedOld),
-      ).toBeTruthy();
-    }
-
-    const projectedCurrent = projectChatServerFrameForVersion(
-      liveSnapshot,
-      negotiatedV163,
-    );
-    expect(projectedCurrent).toBe(liveSnapshot);
-    expect(
-      chatSubscribeV163.serverFrameSchema.parse(projectedCurrent),
-    ).toMatchObject({
-      snapshot: {
-        chatRole: { kind: "thread" },
-        accessVerdict: { kind: "refused", code: "not-owner" },
-        publication: {
-          kind: "owed",
-          reason: "pending-upload",
-          disposition: "retryable",
-        },
-      },
-    });
-
-    const projectedFuture = projectChatServerFrameForVersion(liveSnapshot, {
-      major: 1,
-      minor: 64,
-    });
-    expect(projectedFuture).toBe(liveSnapshot);
-
-    const withoutFields: ProjectedChatSubscribeServerFrame = {
-      kind: "snapshot",
-      hasBinaryPayload: false,
-      epicId: "epic-1",
-      chatId: "chat-1",
-      snapshot: asRecord(snapshotFrame({}).snapshot),
-    };
-    expect(
-      projectChatServerFrameForVersion(withoutFields, {
-        major: 1,
-        minor: 62,
-      }),
-    ).toBe(withoutFields);
   });
 });

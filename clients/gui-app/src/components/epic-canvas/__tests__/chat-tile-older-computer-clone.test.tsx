@@ -28,6 +28,10 @@ import {
   __getOpenEpicRegistryForTests,
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
+import {
+  recordNegotiatedHostMethods,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
 import type { ChatSandboxState } from "@/lib/sandboxes/chat-sandbox-state";
 import { sessionRunSettings } from "./../renderers/clone-retry-settings";
@@ -152,6 +156,7 @@ vi.mock("@/hooks/agent/use-host-reachability", async (importActual) => {
 });
 
 beforeEach(() => {
+  resetNegotiatedManifests();
   resetQueueEditTileTest();
   hostState.turnRunning = false;
   cloneOffer.calls = [];
@@ -165,6 +170,7 @@ beforeEach(() => {
   liveCloneFixture.current = null;
 });
 afterEach(() => {
+  resetNegotiatedManifests();
   liveCloneFixture.current?.spine.dispose();
   liveCloneFixture.current = null;
   cleanUpQueueEditTileTest();
@@ -222,6 +228,9 @@ interface Setup {
 /** A chat set up on a `1.63` or older `<1.63` stream. */
 async function openChat(input: Setup): Promise<void> {
   hostState.accessPublicationSupported = !input.olderHost;
+  if (input.olderHost) {
+    recordNegotiatedHostMethods(CHAT_ARTIFACT.hostId, ["epic.listChatRecords"]);
+  }
   if (input.tileOwner === undefined) renderChatTile();
   else renderChatTileForOwner(input.tileOwner);
   await waitFor(() => {
@@ -404,6 +413,7 @@ describe("a chat that states no kind, on a computer this app reached that runs a
     cloneOffer.real = true;
     hostState.sessionSettings = null;
     hostState.accessPublicationSupported = false;
+    recordNegotiatedHostMethods(CHAT_ARTIFACT.hostId, ["epic.listChatRecords"]);
     const session = listedCloneSession(EPIC_ID);
     onTestFinished(() => session.dispose());
     handleHostIds.set(session, TASK_HOST);
@@ -542,6 +552,16 @@ describe("a chat that states no kind, on a computer this app reached that runs a
 
     expect(screen.getByText(OLDER_NOTICE)).not.toBeNull();
     expect(screen.getByTestId("chat-older-computer-update")).not.toBeNull();
+    expect(cloneButton()).toBeNull();
+  });
+
+  it("never offers the older-computer Update or Clone notice to a non-owner viewer on an older computer", async () => {
+    chatHarness.install("viewer", []);
+    await openChat(OLDER_BY_HANDSHAKE);
+
+    expect(screen.getByText("Read-only viewer.")).not.toBeNull();
+    expect(screen.queryByText(OLDER_NOTICE)).toBeNull();
+    expect(screen.queryByTestId("chat-older-computer-update")).toBeNull();
     expect(cloneButton()).toBeNull();
   });
 });

@@ -2099,12 +2099,9 @@ function chatTileAccessFlags(verdict: ChatAccessVerdict): ChatTileAccessFlags {
  * closed by the verdict. Ownership refusals, pending, inapplicable, and
  * unavailable states still refuse every owner control.
  */
-function ownerMayControlChat(
-  verdict: ChatAccessVerdict,
-  snapshotCanAct: boolean,
-): boolean {
+function ownerMayControlChat(verdict: ChatAccessVerdict): boolean {
   if (verdict.kind === "allowed") return true;
-  if (verdict.kind !== "refused" || !snapshotCanAct) return false;
+  if (verdict.kind !== "refused") return false;
   switch (verdict.code) {
     case "agent":
     case "updating":
@@ -4852,22 +4849,10 @@ function useChatTileSessionViewModel(
   // then; the real snapshot resolves the role.
   const isPoolAtRest =
     accessVerdict.kind === "refused" && accessVerdict.code === "read-only-pool";
-  // When a sandbox suspends or a viewer's connection drops before re-opening,
-  // reconnect resets `effectiveChatAccessVerdict` to `pending` while
-  // `state.access` still holds the resolved viewer role from the prior snapshot.
-  // Keep viewer/sandbox-read-only gating off-open so viewers retain neither a
-  // wake composer nor sandbox control buttons (matching `bot-tab-state-mark`).
-  const offlinePriorVerdict: ChatAccessVerdict =
-    state.connectionStatus !== "open" &&
-    accessVerdict.kind === "pending" &&
-    state.access !== null &&
-    state.access.role !== "owner"
-      ? { kind: "refused", code: "not-owner" }
-      : accessVerdict;
-  const accessFlags = chatTileAccessFlags(offlinePriorVerdict);
+  const accessFlags = chatTileAccessFlags(accessVerdict);
   const canAct = chatTileCanAct(
     state.connectionStatus,
-    ownerMayControlChat(accessVerdict, state.access?.canAct === true),
+    handle.servingHostId !== POOL_HOST_ID && ownerMayControlChat(accessVerdict),
     profile !== null,
   );
   const stopPending = Object.values(state.pendingActions).some(

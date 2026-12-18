@@ -324,9 +324,9 @@ export interface ChatLowerAccessState {
    */
   readonly messageInput: boolean;
   /** True while an open connection awaits its own snapshot's access verdict. */
-  readonly accessPending?: boolean;
+  readonly accessPending: boolean;
   /** Re-subscribes the chat stream to refresh an unconfirmed or unavailable verdict. */
-  readonly onRetryAccess?: (() => void) | undefined;
+  readonly onRetryAccess: (() => void) | undefined;
 }
 
 /** What stands where an agent's message box would be. */
@@ -344,7 +344,7 @@ function chatSendDisabledHint(
   chatKind: ChatTitleKind,
 ): string | null {
   if (access.canAct) return null;
-  if (access.accessPending === true) return "Checking access…";
+  if (access.accessPending) return "Checking access…";
   if (access.readOnlyNotice !== null) return access.readOnlyNotice;
   if (access.isViewer)
     return `You have view-only access to this ${chatNoun(chatKind)}`;
@@ -2292,7 +2292,7 @@ function LiveChatComposer(props: {
   );
   // Status leaves subscribe to the chat directly. Keep their slot stable
   // when the surrounding surface updates for an unrelated turn change.
-  const accessPending = model.access.accessPending === true;
+  const accessPending = model.access.accessPending;
   const onRetryAccess = model.access.onRetryAccess;
   const topSlot = useMemo(
     () => (

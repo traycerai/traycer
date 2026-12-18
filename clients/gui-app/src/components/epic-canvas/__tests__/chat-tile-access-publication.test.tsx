@@ -10,6 +10,12 @@ import type {
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import {
+  recordNegotiatedHostMethods,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import type { ChatKind } from "@traycer/protocol/host/epic/chat-records";
+import type { ChatPersonWriteRefusal } from "@traycer/protocol/host/agent/gui/subscribe";
+import {
   __getChatSessionRegistryForTests,
   __setChatStreamClientFactoryForTests,
 } from "@/lib/registries/chat-session-registry";
@@ -20,6 +26,7 @@ import {
   type ChatStreamClientHandle,
 } from "@/stores/chats/chat-session-store";
 import {
+  chatPowersNotice,
   conflictChatNotice,
   unavailableAccessNotice,
   unconfirmedAccessNotice,
@@ -76,6 +83,11 @@ interface TrackedStreamHarness {
     readonly accessVerdict: ChatAccessVerdict;
     readonly publication: ChatPublicationFact;
     readonly messageDelivery?: ChatMessageDeliveryV142;
+  }): void;
+  emitPreV163Snapshot(options: {
+    readonly access: "owner" | "viewer";
+    readonly chatKind?: ChatKind | null;
+    readonly personWriteRefusal?: ChatPersonWriteRefusal | null;
   }): void;
   emitAccessChanged(
     chatRole: ChatRoleFact,
@@ -166,6 +178,45 @@ function installTrackedStream(options: {
         );
       });
     },
+    emitPreV163Snapshot: (input) => {
+      const callbacks = requireCallbacks();
+      act(() => {
+        callbacks.onConnectionStatus("open", null, null, null);
+        emitChatSnapshot(
+          {
+            ...callbacks,
+            onSnapshot: (frame) => {
+              const {
+                chatRole: _chatRole,
+                accessVerdict: _accessVerdict,
+                publication: _publication,
+                ...preV163Snapshot
+              } = frame.snapshot;
+              callbacks.onSnapshot({
+                ...frame,
+                snapshot: {
+                  ...preV163Snapshot,
+                  access: {
+                    role: input.access,
+                    ownerUserId:
+                      input.access === "owner" ? OWNER_ID : "other-owner",
+                    canAct: input.access === "owner",
+                  },
+                  ...(input.chatKind === undefined
+                    ? {}
+                    : { chatKind: input.chatKind }),
+                  ...(input.personWriteRefusal === undefined
+                    ? {}
+                    : { personWriteRefusal: input.personWriteRefusal }),
+                },
+              });
+            },
+          },
+          input.access,
+          [],
+        );
+      });
+    },
     emitAccessChanged: (chatRole, accessVerdict, publication) => {
       const callbacks = requireCallbacks();
       act(() => {
@@ -193,8 +244,13 @@ function tileChatHandle(): ChatSessionStoreHandle {
   return handle;
 }
 
+function handleStateAccess(handle: ChatSessionStoreHandle) {
+  return handle.store.getState().access;
+}
+
 describe("ChatTile T5 access & publication verdicts", () => {
   beforeEach(() => {
+    resetNegotiatedManifests();
     resetQueueEditTileTest();
     hostState.turnRunning = false;
     useDesktopDialogStore.setState({ reportIssueAvailable: true });
@@ -203,6 +259,7 @@ describe("ChatTile T5 access & publication verdicts", () => {
   });
 
   afterEach(() => {
+    resetNegotiatedManifests();
     useInitialChatHandoffStore.getState().resetForTests();
     liveCloneFixture.current = null;
     cleanUpQueueEditTileTest();
@@ -280,7 +337,7 @@ describe("ChatTile T5 access & publication verdicts", () => {
     expect(stream.sent.map((frame) => frame.kind)).toEqual(["send"]);
   });
 
-  it("shows older-host ONLY once status becomes open on a < 1.63 handshake, never during reconnecting", async () => {
+  it("keeps < 1.63 pending on open, hides older-host Update/Clone from viewers, shows older-host for acting owners, and honors 1.52-1.62 personWrite", async () => {
     const stream = installTrackedStream({
       autoOpen: true,
       accessPublicationSupported: true,
@@ -289,23 +346,35 @@ describe("ChatTile T5 access & publication verdicts", () => {
     await waitForOpenConversation();
     const handle = tileChatHandle();
 
+    recordNegotiatedHostMethods(CHAT_ARTIFACT.hostId, ["epic.listChatRecords"]);
     stream.setAccessPublicationSupported(false);
     act(() => {
       stream
         .latestCallbacks()
         .onConnectionStatus("reconnecting", null, null, null);
+      stream.latestCallbacks().onConnectionStatus("open", null, null, null);
     });
 
+    // Open on < 1.63 before snapshot arrives stays pending (no eager older-host).
     expect(effectiveChatAccessVerdict(handle.store.getState())).toEqual({
       kind: "pending",
     });
     expect(screen.queryByText(OLDER_NOTICE)).toBeNull();
     expect(screen.queryByTestId("chat-older-computer-update")).toBeNull();
 
-    act(() => {
-      stream.latestCallbacks().onConnectionStatus("open", null, null, null);
+    // Viewer on an older host gets refused('not-owner'), never the older-host notice.
+    stream.emitPreV163Snapshot({ access: "viewer" });
+    expect(effectiveChatAccessVerdict(handle.store.getState())).toEqual({
+      kind: "refused",
+      code: "not-owner",
     });
+    expect(screen.getByText("Read-only viewer.")).not.toBeNull();
+    expect(screen.queryByText(OLDER_NOTICE)).toBeNull();
+    expect(screen.queryByTestId("chat-older-computer-update")).toBeNull();
+    expect(screen.queryByTestId("chat-older-computer-clone")).toBeNull();
 
+    // Acting owner on an older host gets unavailable('older-host').
+    stream.emitPreV163Snapshot({ access: "owner" });
     expect(effectiveChatAccessVerdict(handle.store.getState())).toEqual({
       kind: "unavailable",
       reason: "older-host",
@@ -313,7 +382,107 @@ describe("ChatTile T5 access & publication verdicts", () => {
     expect(screen.getByText(OLDER_NOTICE)).not.toBeNull();
     expect(screen.getByTestId("chat-older-computer-update")).not.toBeNull();
     expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
+
+    // Missing handshake AND missing personWrite -> missing-chat-facts, never older-host.
+    resetNegotiatedManifests();
+    stream.emitPreV163Snapshot({ access: "owner" });
+    expect(effectiveChatAccessVerdict(handle.store.getState())).toEqual({
+      kind: "unavailable",
+      reason: "missing-chat-facts",
+    });
+    expect(screen.queryByText(OLDER_NOTICE)).toBeNull();
+    expect(screen.getByText(unavailableAccessNotice("bot"))).not.toBeNull();
+
+    // 1.52-1.62 host sending personWrite stays writable and reacts to personWriteChanged.
+    recordNegotiatedHostMethods(CHAT_ARTIFACT.hostId, [
+      "epic.listChatRecords",
+      "epic.retryChatMigration",
+    ]);
+    stream.emitPreV163Snapshot({
+      access: "owner",
+      chatKind: "bot",
+      personWriteRefusal: null,
+    });
+    expect(effectiveChatAccessVerdict(handle.store.getState())).toEqual({
+      kind: "allowed",
+    });
+    expect(screen.getByRole("button", { name: "Send" })).not.toBeNull();
+
+    act(() => {
+      stream.latestCallbacks().onPersonWriteChanged({
+        kind: "personWriteChanged",
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ARTIFACT.id,
+        chatKind: null,
+        personWriteRefusal: {
+          code: "CHAT_BEING_UPDATED",
+          reason: "This chat is read-only until its update finishes.",
+        },
+      });
+    });
+    expect(
+      screen.getByText(chatPowersNotice("updating", "bot")),
+    ).not.toBeNull();
+    expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
     expect(stream.sent).toEqual([]);
+  });
+
+  it("ignores stale snapshot.access role and canAct once accessPublicationChanged updates the verdict", async () => {
+    hostState.turnRunning = true;
+    const stream = installTrackedStream({
+      autoOpen: false,
+      accessPublicationSupported: true,
+    });
+    renderChatTile();
+    await waitFor(() => {
+      expect(stream.openedCount()).toBe(1);
+    });
+
+    stream.emitSnapshotVerdict({
+      access: "viewer",
+      chatRole: { kind: "bot" },
+      accessVerdict: { kind: "refused", code: "not-owner" },
+      publication: { kind: "published" },
+    });
+    await waitFor(() => {
+      expect(screen.getByText("Read-only viewer.")).not.toBeNull();
+    });
+
+    // `accessPublicationChanged` moves the verdict to `refused("updating")` and
+    // then `allowed` without mutating `state.access` (`role: "viewer", canAct: false`).
+    stream.emitAccessChanged(
+      { kind: "historical", historical: { state: "updating" } },
+      { kind: "refused", code: "updating" },
+      { kind: "published" },
+    );
+    expect(handleStateAccess(tileChatHandle())).toEqual({
+      role: "viewer",
+      ownerUserId: OWNER_ID,
+      canAct: false,
+    });
+    const stopWhileUpdating = screen.getByRole("button", {
+      name: "Stop",
+    });
+    expect(stopWhileUpdating.hasAttribute("disabled")).toBe(false);
+
+    stream.emitAccessChanged(
+      { kind: "bot" },
+      { kind: "allowed" },
+      { kind: "published" },
+    );
+    expect(screen.queryByText("Read-only viewer.")).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Stop" }).hasAttribute("disabled"),
+    ).toBe(false);
+
+    // Dropping to `reconnecting` must not revert to `Read-only viewer.` from stale `state.access.role`.
+    act(() => {
+      stream
+        .latestCallbacks()
+        .onConnectionStatus("reconnecting", null, null, null);
+    });
+    expect(screen.queryByText("Read-only viewer.")).toBeNull();
   });
 
   it("renders read-only surfaces on read-only-pool and not-owner, even when snapshot.access.canAct is true", async () => {

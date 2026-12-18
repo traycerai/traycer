@@ -140,10 +140,8 @@ function useTabShowsOwnLiveBot(
   );
   const sessionReadOnly = useSyncExternalStore(subscribeSession, () => {
     if (session === null) return false;
-    const sessionState = session.store.getState();
-    const verdict = effectiveChatAccessVerdict(sessionState);
-    if (verdict.kind !== "pending") return verdict.kind !== "allowed";
-    return sessionState.access !== null && sessionState.access.role !== "owner";
+    const verdict = effectiveChatAccessVerdict(session.store.getState());
+    return verdict.kind !== "pending" && verdict.kind !== "allowed";
   });
   const takenInline = useSyncExternalStore(subscribeChatRemoteDeletion, () =>
     isChatRemoteDeleted(tile.instanceId),

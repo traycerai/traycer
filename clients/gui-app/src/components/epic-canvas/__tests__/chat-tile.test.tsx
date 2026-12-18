@@ -15547,6 +15547,42 @@ describe("<ChatTile />", () => {
     expect(chatHarness.sent).toHaveLength(0);
   });
 
+  it("derives owner controls and off-open viewer flags from accessVerdict rather than stale snapshot.access", async () => {
+    renderChatTile();
+    await waitForChatTileLoaded();
+
+    act(() => {
+      emitChatSnapshotWithMessages({
+        callbacks: chatHarness.callbacks(),
+        access: "viewer",
+        canAct: false,
+        accessVerdict: { kind: "allowed" },
+        queueItems: [],
+        settings: null,
+        messages: [hostUserMessage(), streamingInterviewAssistantMessage()],
+        activeTurn: null,
+        pendingInterviews: [{ blockId: "question-1", requestedAt: 3 }],
+      });
+    });
+
+    expect(
+      await screen.findByText("Which path should we take?"),
+    ).not.toBeNull();
+    const choice = screen.getByRole("button", { name: "Option A" });
+    if (!(choice instanceof HTMLButtonElement)) {
+      throw new Error("expected the question's choice");
+    }
+    expect(choice.disabled).toBe(false);
+    expect(screen.queryByText("Read-only viewer.")).toBeNull();
+
+    act(() => {
+      chatHarness
+        .callbacks()
+        .onConnectionStatus("reconnecting", null, null, null);
+    });
+    expect(screen.queryByText("Read-only viewer.")).toBeNull();
+  });
+
   it("renders queued messages with compact row actions", async () => {
     dockChat.forced = true;
     chatHarness.teardown();

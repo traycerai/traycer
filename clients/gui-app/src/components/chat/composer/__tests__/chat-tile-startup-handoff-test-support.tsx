@@ -526,6 +526,8 @@ export function surfaceProps(
       readOnlyNotice: null,
       messageInput: options?.messageInput ?? true,
       sandboxesReadOnly: false,
+      accessPending: false,
+      onRetryAccess: undefined,
     },
     turn: {
       activeTurnStatus: null,

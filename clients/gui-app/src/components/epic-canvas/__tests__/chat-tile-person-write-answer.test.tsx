@@ -6,6 +6,10 @@ import type {
   ChatRoleFact,
 } from "@traycer/protocol/host/agent/gui/chat-subscribe-access-publication";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
+import {
+  recordNegotiatedHostMethods,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import type { ChatMigrationResult } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 import { submitCapture } from "./chat-tile-queue-edit-captures";
@@ -15,6 +19,7 @@ import {
   cleanUpQueueEditTileTest,
   editRow,
   editPausedRowInBotChat,
+  emitChatSnapshot,
   EPIC_ID,
   hostState,
   LOCAL_PICK,
@@ -51,11 +56,15 @@ const DONE: ChatMigrationResult = {
 };
 
 beforeEach(() => {
+  resetNegotiatedManifests();
   resetQueueEditTileTest();
   hostState.turnRunning = false;
   useDesktopDialogStore.setState({ reportIssueAvailable: true });
 });
-afterEach(cleanUpQueueEditTileTest);
+afterEach(() => {
+  resetNegotiatedManifests();
+  cleanUpQueueEditTileTest();
+});
 
 function liveHandle() {
   const handle = __getOpenEpicRegistryForTests().get(EPIC_ID);
@@ -164,6 +173,75 @@ describe("host access verdicts on a live tile", () => {
     await waitFor(() => {
       expect(screen.getByText(AGENT_NOTICE)).not.toBeNull();
     });
+    expect(sendBox()).toBeNull();
+  });
+
+  it("derives allowed, updating, and agent verdicts on a 1.52-1.62 stream from personWrite without showing older-host", async () => {
+    hostState.accessPublicationSupported = false;
+    recordNegotiatedHostMethods(CHAT_ARTIFACT.hostId, [
+      "epic.listChatRecords",
+      "epic.retryChatMigration",
+    ]);
+    renderChatTile();
+    await waitFor(() => {
+      expect(
+        document.querySelector('[data-testid^="chat-tile-pre-content-"]'),
+      ).toBeNull();
+    });
+    await screen.findByText("Host chat content");
+
+    const callbacks = chatHarness.callbacks();
+    act(() => {
+      emitChatSnapshot(
+        {
+          ...callbacks,
+          onSnapshot: (frame) => {
+            callbacks.onSnapshot({
+              ...frame,
+              snapshot: {
+                ...frame.snapshot,
+                chatKind: "bot",
+                personWriteRefusal: null,
+              },
+            });
+          },
+        },
+        "owner",
+        [],
+      );
+    });
+    expect(sendBox()).not.toBeNull();
+
+    act(() => {
+      callbacks.onPersonWriteChanged({
+        kind: "personWriteChanged",
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ARTIFACT.id,
+        chatKind: null,
+        personWriteRefusal: {
+          code: "CHAT_BEING_UPDATED",
+          reason: UPDATING_NOTICE,
+        },
+      });
+    });
+    expect(sendBox()).toBeNull();
+    expect(screen.getByText(UPDATING_NOTICE)).not.toBeNull();
+
+    act(() => {
+      callbacks.onPersonWriteChanged({
+        kind: "personWriteChanged",
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ARTIFACT.id,
+        chatKind: "agent",
+        personWriteRefusal: {
+          code: "AGENT_CHAT_READ_ONLY",
+          reason: AGENT_NOTICE,
+        },
+      });
+    });
+    expect(screen.getByText(AGENT_NOTICE)).not.toBeNull();
     expect(sendBox()).toBeNull();
   });
 });

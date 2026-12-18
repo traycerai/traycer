@@ -1548,6 +1548,16 @@ describe("callHostRpc", () => {
       wire: "CHAT_NOT_CHECKED" as const,
       message: "We couldn't finish checking this chat. It's read-only for now.",
     },
+    {
+      wire: "CHAT_KIND_CONFLICT" as const,
+      message:
+        "This chat's kind conflicts with the cloud record. It's read-only until resolved.",
+    },
+    {
+      wire: "CHAT_ACCESS_UNAVAILABLE" as const,
+      message:
+        "We couldn't verify access to this chat right now. It's read-only for now.",
+    },
   ])(
     "maps the host's $wire refusal of a person's message to E_CHAT_READ_ONLY with its sentence",
     async ({ wire, message }) => {

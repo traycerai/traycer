@@ -266,6 +266,8 @@ import {
   chatPowersNotice,
   conflictChatNotice,
   conflictReportContext,
+  unavailableAccessNotice,
+  unavailableAccessReportContext,
   uncheckedReportContext,
 } from "@/lib/bots-in-tasks/chat-powers";
 import {
@@ -3050,6 +3052,13 @@ function sayChatClosed(code: string, chatKind: ChatTitleKind): void {
         conflictReportContext(chatKind),
       );
       return;
+    case "CHAT_ACCESS_UNAVAILABLE":
+      reportableWarningToast(
+        unavailableAccessNotice(chatKind),
+        undefined,
+        unavailableAccessReportContext(chatKind),
+      );
+      return;
     case CHAT_NOT_CHECKED_CODE:
       reportableWarningToast(
         chatPowersNotice("unchecked", chatKind),
@@ -3384,6 +3393,7 @@ const CHAT_CLOSED_CODES: ReadonlySet<string> = new Set([
   "CHAT_BEING_UPDATED",
   CHAT_NOT_CHECKED_CODE,
   CHAT_KIND_CONFLICT_CODE,
+  "CHAT_ACCESS_UNAVAILABLE",
 ]);
 
 /** A refusal is definite; every other failed response may have accepted the create. */

@@ -1,11 +1,21 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import type { Chat } from "@traycer/protocol/persistence/epic/schemas";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
-import type {
-  ChatAccessVerdict,
-  ChatPublicationFact,
-  ChatRoleFact,
+import {
+  recordNegotiatedHostMethods,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import {
+  CHAT_KIND_CONFLICT_CODE,
+  CHAT_NOT_CHECKED_CODE,
+  type ChatAccess,
+  type ChatAccessVerdict,
+  type ChatPersonWriteRefusal,
+  type ChatPublicationFact,
+  type ChatRoleFact,
 } from "@traycer/protocol/host/agent/gui/subscribe";
+import type { ChatKind } from "@traycer/protocol/host/epic/chat-records";
 import type { ChatTranscriptDerived } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
 import {
   createChatSessionStore,
@@ -31,18 +41,28 @@ interface VerdictFields {
   readonly publication: ChatPublicationFact;
 }
 
+interface PreV163SnapshotOptions {
+  readonly access?: ChatAccess;
+  readonly chatKind?: ChatKind | null;
+  readonly personWriteRefusal?: ChatPersonWriteRefusal | null;
+}
+
 interface SessionStoreHarness {
   readonly handle: ChatSessionStoreHandle;
   callbacks(): ChatStreamCallbacks;
   setAccessPublicationProtocolSupported(supported: boolean): void;
 }
 
-function createHarness(protocolSupported: boolean): SessionStoreHarness {
+function createHarness(
+  protocolSupported: boolean,
+  servingHostId: string,
+): SessionStoreHarness {
   let supported = protocolSupported;
   let callbacks: ChatStreamCallbacks | null = null;
   const handle = createChatSessionStore({
     environment: CHAT_STORE_TEST_ENVIRONMENT,
     hostId: HOST_ID,
+    servingHostId,
     epicId: EPIC_ID,
     chatId: CHAT_ID,
     userId: OWNER_ID,
@@ -110,6 +130,7 @@ const DERIVED: ChatTranscriptDerived = {
 function emitLegacySnapshot(
   callbacks: ChatStreamCallbacks,
   fields: VerdictFields | null,
+  preV163: PreV163SnapshotOptions | undefined,
 ): void {
   callbacks.onSnapshot({
     kind: "snapshot",
@@ -119,7 +140,11 @@ function emitLegacySnapshot(
     snapshot: {
       pendingRequests: [],
       chat: baseChat(),
-      access: { role: "owner", ownerUserId: OWNER_ID, canAct: true },
+      access: preV163?.access ?? {
+        role: "owner",
+        ownerUserId: OWNER_ID,
+        canAct: true,
+      },
       queue: { status: "idle", items: [] },
       runStatus: "idle",
       activeTurn: null,
@@ -132,6 +157,12 @@ function emitLegacySnapshot(
       managedCommands: [],
       heldUpdates: [],
       portForwards: [],
+      ...(preV163?.chatKind === undefined
+        ? {}
+        : { chatKind: preV163.chatKind }),
+      ...(preV163?.personWriteRefusal === undefined
+        ? {}
+        : { personWriteRefusal: preV163.personWriteRefusal }),
       ...(fields === null ? {} : fields),
     },
   });
@@ -140,6 +171,7 @@ function emitLegacySnapshot(
 function emitWindowedSnapshot(
   callbacks: ChatStreamCallbacks,
   fields: VerdictFields | null,
+  preV163: PreV163SnapshotOptions | undefined,
 ): void {
   callbacks.onWindowedSnapshot({
     kind: "snapshot",
@@ -163,7 +195,11 @@ function emitWindowedSnapshot(
         claudePendingWakes: [],
         pinnedUserProviderHandle: null,
       },
-      access: { role: "owner", ownerUserId: OWNER_ID, canAct: true },
+      access: preV163?.access ?? {
+        role: "owner",
+        ownerUserId: OWNER_ID,
+        canAct: true,
+      },
       queue: { status: "idle", items: [] },
       runStatus: "idle",
       activeTurn: null,
@@ -181,14 +217,24 @@ function emitWindowedSnapshot(
       indexRevision: null,
       tail: { fromOrdinal: 0, messages: [], events: [] },
       derived: DERIVED,
+      ...(preV163?.chatKind === undefined
+        ? {}
+        : { chatKind: preV163.chatKind }),
+      ...(preV163?.personWriteRefusal === undefined
+        ? {}
+        : { personWriteRefusal: preV163.personWriteRefusal }),
       ...(fields === null ? {} : fields),
     },
   });
 }
 
 describe("ChatSessionStore access & publication verdicts", () => {
+  afterEach(() => {
+    resetNegotiatedManifests();
+  });
+
   it("starts pending before any connection handshake or snapshot lands", () => {
-    const harness = createHarness(true);
+    const harness = createHarness(true, HOST_ID);
     const state = harness.handle.store.getState();
 
     expect(state.chatRole).toEqual({ kind: "pending" });
@@ -199,64 +245,183 @@ describe("ChatSessionStore access & publication verdicts", () => {
     harness.handle.dispose();
   });
 
-  it("emits unavailable('older-host') only once status becomes 'open' with < 1.63, and keeps it across a < 1.63 snapshot", () => {
-    const harness = createHarness(false);
-    const callbacks = harness.callbacks();
+  it("stays pending on < 1.63 open until a snapshot lands, and derives pool, viewer, older-host, missing-chat-facts, and 1.52-1.62 personWrite verdicts", () => {
+    // 1. Pool serving host on < 1.63 -> read-only-pool, never older-host.
+    const poolHarness = createHarness(false, POOL_HOST_ID);
+    const poolCallbacks = poolHarness.callbacks();
+    poolCallbacks.onConnectionStatus("open", null, null, null);
+    expect(
+      effectiveChatAccessVerdict(poolHarness.handle.store.getState()),
+    ).toEqual({ kind: "pending" });
+    emitLegacySnapshot(poolCallbacks, null, {
+      chatKind: "bot",
+      personWriteRefusal: null,
+    });
+    expect(
+      effectiveChatAccessVerdict(poolHarness.handle.store.getState()),
+    ).toEqual({ kind: "refused", code: "read-only-pool" });
+    expect(effectiveChatRole(poolHarness.handle.store.getState())).toEqual({
+      kind: "bot",
+    });
+    expect(poolHarness.handle.store.getState().publication).toBeNull();
+    poolHarness.handle.dispose();
 
-    callbacks.onConnectionStatus("connecting", null, null, null);
-    expect(effectiveChatAccessVerdict(harness.handle.store.getState())).toEqual(
-      {
-        kind: "pending",
-      },
-    );
+    // 2. Non-owner or !canAct on < 1.63 -> refused('not-owner'), even when the
+    //    serving host's handshake lacks `epic.retryChatMigration`.
+    recordNegotiatedHostMethods(HOST_ID, ["epic.listChatRecords"]);
+    const viewerHarness = createHarness(false, HOST_ID);
+    const viewerCallbacks = viewerHarness.callbacks();
+    viewerCallbacks.onConnectionStatus("open", null, null, null);
+    expect(
+      effectiveChatAccessVerdict(viewerHarness.handle.store.getState()),
+    ).toEqual({ kind: "pending" });
+    emitLegacySnapshot(viewerCallbacks, null, {
+      access: { role: "viewer", ownerUserId: "other-owner", canAct: false },
+    });
+    expect(
+      effectiveChatAccessVerdict(viewerHarness.handle.store.getState()),
+    ).toEqual({ kind: "refused", code: "not-owner" });
+    emitLegacySnapshot(viewerCallbacks, null, {
+      access: { role: "owner", ownerUserId: OWNER_ID, canAct: false },
+    });
+    expect(
+      effectiveChatAccessVerdict(viewerHarness.handle.store.getState()),
+    ).toEqual({ kind: "refused", code: "not-owner" });
+    viewerHarness.handle.dispose();
 
-    callbacks.onConnectionStatus("reconnecting", null, null, null);
-    expect(effectiveChatAccessVerdict(harness.handle.store.getState())).toEqual(
-      {
-        kind: "pending",
-      },
-    );
-
-    callbacks.onConnectionStatus("open", null, null, null);
-    expect(effectiveChatAccessVerdict(harness.handle.store.getState())).toEqual(
-      {
-        kind: "unavailable",
-        reason: "older-host",
-      },
-    );
-    expect(effectiveChatRole(harness.handle.store.getState())).toEqual({
+    // 3. Acting owner on a host whose complete handshake lacks
+    //    `epic.retryChatMigration` -> unavailable('older-host') on snapshot.
+    const olderHarness = createHarness(false, HOST_ID);
+    const olderCallbacks = olderHarness.callbacks();
+    olderCallbacks.onConnectionStatus("connecting", null, null, null);
+    olderCallbacks.onConnectionStatus("open", null, null, null);
+    expect(
+      effectiveChatAccessVerdict(olderHarness.handle.store.getState()),
+    ).toEqual({ kind: "pending" });
+    emitLegacySnapshot(olderCallbacks, null, undefined);
+    expect(
+      effectiveChatAccessVerdict(olderHarness.handle.store.getState()),
+    ).toEqual({ kind: "unavailable", reason: "older-host" });
+    expect(effectiveChatRole(olderHarness.handle.store.getState())).toEqual({
       kind: "unavailable",
       reason: "missing-chat-facts",
     });
 
-    emitLegacySnapshot(callbacks, null);
-    expect(effectiveChatAccessVerdict(harness.handle.store.getState())).toEqual(
-      {
-        kind: "unavailable",
-        reason: "older-host",
-      },
-    );
+    // 4. Missing handshake AND missing personWrite -> unavailable('missing-chat-facts').
+    resetNegotiatedManifests();
+    emitLegacySnapshot(olderCallbacks, null, undefined);
+    expect(
+      effectiveChatAccessVerdict(olderHarness.handle.store.getState()),
+    ).toEqual({ kind: "unavailable", reason: "missing-chat-facts" });
 
-    harness.setAccessPublicationProtocolSupported(true);
-    callbacks.onConnectionStatus("reconnecting", null, null, null);
-    callbacks.onConnectionStatus("open", null, null, null);
-    expect(effectiveChatAccessVerdict(harness.handle.store.getState())).toEqual(
-      {
-        kind: "pending",
-      },
-    );
-
-    emitLegacySnapshot(callbacks, {
-      chatRole: { kind: "bot" },
-      accessVerdict: { kind: "allowed" },
-      publication: { kind: "published" },
+    // 5. 1.52-1.62 host (handshake includes `epic.retryChatMigration`, sending
+    //    personWrite) keeps working across snapshot and personWriteChanged.
+    recordNegotiatedHostMethods(HOST_ID, [
+      "epic.listChatRecords",
+      "epic.retryChatMigration",
+    ]);
+    emitWindowedSnapshot(olderCallbacks, null, {
+      chatKind: "bot",
+      personWriteRefusal: null,
     });
-    expect(effectiveChatAccessVerdict(harness.handle.store.getState())).toEqual(
-      {
-        kind: "allowed",
+    expect(
+      effectiveChatAccessVerdict(olderHarness.handle.store.getState()),
+    ).toEqual({ kind: "allowed" });
+    expect(effectiveChatRole(olderHarness.handle.store.getState())).toEqual({
+      kind: "bot",
+    });
+
+    olderCallbacks.onPersonWriteChanged({
+      kind: "personWriteChanged",
+      hasBinaryPayload: false,
+      epicId: EPIC_ID,
+      chatId: CHAT_ID,
+      chatKind: null,
+      personWriteRefusal: {
+        code: "CHAT_BEING_UPDATED",
+        reason: "Updating",
       },
+    });
+    expect(
+      effectiveChatAccessVerdict(olderHarness.handle.store.getState()),
+    ).toEqual({ kind: "refused", code: "updating" });
+    expect(effectiveChatRole(olderHarness.handle.store.getState())).toEqual({
+      kind: "historical",
+      historical: { state: "updating" },
+    });
+
+    olderCallbacks.onPersonWriteChanged({
+      kind: "personWriteChanged",
+      hasBinaryPayload: false,
+      epicId: EPIC_ID,
+      chatId: CHAT_ID,
+      chatKind: null,
+      personWriteRefusal: {
+        code: CHAT_NOT_CHECKED_CODE,
+        reason: "Unchecked",
+      },
+    });
+    expect(
+      effectiveChatAccessVerdict(olderHarness.handle.store.getState()),
+    ).toEqual({ kind: "refused", code: "unchecked-unreachable" });
+
+    olderCallbacks.onPersonWriteChanged({
+      kind: "personWriteChanged",
+      hasBinaryPayload: false,
+      epicId: EPIC_ID,
+      chatId: CHAT_ID,
+      chatKind: "bot",
+      personWriteRefusal: {
+        code: CHAT_KIND_CONFLICT_CODE,
+        reason: "Conflict",
+      },
+    });
+    expect(
+      effectiveChatAccessVerdict(olderHarness.handle.store.getState()),
+    ).toEqual({ kind: "refused", code: "conflict" });
+    expect(effectiveChatRole(olderHarness.handle.store.getState())).toEqual({
+      kind: "bot",
+    });
+
+    olderCallbacks.onPersonWriteChanged({
+      kind: "personWriteChanged",
+      hasBinaryPayload: false,
+      epicId: EPIC_ID,
+      chatId: CHAT_ID,
+      chatKind: "agent",
+      personWriteRefusal: {
+        code: "AGENT_CHAT_READ_ONLY",
+        reason: "Agent",
+      },
+    });
+    expect(
+      effectiveChatAccessVerdict(olderHarness.handle.store.getState()),
+    ).toEqual({ kind: "refused", code: "agent" });
+    expect(effectiveChatRole(olderHarness.handle.store.getState())).toEqual({
+      kind: "agent",
+    });
+
+    // Reconnecting onto >= 1.63 resets to pending until the 1.63 snapshot arrives.
+    olderHarness.setAccessPublicationProtocolSupported(true);
+    olderCallbacks.onConnectionStatus("reconnecting", null, null, null);
+    olderCallbacks.onConnectionStatus("open", null, null, null);
+    expect(
+      effectiveChatAccessVerdict(olderHarness.handle.store.getState()),
+    ).toEqual({ kind: "pending" });
+
+    emitLegacySnapshot(
+      olderCallbacks,
+      {
+        chatRole: { kind: "bot" },
+        accessVerdict: { kind: "allowed" },
+        publication: { kind: "published" },
+      },
+      undefined,
     );
-    harness.handle.dispose();
+    expect(
+      effectiveChatAccessVerdict(olderHarness.handle.store.getState()),
+    ).toEqual({ kind: "allowed" });
+    olderHarness.handle.dispose();
   });
 
   describe.each([
@@ -264,15 +429,19 @@ describe("ChatSessionStore access & publication verdicts", () => {
     ["windowed snapshot", emitWindowedSnapshot],
   ] as const)("epoch gating and fail-closed defaults on %s", (_name, emit) => {
     it("resets effective verdict & role to pending across reconnect until the new connection epoch snapshot arrives", () => {
-      const harness = createHarness(true);
+      const harness = createHarness(true, HOST_ID);
       const callbacks = harness.callbacks();
 
       callbacks.onConnectionStatus("open", null, null, null);
-      emit(callbacks, {
-        chatRole: { kind: "bot" },
-        accessVerdict: { kind: "allowed" },
-        publication: { kind: "published" },
-      });
+      emit(
+        callbacks,
+        {
+          chatRole: { kind: "bot" },
+          accessVerdict: { kind: "allowed" },
+          publication: { kind: "published" },
+        },
+        undefined,
+      );
       expect(
         effectiveChatAccessVerdict(harness.handle.store.getState()),
       ).toEqual({ kind: "allowed" });
@@ -307,15 +476,19 @@ describe("ChatSessionStore access & publication verdicts", () => {
         effectiveChatAccessVerdict(harness.handle.store.getState()),
       ).toEqual({ kind: "pending" });
 
-      emit(callbacks, {
-        chatRole: { kind: "thread" },
-        accessVerdict: { kind: "refused", code: "not-owner" },
-        publication: {
-          kind: "owed",
-          reason: "unlabelled",
-          disposition: "retryable",
+      emit(
+        callbacks,
+        {
+          chatRole: { kind: "thread" },
+          accessVerdict: { kind: "refused", code: "not-owner" },
+          publication: {
+            kind: "owed",
+            reason: "unlabelled",
+            disposition: "retryable",
+          },
         },
-      });
+        undefined,
+      );
       const updated = harness.handle.store.getState();
       expect(effectiveChatAccessVerdict(updated)).toEqual({
         kind: "refused",
@@ -331,11 +504,11 @@ describe("ChatSessionStore access & publication verdicts", () => {
     });
 
     it("fails closed to unavailable('missing-chat-facts') when a >= 1.63 snapshot omits verdict fields", () => {
-      const harness = createHarness(true);
+      const harness = createHarness(true, HOST_ID);
       const callbacks = harness.callbacks();
 
       callbacks.onConnectionStatus("open", null, null, null);
-      emit(callbacks, null);
+      emit(callbacks, null, undefined);
 
       const state = harness.handle.store.getState();
       expect(effectiveChatAccessVerdict(state)).toEqual({
@@ -355,15 +528,19 @@ describe("ChatSessionStore access & publication verdicts", () => {
   });
 
   it("applies accessPublicationChanged for matching epicId & chatId on the settled epoch and ignores other chats", () => {
-    const harness = createHarness(true);
+    const harness = createHarness(true, HOST_ID);
     const callbacks = harness.callbacks();
 
     callbacks.onConnectionStatus("open", null, null, null);
-    emitLegacySnapshot(callbacks, {
-      chatRole: { kind: "bot" },
-      accessVerdict: { kind: "unavailable", reason: "read-error" },
-      publication: { kind: "unavailable", reason: "read-error" },
-    });
+    emitLegacySnapshot(
+      callbacks,
+      {
+        chatRole: { kind: "bot" },
+        accessVerdict: { kind: "unavailable", reason: "read-error" },
+        publication: { kind: "unavailable", reason: "read-error" },
+      },
+      undefined,
+    );
 
     callbacks.onAccessPublicationChanged({
       kind: "accessPublicationChanged",
@@ -397,7 +574,7 @@ describe("ChatSessionStore access & publication verdicts", () => {
     harness.handle.dispose();
   });
 
-  it("gives published copies an inapplicable accessVerdict and published publication fact", () => {
+  it("gives published copies an inapplicable accessVerdict, pending chatRole, and published publication fact", () => {
     const state = publishedChatSessionState({
       epicId: EPIC_ID,
       chatId: CHAT_ID,
@@ -405,29 +582,27 @@ describe("ChatSessionStore access & publication verdicts", () => {
       title: "Published bot",
       createdAt: 1,
       updatedAt: 2,
-      chatKind: "bot",
       conversion: { messages: [], events: [], unreadableCount: 0 },
     });
     expect(state.accessVerdict).toEqual({ kind: "inapplicable" });
     expect(effectiveChatAccessVerdict(state)).toEqual({ kind: "inapplicable" });
-    expect(effectiveChatRole(state)).toEqual({ kind: "bot" });
+    expect(effectiveChatRole(state)).toEqual({ kind: "pending" });
     expect(state.publication).toEqual({ kind: "published" });
 
-    const unlabelledHandle = createPublishedChatSessionHandle({
+    const publishedHandle = createPublishedChatSessionHandle({
       epicId: EPIC_ID,
       chatId: CHAT_ID,
       ownerUserId: OWNER_ID,
-      title: "Published unlabelled",
+      title: "Published handle",
       createdAt: 1,
       updatedAt: 2,
-      chatKind: null,
       conversion: { messages: [], events: [], unreadableCount: 0 },
     });
-    const unlabelledState = unlabelledHandle.store.getState();
-    expect(effectiveChatAccessVerdict(unlabelledState)).toEqual({
+    const handleState = publishedHandle.store.getState();
+    expect(effectiveChatAccessVerdict(handleState)).toEqual({
       kind: "inapplicable",
     });
-    expect(effectiveChatRole(unlabelledState)).toEqual({ kind: "pending" });
-    unlabelledHandle.dispose();
+    expect(effectiveChatRole(handleState)).toEqual({ kind: "pending" });
+    publishedHandle.dispose();
   });
 });

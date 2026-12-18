@@ -399,8 +399,8 @@ export type ChatOpenExpectation = z.infer<typeof chatOpenExpectationSchema>;
  * access gets `CHAT_NOT_VISIBLE` whatever it sends. Then a different owner or
  * public id closes {@link CHAT_EXPECTATION_MISMATCH_CODE}, and a public id the
  * host cannot prove for its chat closes
- * {@link CHAT_EXPECTATION_UNCONFIRMED_CODE}. A peer below 1.49 (an older host,
- * or the server pool, which does not check it) strips the key, so a client
+ * {@link CHAT_EXPECTATION_UNCONFIRMED_CODE}. A peer below 1.49 (an older host
+ * that does not check it) strips the key, so a client
  * pins its first open with an expectation at this minor. Only after a 1.49
  * peer has accepted one may a resubscribe on a peer below go without it.
  */

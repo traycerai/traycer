@@ -1,12 +1,18 @@
 import "./chat-tile-queue-edit-stubs";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { act, fireEvent, screen } from "@testing-library/react";
+import {
+  recordNegotiatedHostMethods,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { submitCapture } from "./chat-tile-queue-edit-captures";
 import {
+  CHAT_ARTIFACT,
   chatHarness,
   cleanUpQueueEditTileTest,
   editRow,
   editPausedRowInBotChat,
+  emitChatSnapshot,
   hostState,
   LOCAL_PICK,
   pickInEdit,
@@ -29,10 +35,14 @@ import {
 // reconnects on 1.63 with an `allowed` verdict.
 
 beforeEach(() => {
+  resetNegotiatedManifests();
   resetQueueEditTileTest();
   hostState.turnRunning = false;
 });
-afterEach(cleanUpQueueEditTileTest);
+afterEach(() => {
+  resetNegotiatedManifests();
+  cleanUpQueueEditTileTest();
+});
 
 describe("host verdict transitions on a chat", () => {
   it("keeps a committed agent read-only when unchecked-team precedes the agent verdict", async () => {
@@ -61,21 +71,28 @@ describe("a chat on another computer that runs an older Traycer", () => {
 
   function connectAsOlderHost(): void {
     hostState.accessPublicationSupported = false;
+    recordNegotiatedHostMethods(CHAT_ARTIFACT.hostId, ["epic.listChatRecords"]);
     act(() => {
       chatHarness
         .callbacks()
         .onConnectionStatus("reconnecting", null, null, null);
       chatHarness.callbacks().onConnectionStatus("open", null, null, null);
+      emitChatSnapshot(chatHarness.callbacks(), "owner", []);
     });
   }
 
   function reconnectWithAllowedVerdict(): void {
     hostState.accessPublicationSupported = true;
+    recordNegotiatedHostMethods(CHAT_ARTIFACT.hostId, [
+      "epic.listChatRecords",
+      "epic.retryChatMigration",
+    ]);
     act(() => {
       chatHarness
         .callbacks()
         .onConnectionStatus("reconnecting", null, null, null);
       chatHarness.callbacks().onConnectionStatus("open", null, null, null);
+      emitChatSnapshot(chatHarness.callbacks(), "owner", []);
     });
     emitHostVerdict({ kind: "bot" }, { kind: "allowed" });
   }

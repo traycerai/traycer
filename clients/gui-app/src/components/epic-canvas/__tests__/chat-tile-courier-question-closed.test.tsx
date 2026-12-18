@@ -20,6 +20,10 @@ import {
   __getOpenEpicRegistryForTests,
   getEpicSessionHandleHostId,
 } from "@/lib/registries/epic-session-registry";
+import {
+  recordNegotiatedHostMethods,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
 import {
   CHAT_ARTIFACT,
@@ -38,12 +42,16 @@ import {
 // connected host does not support access verdicts, and open with it.
 
 beforeEach(() => {
+  resetNegotiatedManifests();
   resetQueueEditTileTest();
   hostState.turnRunning = true;
   // The bubble view, not Detailed.
   setCourierDetailedView(CHAT_ARTIFACT.id, false);
 });
-afterEach(cleanUpQueueEditTileTest);
+afterEach(() => {
+  resetNegotiatedManifests();
+  cleanUpQueueEditTileTest();
+});
 
 function laneHostId(): string {
   const handle = __getOpenEpicRegistryForTests().get(EPIC_ID);
@@ -169,12 +177,8 @@ describe("a bot's simple question card", () => {
     expect(chip(card(), "Option A").disabled).toBe(false);
 
     hostState.accessPublicationSupported = false;
-    act(() => {
-      chatHarness
-        .callbacks()
-        .onConnectionStatus("reconnecting", null, null, null);
-      chatHarness.callbacks().onConnectionStatus("open", null, null, null);
-    });
+    recordNegotiatedHostMethods(CHAT_ARTIFACT.hostId, ["epic.listChatRecords"]);
+    emitPendingQuestion("Which path should we take?");
 
     expect(chip(card(), "Option A").disabled).toBe(true);
     expect(chip(card(), "Skip").disabled).toBe(true);

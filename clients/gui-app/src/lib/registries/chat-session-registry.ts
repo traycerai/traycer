@@ -78,7 +78,9 @@ import {
   type ChatSessionState,
   type ChatSessionStoreHandle,
   type ChatStreamClientFactory,
+  type ChatStreamClientHandle,
 } from "@/stores/chats/chat-session-store";
+import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import {
   hydrateSkeletonForResume,
   primeDurableSkeletonsForResume,
@@ -218,10 +220,17 @@ const computerExpectationReaders = new WeakMap<
   number
 >();
 
-let streamClientFactoryOverride: ChatStreamClientFactory | null = null;
+type TestChatStreamClientFactory = (
+  epicId: string,
+  chatId: string,
+  callbacks: ChatStreamCallbacks,
+  servingHostId: string,
+) => ChatStreamClientHandle;
+
+let streamClientFactoryOverride: TestChatStreamClientFactory | null = null;
 
 export function __setChatStreamClientFactoryForTests(
-  factory: ChatStreamClientFactory | null,
+  factory: TestChatStreamClientFactory | null,
 ): void {
   streamClientFactoryOverride = factory;
 }

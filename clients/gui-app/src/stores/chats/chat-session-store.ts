@@ -408,8 +408,11 @@ import {
   CHAT_EXPECTATION_UNCONFIRMED_CODE,
   CHAT_SET_ASIDE_CODE,
   QUEUE_STEER_RESTART_UNCONFIRMED_CODE,
+  CHAT_KIND_CONFLICT_CODE,
+  CHAT_NOT_CHECKED_CODE,
   type ChatPersonWriteRefusal,
 } from "@traycer/protocol/host/agent/gui/subscribe";
+import { hostRunsOlderTraycer } from "@/lib/bots-in-tasks/older-computer";
 import type { ChatKind } from "@traycer/protocol/host/epic/chat-records";
 import type {
   WorktreeBinding,
@@ -549,7 +552,6 @@ export type ChatStreamClientFactory = (
   epicId: string,
   chatId: string,
   callbacks: ChatStreamCallbacks,
-  servingHostId: string,
 ) => ChatStreamClientHandle;
 
 type ChatOwnerActionFrame = Exclude<
@@ -736,8 +738,7 @@ export const PENDING_CHAT_ROLE_FACT: ChatRoleFact = {
 
 /**
  * The current connection generation's access verdict, or `pending` whenever
- * the active connection has not yet settled its verdict on a snapshot (or an
- * older-host handshake).
+ * the active connection has not yet settled its verdict on a snapshot.
  */
 export function effectiveChatAccessVerdict(
   state: Pick<
@@ -752,8 +753,7 @@ export function effectiveChatAccessVerdict(
 
 /**
  * The current connection generation's chat role fact, or `pending` whenever
- * the active connection has not yet settled its snapshot (or older-host
- * handshake).
+ * the active connection has not yet settled its snapshot.
  */
 export function effectiveChatRole(
   state: Pick<
@@ -766,27 +766,101 @@ export function effectiveChatRole(
     : PENDING_CHAT_ROLE_FACT;
 }
 
-function olderHostAccessPatchOnOpen(
-  status: StreamConnectionStatus,
-  client: ChatStreamClientHandle | null,
-  epoch: number,
-): Partial<
-  Pick<
-    ChatSessionState,
-    "chatRole" | "accessVerdict" | "publication" | "accessVerdictEpoch"
-  >
-> {
+/**
+ * Derives `{ chatRole, accessVerdict, publication }` on a `< 1.63` stream from
+ * the snapshot's own `access` and `personWrite` (`1.52–1.62`) facts plus the
+ * complete-handshake check (`hostRunsOlderTraycer`, lacking
+ * `epic.retryChatMigration`). Viewers and read-only pool streams keep their
+ * viewer/pool verdicts; `1.52–1.62` hosts keep their person-write answers; and
+ * `older-host` appears only for an acting owner on a host whose complete
+ * handshake lacks `epic.retryChatMigration`.
+ */
+function derivePreV163AccessPublication(input: {
+  readonly servingHostId: string;
+  readonly access: ChatAccess;
+  readonly personWrite: ChatPersonWriteAnswer | null;
+}): Pick<ChatSessionState, "chatRole" | "accessVerdict" | "publication"> {
+  const { servingHostId, access, personWrite } = input;
+  const knownRole: ChatRoleFact =
+    personWrite !== null && personWrite.chatKind !== null
+      ? { kind: personWrite.chatKind }
+      : { kind: "unavailable", reason: "missing-chat-facts" };
+  if (servingHostId === POOL_HOST_ID) {
+    return {
+      chatRole: knownRole,
+      accessVerdict: { kind: "refused", code: "read-only-pool" },
+      publication: null,
+    };
+  }
+  if (access.role !== "owner" || !access.canAct) {
+    return {
+      chatRole: knownRole,
+      accessVerdict: { kind: "refused", code: "not-owner" },
+      publication: null,
+    };
+  }
+  if (hostRunsOlderTraycer(servingHostId)) {
+    return {
+      chatRole: { kind: "unavailable", reason: "missing-chat-facts" },
+      accessVerdict: { kind: "unavailable", reason: "older-host" },
+      publication: null,
+    };
+  }
+  if (personWrite === null) {
+    return {
+      chatRole: { kind: "unavailable", reason: "missing-chat-facts" },
+      accessVerdict: { kind: "unavailable", reason: "missing-chat-facts" },
+      publication: null,
+    };
+  }
   if (
-    status !== "open" ||
-    client?.accessPublicationProtocolSupported?.() !== false
+    personWrite.chatKind === "agent" ||
+    personWrite.refusal?.code === "AGENT_CHAT_READ_ONLY"
   ) {
-    return {};
+    return {
+      chatRole: { kind: "agent" },
+      accessVerdict: { kind: "refused", code: "agent" },
+      publication: null,
+    };
+  }
+  if (personWrite.refusal !== null) {
+    switch (personWrite.refusal.code) {
+      case "CHAT_BEING_UPDATED":
+        return {
+          chatRole: { kind: "historical", historical: { state: "updating" } },
+          accessVerdict: { kind: "refused", code: "updating" },
+          publication: null,
+        };
+      case CHAT_NOT_CHECKED_CODE:
+        return {
+          chatRole: {
+            kind: "historical",
+            historical: { state: "unchecked", reason: "unreachable" },
+          },
+          accessVerdict: { kind: "refused", code: "unchecked-unreachable" },
+          publication: null,
+        };
+      case CHAT_KIND_CONFLICT_CODE:
+        return {
+          chatRole: knownRole,
+          accessVerdict: { kind: "refused", code: "conflict" },
+          publication: null,
+        };
+      default:
+        return {
+          chatRole: knownRole,
+          accessVerdict: { kind: "unavailable", reason: "missing-chat-facts" },
+          publication: null,
+        };
+    }
   }
   return {
-    chatRole: { kind: "unavailable", reason: "missing-chat-facts" },
-    accessVerdict: { kind: "unavailable", reason: "older-host" },
+    chatRole:
+      personWrite.chatKind !== null
+        ? { kind: personWrite.chatKind }
+        : { kind: "pending" },
+    accessVerdict: { kind: "allowed" },
     publication: null,
-    accessVerdictEpoch: epoch,
   };
 }
 
@@ -2220,7 +2294,7 @@ export interface ChatSessionState {
   readonly personWrite: ChatPersonWriteAnswer | null;
   /**
    * The serving host's independent role fact and per-subscriber write verdict
-   * (`chat.subscribe@1.62`), scoped to {@link connectionEpoch} through
+   * (`chat.subscribe@1.63`), scoped to {@link connectionEpoch} through
    * {@link accessVerdictEpoch}. Use {@link effectiveChatRole} and
    * {@link effectiveChatAccessVerdict} so any connection whose snapshot has not
    * yet landed reads `{ kind: "pending" }`.
@@ -10348,6 +10422,9 @@ export function createChatSessionStoreWithNotificationDependencies(
     };
 
     const accessPublicationFromSnapshot = (snapshot: {
+      readonly access: ChatAccess;
+      readonly chatKind?: ChatKind | null;
+      readonly personWriteRefusal?: ChatPersonWriteRefusal | null;
       readonly chatRole?: ChatRoleFact;
       readonly accessVerdict?: ChatAccessVerdict;
       readonly publication?: ChatPublicationFact;
@@ -10369,9 +10446,11 @@ export function createChatSessionStoreWithNotificationDependencies(
       }
       if (streamClient?.accessPublicationProtocolSupported?.() === false) {
         return {
-          chatRole: { kind: "unavailable", reason: "missing-chat-facts" },
-          accessVerdict: { kind: "unavailable", reason: "older-host" },
-          publication: null,
+          ...derivePreV163AccessPublication({
+            servingHostId,
+            access: snapshot.access,
+            personWrite: personWriteOf(snapshot),
+          }),
           accessVerdictEpoch: connectionEpoch,
         };
       }
@@ -12006,12 +12085,27 @@ export function createChatSessionStoreWithNotificationDependencies(
         if (disposed || !matchesChat(options, frame.epicId, frame.chatId)) {
           return;
         }
-        set({
-          personWrite: {
-            chatKind: frame.chatKind,
-            refusal: frame.personWriteRefusal,
-          },
-        });
+        const nextPersonWrite: ChatPersonWriteAnswer = {
+          chatKind: frame.chatKind,
+          refusal: frame.personWriteRefusal,
+        };
+        const current = get();
+        if (
+          streamClient?.accessPublicationProtocolSupported?.() === false &&
+          current.accessVerdictEpoch === connectionEpoch &&
+          current.access !== null
+        ) {
+          set({
+            personWrite: nextPersonWrite,
+            ...derivePreV163AccessPublication({
+              servingHostId,
+              access: current.access,
+              personWrite: nextPersonWrite,
+            }),
+          });
+          return;
+        }
+        set({ personWrite: nextPersonWrite });
       },
       onAccessPublicationChanged: (frame) => {
         if (disposed || !matchesChat(options, frame.epicId, frame.chatId)) {
@@ -14147,12 +14241,24 @@ export function createChatSessionStoreWithNotificationDependencies(
             }
             return false;
           };
+          // THREE states, unlike the two gates above, and the third is the
+          // point. `null` is "this session cannot say yet" - the handshake has
+          // not completed, or a handle that predates the probe - and a surface
+          // reading it falls back to what the harness CATALOG line proves.
+          // `false` is a line that answered and cannot carry `auto`.
+          //
+          // Collapsing the unknown into `false` would veto Auto on every
+          // not-yet-open session and every older fixture, which is a much
+          // louder wrong answer than the latent case this gate exists for.
           const resolveAutoPermissionModeProtocolSupported = () => {
             if (status !== "open") return null;
             return (
               streamClient?.autoPermissionModeProtocolSupported?.() ?? null
             );
           };
+          // Three states like the auto flag, but KEPT off `open`: it decides
+          // whether past rows show, not what a frame may carry (see the
+          // field).
           const resolveQueuePauseReasonProtocolSupported = () => {
             if (status !== "open") {
               return state.queuePauseReasonProtocolSupported;
@@ -14167,6 +14273,17 @@ export function createChatSessionStoreWithNotificationDependencies(
               streamClient?.managedCommandsOpenOnlyProtocolSupported?.() ?? null
             );
           };
+          // One attempt that failed before delivering a snapshot, counted for
+          // the tile's bounded loading gate (see `PreSnapshotRetryEvidence`).
+          //
+          // `reconnecting` is the whole trigger because it is what every such
+          // failure looks like from here: the transport publishes it once per
+          // dropped socket, failed dial and retryable fatal, and then
+          // re-dials. A retryable fatal's details come with it as
+          // `retryCause`. The two statuses that are NOT counted each already
+          // have their own surface - a terminal `closed` carries
+          // `fatalClose`, and `open`/`connecting` are attempts still in
+          // flight.
           const resolvePreSnapshotRetries = () => {
             if (
               state.snapshotLoaded ||
@@ -14186,11 +14303,6 @@ export function createChatSessionStoreWithNotificationDependencies(
             connectionStatus: status,
             snapshotLoaded: poolBuildFailed ? false : state.snapshotLoaded,
             ...turn,
-            ...olderHostAccessPatchOnOpen(
-              status,
-              streamClient,
-              connectionEpoch,
-            ),
             retirementHold: status === "closed" ? null : state.retirementHold,
             turnLifecycleRevision: nextTurnLifecycleRevision(state, {
               ...turn,
@@ -14495,7 +14607,6 @@ export function createChatSessionStoreWithNotificationDependencies(
           refusedHandshake,
           attempt,
         ),
-        options.servingHostId ?? options.hostId,
       );
       notificationAttempt = attempt;
       return client;
