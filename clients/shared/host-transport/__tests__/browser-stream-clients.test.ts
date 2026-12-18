@@ -10,6 +10,7 @@ import {
   identityFromAuthenticatedUser,
 } from "@traycer/protocol/auth/request-context";
 import type {
+  BrowserScreencastClientFrame,
   BrowserScreencastServerFrame,
   BrowserSessionsClientFrame,
   BrowserSessionsServerFrame,
@@ -808,11 +809,12 @@ describe("BrowserScreencastStreamClient", () => {
         armEpoch: 1,
         seq: 2,
         which: "start",
+        phase: "move",
         castSequence: null,
         viewportEpoch: 4,
         normalizedX: 0.1,
         normalizedY: 0.3,
-      } as const;
+      } as const satisfies BrowserScreencastClientFrame;
       const paste = {
         kind: "touchMenuAction",
         hasBinaryPayload: false,
