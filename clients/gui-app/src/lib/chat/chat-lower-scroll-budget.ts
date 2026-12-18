@@ -79,18 +79,17 @@ export interface LowerSurfaceFrameInput {
   readonly openSection: ChatDockPanel | null;
   /** Whether each dock member has something to show at all. */
   readonly todoHasContent: boolean;
+  readonly goalHasContent: boolean;
   readonly filesChangedHasContent: boolean;
   readonly activeAgentsHasContent: boolean;
   readonly backgroundHasContent: boolean;
   readonly sandboxesHasContent: boolean;
   /** Everything queued, user-typed sends and received A2A responses alike. */
   readonly queueItemCount: number;
-  /** A Codex chat's goal row, which is never a pill. */
-  readonly goalVisible: boolean;
 }
 
 export interface LowerSurfaceFrame {
-  /** Todo and Files changed, drawn as rows or as an open pill's panel. */
+  /** Todo, Goal and Files changed, drawn as rows or as an open pill's panel. */
   readonly pinnedStackVisible: boolean;
   readonly queueVisible: boolean;
   readonly dockAgentsVisible: boolean;
@@ -124,6 +123,7 @@ export function lowerSurfaceFrame(
   ): boolean =>
     (hasContent && !input.folded.has(section)) || input.openSection === section;
   const dockTodoVisible = drawsInDock("todo", input.todoHasContent);
+  const dockGoalVisible = drawsInDock("goal", input.goalHasContent);
   const dockFilesChangedVisible = drawsInDock(
     "filesChanged",
     input.filesChangedHasContent,
@@ -131,7 +131,9 @@ export function lowerSurfaceFrame(
   // Kept as one boolean (rather than two) for the scroll-budget calc, which
   // has always treated Todo and Files changed as a single pressure unit -
   // unchanged now that Files changed can render apart from Todo.
-  const pinnedStackVisible = dockTodoVisible || dockFilesChangedVisible;
+  // Goal joins that unit: its row sits beside Todo's.
+  const pinnedStackVisible =
+    dockTodoVisible || dockGoalVisible || dockFilesChangedVisible;
   // Show the queue surface whenever it holds anything - user-typed sends and
   // received A2A responses alike (the latter render read-only). It is never a
   // pill, in any mode (G1-G2, staging round 4).
@@ -156,7 +158,6 @@ export function lowerSurfaceFrame(
     dockSandboxesVisible,
     topSpacing:
       input.openSection === "pullRequests" ||
-      input.goalVisible ||
       pinnedStackVisible ||
       queueVisible ||
       dockAgentsVisible ||

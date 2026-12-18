@@ -597,6 +597,7 @@ const ONE_BACKGROUND_ITEM_DOCK_HOTSPOTS: Readonly<
   Record<ChatDockSection, DockRowHotspot>
 > = {
   todo: dockHotspot(false),
+  goal: dockHotspot(false),
   filesChanged: dockHotspot(false),
   activeAgents: dockHotspot(false),
   background: dockHotspot(true),

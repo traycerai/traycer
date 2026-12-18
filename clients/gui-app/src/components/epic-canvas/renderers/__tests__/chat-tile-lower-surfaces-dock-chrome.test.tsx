@@ -1809,6 +1809,7 @@ describe("useChatDockChrome's Sandboxes pill", () => {
         sandboxes,
         queue: { status: "idle", items: [] },
         todo: null,
+        codexGoal: null,
       }),
     ).result.current;
   }

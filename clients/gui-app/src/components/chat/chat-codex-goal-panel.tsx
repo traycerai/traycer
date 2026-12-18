@@ -10,6 +10,13 @@ import {
   codexGoalStatusControl,
   codexGoalUsage,
 } from "@/components/chat/chat-codex-goal";
+import { ChatDockAttachedPanelBody } from "@/components/chat/chat-dock-attached-panel";
+import {
+  CHAT_DOCK_PANEL_LIST,
+  CHAT_DOCK_PANEL_ROW,
+  CHAT_DOCK_PANEL_ROW_TEXT,
+} from "@/components/chat/chat-dock-panel-row";
+import { useChatDockSectionAttached } from "@/components/chat/chat-dock-compact-context";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import {
@@ -24,25 +31,31 @@ import { cn } from "@/lib/utils";
 
 type GoalWrite = ChatCodexGoalAction["kind"];
 
+/** An objective being edited, and the objective it was opened on. */
+interface GoalDraft {
+  readonly base: string;
+  readonly text: string;
+}
+
 /**
- * A Codex chat's goal as one row of the dock's frame: the status and the
- * objective on one line, and on opening the tokens and time used with the
- * controls the status allows. Drawn from the chat subscription's `codexGoal`
- * alone, so a chat on any other harness, or on a host that never sends the
- * key, has none.
+ * A Codex chat's goal as the dock's Goal member, with its controls: Pause,
+ * Resume, Edit and Clear as the status allows. Drawn from the chat
+ * subscription's `codexGoal` alone, so a chat on any other harness, or on a
+ * host that never sends the key, has none.
  */
 export function ChatCodexGoalPanel(props: {
   readonly epicId: string;
   readonly chatId: string;
   readonly goal: CodexGoal;
-  /** The person may act on this chat; otherwise the row is read-only. */
+  /** The person may act on this chat; otherwise the goal is read-only. */
   readonly canAct: boolean;
   /** A hairline above this row, because a sibling drew before it. */
   readonly separated: boolean;
 }) {
   const { goal } = props;
+  // Attached above the composer because its pill is the open one.
+  const attached = useChatDockSectionAttached("goal");
   const [open, setOpen] = useState(false);
-  const [draft, setDraft] = useState<string | null>(null);
   const mutation = useChatCodexGoalMutation({
     epicId: props.epicId,
     chatId: props.chatId,
@@ -66,10 +79,11 @@ export function ChatCodexGoalPanel(props: {
   const statusControl = codexGoalStatusControl(goal.status);
   // A finished goal can only be cleared.
   const editable = goal.status !== "complete";
-  const editing = draft !== null && editable && props.canAct;
-  const trimmedDraft = draft?.trim() ?? "";
-  const saveReady =
-    trimmedDraft.length > 0 && trimmedDraft !== goal.objective.trim();
+  const { draft, setDraft, trimmedDraft, saveReady } = useGoalDraft(
+    goal.objective,
+    editable && props.canAct && (attached || open),
+  );
+  const busy = slot.holder !== null;
 
   const submitEdit = () => {
     if (!saveReady) return;
@@ -81,10 +95,10 @@ export function ChatCodexGoalPanel(props: {
   };
 
   let controls: ReactNode = null;
-  if (editing) {
+  if (draft !== null) {
     controls = (
       <form
-        className="flex min-w-0 items-center gap-1.5"
+        className="flex min-w-0 flex-1 items-center gap-1.5 pointer-coarse:gap-3"
         onSubmit={(event) => {
           event.preventDefault();
           submitEdit();
@@ -93,23 +107,23 @@ export function ChatCodexGoalPanel(props: {
         <Input
           size="xs"
           aria-label="Goal"
-          value={draft}
+          value={draft.text}
           onChange={(event) => {
-            setDraft(event.target.value);
+            setDraft({ base: draft.base, text: event.target.value });
           }}
         />
         <GoalButton
           type="submit"
           label="Save"
           pending={slot.holder === "set"}
-          busy={slot.holder !== null || !saveReady}
+          disabled={busy || !saveReady}
           onPress={null}
         />
         <GoalButton
           type="button"
           label="Cancel"
           pending={false}
-          busy={false}
+          disabled={false}
           onPress={() => {
             setDraft(null);
           }}
@@ -118,13 +132,13 @@ export function ChatCodexGoalPanel(props: {
     );
   } else if (props.canAct) {
     controls = (
-      <div className="flex flex-wrap items-center gap-1.5">
+      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5 pointer-coarse:gap-3">
         {statusControl === null ? null : (
           <GoalButton
             type="button"
             label={statusControl === "pause" ? "Pause" : "Resume"}
             pending={slot.holder === statusControl}
-            busy={slot.holder !== null}
+            disabled={busy}
             onPress={() => {
               send({ kind: statusControl }, noop);
             }}
@@ -135,9 +149,9 @@ export function ChatCodexGoalPanel(props: {
             type="button"
             label="Edit"
             pending={false}
-            busy={slot.holder !== null}
+            disabled={busy}
             onPress={() => {
-              setDraft(goal.objective);
+              setDraft({ base: goal.objective, text: goal.objective });
             }}
           />
         ) : null}
@@ -145,7 +159,7 @@ export function ChatCodexGoalPanel(props: {
           type="button"
           label="Clear"
           pending={slot.holder === "clear"}
-          busy={slot.holder !== null}
+          disabled={busy}
           onPress={() => {
             send({ kind: "clear" }, noop);
           }}
@@ -154,10 +168,73 @@ export function ChatCodexGoalPanel(props: {
     );
   }
 
+  const body = <CodexGoalBody goal={goal} controls={controls} />;
+  if (attached) {
+    return (
+      <ChatDockAttachedPanelBody section="goal" testId="codex-goal-body">
+        {body}
+      </ChatDockAttachedPanelBody>
+    );
+  }
   return (
-    <Collapsible
+    <CodexGoalRow
+      goal={goal}
       open={open}
       onOpenChange={setOpen}
+      separated={props.separated}
+      body={body}
+    />
+  );
+}
+
+/**
+ * The objective being edited. It lives only while its editor may be shown,
+ * and only for the objective it was opened on: hidden, or on a goal whose
+ * objective moved, it is dropped, so it can never come back and be saved
+ * onto another goal.
+ */
+function useGoalDraft(
+  objective: string,
+  editorAllowed: boolean,
+): {
+  /** The draft while its editor is shown, else `null`. */
+  readonly draft: GoalDraft | null;
+  readonly setDraft: (draft: GoalDraft | null) => void;
+  readonly trimmedDraft: string;
+  /** A non-empty objective that differs from the goal's. */
+  readonly saveReady: boolean;
+} {
+  const [stored, setDraft] = useState<GoalDraft | null>(null);
+  const live =
+    stored !== null && editorAllowed && stored.base === objective
+      ? stored
+      : null;
+  if (stored !== null && live === null) setDraft(null);
+  const trimmedDraft = live === null ? "" : live.text.trim();
+  return {
+    draft: live,
+    setDraft,
+    trimmedDraft,
+    saveReady: trimmedDraft.length > 0 && trimmedDraft !== objective.trim(),
+  };
+}
+
+/**
+ * The goal as a full row: the status and the objective on one line, and
+ * opened, its body. Also the layout editor's picture of the member.
+ */
+export function CodexGoalRow(props: {
+  readonly goal: CodexGoal;
+  readonly open: boolean;
+  readonly onOpenChange: (open: boolean) => void;
+  readonly separated: boolean;
+  readonly body: ReactNode;
+}) {
+  const { goal } = props;
+  return (
+    <Collapsible
+      open={props.open}
+      onOpenChange={props.onOpenChange}
       className={cn(props.separated ? "border-t border-border/50" : null)}
       data-testid="codex-goal-panel"
       data-goal-status={goal.status}
@@ -172,12 +249,15 @@ export function ChatCodexGoalPanel(props: {
             aria-hidden
             className={cn(
               "size-3 shrink-0 text-muted-foreground/70 transition-transform",
-              open ? null : "-rotate-90",
+              props.open ? null : "-rotate-90",
             )}
           />
           <Target
             aria-hidden
-            className={cn("size-3.5 shrink-0", goalStatusTone(goal.status))}
+            className={cn(
+              "size-3.5 shrink-0",
+              codexGoalStatusTone(goal.status),
+            )}
           />
           <span className="shrink-0 text-ui-xs font-medium text-foreground/85">
             Goal
@@ -187,7 +267,10 @@ export function ChatCodexGoalPanel(props: {
           </span>
           <span
             data-testid="codex-goal-status"
-            className={cn("shrink-0 text-ui-xs", goalStatusTone(goal.status))}
+            className={cn(
+              "shrink-0 text-ui-xs",
+              codexGoalStatusTone(goal.status),
+            )}
           >
             {CODEX_GOAL_STATUS_LABEL[goal.status]}
           </span>
@@ -200,31 +283,49 @@ export function ChatCodexGoalPanel(props: {
         </CollapsibleTrigger>
       </div>
       <CollapsibleContent>
-        <div className="flex flex-col gap-1.5 border-t border-border/50 px-2 py-1.5">
-          <span
-            data-testid="codex-goal-usage"
-            className="text-ui-xs text-muted-foreground tabular-nums"
-          >
-            {codexGoalUsage(goal)}
-          </span>
-          {controls}
-        </div>
+        <div className="border-t border-border/50">{props.body}</div>
       </CollapsibleContent>
     </Collapsible>
   );
 }
 
+/**
+ * What the goal shows opened, on the dock's shared list and row metric: its
+ * usage, then its controls. Its own touch scope, so on a phone the 24px
+ * controls get a finger-sized hit area.
+ */
+function CodexGoalBody(props: {
+  readonly goal: CodexGoal;
+  readonly controls: ReactNode;
+}) {
+  return (
+    <div data-mobile-shell-touch-scope="" className={CHAT_DOCK_PANEL_LIST}>
+      <div className={CHAT_DOCK_PANEL_ROW}>
+        <span
+          data-testid="codex-goal-usage"
+          className={cn(
+            "min-w-0 flex-1 truncate text-muted-foreground tabular-nums",
+            CHAT_DOCK_PANEL_ROW_TEXT,
+          )}
+        >
+          {codexGoalUsage(props.goal)}
+        </span>
+      </div>
+      {props.controls === null ? null : (
+        <div className={CHAT_DOCK_PANEL_ROW}>{props.controls}</div>
+      )}
+    </div>
+  );
+}
+
 const noop = (): void => undefined;
 
-/**
- * A pending control stays focusable: `aria-disabled` rather than `disabled`,
- * and a press while busy does nothing.
- */
+/** A goal control: disabled while a write holds the row, or while not ready. */
 function GoalButton(props: {
   readonly type: "button" | "submit";
   readonly label: string;
   readonly pending: boolean;
-  readonly busy: boolean;
+  readonly disabled: boolean;
   readonly onPress: (() => void) | null;
 }) {
   return (
@@ -232,14 +333,8 @@ function GoalButton(props: {
       type={props.type}
       size="xs"
       variant="outline"
-      aria-disabled={props.busy || undefined}
-      onClick={(event) => {
-        if (props.busy) {
-          event.preventDefault();
-          return;
-        }
-        props.onPress?.();
-      }}
+      disabled={props.disabled}
+      onClick={props.onPress ?? undefined}
     >
       {props.label}
       {props.pending ? (
@@ -253,7 +348,7 @@ function GoalButton(props: {
   );
 }
 
-function goalStatusTone(status: CodexGoalStatus): string {
+function codexGoalStatusTone(status: CodexGoalStatus): string {
   switch (status) {
     case "active":
       return "text-primary";

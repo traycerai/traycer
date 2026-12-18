@@ -822,6 +822,7 @@ const ChatLowerInteractionSurfacesBody = memo(
       sandboxes,
       queue: props.queue.value,
       todo: props.todo,
+      codexGoal: props.codexGoal,
     });
     // What each dock member DRAWS below the transcript, and what that means for
     // the composer's top edge: `lowerSurfaceFrame`
@@ -855,7 +856,10 @@ const ChatLowerInteractionSurfacesBody = memo(
         chrome.hotspots.sandboxes.hasContent,
       ),
       queueItemCount: props.queue.value.items.length,
-      goalVisible: props.runtime.snapshotLoaded && props.codexGoal !== null,
+      goalHasContent: onScreen(
+        "goal",
+        props.runtime.snapshotLoaded && props.codexGoal !== null,
+      ),
     });
     const dockLine = drawnDockLine({
       dockShown,
@@ -1120,7 +1124,7 @@ function drawnDockFrame(
     backgroundHasContent: false,
     sandboxesHasContent: false,
     queueItemCount: 0,
-    goalVisible: false,
+    goalHasContent: false,
   });
 }
 

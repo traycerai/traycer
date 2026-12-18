@@ -12,6 +12,7 @@ import { BackgroundItemsHeader } from "@/components/chat/chat-background-items-p
 import { ChatDockCompactChip } from "@/components/chat/chat-dock-compact-chip";
 import { ChatSandboxesHeader } from "@/components/chat/chat-sandboxes-panel";
 import { PinnedTodoPanel } from "@/components/chat/chat-pinned-stack";
+import { CodexGoalRow } from "@/components/chat/chat-codex-goal-panel";
 import { LeftPanelRailIcon } from "@/components/epic-canvas/sidebar/left-panel-rail-icon";
 import { ComposerAttachImageTrigger } from "@/components/home/toolbar/composer-attach-image-button";
 import { HarnessModelTrigger } from "@/components/home/pickers/harness-model-trigger";
@@ -191,6 +192,10 @@ const REGION_PARITY: Readonly<Record<RegionId, ReadonlyArray<ParityCase>>> = {
   todo: [
     realLeaf(ChatDockCompactChip, CHIP_MODULE, AS_CHIP),
     realLeaf(PinnedTodoPanel, "@/components/chat/chat-pinned-stack", AS_FULL),
+  ],
+  goal: [
+    realLeaf(ChatDockCompactChip, CHIP_MODULE, AS_CHIP),
+    realLeaf(CodexGoalRow, "@/components/chat/chat-codex-goal-panel", AS_FULL),
   ],
   attachImage: [
     realLeaf(

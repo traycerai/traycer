@@ -1364,6 +1364,7 @@ export function Fixture(): ReactElement {
     sandboxes: [],
     queue,
     todo: null,
+    codexGoal: null,
   });
   const waitingSend = useMemo((): WaitingSend | null => {
     if (!WAITING) return null;

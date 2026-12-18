@@ -302,10 +302,12 @@ export const USAGE_PROVIDER_IDS: ReadonlyArray<RateLimitProviderId> =
  * at the FRONT, and a stored `queue` from before G1-G2 is an id this build
  * does not know and is dropped. Sandboxes CLOSES the list, so a dock order
  * written before it existed rehydrates with it directly after Background,
- * wherever Background was put.
+ * wherever Background was put. A Codex chat's Goal follows Todo, so it
+ * rehydrates directly after Todo, wherever Todo was put.
  */
 export const DEFAULT_DOCK_ORDER: ReadonlyArray<DockRegionId> = [
   "todo",
+  "goal",
   "changedFiles",
   "runningAgents",
   "background",

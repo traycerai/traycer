@@ -171,12 +171,13 @@ const NOTHING: LowerSurfaceFrameInput = {
   backgroundHasContent: false,
   sandboxesHasContent: false,
   queueItemCount: 0,
-  goalVisible: false,
+  goalHasContent: false,
 };
 
 const EVERY_MEMBER_WITH_CONTENT: LowerSurfaceFrameInput = {
   ...NOTHING,
   todoHasContent: true,
+  goalHasContent: true,
   filesChangedHasContent: true,
   activeAgentsHasContent: true,
   backgroundHasContent: true,
@@ -185,6 +186,7 @@ const EVERY_MEMBER_WITH_CONTENT: LowerSurfaceFrameInput = {
 
 const EVERY_SECTION: ReadonlySet<ChatDockSection> = new Set<ChatDockSection>([
   "todo",
+  "goal",
   "filesChanged",
   "activeAgents",
   "background",
@@ -228,21 +230,11 @@ describe("lowerSurfaceFrame", () => {
     expect(emptied.topSpacing).toBe("normal");
   });
 
-  it("connects the composer to a Codex goal row, whatever else is a pill", () => {
-    expect(
-      lowerSurfaceFrame({
-        ...EVERY_MEMBER_WITH_CONTENT,
-        folded: EVERY_SECTION,
-        goalVisible: true,
-      }),
-    ).toEqual({
-      pinnedStackVisible: false,
-      queueVisible: false,
-      dockAgentsVisible: false,
-      dockBackgroundVisible: false,
-      dockSandboxesVisible: false,
-      topSpacing: "connected",
-    });
+  it("draws a Codex goal's full row in the pinned stack", () => {
+    const frame = frameWith({ goalHasContent: true });
+
+    expect(frame.pinnedStackVisible).toBe(true);
+    expect(frame.topSpacing).toBe("connected");
   });
 
   it("draws nothing in the frame for members that are only pills", () => {

@@ -16,6 +16,7 @@ import {
   ListChecks,
   Mic,
   Shield,
+  Target,
 } from "lucide-react";
 import type { RateLimitProviderId } from "@/lib/rate-limit-providers";
 import { ChatAccumulatedChangesPanel } from "@/components/chat/chat-accumulated-changes-panel";
@@ -27,6 +28,7 @@ import {
 } from "@/components/chat/chat-diff-target";
 import { ChatDockCompactChip } from "@/components/chat/chat-dock-compact-chip";
 import { PinnedTodoPanel } from "@/components/chat/chat-pinned-stack";
+import { CodexGoalRow } from "@/components/chat/chat-codex-goal-panel";
 import { ChatSandboxesHeader } from "@/components/chat/chat-sandboxes-panel";
 import { contextUsageTone } from "@/components/chat/context-usage";
 import {
@@ -34,6 +36,7 @@ import {
   SAMPLE_RESTORE,
   SAMPLE_SANDBOXES,
   SAMPLE_TODO,
+  SAMPLE_GOAL,
 } from "@/components/sample-workspace/sample-workspace-scene";
 import {
   chatAgentSandboxCounts,
@@ -193,6 +196,7 @@ const HOST_BY_REGION: Readonly<Record<RegionId, HostContextId>> = {
   background: "dock",
   sandboxes: "dock",
   todo: "dock",
+  goal: "dock",
   attachImage: "toolbar",
   access: "toolbar",
   model: "toolbar",
@@ -881,6 +885,44 @@ function depictTodo(values: SizedValues): ReactNode {
   );
 }
 
+/**
+ * The Goal member: its chip, or its real row closed over the sample
+ * workspace's goal. The row's controls need a chat, so the picture is the
+ * row alone.
+ */
+function depictGoal(values: SizedValues): ReactNode {
+  if (values.size === "chip") {
+    return (
+      <ChatDockCompactChip
+        variant="segment"
+        more={0}
+        tone="default"
+        icon={<Target className="size-3.5" />}
+        text="Active · Make the token refresh surv…"
+        working={false}
+        lineDeltas={null}
+        awake={false}
+        label="Goal"
+        tooltipLines={null}
+        pulseToken={null}
+        expanded={false}
+        controls={null}
+        testId="layout-depiction-goal"
+        onClick={noop}
+      />
+    );
+  }
+  return (
+    <CodexGoalRow
+      goal={SAMPLE_GOAL}
+      open={false}
+      onOpenChange={noop}
+      separated={false}
+      body={null}
+    />
+  );
+}
+
 function depictModel(values: ModelValues): ReactNode {
   return (
     <HarnessModelTrigger
@@ -978,6 +1020,7 @@ const REGION_DEPICTIONS: {
   background: depictBackground,
   sandboxes: depictSandboxes,
   todo: depictTodo,
+  goal: depictGoal,
   attachImage: () => <ComposerAttachImageTrigger />,
   access: (values) => (
     <PermissionsTrigger

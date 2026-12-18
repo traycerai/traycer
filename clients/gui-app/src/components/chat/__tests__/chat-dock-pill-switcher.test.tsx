@@ -207,6 +207,7 @@ function DockHarnessWithBackground(props: {
               background: hotspot(true),
               sandboxes: hotspot(false),
               todo: hotspot(false),
+              goal: hotspot(false),
             }}
             backgroundItems={props.backgroundItems}
             sandboxes={[]}

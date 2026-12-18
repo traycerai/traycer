@@ -257,6 +257,7 @@ function UnifiedChipDockHarness(props: {
                       background: hotspot(true),
                       sandboxes: hotspot(true),
                       todo: hotspot(true),
+                      goal: hotspot(false),
                     }}
                     backgroundItems={SAMPLE_BACKGROUND_ITEMS}
                     sandboxes={SAMPLE_SANDBOXES}
@@ -341,6 +342,7 @@ function DetailedActiveAgentsDock(props: {
                     background: hotspot(false),
                     sandboxes: hotspot(false),
                     todo: hotspot(false),
+                    goal: hotspot(false),
                   }}
                   backgroundItems={[]}
                   sandboxes={[]}
@@ -1036,6 +1038,7 @@ describe("skin switch clears hidden lists from the store", () => {
         sandboxes: [],
         queue: EMPTY_QUEUE,
         todo: null,
+        codexGoal: null,
       });
       return (
         <div>

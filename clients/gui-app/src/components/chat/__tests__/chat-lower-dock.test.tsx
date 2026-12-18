@@ -960,6 +960,7 @@ function dockHotspotsFor(
     ),
     sandboxes: dockHotspot((input.sandboxes?.length ?? 0) > 0),
     todo: dockHotspot(input.todo !== null),
+    goal: dockHotspot(false),
   };
 }
 

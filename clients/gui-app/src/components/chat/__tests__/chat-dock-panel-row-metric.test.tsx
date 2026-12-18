@@ -400,6 +400,7 @@ function renderAttached(section: ChatDockSection) {
                 background: hotspot(),
                 sandboxes: hotspot(),
                 todo: hotspot(),
+                goal: hotspot(),
               }}
               backgroundItems={ONE_BACKGROUND_ITEM}
               runningManagedCommandCount={0}
@@ -486,6 +487,7 @@ const ROWS_PER_SECTION: Readonly<Record<ChatDockSection, number>> = {
   // The shared sandbox status row, two lines by design; L-171 binds one-line rows.
   sandboxes: 0,
   todo: 1,
+  goal: 2,
 };
 
 let backgroundSession: ManagedCommandChatSessionStub | null = null;
@@ -545,6 +547,7 @@ describe("the five attached dock panels share one row metric", () => {
     // The shared sandbox status row, two lines by design; L-171 binds one-line rows.
     sandboxes: [],
     todo: [CHAT_DOCK_PANEL_ROW_TEXT],
+    goal: [CHAT_DOCK_PANEL_ROW_TEXT],
   };
 
   for (const section of DOCK_ORDER) {

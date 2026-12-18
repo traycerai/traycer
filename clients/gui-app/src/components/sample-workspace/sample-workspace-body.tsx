@@ -79,6 +79,7 @@ import {
   SAMPLE_SELF_AGENT,
   SAMPLE_TILE_ID,
   SAMPLE_TODO,
+  SAMPLE_GOAL,
   SAMPLE_TOOLBAR_VALUES,
   SAMPLE_TURN_ACTIVITY,
   SAMPLE_TURNS,
@@ -144,6 +145,12 @@ export function SampleWorkspaceBody() {
     regionId: "todo",
     instanceId: SAMPLE_TILE_ID,
   });
+  // Goal stands beside Todo with the same semantics.
+  const goalValues = useRegionValues("goal");
+  const goal = useLayoutRegion({
+    regionId: "goal",
+    instanceId: SAMPLE_TILE_ID,
+  });
   const panelId = useId();
   // Every dock member HAS content here (L-98): the sample scene feeds the real
   // panels, so a row draws its own header, its actions and its body exactly as
@@ -184,6 +191,13 @@ export function SampleWorkspaceBody() {
       hasContent: true,
       ghost: todo.ghost,
     },
+    goal: {
+      hotspotRef: goal.ref,
+      editing: goal.editing,
+      shown: goalValues.shown === "shown",
+      hasContent: true,
+      ghost: goal.ghost,
+    },
   };
   // The same derivation the real tile folds on, ghost included: a member that
   // is Hidden AND Chip has to materialise as the CHIP the editor is pointing
@@ -212,6 +226,11 @@ export function SampleWorkspaceBody() {
     todo: dockMemberFolded({
       values: todoValues,
       ghost: todo.ghost,
+      hasContent: true,
+    }),
+    goal: dockMemberFolded({
+      values: goalValues,
+      ghost: goal.ghost,
       hasContent: true,
     }),
   };
@@ -266,7 +285,7 @@ export function SampleWorkspaceBody() {
                   selfAgent={SAMPLE_SELF_AGENT}
                   activeAgents={SAMPLE_AGENT_DESCENDANTS}
                   todo={SAMPLE_TODO}
-                  codexGoal={null}
+                  codexGoal={SAMPLE_GOAL}
                   restore={SAMPLE_RESTORE}
                   queue={SAMPLE_QUEUE}
                   folded={folded}

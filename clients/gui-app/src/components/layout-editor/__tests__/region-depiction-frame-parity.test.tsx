@@ -258,6 +258,7 @@ function renderDock(withChip: boolean): void {
               background: NO_HOTSPOT,
               sandboxes: NO_HOTSPOT,
               todo: NO_HOTSPOT,
+              goal: NO_HOTSPOT,
             }}
             backgroundItems={[]}
             sandboxes={[]}

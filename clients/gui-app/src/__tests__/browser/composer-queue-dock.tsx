@@ -150,6 +150,7 @@ export function ComposerQueueDockFixture(): ReactElement {
     sandboxes: [],
     queue,
     todo,
+    codexGoal: null,
   });
   useEffect(() => {
     probeWindow.__probeDock = setMembers;
@@ -210,7 +211,7 @@ export function ComposerQueueDockFixture(): ReactElement {
   // in the joined frame tucks into the input, a pills-only dock keeps the
   // composer's own `pt-4`.
   const frame = lowerSurfaceFrame({
-    goalVisible: false,
+    goalHasContent: false,
     folded: chrome.folded,
     openSection: chrome.openSection,
     // The tile passes `snapshotLoaded && todo !== null`; this fixture's

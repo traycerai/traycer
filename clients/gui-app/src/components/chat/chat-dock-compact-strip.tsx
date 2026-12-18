@@ -25,6 +25,7 @@ import {
   FileDiff,
   GitPullRequest,
   ListChecks,
+  Target,
   type LucideIcon,
 } from "lucide-react";
 import { MessageSquareClock } from "@/components/notifications/message-square-clock";
@@ -91,6 +92,8 @@ const GLYPH_ICONS: Readonly<Record<ChatDockCompactChipGlyph, LucideIcon>> = {
   // the count: a pill and the row it folds have to be recognisable as the same
   // member.
   todo: ListChecks,
+  // The mark the Goal row prints beside its name.
+  goal: Target,
 };
 
 /**
@@ -446,7 +449,8 @@ function lineSectionChip(
 /**
  * Most urgent first, for the phone's one chip and its switcher: the requests
  * that wait on the person, failed workers, then working ones (or a chat's own
- * agents), then changed files, pull requests, background work, sandboxes and the todo.
+ * agents), then changed files, pull requests, background work, sandboxes, the
+ * todo and the goal.
  */
 const PHONE_SECTION_ORDER: ReadonlyArray<string> = [
   "requests",
@@ -458,6 +462,7 @@ const PHONE_SECTION_ORDER: ReadonlyArray<string> = [
   "background",
   "sandboxes",
   "todo",
+  "goal",
 ];
 
 function phoneRank(section: ChatDockLineSection): number {

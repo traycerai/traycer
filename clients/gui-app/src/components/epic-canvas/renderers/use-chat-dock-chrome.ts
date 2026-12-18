@@ -26,6 +26,12 @@ import {
 } from "@/stores/chats/chat-dock-open-store";
 import { chatChangesPanelHasContent } from "@/components/chat/chat-pinned-stack-utils";
 import type { PinnedTodoSnapshot } from "@/components/chat/chat-pinned-todos";
+import type { CodexGoal } from "@traycer/protocol/host/agent/gui/codex-goal";
+import { CODEX_GOAL_STATUS_LABEL } from "@/components/chat/chat-codex-goal";
+import {
+  collapseToSingleLine,
+  formatSingleLine,
+} from "@/lib/text/format-single-line";
 import type { AgentRow } from "@/hooks/agent/use-agent-stop-controls";
 import type { ChatRestoreContextValue } from "@/components/chat/chat-restore-context-core";
 import { accumulatedDiffTotals } from "@/lib/chat/accumulated-change-rows";
@@ -81,6 +87,8 @@ interface ChatDockChromeInput {
   readonly sandboxes: ReadonlyArray<SandboxSummary>;
   readonly queue: ChatSessionState["queue"];
   readonly todo: PinnedTodoSnapshot | null;
+  /** A Codex chat's goal (`chat.subscribe@1.65`), or `null`. */
+  readonly codexGoal: CodexGoal | null;
 }
 
 const NO_BACKGROUND_ITEMS: ReadonlyArray<BackgroundItem> = [];
@@ -152,6 +160,7 @@ export function useChatDockChrome(input: ChatDockChromeInput): ChatDockChrome {
   const backgroundValues = useRegionValues("background");
   const sandboxesValues = useRegionValues("sandboxes");
   const todoValues = useRegionValues("todo");
+  const goalValues = useRegionValues("goal");
   const dockOrder = useMemo(
     () => dockRegionOrder.map(chatDockSection),
     [dockRegionOrder],
@@ -209,6 +218,10 @@ export function useChatDockChrome(input: ChatDockChromeInput): ChatDockChrome {
   });
   const todoHotspot = useLayoutRegion({
     regionId: "todo",
+    instanceId: input.chatId,
+  });
+  const goalHotspot = useLayoutRegion({
+    regionId: "goal",
     instanceId: input.chatId,
   });
   // The chat's workers at work, in a turn or in the background: the number a
@@ -340,6 +353,15 @@ export function useChatDockChrome(input: ChatDockChromeInput): ChatDockChrome {
     hasContent: todoHasContent,
   });
 
+  // Goal is a member exactly as Todo is, beside it by default.
+  const goal = input.snapshotLoaded ? input.codexGoal : null;
+  const goalHasContent = goal !== null;
+  const goalChip = dockMemberFolded({
+    values: goalValues,
+    ghost: goalHotspot.ghost,
+    hasContent: goalHasContent,
+  });
+
   const pullRequests = input.pullRequests;
   const chipPresent: Readonly<Record<ChatDockPanel, boolean>> = {
     pullRequests: Boolean(pullRequests?.length),
@@ -348,6 +370,7 @@ export function useChatDockChrome(input: ChatDockChromeInput): ChatDockChrome {
     background: backgroundChip,
     sandboxes: sandboxesChip,
     todo: todoChip,
+    goal: goalChip,
   };
   // The remembered pill only counts while its pill is actually there. Derived
   // rather than written, so a chat whose snapshot has not landed yet keeps
@@ -389,8 +412,16 @@ export function useChatDockChrome(input: ChatDockChromeInput): ChatDockChrome {
     if (backgroundChip) sections.add("background");
     if (sandboxesChip) sections.add("sandboxes");
     if (todoChip) sections.add("todo");
+    if (goalChip) sections.add("goal");
     return sections;
-  }, [filesChip, agentsChip, backgroundChip, sandboxesChip, todoChip]);
+  }, [
+    filesChip,
+    agentsChip,
+    backgroundChip,
+    sandboxesChip,
+    todoChip,
+    goalChip,
+  ]);
 
   const chips = useMemo<ReadonlyArray<ChatDockCompactChipModel>>(() => {
     const models: ChatDockCompactChipModel[] = [];
@@ -519,6 +550,25 @@ export function useChatDockChrome(input: ChatDockChromeInput): ChatDockChrome {
         pulseToken: "todo",
       });
     }
+    if (goalChip && goal !== null) {
+      const status = CODEX_GOAL_STATUS_LABEL[goal.status];
+      const objective = collapseToSingleLine(goal.objective);
+      models.push({
+        section: "goal",
+        glyph: "goal",
+        hotspotRef: goalHotspot.ref,
+        working: goal.status === "active",
+        lineDeltas: null,
+        awake: false,
+        // The status and the objective, cut short: the chip stands in for
+        // the row's one line, and the panel it opens has the rest.
+        text: `${status} · ${formatSingleLine(objective, GOAL_CHIP_OBJECTIVE)}`,
+        label: `Goal. ${status}. ${objective}.`,
+        detail: `${status} · ${objective}`,
+        // A status change is the news: a goal blocking or completing rings.
+        pulseToken: `goal:${goal.status}`,
+      });
+    }
     return dockOrder.flatMap((section) => {
       const chips = models.filter((model) => model.section === section);
       if (
@@ -559,6 +609,8 @@ export function useChatDockChrome(input: ChatDockChromeInput): ChatDockChrome {
     sandboxesMoving,
     todoChip,
     todoCounts,
+    goalChip,
+    goal,
     backgroundSummary,
     changeTotals,
     changedFileCount,
@@ -573,6 +625,7 @@ export function useChatDockChrome(input: ChatDockChromeInput): ChatDockChrome {
     backgroundHotspot.ref,
     sandboxesHotspot.ref,
     todoHotspot.ref,
+    goalHotspot.ref,
   ]);
 
   const strip = useMemo<ChatDockCompactStripValue>(
@@ -616,10 +669,20 @@ export function useChatDockChrome(input: ChatDockChromeInput): ChatDockChrome {
       shown: todoValues.shown === "shown",
       hasContent: todoHasContent,
     },
+    goal: {
+      hotspotRef: goalHotspot.ref,
+      editing: goalHotspot.editing,
+      ghost: goalHotspot.ghost,
+      shown: goalValues.shown === "shown",
+      hasContent: goalHasContent,
+    },
   };
 
   return { folded, openSection, strip, dockOrder, hotspots };
 }
+
+/** How much of the objective the Goal chip prints before it cuts it short. */
+const GOAL_CHIP_OBJECTIVE = { maxLength: 32, ellipsis: "…" } as const;
 
 /** How many agents the chip's sentence names before it starts counting. */
 const ROSTER_NAME_LIMIT = 3;

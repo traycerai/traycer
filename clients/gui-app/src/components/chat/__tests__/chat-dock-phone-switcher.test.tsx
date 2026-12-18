@@ -233,6 +233,7 @@ function PhoneDockHarness(props: PhoneDockHarnessProps) {
                       background: hotspot(sectionSet.has("background")),
                       sandboxes: hotspot(sectionSet.has("sandboxes")),
                       todo: hotspot(sectionSet.has("todo")),
+                      goal: hotspot(sectionSet.has("goal")),
                     }}
                     backgroundItems={
                       sectionSet.has("background")
