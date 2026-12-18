@@ -268,4 +268,49 @@ describe("<ChatCodexGoalPanel />", () => {
     expect(controlNames(panel)).toEqual(["Pause", "Edit", "Clear"]);
     expect(host.requests).toEqual([]);
   });
+
+  it("saves a paused goal's edit as one set of the trimmed objective, and no resume", async () => {
+    renderPanel(codexGoal({ status: "paused", tokenBudget: 48_500 }), true);
+    const panel = openPanel();
+    fireEvent.click(within(panel).getByRole("button", { name: "Edit" }));
+    fireEvent.change(within(panel).getByRole("textbox", { name: "Goal" }), {
+      target: { value: "  Ship the notes and tag the build  " },
+    });
+    const save = within(panel).getByRole("button", { name: "Save" });
+
+    await holdingNotifications(async () => {
+      await act(async () => {
+        fireEvent.click(save);
+        fireEvent.click(save);
+        await Promise.resolve();
+      });
+      await waitFor(() => expect(host.requests).toHaveLength(1));
+      await act(async () => {
+        host.requests[0]?.answer(APPLIED);
+        await Promise.resolve();
+      });
+    });
+    // Counted once the applied answer has closed the editor.
+    await waitFor(() =>
+      expect(within(panel).queryByRole("textbox")).toBeNull(),
+    );
+
+    // `set` with no budget keeps an existing goal's status and budget.
+    expect(
+      host.requests.map(({ method, params }) => ({ method, params })),
+    ).toEqual([
+      {
+        method: "chat.codexGoal",
+        params: {
+          epicId: "epic-1",
+          chatId: "chat-1",
+          action: {
+            kind: "set",
+            objective: "Ship the notes and tag the build",
+            tokenBudget: null,
+          },
+        },
+      },
+    ]);
+  });
 });
