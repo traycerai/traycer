@@ -21,6 +21,7 @@ import type {
   CodexGoalStatus,
 } from "@traycer/protocol/host/agent/gui/codex-goal";
 import { ChatCodexGoalPanel } from "@/components/chat/chat-codex-goal-panel";
+import { ChatDockCompactStripProvider } from "@/components/chat/chat-dock-compact-strip";
 import { codexGoal } from "@/components/chat/__tests__/codex-goal-fixture";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 
@@ -45,31 +46,56 @@ vi.mock("@/hooks/host/use-tab-host-client", () => ({
 
 const APPLIED: ChatCodexGoalResponse = { outcome: "applied", codexGoal: null };
 
+let queryClient = new QueryClient();
+
 afterEach(() => {
   cleanup();
   host.requests = [];
+  queryClient = new QueryClient();
 });
 
-function renderPanel(goal: CodexGoal, canAct: boolean) {
-  return render(
-    <QueryClientProvider client={new QueryClient()}>
+/** The panel as the dock draws it: a full row, or the open Goal pill's panel. */
+function panelElement(goal: CodexGoal, canAct: boolean, attached: boolean) {
+  return (
+    <QueryClientProvider client={queryClient}>
       <TabHostProvider hostId="host-1">
-        <ChatCodexGoalPanel
-          epicId="epic-1"
-          chatId="chat-1"
-          goal={goal}
-          canAct={canAct}
-          separated={false}
-        />
+        <ChatDockCompactStripProvider
+          value={{
+            chips: [],
+            openSection: attached ? "goal" : null,
+            panelId: "dock-panel-1",
+            onToggle: () => undefined,
+          }}
+        >
+          <ChatCodexGoalPanel
+            epicId="epic-1"
+            chatId="chat-1"
+            goal={goal}
+            canAct={canAct}
+            separated={false}
+          />
+        </ChatDockCompactStripProvider>
       </TabHostProvider>
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
+}
+
+function renderPanel(goal: CodexGoal, canAct: boolean) {
+  return render(panelElement(goal, canAct, false));
 }
 
 function openPanel(): HTMLElement {
   const panel = screen.getByTestId("codex-goal-panel");
-  fireEvent.click(within(panel).getByRole("button", { name: /^Goal/ }));
+  fireEvent.click(rowTrigger(panel));
   return panel;
+}
+
+function rowTrigger(panel: HTMLElement): HTMLElement {
+  return within(panel).getByRole("button", { name: /^Goal/ });
+}
+
+function isDisabled(scope: HTMLElement, name: string): boolean {
+  return within(scope).getByRole("button", { name }).hasAttribute("disabled");
 }
 
 function controlNames(panel: HTMLElement): string[] {
@@ -193,9 +219,7 @@ describe("<ChatCodexGoalPanel />", () => {
       });
       // Counted once the first write has settled and freed the row: a second
       // request would have reached the host by now.
-      await waitFor(() =>
-        expect(button.getAttribute("aria-disabled")).toBeNull(),
-      );
+      await waitFor(() => expect(button.hasAttribute("disabled")).toBe(false));
 
       expect(
         host.requests.map(({ method, params }) => ({ method, params })),
@@ -208,20 +232,27 @@ describe("<ChatCodexGoalPanel />", () => {
     },
   );
 
-  it("sends again on a press after the first write settled", async () => {
+  it("disables every control while one write is pending, then sends again", async () => {
     renderPanel(codexGoal({ status: "active" }), true);
-    const pause = within(openPanel()).getByRole("button", { name: "Pause" });
+    const panel = openPanel();
 
-    fireEvent.click(pause);
+    fireEvent.click(within(panel).getByRole("button", { name: "Pause" }));
     await waitFor(() => expect(host.requests).toHaveLength(1));
-    expect(pause.getAttribute("aria-disabled")).toBe("true");
+    expect(
+      ["Pause", "Edit", "Clear"].map((name) => isDisabled(panel, name)),
+    ).toEqual([true, true, true]);
+
     await act(async () => {
       host.requests[0]?.answer(APPLIED);
       await Promise.resolve();
     });
-    await waitFor(() => expect(pause.getAttribute("aria-disabled")).toBeNull());
+    await waitFor(() =>
+      expect(
+        ["Pause", "Edit", "Clear"].map((name) => isDisabled(panel, name)),
+      ).toEqual([false, false, false]),
+    );
 
-    fireEvent.click(pause);
+    fireEvent.click(within(panel).getByRole("button", { name: "Pause" }));
     await waitFor(() => expect(host.requests).toHaveLength(2));
   });
 
@@ -257,11 +288,7 @@ describe("<ChatCodexGoalPanel />", () => {
       input,
     );
     // Nothing to save until the objective changes.
-    expect(
-      within(panel)
-        .getByRole("button", { name: "Save" })
-        .getAttribute("aria-disabled"),
-    ).toBe("true");
+    expect(isDisabled(panel, "Save")).toBe(true);
 
     fireEvent.click(within(panel).getByRole("button", { name: "Cancel" }));
     expect(within(panel).queryByRole("textbox")).toBeNull();
@@ -312,5 +339,64 @@ describe("<ChatCodexGoalPanel />", () => {
         },
       },
     ]);
+  });
+  it("drops the draft when the goal's objective changes while editing", () => {
+    const { rerender } = renderPanel(codexGoal({ status: "active" }), true);
+    const panel = openPanel();
+    fireEvent.click(within(panel).getByRole("button", { name: "Edit" }));
+    fireEvent.change(within(panel).getByRole("textbox", { name: "Goal" }), {
+      target: { value: "A draft for the old goal" },
+    });
+
+    rerender(
+      panelElement(
+        codexGoal({ status: "active", objective: "Ship the docs" }),
+        true,
+        false,
+      ),
+    );
+    expect(within(panel).queryByRole("textbox")).toBeNull();
+
+    fireEvent.click(within(panel).getByRole("button", { name: "Edit" }));
+    expect(within(panel).getByDisplayValue("Ship the docs")).toBe(
+      within(panel).getByRole("textbox", { name: "Goal" }),
+    );
+    expect(isDisabled(panel, "Save")).toBe(true);
+  });
+
+  it("drops the draft when the row collapses", () => {
+    renderPanel(codexGoal({ status: "active" }), true);
+    const panel = openPanel();
+    fireEvent.click(within(panel).getByRole("button", { name: "Edit" }));
+    fireEvent.change(within(panel).getByRole("textbox", { name: "Goal" }), {
+      target: { value: "A draft left behind" },
+    });
+
+    fireEvent.click(rowTrigger(panel));
+    fireEvent.click(rowTrigger(panel));
+    expect(within(panel).queryByRole("textbox")).toBeNull();
+
+    fireEvent.click(within(panel).getByRole("button", { name: "Edit" }));
+    expect(within(panel).getByDisplayValue("Ship the release notes")).toBe(
+      within(panel).getByRole("textbox", { name: "Goal" }),
+    );
+    expect(isDisabled(panel, "Save")).toBe(true);
+  });
+
+  it("draws the body with its controls, and no row, as the open pill's panel", () => {
+    render(panelElement(codexGoal({ status: "paused" }), true, true));
+
+    expect(screen.queryByTestId("codex-goal-panel")).toBeNull();
+    const attached = screen.getByTestId("chat-dock-attached-panel");
+    expect(attached.getAttribute("data-dock-section")).toBe("goal");
+    const body = within(attached).getByTestId("codex-goal-body");
+    expect(within(body).getByTestId("codex-goal-usage").textContent).toBe(
+      "1.2k tokens · 1m 30s",
+    );
+    expect(
+      within(body)
+        .getAllByRole("button")
+        .map((button) => button.textContent),
+    ).toEqual(["Resume", "Edit", "Clear"]);
   });
 });

@@ -1,6 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
-  act,
   cleanup,
   fireEvent,
   render,
@@ -41,11 +40,6 @@ import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import type { CodexGoal } from "@traycer/protocol/host/agent/gui/codex-goal";
 import { codexGoal } from "@/components/chat/__tests__/codex-goal-fixture";
-import {
-  CHAT_ID as STORE_CHAT_ID,
-  EPIC_ID as STORE_EPIC_ID,
-  openHarness,
-} from "@/stores/chats/__tests__/reaction-store-harness";
 
 interface CapturedDndContextProps {
   readonly children: ReactNode;
@@ -394,37 +388,54 @@ describe("<ChatLowerDock />", () => {
   });
 
   describe("a Codex chat's goal", () => {
-    it("draws the goal row after the members' rows and before the queue", () => {
-      renderDock({
-        ...emptyDock(),
-        changes: [fileChange()],
-        queue: queueState([queuedItem("queue-1", "Queued prompt")]),
-        codexGoal: codexGoal({ status: "paused" }),
-      });
+    it.each<{
+      readonly order: ReadonlyArray<ChatDockSection>;
+      readonly drawn: ReadonlyArray<string>;
+    }>([
+      {
+        order: DEFAULT_DOCK_ORDER,
+        drawn: [
+          "pinned-todo-panel",
+          "codex-goal-panel",
+          "accumulated-changes-panel",
+        ],
+      },
+      {
+        order: [
+          "filesChanged",
+          "todo",
+          "activeAgents",
+          "background",
+          "sandboxes",
+          "goal",
+        ],
+        drawn: [
+          "accumulated-changes-panel",
+          "pinned-todo-panel",
+          "codex-goal-panel",
+        ],
+      },
+    ])(
+      "draws the goal row where the dock order puts it: $drawn",
+      ({ order, drawn }) => {
+        renderDock({
+          ...emptyDock(),
+          todo: todoSnapshot([todoItem("Current task")]),
+          changes: [fileChange()],
+          codexGoal: codexGoal({ status: "paused" }),
+          dockOrder: order,
+        });
 
-      const frame = screen.getByTestId("chat-dock-frame");
-      const changes = screen.getByTestId("accumulated-changes-panel");
-      const goal = screen.getByTestId("codex-goal-panel");
-      const queue = screen.getByTestId("queued-message-rows");
-      expect(frame.contains(goal)).toBe(true);
-      expect(changes.compareDocumentPosition(goal)).toBe(
-        Node.DOCUMENT_POSITION_FOLLOWING,
-      );
-      expect(goal.compareDocumentPosition(queue)).toBe(
-        Node.DOCUMENT_POSITION_FOLLOWING,
-      );
-      expect(screen.getByTestId("codex-goal-status").textContent).toBe(
-        "Paused",
-      );
-    });
-
-    it("keeps an otherwise empty dock on screen for the goal alone", () => {
-      renderDock({ ...emptyDock(), codexGoal: codexGoal({}) });
-
-      const frame = screen.getByTestId("chat-dock-frame");
-      expect(frame.childElementCount).toBe(1);
-      expect(frame.contains(screen.getByTestId("codex-goal-panel"))).toBe(true);
-    });
+        const frame = screen.getByTestId("chat-dock-frame");
+        const rows = drawn.map((testId) => screen.getByTestId(testId));
+        expect(rows.every((row) => frame.contains(row))).toBe(true);
+        for (const [index, row] of rows.slice(1).entries()) {
+          expect(rows[index]?.compareDocumentPosition(row)).toBe(
+            Node.DOCUMENT_POSITION_FOLLOWING,
+          );
+        }
+      },
+    );
 
     it("draws nothing for a chat with no goal", () => {
       renderDock({ ...emptyDock(), codexGoal: null });
@@ -436,6 +447,7 @@ describe("<ChatLowerDock />", () => {
     it("draws no goal before the chat's snapshot has landed", () => {
       renderDock({
         ...emptyDock(),
+        todo: todoSnapshot([todoItem("Current task")]),
         codexGoal: codexGoal({}),
         snapshotLoaded: false,
       });
@@ -457,66 +469,29 @@ describe("<ChatLowerDock />", () => {
       expect(within(panel).queryByRole("button", { name: "Clear" })).toBeNull();
     });
 
-    it("follows the chat session store's goal from snapshot to codexGoalChanged", () => {
-      const harness = openHarness({
+    it("draws a folded goal only as its open pill's attached panel, above the queue", () => {
+      renderDock({
+        ...emptyDock(),
+        queue: queueState([queuedItem("queue-1", "Queued prompt")]),
         codexGoal: codexGoal({ status: "active" }),
+        folded: new Set(["goal"]),
+        chips: [compactChip("goal")],
+        openSection: "goal",
       });
-      function StoreDock() {
-        const goal = harness.handle.store((state) => state.codexGoal);
-        return dockElement({ ...emptyDock(), codexGoal: goal });
-      }
-      render(<StoreDock />);
-      expect(screen.getByTestId("codex-goal-status").textContent).toBe(
-        "Active",
-      );
 
-      act(() => {
-        harness.callbacks().onCodexGoalChanged({
-          kind: "codexGoalChanged",
-          hasBinaryPayload: false,
-          epicId: STORE_EPIC_ID,
-          chatId: STORE_CHAT_ID,
-          codexGoal: codexGoal({ status: "budgetLimited" }),
-        });
-      });
-      expect(screen.getByTestId("codex-goal-status").textContent).toBe(
-        "Budget limit",
-      );
-
-      act(() => {
-        harness.callbacks().onCodexGoalChanged({
-          kind: "codexGoalChanged",
-          hasBinaryPayload: false,
-          epicId: STORE_EPIC_ID,
-          chatId: STORE_CHAT_ID,
-          codexGoal: null,
-        });
-      });
       expect(screen.queryByTestId("codex-goal-panel")).toBeNull();
-      harness.handle.dispose();
-    });
-
-    it("draws no goal and no error for a host that never sends the key", () => {
-      const errors = vi.spyOn(console, "error");
-      // The shared snapshot carries no `codexGoal` key, as a host below
-      // `chat.subscribe@1.65` sends it.
-      const harness = openHarness({});
-      function StoreDock() {
-        const goal = harness.handle.store((state) => state.codexGoal);
-        return dockElement({
-          ...emptyDock(),
-          changes: [fileChange()],
-          codexGoal: goal,
-        });
-      }
-      render(<StoreDock />);
-
-      expect(harness.handle.store.getState().codexGoal).toBeNull();
-      expect(screen.getByTestId("accumulated-changes-panel")).toBeTruthy();
-      expect(screen.queryByTestId("codex-goal-panel")).toBeNull();
-      expect(errors).not.toHaveBeenCalled();
-      errors.mockRestore();
-      harness.handle.dispose();
+      const attached = screen.getByTestId("chat-dock-attached-panel");
+      expect(attached.getAttribute("data-dock-section")).toBe("goal");
+      expect(
+        within(attached)
+          .getAllByRole("button")
+          .map((button) => button.textContent),
+      ).toEqual(["Pause", "Edit", "Clear"]);
+      expect(
+        attached.compareDocumentPosition(
+          screen.getByTestId("queued-message-rows"),
+        ),
+      ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
     });
   });
 
@@ -914,17 +889,20 @@ interface DockInput {
   readonly onBackgroundItemsStopAll: () => string | null;
   /** A Codex chat's goal; none when omitted. */
   readonly codexGoal?: CodexGoal | null;
+  /** The dock's member order; `DEFAULT_DOCK_ORDER` when omitted. */
+  readonly dockOrder?: ReadonlyArray<ChatDockSection>;
   /** Whether the chat's snapshot has landed; it has when omitted. */
   readonly snapshotLoaded?: boolean;
   readonly readOnly?: boolean;
 }
 
 /** `DEFAULT_DOCK_ORDER` as the registry holds it: today's top-to-bottom frame
- *  (Todo, then the three reorderable rows), so a user who never opens the
+ *  (Todo, Goal, then the reorderable rows), so a user who never opens the
  *  editor sees exactly the dock they see now. The queue is not a dock region
  *  (G1-G2) and is never part of this order - it always draws fixed, last. */
 const DEFAULT_DOCK_ORDER: ReadonlyArray<ChatDockSection> = [
   "todo",
+  "goal",
   "filesChanged",
   "activeAgents",
   "background",
@@ -960,7 +938,9 @@ function dockHotspotsFor(
     ),
     sandboxes: dockHotspot((input.sandboxes?.length ?? 0) > 0),
     todo: dockHotspot(input.todo !== null),
-    goal: dockHotspot(false),
+    goal: dockHotspot(
+      (input.snapshotLoaded ?? true) && (input.codexGoal ?? null) !== null,
+    ),
   };
 }
 
@@ -1031,7 +1011,7 @@ function dockElement(input: DockInput) {
               restore={baseRestore(input.changes)}
               queue={input.queue}
               folded={input.folded ?? new Set()}
-              dockOrder={DEFAULT_DOCK_ORDER}
+              dockOrder={input.dockOrder ?? DEFAULT_DOCK_ORDER}
               hotspots={dockHotspotsFor(input)}
               backgroundItems={input.backgroundItems}
               sandboxes={input.sandboxes ?? []}

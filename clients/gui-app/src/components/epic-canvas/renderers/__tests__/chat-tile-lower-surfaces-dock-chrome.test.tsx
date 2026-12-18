@@ -241,6 +241,8 @@ import {
   type FakeSandboxBinding,
 } from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import type { CodexGoal } from "@traycer/protocol/host/agent/gui/codex-goal";
+import { codexGoal } from "@/components/chat/__tests__/codex-goal-fixture";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   CourierSkinContext,
@@ -1861,6 +1863,116 @@ describe("useChatDockChrome's Sandboxes pill", () => {
 
     expect(chrome.folded.has("sandboxes")).toBe(false);
     expect(chrome.hotspots.sandboxes.hasContent).toBe(true);
+  });
+});
+
+describe("useChatDockChrome's Goal pill", () => {
+  const LONG_OBJECTIVE = "Ship all release notes\nand tags for staging";
+
+  function chromeFor(goal: CodexGoal | null, snapshotLoaded: boolean) {
+    return renderHook(() =>
+      useChatDockChrome({
+        snapshotLoaded,
+        epicId: EPIC_ID,
+        chatId: CHAT_ID,
+        restore: EMPTY_RESTORE,
+        selfAgent: null,
+        activeAgents: [],
+        activeAgentsVisible: false,
+        backgroundVisible: false,
+        backgroundItems: [],
+        runningManagedCommands: [],
+        heldManagedCommands: [],
+        backgroundFailureToken: null,
+        portForwardCount: 0,
+        sandboxes: [],
+        queue: { status: "idle", items: [] },
+        todo: null,
+        codexGoal: goal,
+      }),
+    ).result.current;
+  }
+
+  function foldToChip(): void {
+    useLayoutStore.getState().setRegionValues("goal", { size: "chip" });
+  }
+
+  it("prints the status and the objective cut short, and labels the whole goal", () => {
+    foldToChip();
+
+    const chrome = chromeFor(
+      codexGoal({ status: "active", objective: LONG_OBJECTIVE }),
+      true,
+    );
+
+    expect(chrome.folded.has("goal")).toBe(true);
+    expect(chrome.strip.chips).toEqual([
+      expect.objectContaining({
+        section: "goal",
+        glyph: "goal",
+        text: "Active · Ship all release notes and tags…",
+        label: "Goal. Active. Ship all release notes and tags for staging.",
+        working: true,
+        pulseToken: "goal:active",
+      }),
+    ]);
+  });
+
+  it("rests while the goal is not active, and rings on its status", () => {
+    foldToChip();
+
+    const chrome = chromeFor(codexGoal({ status: "blocked" }), true);
+
+    expect(chrome.strip.chips).toEqual([
+      expect.objectContaining({
+        text: "Blocked · Ship the release notes",
+        working: false,
+        pulseToken: "goal:blocked",
+      }),
+    ]);
+  });
+
+  it.each<{
+    readonly goal: CodexGoal | null;
+    readonly snapshotLoaded: boolean;
+  }>([
+    { goal: null, snapshotLoaded: true },
+    { goal: codexGoal({}), snapshotLoaded: false },
+  ])(
+    "makes no pill and folds nothing with no goal to draw (snapshot loaded: $snapshotLoaded)",
+    ({ goal, snapshotLoaded }) => {
+      foldToChip();
+
+      const chrome = chromeFor(goal, snapshotLoaded);
+
+      expect(chrome.strip.chips).toEqual([]);
+      expect(chrome.folded.has("goal")).toBe(false);
+      expect(chrome.hotspots.goal.hasContent).toBe(false);
+    },
+  );
+
+  it("draws nothing for a Hidden goal, neither row nor pill", async () => {
+    renderSurfaces({
+      ...surfacesProps({
+        restoreContext: EMPTY_RESTORE,
+        queueItems: [],
+        backgroundItems: [],
+      }),
+      codexGoal: codexGoal({ status: "active" }),
+    });
+    expect(screen.getByTestId("codex-goal-panel")).toBeTruthy();
+
+    act(() => {
+      useLayoutStore.getState().setRegionValues("goal", { shown: "hidden" });
+    });
+
+    await waitFor(() =>
+      expect(screen.queryByTestId("codex-goal-panel")).toBeNull(),
+    );
+    expect(screen.queryByTestId("chat-dock-chip-goal")).toBeNull();
+    expect(
+      screen.getByTestId("composer-stub").getAttribute("data-top-spacing"),
+    ).toBe("normal");
   });
 });
 
