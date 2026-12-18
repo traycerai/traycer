@@ -9,6 +9,7 @@
  * macOS title row appears only when the strip owns the title bar.
  */
 import { useEffect } from "react";
+import userEvent from "@testing-library/user-event";
 import {
   customTaskLabel,
   labelledOrganization,
@@ -105,6 +106,8 @@ import {
 } from "@/stores/chats/chat-transcript-jump-store";
 import { usePaneEmphasisStore } from "@/stores/epics/canvas/pane-emphasis-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { useEpicDndStore } from "@/components/epic-canvas/dnd/dnd-store";
+import { HEADER_TAB_DND_TYPE } from "@/components/layout/tabs/header-tab-dnd";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
@@ -119,6 +122,11 @@ import type { LayoutSnapshot } from "@/lib/layout/layout-snapshot";
 import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
 import { tabItemId } from "@/stores/tabs/layout";
 import { useTabsStore } from "@/stores/tabs/store";
+import {
+  openHeldHistoryTab,
+  openHeldSettingsTab,
+} from "@/stores/tabs/__tests__/system-tab-test-support";
+import { executeTabSplitCommand } from "@/stores/tabs/tab-split-commands";
 import { useTitleBarDragStore } from "@/stores/layout/title-bar-drag-store";
 import { useKeybindingStore } from "@/stores/settings/keybinding-store";
 import type { TabRef } from "@/stores/tabs/types";
@@ -261,6 +269,50 @@ function setListing(tasks: ListTaskLight[]): void {
     });
   });
 }
+const LISTING_VIEWER = "user-1";
+const LISTING_OTHER = "user-2";
+
+/** A cloud task listed as `owner`'s, with a direct permission for `permissionUserId`, if any. */
+function listedCloudTask(
+  id: string,
+  owner: string,
+  permissionUserId: string | null,
+): ListTaskLight {
+  return {
+    epic: {
+      light: {
+        id,
+        title: id,
+        initialUserPrompt: "",
+        ticketCount: 0,
+        specCount: 0,
+        storyCount: 0,
+        reviewCount: 0,
+        status: "draft",
+        createdAt: 0,
+        updatedAt: 0,
+        createdBy: owner,
+        version: "1.0.0",
+      },
+      permission:
+        permissionUserId === null
+          ? null
+          : {
+              role: "editor",
+              accessType: "direct",
+              userId: permissionUserId,
+              grantedBy: owner,
+              grantedAt: 0,
+            },
+      repos: [],
+      workspaces: [],
+      roomInfo: null,
+    },
+    pinned: false,
+    home: "cloud",
+  };
+}
+
 vi.mock("@/hooks/epics/use-cloud-epic-tasks-query", async (importOriginal) => {
   const { useSyncExternalStore } = await import("react");
   const subscribe = (listener: () => void): (() => void) => {
@@ -549,36 +601,10 @@ vi.mock("@/hooks/ui/use-mobile-viewport", async (importOriginal) => {
   };
 });
 
-/** Where a new task starts, as the app shell's `NewTaskActionHost` publishes it. */
+/** The navigation a new task opens with, as the app shell's `NewTaskActionHost` publishes it. */
 function NewTaskTarget(): null {
   const navigate = useNavigate();
-  useEffect(
-    () =>
-      registerNewTaskTarget({
-        spec: {
-          environment: {
-            id: "personal",
-            bucket: "personal",
-            ownerId: null,
-            hostId: null,
-          },
-        },
-        // The list's Personal, which its + asks for by id.
-        environments: [
-          {
-            id: "personal",
-            directoryId: null,
-            ownerId: null,
-            bucket: "personal",
-            label: "Personal",
-            hostId: null,
-          },
-        ],
-        navigate,
-        answered: true,
-      }),
-    [navigate],
-  );
+  useEffect(() => registerNewTaskTarget({ navigate }), [navigate]);
   return null;
 }
 
@@ -640,11 +666,21 @@ function buildRouter(
     path: "/elsewhere",
     component: () => null,
   });
+  const historyRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: "/epics",
+    component: () => null,
+  });
   // New Task navigates to a fresh draft; this route is what its
   // navigation resolves to, mirroring `tab-strip.test.tsx`'s own draft route.
   const draftRoute = createRoute({
     getParentRoute: () => rootRoute,
     path: "/draft/$draftId",
+    component: () => null,
+  });
+  const settingsRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: "/settings/$section",
     component: () => null,
   });
   return createRouter({
@@ -653,7 +689,9 @@ function buildRouter(
       epicTabRoute,
       epicRoute,
       elsewhereRoute,
+      historyRoute,
       draftRoute,
+      settingsRoute,
     ]),
     history: history ?? createMemoryHistory({ initialEntries: [initialPath] }),
   });
@@ -709,10 +747,12 @@ function resetStores(): void {
     true,
   );
   useTabsStore.setState(useTabsStore.getInitialState(), true);
+  useEpicDndStore.setState(useEpicDndStore.getInitialState(), true);
   useSideTabStripStore.setState({
     widthPx: 240,
     collapsed: false,
     dragCollapsed: null,
+    groupBy: "none",
   });
   useAuthStore.setState({ status: "signed-in", profile: AUTH_PROFILE });
 }
@@ -1208,7 +1248,7 @@ describe("<SideTabStrip />", () => {
 
     it("does not re-render the rows already open when another task opens", async () => {
       await renderAnsweredStrip();
-      expect(pinMenuLabel("e-2")).toBe("Unpin Task in History");
+      expect(pinMenuLabel("e-2")).toBe("Unpin");
       await settle();
       stripTabRenders.length = 0;
 
@@ -1234,7 +1274,7 @@ describe("<SideTabStrip />", () => {
 
     it("re-renders only the row whose reading changed", async () => {
       await renderAnsweredStrip();
-      expect(pinMenuLabel("e-2")).toBe("Unpin Task in History");
+      expect(pinMenuLabel("e-2")).toBe("Unpin");
       await settle();
       stripTabRenders.length = 0;
 
@@ -1247,7 +1287,7 @@ describe("<SideTabStrip />", () => {
       await settle();
 
       expect(new Set(stripTabRenders)).toEqual(new Set(["e-2"]));
-      expect(pinMenuLabel("e-2")).toBe("Pin Task in History");
+      expect(pinMenuLabel("e-2")).toBe("Pin");
     });
   });
 
@@ -1486,7 +1526,7 @@ describe("<SideTabStrip />", () => {
       if (
         event.target instanceof HTMLElement &&
         event.target.matches(
-          '[data-section-new], [data-section-fold], [data-testid="task-list-environment-switcher"]',
+          '[data-section-fold], [data-testid="task-list-new-task"]',
         )
       )
         recoveryScrollTop = geometry.scrolled();
@@ -1587,6 +1627,454 @@ describe("<SideTabStrip />", () => {
 
     beforeEach(() => {
       setHomeTabEnabled(true);
+    });
+
+    it("shows the held Settings row selected on its route and closes it from the strip", async () => {
+      openHeldSettingsTab();
+      await renderStrip("/settings/general", LEFT_STRIP);
+
+      const row = screen.getByTestId("tab-settings-settings");
+      expect(row.getAttribute("aria-selected")).toBe("true");
+      fireEvent.click(screen.getByTestId("tab-close-settings-settings"));
+
+      await waitFor(() => {
+        expect(screen.queryByTestId("tab-settings-settings")).toBeNull();
+        expect(useTabsStore.getState().systemTabs.settings).toBeNull();
+      });
+    });
+
+    it("closes the Settings tab by keyboard and returns focus to the task tablist", async () => {
+      openHeldSettingsTab();
+      await renderStrip("/", LEFT_STRIP);
+      const user = userEvent.setup();
+      const row = screen.getByTestId("tab-settings-settings");
+      expect(row.closest('[role="tablist"]')).not.toBeNull();
+      const close = screen.getByTestId("tab-close-settings-settings");
+      close.focus();
+      await user.keyboard("{Enter}");
+
+      await waitFor(() => {
+        expect(useTabsStore.getState().systemTabs.settings).toBeNull();
+        expect(screen.queryByTestId("tab-settings-settings")).toBeNull();
+      });
+      expect(document.activeElement).toBe(
+        screen.getByTestId("header-tab-strip-scroll"),
+      );
+    });
+
+    it("does not show a Settings row for a flag-less system tab", async () => {
+      useTabsStore.getState().openSystemTab({
+        kind: "settings",
+        name: "Settings",
+        lastPath: "/settings/general",
+      });
+      await renderStrip("/settings/general", LEFT_STRIP);
+
+      expect(screen.queryByTestId("tab-settings-settings")).toBeNull();
+    });
+
+    it.each(["layered", "activity"] as const)(
+      "keeps the fixed Settings tile outside the draggable task list in the %s rail",
+      async (view) => {
+        openEpicTabs(["Alpha", "Beta"]);
+        openHeldSettingsTab();
+        setSideStripView(view);
+        useSideTabStripStore.setState({ collapsed: true });
+        const stripOrderBefore = useTabsStore.getState().stripOrder;
+        await renderStrip("/", LEFT_STRIP);
+
+        const tiles = screen.getAllByTestId("tab-settings-settings");
+        expect(tiles).toHaveLength(1);
+        expect(tiles[0]?.getAttribute("draggable")).toBeNull();
+        expect(tiles[0]?.closest("[data-strip-item-id]")).toBeNull();
+        expect(useTabsStore.getState().stripOrder).toEqual(stripOrderBefore);
+      },
+    );
+
+    it("keeps a held Settings split beside an empty side in the fixed row", async () => {
+      openHeldSettingsTab();
+      const settings = { kind: "settings" as const, id: "settings" };
+      useTabsStore.getState().createEmptySplit({
+        ref: settings,
+        splitId: "split-settings-empty",
+        populatedSide: "left",
+        focusedSide: "left",
+        leftRatio: 0.5,
+      });
+      await renderStrip("/", LEFT_STRIP);
+
+      const row = screen.getByRole("tab", { name: "Settings" });
+      expect(screen.getByTestId("side-strip-fixed-tabs").contains(row)).toBe(
+        true,
+      );
+      fireEvent.click(row);
+      await waitFor(() =>
+        expect(
+          screen
+            .getByRole("tab", { name: "Settings" })
+            .getAttribute("aria-selected"),
+        ).toBe("true"),
+      );
+      fireEvent.click(screen.getByTestId("tab-close-settings-settings"));
+      await waitFor(() => {
+        expect(useTabsStore.getState().systemTabs.settings).toBeNull();
+        expect(screen.queryByRole("tab", { name: "Settings" })).toBeNull();
+      });
+    });
+
+    it("draws one fixed Settings tile for a split beside an empty side", async () => {
+      openHeldSettingsTab();
+      useTabsStore.getState().createEmptySplit({
+        ref: { kind: "settings", id: "settings" },
+        splitId: "split-settings-empty",
+        populatedSide: "left",
+        focusedSide: "left",
+        leftRatio: 0.5,
+      });
+      useSideTabStripStore.setState({ collapsed: true });
+      await renderStrip("/", LEFT_STRIP);
+
+      const tiles = screen.getAllByRole("tab", { name: "Settings" });
+      expect(tiles).toHaveLength(1);
+      expect(tiles[0]?.getAttribute("draggable")).toBeNull();
+      expect(tiles[0]?.closest("[data-strip-item-id]")).toBeNull();
+    });
+
+    it("keeps Settings and History reachable as fixed rows when split together", async () => {
+      openHeldSettingsTab();
+      openHeldHistoryTab();
+      const settings = { kind: "settings" as const, id: "settings" };
+      const history = { kind: "history" as const, id: "history" };
+      useTabsStore.setState((state) => ({
+        ...state,
+        items: [
+          {
+            kind: "split",
+            id: "split-system-tabs",
+            left: { kind: "tab", ref: settings },
+            right: { kind: "tab", ref: history },
+            focusedSide: "left",
+            routeBackingSide: "left",
+            leftRatio: 0.5,
+          },
+        ],
+        activeItemId: "split-system-tabs",
+        stripOrder: [settings, history],
+      }));
+      await renderStrip("/settings/general", LEFT_STRIP);
+
+      const settingsRow = screen.getByRole("tab", { name: "Settings" });
+      const historyRow = screen.getByRole("tab", { name: "History" });
+      const fixedRows = screen.getByTestId("side-strip-fixed-tabs");
+      expect(fixedRows.contains(settingsRow)).toBe(true);
+      expect(fixedRows.contains(historyRow)).toBe(true);
+      expect(
+        (settingsRow.compareDocumentPosition(historyRow) &
+          Node.DOCUMENT_POSITION_FOLLOWING) !==
+          0,
+      ).toBe(true);
+      expect(
+        within(screen.getByTestId("header-tab-strip-scroll")).queryAllByRole(
+          "tab",
+        ),
+      ).toHaveLength(0);
+      fireEvent.click(historyRow);
+      await waitFor(() =>
+        expect(
+          screen
+            .getByRole("tab", { name: "History" })
+            .getAttribute("aria-selected"),
+        ).toBe("true"),
+      );
+    });
+
+    it("draws a History tab not opened as a tab as a fixed row beside the person's Settings in a split", async () => {
+      const [alpha] = openEpicTabs(["Alpha"]);
+      openHeldSettingsTab();
+      useTabsStore.getState().openSystemTab({
+        kind: "history",
+        name: "History",
+        lastPath: "/epics",
+      });
+      expect(useTabsStore.getState().systemTabs.history?.openedAsTab).toBe(
+        undefined,
+      );
+      const settings = { kind: "settings" as const, id: "settings" };
+      const history = { kind: "history" as const, id: "history" };
+      useTabsStore.setState((state) => ({
+        ...state,
+        items: [
+          { kind: "tab", id: tabItemId(alpha), ref: alpha },
+          {
+            kind: "split",
+            id: "split-system-tabs",
+            left: { kind: "tab", ref: settings },
+            right: { kind: "tab", ref: history },
+            focusedSide: "left",
+            routeBackingSide: "left",
+            leftRatio: 0.5,
+          },
+        ],
+        stripOrder: [alpha, settings, history],
+      }));
+      await renderStrip("/settings/general", LEFT_STRIP);
+
+      const settingsRow = screen.getByRole("tab", { name: "Settings" });
+      const historyRow = screen.getByRole("tab", { name: "History" });
+      const fixedRows = screen.getByTestId("side-strip-fixed-tabs");
+      expect(fixedRows.contains(settingsRow)).toBe(true);
+      expect(fixedRows.contains(historyRow)).toBe(true);
+      expect(
+        (settingsRow.compareDocumentPosition(historyRow) &
+          Node.DOCUMENT_POSITION_FOLLOWING) !==
+          0,
+      ).toBe(true);
+      expect(
+        within(screen.getByTestId("header-tab-strip-scroll")).getAllByRole(
+          "tab",
+        ),
+      ).toEqual([screen.getByRole("tab", { name: "Alpha" })]);
+      fireEvent.click(historyRow);
+      await waitFor(() =>
+        expect(
+          screen
+            .getByRole("tab", { name: "History" })
+            .getAttribute("aria-selected"),
+        ).toBe("true"),
+      );
+    });
+
+    it("returns to the task and restores focus after closing Settings from its split by keyboard", async () => {
+      openEpicTabs(["Alpha"]);
+      openHeldSettingsTab();
+      expect(executeTabSplitCommand("add", null)).toBe(true);
+      const router = buildRouter("/settings/general", LEFT_STRIP, undefined);
+      render(<RouterProvider router={router} />);
+
+      const alpha = await screen.findByRole("tab", { name: "Alpha" });
+      fireEvent.click(alpha);
+      await waitFor(() =>
+        expect(router.state.location.pathname).toBe("/epics/e-alpha/e-alpha"),
+      );
+      const settings = screen.getByRole("tab", { name: "Settings" });
+      fireEvent.click(settings);
+      await waitFor(() =>
+        expect(router.state.location.pathname).toBe("/settings/general"),
+      );
+      const close = screen.getByTestId("tab-close-settings-settings");
+      close.focus();
+      await userEvent.setup().keyboard("{Enter}");
+
+      await waitFor(() => {
+        expect(useTabsStore.getState().systemTabs.settings).toBeNull();
+        expect(router.state.location.pathname).toBe("/epics/e-alpha/e-alpha");
+        expect(
+          screen
+            .getByRole("tab", { name: "Alpha" })
+            .getAttribute("aria-selected"),
+        ).toBe("true");
+      });
+      expect(document.activeElement).toBe(
+        screen.getByTestId("header-tab-strip-scroll"),
+      );
+    });
+
+    it.each(["settings-first", "history-first"] as const)(
+      "pins Settings before History after opening %s and closes only History",
+      async (openingOrder) => {
+        if (openingOrder === "settings-first") {
+          openHeldSettingsTab();
+          openHeldHistoryTab();
+        } else {
+          openHeldHistoryTab();
+          openHeldSettingsTab();
+        }
+        await renderStrip("/epics", LEFT_STRIP);
+
+        const settings = screen.getByRole("tab", { name: "Settings" });
+        const history = screen.getByRole("tab", { name: "History" });
+        expect(settings.closest('[role="tablist"]')).not.toBeNull();
+        expect(history.closest('[role="tablist"]')).not.toBeNull();
+        expect(
+          (settings.compareDocumentPosition(history) &
+            Node.DOCUMENT_POSITION_FOLLOWING) !==
+            0,
+        ).toBe(true);
+        expect(history.getAttribute("aria-selected")).toBe("true");
+        settings.focus();
+        fireEvent.keyDown(settings, { key: "ArrowDown" });
+        expect(document.activeElement).toBe(history);
+        fireEvent.click(screen.getByTestId("tab-close-history-history"));
+
+        await waitFor(() => {
+          expect(useTabsStore.getState().systemTabs.history).toBeNull();
+          expect(screen.queryByTestId("tab-history-history")).toBeNull();
+        });
+        expect(useTabsStore.getState().systemTabs.settings).toMatchObject({
+          openedAsTab: true,
+        });
+      },
+    );
+
+    it.each(["layered", "activity"] as const)(
+      "draws one fixed History tile outside the draggable task list in the %s rail",
+      async (view) => {
+        openEpicTabs(["Alpha", "Beta"]);
+        openHeldHistoryTab();
+        setSideStripView(view);
+        useSideTabStripStore.setState({ collapsed: true });
+        await renderStrip("/", LEFT_STRIP);
+
+        const tiles = screen.getAllByRole("tab", { name: "History" });
+        expect(tiles).toHaveLength(1);
+        expect(tiles[0]?.getAttribute("draggable")).toBeNull();
+        expect(tiles[0]?.closest("[data-strip-item-id]")).toBeNull();
+      },
+    );
+
+    it("draws an end drop after the last task when held History is last in the rail", async () => {
+      const [alpha] = openEpicTabs(["Alpha", "Beta"]);
+      openHeldHistoryTab();
+      useSideTabStripStore.setState({ collapsed: true });
+      await renderStrip("/epics", LEFT_STRIP);
+
+      const betaTile = screen.getByTestId("tab-epic-e-beta");
+      useEpicDndStore.getState().headerTabDragStarted(
+        {
+          kind: HEADER_TAB_DND_TYPE,
+          stripItemId: tabItemId(alpha),
+          tabKind: "epic",
+          tabId: alpha.id,
+          index: 0,
+        },
+        null,
+        null,
+        null,
+      );
+      useEpicDndStore.getState().headerStripDropIndexChanged(3);
+
+      await waitFor(() => {
+        expect(
+          within(betaTile)
+            .getByTestId("tab-drop-indicator")
+            .getAttribute("data-side"),
+        ).toBe("after");
+      });
+    });
+
+    it("anchors an end drop before a held History tab when dragging the last rail task", async () => {
+      const [, beta] = openEpicTabs(["Alpha", "Beta"]);
+      openHeldHistoryTab();
+      useSideTabStripStore.setState({ collapsed: true });
+      await renderStrip("/epics", LEFT_STRIP);
+
+      const alphaTile = screen.getByTestId("tab-epic-e-alpha");
+      const betaTile = screen.getByTestId("tab-epic-e-beta");
+      useEpicDndStore.getState().headerTabDragStarted(
+        {
+          kind: HEADER_TAB_DND_TYPE,
+          stripItemId: tabItemId(beta),
+          tabKind: "epic",
+          tabId: beta.id,
+          index: 1,
+        },
+        null,
+        null,
+        null,
+      );
+      useEpicDndStore.getState().headerStripDropIndexChanged(3);
+
+      await waitFor(() => {
+        expect(
+          within(alphaTile)
+            .getByTestId("tab-drop-indicator")
+            .getAttribute("data-side"),
+        ).toBe("after");
+        expect(within(betaTile).queryByTestId("tab-drop-indicator")).toBeNull();
+      });
+    });
+
+    it("keeps a split tile and the following task's drop slot after fixed History", async () => {
+      const [alpha, beta, gamma] = openEpicTabs(["Alpha", "Beta", "Gamma"]);
+      openHeldHistoryTab();
+      const history = { kind: "history" as const, id: "history" };
+      const split = {
+        kind: "split" as const,
+        id: "split-after-history",
+        left: { kind: "tab" as const, ref: beta },
+        right: { kind: "tab" as const, ref: gamma },
+        focusedSide: "left" as const,
+        routeBackingSide: "left" as const,
+        leftRatio: 0.5,
+      };
+      useTabsStore.setState((state) => ({
+        ...state,
+        items: [
+          { kind: "tab", id: tabItemId(history), ref: history },
+          split,
+          { kind: "tab", id: tabItemId(alpha), ref: alpha },
+        ],
+        activeItemId: tabItemId(alpha),
+        stripOrder: [history, beta, gamma, alpha],
+      }));
+      useSideTabStripStore.setState({ collapsed: true });
+      await renderStrip("/epics", LEFT_STRIP);
+
+      const splitTile = screen.getByTestId(
+        "split-tab-group-split-after-history",
+      );
+      expect(splitTile).toBeDefined();
+      useEpicDndStore.getState().headerTabDragStarted(
+        {
+          kind: HEADER_TAB_DND_TYPE,
+          stripItemId: tabItemId(alpha),
+          tabKind: "epic",
+          tabId: alpha.id,
+          index: 2,
+        },
+        null,
+        null,
+        null,
+      );
+      useEpicDndStore.getState().headerStripDropIndexChanged(3);
+
+      await waitFor(() => {
+        expect(
+          within(splitTile)
+            .getByTestId("tab-drop-indicator")
+            .getAttribute("data-side"),
+        ).toBe("after");
+      });
+    });
+
+    it("shows and selects the held Settings row, then closes its tab", async () => {
+      openHeldSettingsTab();
+      await renderStrip("/", LEFT_STRIP);
+
+      const row = screen.getByTestId("tab-settings-settings");
+      expect(row.getAttribute("aria-selected")).toBe("false");
+      fireEvent.click(row);
+      await waitFor(() => {
+        expect(
+          screen
+            .getByTestId("tab-settings-settings")
+            .getAttribute("aria-selected"),
+        ).toBe("true");
+      });
+      fireEvent.click(screen.getByTestId("tab-close-settings-settings"));
+      await waitFor(() => {
+        expect(screen.queryByTestId("tab-settings-settings")).toBeNull();
+        expect(useTabsStore.getState().systemTabs.settings).toBeNull();
+      });
+
+      useTabsStore.getState().openSystemTab({
+        kind: "settings",
+        name: "Settings",
+        lastPath: "/settings/general",
+      });
+      await waitFor(() => {
+        expect(screen.queryByTestId("tab-settings-settings")).toBeNull();
+      });
     });
 
     it("draws one row in the top block, under the controls and above the list, selected only while no task is in front", async () => {
@@ -2592,9 +3080,181 @@ describe("<SideTabStrip />", () => {
       );
     }
 
+    it("keeps the task after a fixed Settings split in the right activity section and close range", async () => {
+      const [alpha, beta, gamma] = openEpicTabs(["Alpha", "Beta", "Gamma"]);
+      openHeldSettingsTab();
+      const settings = { kind: "settings" as const, id: "settings" };
+      indicatorState.value = {
+        epics: { "e-beta": { ...NO_FLAGS, pendingApproval: true } },
+        chats: {},
+      };
+      const alphaItem = {
+        kind: "tab" as const,
+        id: tabItemId(alpha),
+        ref: alpha,
+      };
+      const betaItem = { kind: "tab" as const, id: tabItemId(beta), ref: beta };
+      const gammaItem = {
+        kind: "tab" as const,
+        id: tabItemId(gamma),
+        ref: gamma,
+      };
+      useTabsStore.getState().createEmptySplit({
+        ref: settings,
+        splitId: "split-settings-empty",
+        populatedSide: "left",
+        focusedSide: "left",
+        leftRatio: 0.5,
+      });
+      const split = useTabsStore
+        .getState()
+        .items.find((item) => item.kind === "split");
+      if (split === undefined) {
+        throw new Error("expected the Settings split");
+      }
+      useTabsStore.setState((state) => ({
+        ...state,
+        items: [alphaItem, split, betaItem, gammaItem],
+        activeItemId: alphaItem.id,
+        stripOrder: [alpha, settings, beta, gamma],
+      }));
+      useSideTabStripStore.setState({ collapsed: true });
+
+      const router = buildRouter(
+        "/epics/e-alpha/e-alpha",
+        LEFT_STRIP,
+        undefined,
+      );
+      render(
+        <KeybindingProvider router={router}>
+          <RouterProvider router={router} />
+        </KeybindingProvider>,
+      );
+      await screen.findByTestId("tab-epic-e-beta");
+      // Beta's run, under the beaded Needs you hairline, then Alpha and Gamma
+      // under Idle.
+      const [needsYou] = screen.getAllByTestId(
+        "side-strip-rail-section-separator",
+      );
+      expect(
+        within(needsYou).getByTestId("side-strip-rail-needs-you-dot"),
+      ).toBeTruthy();
+      expect(listed()).toEqual([
+        "side-strip-rail-section-separator",
+        "tab-epic-e-beta",
+        "side-strip-rail-section-separator",
+        "tab-epic-e-alpha",
+        "tab-epic-e-gamma",
+      ]);
+
+      fireEvent.contextMenu(screen.getByTestId("tab-epic-e-alpha"));
+      fireEvent.click(
+        await screen.findByRole("menuitem", { name: "Close Tabs Below" }),
+      );
+      await waitFor(() => {
+        expect(useEpicCanvasStore.getState().openTabOrder).toEqual([
+          alpha.id,
+          beta.id,
+        ]);
+        expect(useEpicCanvasStore.getState().openTabOrder).not.toContain(
+          gamma.id,
+        );
+      });
+      expect(useTabsStore.getState().systemTabs.settings).toMatchObject({
+        openedAsTab: true,
+      });
+    });
+
+    it.each([
+      ["layered", false],
+      ["layered", true],
+      ["activity", true],
+    ] as const)(
+      "Alt+2 opens the second drawn task in the %s %s presentation with a fixed Settings split",
+      async (view, collapsed) => {
+        const [alpha, beta, gamma] = openEpicTabs(["Alpha", "Beta", "Gamma"]);
+        openHeldSettingsTab();
+        const settings = { kind: "settings" as const, id: "settings" };
+        useTabsStore.getState().createEmptySplit({
+          ref: settings,
+          splitId: "split-settings-empty",
+          populatedSide: "left",
+          focusedSide: "left",
+          leftRatio: 0.5,
+        });
+        const split = useTabsStore
+          .getState()
+          .items.find((item) => item.kind === "split");
+        if (split === undefined) throw new Error("expected the Settings split");
+        useTabsStore.setState((state) => ({
+          ...state,
+          items: [
+            { kind: "tab", id: tabItemId(alpha), ref: alpha },
+            split,
+            { kind: "tab", id: tabItemId(beta), ref: beta },
+            { kind: "tab", id: tabItemId(gamma), ref: gamma },
+          ],
+          activeItemId: tabItemId(alpha),
+          stripOrder: [alpha, settings, beta, gamma],
+        }));
+        indicatorState.value = {
+          epics: { "e-beta": { ...NO_FLAGS, pendingApproval: true } },
+          chats: {},
+        };
+        setSideStripView(view);
+        useSideTabStripStore.setState({ collapsed });
+        const router = buildRouter(
+          "/epics/e-alpha/e-alpha",
+          LEFT_STRIP,
+          undefined,
+        );
+        render(
+          <KeybindingProvider router={router}>
+            <RouterProvider router={router} />
+          </KeybindingProvider>,
+        );
+        if (collapsed) {
+          await screen.findByTestId("tab-epic-e-beta");
+        } else {
+          await screen.findByRole("tab", { name: "Beta" });
+        }
+        const taskNames = ["Alpha", "Beta", "Gamma"] as const;
+        const tasks = taskNames
+          .map((name) =>
+            collapsed
+              ? screen.getByTestId(`tab-epic-e-${name.toLowerCase()}`)
+              : screen.getByRole("tab", { name }),
+          )
+          .sort((left, right) =>
+            left.compareDocumentPosition(right) &
+            Node.DOCUMENT_POSITION_FOLLOWING
+              ? -1
+              : 1,
+          );
+        const secondTask = tasks.at(1);
+        if (secondTask === undefined)
+          throw new Error("expected a second task row");
+        const targetName = taskNames.find((name) =>
+          collapsed
+            ? screen.getByTestId(`tab-epic-e-${name.toLowerCase()}`) ===
+              secondTask
+            : screen.getByRole("tab", { name }) === secondTask,
+        );
+        if (targetName === undefined)
+          throw new Error("expected the second task name");
+
+        fireEvent.keyDown(window, { code: "Digit2", key: "2", altKey: true });
+        await waitFor(() =>
+          expect(router.state.location.pathname).toBe(
+            `/epics/e-${targetName.toLowerCase()}/e-${targetName.toLowerCase()}`,
+          ),
+        );
+      },
+    );
+
     /**
-     * Alpha (in front) and Zeta are idle, Beta is running, Gamma is waiting on
-     * an approval, Delta finished and Epsilon failed, both unread.
+     * Alpha and Zeta are idle, Beta is running, Gamma is waiting on an
+     * approval, Delta finished and Epsilon failed, both unread.
      */
     function openSectionedTasks(): void {
       openEpicTabs(["Alpha", "Beta", "Gamma", "Delta", "Epsilon", "Zeta"]);
@@ -4254,12 +4914,21 @@ describe("<SideTabStrip />", () => {
     it("describes a folded section's toggle by the mark its hidden rows show", async () => {
       openEpicTabs(["Alpha", "Beta", "Gamma"]);
       markTasks(false);
-      useSideTabStripStore.setState({ foldedSectionKeys: ["shared"] });
+      // Alpha is the person's own and open; the other two sit under Shared, so
+      // the environment grouping has a heading to fold them under.
+      listing.viewerId = LISTING_VIEWER;
+      listing.tasks = [
+        listedCloudTask("e-alpha", LISTING_VIEWER, null),
+        listedCloudTask("e-beta", LISTING_OTHER, LISTING_OTHER),
+        listedCloudTask("e-gamma", LISTING_OTHER, LISTING_OTHER),
+      ];
+      useSideTabStripStore.setState({
+        groupBy: "environment",
+        foldedSectionKeys: ["shared"],
+      });
       await renderStrip("/elsewhere", LEFT_STRIP);
 
-      const toggle = screen.getByRole("button", {
-        name: "Shared with me, 3 open",
-      });
+      const toggle = screen.getByRole("button", { name: "Shared, 2 open" });
       expect(toggle.getAttribute("aria-expanded")).toBe("false");
       expect(descriptionOf("button", toggle)).toBe("Needs you");
     });
@@ -4811,8 +5480,6 @@ describe("<SideTabStrip />", () => {
     });
 
     describe("the task list's environment headings", () => {
-      const VIEWER = "user-1";
-      const OTHER = "user-2";
       const EMPTY_COMPUTER_LIST = "empty-computer-list";
 
       afterEach(() => {
@@ -4821,68 +5488,27 @@ describe("<SideTabStrip />", () => {
           .forgetLocalGroupHosts(EMPTY_COMPUTER_LIST);
       });
 
-      function listedCloudTask(
-        id: string,
-        owner: string,
-        permissionUserId: string | null,
-      ): ListTaskLight {
-        return {
-          epic: {
-            light: {
-              id,
-              title: id,
-              initialUserPrompt: "",
-              ticketCount: 0,
-              specCount: 0,
-              storyCount: 0,
-              reviewCount: 0,
-              status: "draft",
-              createdAt: 0,
-              updatedAt: 0,
-              createdBy: owner,
-              version: "1.0.0",
-            },
-            permission:
-              permissionUserId === null
-                ? null
-                : {
-                    role: "editor",
-                    accessType: "direct",
-                    userId: permissionUserId,
-                    grantedBy: owner,
-                    grantedAt: 0,
-                  },
-            repos: [],
-            workspaces: [],
-            roomInfo: null,
-          },
-          pinned: false,
-          home: "cloud",
-        };
-      }
-
       /** Alpha in Personal and an empty computer group, with Beta open too. */
       async function renderPersonalAlpha(): Promise<HTMLElement> {
         useHostLocalTasksStore
           .getState()
           .reportLocalGroupHosts(EMPTY_COMPUTER_LIST, ["host-empty"]);
-        listing.viewerId = VIEWER;
-        listing.tasks = [listedCloudTask("e-alpha", VIEWER, null)];
+        listing.viewerId = LISTING_VIEWER;
+        listing.tasks = [listedCloudTask("e-alpha", LISTING_VIEWER, null)];
         openEpicTabs(["Alpha", "Beta"]);
         return renderStrip("/elsewhere", LEFT_STRIP);
       }
 
       const betaShared = [
-        listedCloudTask("e-alpha", VIEWER, null),
-        listedCloudTask("e-beta", OTHER, OTHER),
+        listedCloudTask("e-alpha", LISTING_VIEWER, null),
+        listedCloudTask("e-beta", LISTING_OTHER, LISTING_OTHER),
       ];
 
       it.each([
         {
-          sections: "one section",
+          sections: "the flat list",
           multiple: false,
-          recoverySelector:
-            '[data-section-new], [data-testid="task-list-environment-switcher"]',
+          recoverySelector: '[data-testid="task-list-new-task"]',
         },
         {
           sections: "multiple sections",
@@ -4893,16 +5519,14 @@ describe("<SideTabStrip />", () => {
         "recovers a focused panel toggle in $sections after a same-count selection switch",
         async ({ multiple, recoverySelector }) => {
           if (multiple) {
-            useHostLocalTasksStore
-              .getState()
-              .reportLocalGroupHosts(EMPTY_COMPUTER_LIST, ["host-empty"]);
+            useSideTabStripStore.setState({ groupBy: "environment" });
           }
-          listing.viewerId = VIEWER;
+          listing.viewerId = LISTING_VIEWER;
           listing.tasks = multiple
             ? betaShared
             : [
-                listedCloudTask("e-alpha", VIEWER, null),
-                listedCloudTask("e-beta", VIEWER, null),
+                listedCloudTask("e-alpha", LISTING_VIEWER, null),
+                listedCloudTask("e-beta", LISTING_VIEWER, null),
               ];
           const selected = openEpicTabs(["Alpha", "Beta"])[1];
 
@@ -4927,9 +5551,10 @@ describe("<SideTabStrip />", () => {
             act(() => DeliverableResizeObserver.deliver());
             expect(geometry.scrolled()).toBe(0);
 
+            // Personal and Shared.
             expect(
               document.querySelectorAll("[data-task-list-section]"),
-            ).toHaveLength(multiple ? 3 : 1);
+            ).toHaveLength(multiple ? 2 : 1);
             const focusedToggle = screen.getByTestId("task-row-panel-toggle");
             act(() => focusedToggle.focus());
             expect(document.activeElement).toBe(focusedToggle);
@@ -4969,16 +5594,18 @@ describe("<SideTabStrip />", () => {
 
       it("builds fixtures the protocol accepts", () => {
         expect(
-          listTaskLightSchema.safeParse(listedCloudTask("e-a", VIEWER, null))
-            .success,
+          listTaskLightSchema.safeParse(
+            listedCloudTask("e-a", LISTING_VIEWER, null),
+          ).success,
         ).toBe(true);
         expect(
-          listTaskLightSchema.safeParse(listedCloudTask("e-b", OTHER, OTHER))
-            .success,
+          listTaskLightSchema.safeParse(
+            listedCloudTask("e-b", LISTING_OTHER, LISTING_OTHER),
+          ).success,
         ).toBe(true);
       });
 
-      it("draws a section for every group with its heading, even while every task is in one group", async () => {
+      it("draws one run of rows, under no heading, while the grouping is None", async () => {
         const strip = await renderPersonalAlpha();
 
         const tablist = within(strip).getByRole("tablist", {
@@ -4986,29 +5613,33 @@ describe("<SideTabStrip />", () => {
         });
         expect(within(tablist).getAllByRole("tab")).toHaveLength(2);
         expect(
-          within(tablist).getByRole("button", {
-            name: "Personal, 2 open",
-          }),
-        ).toBeTruthy();
+          within(tablist).queryByRole("button", { name: /, \d+ open$/ }),
+        ).toBeNull();
         const rows = screen
           .getByTestId("tab-epic-e-alpha")
           .closest("[data-strip-section]");
         expect(rows?.className).toBe(TASK_LIST_SECTION_ROWS_CLASS);
       });
 
-      it("adds a Shared with me section, after every environment, once a task sits in it", async () => {
+      it("adds a Shared section, after every environment holding a row, once a task sits in it", async () => {
+        useSideTabStripStore.setState({ groupBy: "environment" });
         const strip = await renderPersonalAlpha();
         setListing(betaShared);
 
         const tablist = within(strip).getByRole("tablist", {
           name: "Open tabs",
         });
-        expect(await within(tablist).findByText("Shared with me")).toBeTruthy();
+        expect(
+          await within(tablist).findByRole("button", {
+            name: "Shared, 1 open",
+          }),
+        ).toBeTruthy();
+        // The computer's group holds no row, so it has no heading.
         expect(
           Array.from(tablist.querySelectorAll("[data-task-list-section]")).map(
             (section) => section.getAttribute("data-task-list-section"),
           ),
-        ).toEqual(["personal", "local:host-empty", "shared"]);
+        ).toEqual(["personal", "shared"]);
         expect(
           Array.from(tablist.querySelectorAll("[data-strip-section]")).map(
             (rows) => rows.className,
@@ -5016,62 +5647,169 @@ describe("<SideTabStrip />", () => {
         ).toEqual([TASK_LIST_SECTION_ROWS_CLASS, TASK_LIST_SECTION_ROWS_CLASS]);
       });
 
-      it("keeps a focused row, and its node, as a second group comes and goes", async () => {
-        await renderPersonalAlpha();
-        const alpha = screen.getByTestId("tab-epic-e-alpha");
-        act(() => {
-          alpha.focus();
+      it("numbers the Alt-digit badges in the order Environment draws the rows, and the digit, next and previous land on them", async () => {
+        // Strip order is Alpha, Beta, Gamma; Environment draws Beta under
+        // Personal, then Alpha and Gamma under Shared.
+        openEpicTabs(["Alpha", "Beta", "Gamma"]);
+        listing.viewerId = LISTING_VIEWER;
+        listing.tasks = [
+          listedCloudTask("e-alpha", LISTING_OTHER, LISTING_OTHER),
+          listedCloudTask("e-beta", LISTING_VIEWER, null),
+          listedCloudTask("e-gamma", LISTING_OTHER, LISTING_OTHER),
+        ];
+        useSideTabStripStore.setState({ groupBy: "environment" });
+        useKeybindingStore.setState({
+          bindings: {
+            ...getDefaultBindings(),
+            "epic.next": "alt+j",
+            "epic.prev": "alt+k",
+          },
         });
-        expect(document.activeElement).toBe(alpha);
+        try {
+          const router = buildRouter("/elsewhere", LEFT_STRIP, undefined);
+          render(
+            <KeybindingProvider router={router}>
+              <RouterProvider router={router} />
+            </KeybindingProvider>,
+          );
+          await screen.findByRole("button", { name: "Shared, 2 open" });
 
-        setListing(betaShared);
-        await screen.findByText("Shared with me");
-        expect(screen.getByTestId("tab-epic-e-alpha")).toBe(alpha);
-        expect(document.activeElement).toBe(alpha);
+          vi.useFakeTimers();
+          try {
+            fireEvent.keyDown(window, {
+              code: "MetaLeft",
+              key: "Meta",
+              metaKey: true,
+            });
+            act(() => {
+              vi.advanceTimersByTime(300);
+            });
+            for (const [epic, digit] of [
+              ["e-beta", "1"],
+              ["e-alpha", "2"],
+              ["e-gamma", "3"],
+            ]) {
+              expect(
+                within(screen.getByTestId(`tab-epic-${epic}`)).getByTestId(
+                  `tab-digit-${digit}`,
+                ),
+              ).toBeDefined();
+            }
+          } finally {
+            vi.useRealTimers();
+          }
+          fireEvent.keyUp(window, { code: "MetaLeft", key: "Meta" });
 
-        setListing([listedCloudTask("e-alpha", VIEWER, null)]);
-        await waitFor(() => {
-          expect(screen.queryByText("Shared with me")).toBeNull();
-        });
-        expect(screen.getByTestId("tab-epic-e-alpha")).toBe(alpha);
-        expect(document.activeElement).toBe(alpha);
+          // The first digit is the first row drawn, where the strip's first is Alpha.
+          fireEvent.keyDown(window, { code: "Digit1", key: "1", altKey: true });
+          await flushNav();
+          expect(router.state.location.pathname).toContain("e-beta");
+
+          // The row drawn below Beta, where the strip's next is Gamma.
+          fireEvent.keyDown(window, { code: "KeyJ", key: "j", altKey: true });
+          await flushNav();
+          expect(router.state.location.pathname).toContain("e-alpha");
+
+          // The row drawn above Alpha is Beta again, where the strip has none before it.
+          fireEvent.keyDown(window, { code: "KeyK", key: "k", altKey: true });
+          await flushNav();
+          expect(router.state.location.pathname).toContain("e-beta");
+        } finally {
+          useKeybindingStore.setState({ bindings: getDefaultBindings() });
+        }
       });
 
-      it("keeps a rename in progress, its input and its text, as a second group comes and goes", async () => {
-        await renderPersonalAlpha();
-        fireEvent.contextMenu(screen.getByTestId("tab-epic-e-alpha"));
-        fireEvent.click(await screen.findByText("Edit Title"));
-        const input = await screen.findByTestId("tab-title-input-epic-e-alpha");
-        fireEvent.change(input, { target: { value: "Alpha renamed" } });
-        act(() => {
-          input.focus();
-        });
-        expect(document.activeElement).toBe(input);
+      // A second group coming or going changes what the list draws, never the
+      // rows under the first: the same node keeps its focus and its rename.
+      // Under Environment the first group is a lone "Personal" heading, which
+      // keeps its key as the Shared heading comes beside it.
+      describe.each([
+        {
+          groupBy: "none",
+          headingsAlone: 0,
+          shown: () => screen.queryByTestId("task-list-row-people"),
+        },
+        {
+          groupBy: "environment",
+          headingsAlone: 1,
+          shown: () => screen.queryByRole("button", { name: "Shared, 1 open" }),
+        },
+      ] as const)(
+        "with the stored grouping $groupBy",
+        ({ groupBy, headingsAlone, shown }) => {
+          beforeEach(() => {
+            useSideTabStripStore.setState({ groupBy });
+          });
 
-        setListing(betaShared);
-        await screen.findByText("Shared with me");
-        expect(screen.getByTestId("tab-title-input-epic-e-alpha")).toBe(input);
-        expect(document.activeElement).toBe(input);
-        expect((input as HTMLInputElement).value).toBe("Alpha renamed");
+          it("keeps a focused row, and its node, as a second group comes and goes", async () => {
+            await renderPersonalAlpha();
+            expect(
+              screen.queryAllByRole("button", { name: /, \d+ open$/ }),
+            ).toHaveLength(headingsAlone);
+            const alpha = screen.getByTestId("tab-epic-e-alpha");
+            act(() => {
+              alpha.focus();
+            });
+            expect(document.activeElement).toBe(alpha);
 
-        setListing([listedCloudTask("e-alpha", VIEWER, null)]);
-        await waitFor(() => {
-          expect(screen.queryByText("Shared with me")).toBeNull();
-        });
-        expect(screen.getByTestId("tab-title-input-epic-e-alpha")).toBe(input);
-        expect(document.activeElement).toBe(input);
-        expect((input as HTMLInputElement).value).toBe("Alpha renamed");
-      });
+            setListing(betaShared);
+            await waitFor(() => {
+              expect(shown()).not.toBeNull();
+            });
+            expect(screen.getByTestId("tab-epic-e-alpha")).toBe(alpha);
+            expect(document.activeElement).toBe(alpha);
+
+            setListing([listedCloudTask("e-alpha", LISTING_VIEWER, null)]);
+            await waitFor(() => {
+              expect(shown()).toBeNull();
+            });
+            expect(screen.getByTestId("tab-epic-e-alpha")).toBe(alpha);
+            expect(document.activeElement).toBe(alpha);
+          });
+
+          it("keeps a rename in progress, its input and its text, as a second group comes and goes", async () => {
+            await renderPersonalAlpha();
+            fireEvent.contextMenu(screen.getByTestId("tab-epic-e-alpha"));
+            fireEvent.click(await screen.findByText("Edit Title"));
+            const input = await screen.findByTestId(
+              "tab-title-input-epic-e-alpha",
+            );
+            fireEvent.change(input, { target: { value: "Alpha renamed" } });
+            act(() => {
+              input.focus();
+            });
+            expect(document.activeElement).toBe(input);
+
+            setListing(betaShared);
+            await waitFor(() => {
+              expect(shown()).not.toBeNull();
+            });
+            expect(screen.getByTestId("tab-title-input-epic-e-alpha")).toBe(
+              input,
+            );
+            expect(document.activeElement).toBe(input);
+            expect((input as HTMLInputElement).value).toBe("Alpha renamed");
+
+            setListing([listedCloudTask("e-alpha", LISTING_VIEWER, null)]);
+            await waitFor(() => {
+              expect(shown()).toBeNull();
+            });
+            expect(screen.getByTestId("tab-title-input-epic-e-alpha")).toBe(
+              input,
+            );
+            expect(document.activeElement).toBe(input);
+            expect((input as HTMLInputElement).value).toBe("Alpha renamed");
+          });
+        },
+      );
     });
 
-    it("starts a new task from a section's + button, as every New task control does", async () => {
+    it("starts a new task from the list's + button, as every New task control does", async () => {
       openEpicTabs(["Alpha"]);
       const router = buildRouter("/elsewhere", LEFT_STRIP, undefined);
       render(<RouterProvider router={router} />);
       await screen.findByTestId("side-tab-strip");
-      const plus = await screen.findByRole("button", {
-        name: "New task in Personal",
-      });
+      const plus = await screen.findByRole("button", { name: "New task" });
 
       fireEvent.click(plus);
       expect(screen.queryByRole("menu")).toBeNull();
@@ -5080,7 +5818,7 @@ describe("<SideTabStrip />", () => {
       expect(router.state.location.pathname).toMatch(/^\/draft\//);
       expect(
         useLandingDraftStore.getState().drafts.map((draft) => draft.intro),
-      ).toMatchObject([{ kind: "task", environment: { id: "personal" } }]);
+      ).toMatchObject([{ kind: "task" }]);
     });
 
     it("draws no history-nav arrows in the collapsed rail, even with a real history stack", async () => {
@@ -5399,6 +6137,69 @@ describe("<SideTabStrip />", () => {
       });
     });
   });
+
+  it.each([
+    ["layered", false],
+    ["layered", true],
+    ["activity", true],
+  ] as const)(
+    "keeps Alt+7 and Next on tasks in the %s %s view with History held",
+    async (view, collapsed) => {
+      openEpicTabs([
+        "Alpha",
+        "Beta",
+        "Gamma",
+        "Delta",
+        "Epsilon",
+        "Zeta",
+        "Golf",
+      ]);
+      openHeldHistoryTab();
+      setSideStripView(view);
+      useSideTabStripStore.setState({ collapsed });
+      useKeybindingStore.setState({
+        bindings: { ...getDefaultBindings(), "epic.next": "alt+j" },
+      });
+      const router = buildRouter(
+        "/epics/e-alpha/e-alpha",
+        LEFT_STRIP,
+        undefined,
+      );
+      try {
+        render(
+          <KeybindingProvider router={router}>
+            <RouterProvider router={router} />
+          </KeybindingProvider>,
+        );
+        await screen.findByTestId("tab-epic-e-golf");
+        const firstVisibleTask = screen
+          .getAllByTestId(/^tab-epic-/)[0]
+          ?.getAttribute("data-testid")
+          ?.replace("tab-epic-", "");
+        expect(firstVisibleTask).toBeDefined();
+
+        fireEvent.keyDown(window, {
+          code: "Digit7",
+          key: "7",
+          altKey: true,
+        });
+        await waitFor(() =>
+          expect(router.state.location.pathname).toBe("/epics/e-golf/e-golf"),
+        );
+
+        await act(() => router.navigate({ to: "/epics" }));
+        await waitFor(() =>
+          expect(router.state.location.pathname).toBe("/epics"),
+        );
+        fireEvent.keyDown(window, { code: "KeyJ", key: "j", altKey: true });
+        await waitFor(() =>
+          expect(router.state.location.pathname).toContain(firstVisibleTask),
+        );
+      } finally {
+        useKeybindingStore.setState({ bindings: getDefaultBindings() });
+      }
+    },
+  );
 });
 
 /** The nav's own width transition finishing, as the browser reports it. */

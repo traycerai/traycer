@@ -1,6 +1,6 @@
 import { render, waitFor } from "@testing-library/react";
 import { expect } from "vitest";
-import { TeamProviders } from "@/components/settings/environment/team-providers";
+import { EnvironmentProviderSource } from "@/components/settings/environment/environment-provider-source";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   admitCurrentUserToTeamWindow,
@@ -16,5 +16,5 @@ export async function renderAdmittedTeamPage(
     );
   });
   admitCurrentUserToTeamWindow();
-  render(<TeamProviders />, { wrapper: harness.Wrapper });
+  render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 }

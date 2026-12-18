@@ -172,7 +172,6 @@ import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import { __resetEpicParkingForTests } from "@/lib/epics/epic-parking";
 import { setEpicSurfaceVisibility } from "@/lib/browser-view/tiles/surface-host-opened-tab";
 import { __resetAgentActivityStoreForTests } from "@/stores/agent-activity-store";
-import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import {
   openStoreForTest,
   type OpenedStoreForTest,
@@ -181,6 +180,7 @@ import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import type { ChatSandboxState } from "@/lib/sandboxes/chat-sandbox-state";
 import type { TaskHostsView } from "@/hooks/epic/use-task-hosts-view";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 // A narrow stand-in for `UseQueryResult`, not the real thing: the tile only
 // ever reads `.data` and `.isPending` off this query, and hand-building a
@@ -720,10 +720,16 @@ vi.mock("@/components/epic-canvas/renderers/chat-tile", async () => {
     },
     // The real actions run the clone offer, like the container below; their
     // own buttons are pinned by `dead-tile-banner-container.test.tsx`.
-    SandboxEndActions: (props: { readonly sourceHostId: string }) => (
+    SandboxEndActions: (props: {
+      readonly sourceHostId: string;
+      readonly sourceOwnerUserId: string;
+      readonly publishedSourceListing: CloudChatSummary | null;
+    }) => (
       <span
         data-testid="sandbox-end-actions"
         data-source-host={props.sourceHostId}
+        data-source-owner={props.sourceOwnerUserId}
+        data-source-harness={props.publishedSourceListing?.runSettingsSummary}
       />
     ),
     // Stubbed at the container boundary - the real container runs the clone
@@ -1375,15 +1381,6 @@ export function mountPublishedChatCanvas() {
     },
   };
 
-  const noopEpicStreamClientFactory: EpicStreamClientFactory = () => ({
-    applyUpdate: () => undefined,
-    awareness: () => undefined,
-    applyArtifactRoomUpdate: () => undefined,
-    artifactRoomAwareness: () => undefined,
-    retryMigration: () => undefined,
-    close: () => undefined,
-  });
-
   interface CanvasAuthorityFixture {
     readonly authority: TestAuthority;
     readonly reporterId: string;
@@ -1887,7 +1884,7 @@ export function mountPublishedChatCanvas() {
           outcome: "done",
           reason: null,
           kindlessAreUpdating: false,
-          exemptChatIds: [],
+          chatCreateReadiness: "ready",
           uncheckedChatIds: [],
           setAsideChatIds: [{ ownerUserId: "u-1", chatId: OWNER_NODE.id }],
           counts: { labelled: 0, unchecked: 0, setAside: 1, waiting: 0 },
@@ -2154,10 +2151,7 @@ export function mountPublishedChatCanvas() {
     session = openStoreForTest({
       epicId: TASK_ID,
       userId: "u-1",
-      factories: {
-        streamClientFactory: noopEpicStreamClientFactory,
-        laneSelection: null,
-      },
+      factories: silentLaneFactories(),
       writeCommand: null,
     });
     seedOwnerRecord("u-1", OWNER_NODE.hostId);

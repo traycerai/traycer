@@ -12,6 +12,7 @@ import {
 } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Check, Copy, Lock, Pencil, Plus } from "lucide-react";
+import { labelNameKey } from "@traycer/protocol/host/organization/label-name";
 import type {
   LabelDefinition,
   TaskLabel,
@@ -1026,11 +1027,10 @@ function labelNameRefusal(
   if (name === "") return "Give the label a name.";
   if (refusesSystemLabelName(name, editing?.name ?? null))
     return SYSTEM_LABEL_NAME_REFUSAL;
-  const normalized = name.toLocaleLowerCase();
+  const key = labelNameKey(name);
   const taken = ownLabels.find(
     (label) =>
-      label.labelId !== editing?.labelId &&
-      label.name.trim().toLocaleLowerCase() === normalized,
+      label.labelId !== editing?.labelId && labelNameKey(label.name) === key,
   );
   return taken === undefined
     ? null

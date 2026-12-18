@@ -606,17 +606,29 @@ describe("useSandboxSettingsStatus readiness", () => {
 });
 
 it("a captured readiness callback sees a replacement receipt without a new callback", async () => {
+  const first = gate();
   const view = mount(
-    [() => APPLIED, () => status([{ kind: "variable", status: "pending" }])],
+    [
+      () => first.promise,
+      () => status([{ kind: "variable", status: "pending" }]),
+    ],
     [() => HOST_STATUS],
   );
+  const { readyNow, statusNow } = view.result.current;
+  expect(readyNow()).toBe(false);
+  expect(statusNow()).toBe("pending");
+  await act(async () => {
+    first.resolve(APPLIED);
+    await first.promise;
+  });
   await waitFor(() => expect(view.result.current.ready).toBe(true));
-  const { readyNow } = view.result.current;
   expect(readyNow()).toBe(true);
+  expect(statusNow()).toBe("ready");
   await act(async () => {
     await view.result.current.refetch();
   });
   expect(readyNow()).toBe(false);
+  expect(statusNow()).toBe("unready");
 });
 
 it("changes the reported settings episode when host registration fields change", async () => {
@@ -650,4 +662,54 @@ it("changes the reported settings episode when host registration fields change",
     view.rerender({ transitionAt: 1 });
     expect(view.result.current.episode).not.toBe(initial);
   }
+});
+
+it("never reuses a settings episode token when host registration returns A -> B -> A, including across remounts", async () => {
+  const entryA = {
+    websocketUrl: "ws://host-a.test",
+    version: "2.0.0",
+    transportDialability: "dialable",
+  };
+  const entryB = {
+    websocketUrl: "ws://host-b.test",
+    version: "2.0.0",
+    transportDialability: "dialable",
+  };
+  state.entry = entryA;
+  const view = mount([() => APPLIED], [() => HOST_STATUS]);
+  await waitFor(() => expect(view.result.current.ready).toBe(true));
+  const firstA = view.result.current.episode;
+
+  // Remounting without an intermediate change preserves the claiming-page token.
+  view.unmount();
+  const sameA = mount([() => APPLIED], [() => HOST_STATUS]);
+  await waitFor(() => expect(sameA.result.current.ready).toBe(true));
+  expect(sameA.result.current.episode).toBe(firstA);
+
+  // Returning A -> B -> A while mounted advances past the original token.
+  state.entry = entryB;
+  sameA.rerender({ transitionAt: 1 });
+  const duringB = sameA.result.current.episode;
+  expect(duringB).not.toBe(firstA);
+
+  state.entry = entryA;
+  sameA.rerender({ transitionAt: 1 });
+  const returnedMounted = sameA.result.current.episode;
+  expect(returnedMounted).not.toBe(firstA);
+  expect(returnedMounted).not.toBe(duringB);
+
+  // Returning A -> B -> unmount -> remount at A also advances past the prior token.
+  state.entry = entryB;
+  sameA.rerender({ transitionAt: 1 });
+  const secondB = sameA.result.current.episode;
+  sameA.unmount();
+
+  state.entry = entryA;
+  const returnedRemounted = mount([() => APPLIED], [() => HOST_STATUS]);
+  await waitFor(() =>
+    expect(returnedRemounted.result.current.ready).toBe(true),
+  );
+  expect(returnedRemounted.result.current.episode).not.toBe(firstA);
+  expect(returnedRemounted.result.current.episode).not.toBe(returnedMounted);
+  expect(returnedRemounted.result.current.episode).not.toBe(secondB);
 });

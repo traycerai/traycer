@@ -11,7 +11,7 @@ import {
   formatPercent,
   workLabelTitle,
 } from "@/lib/factory-dashboard/factory-dashboard-model";
-import { formatChangeTime } from "@/lib/factory-dashboard/factory-work-attention";
+import { formatChangeTime } from "@/lib/factory-dashboard/factory-work-history";
 import { lastNCalendarDays } from "@/lib/usage-analytics/day-window";
 import type { UsageChartColumn } from "@/lib/usage-analytics/usage-chart-data";
 import {

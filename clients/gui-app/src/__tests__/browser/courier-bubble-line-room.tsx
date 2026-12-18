@@ -1,12 +1,11 @@
 import { useCallback, useLayoutEffect, useState } from "react";
 import type { ReactNode } from "react";
 import { QueryClient } from "@tanstack/react-query";
-import * as Y from "yjs";
 import { deriveToolInputDetail } from "@traycer/protocol/host/agent/gui/tool-input-detail";
 import { mentionAttachmentFromAttrs } from "@traycer/protocol/common/composer-mention-attrs";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import type { ChatSessionAnchor } from "@traycer/protocol/persistence/epic/schemas";
-import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
+import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import { ChatMessages } from "@/components/chat/chat-messages";
 import type { ChatMessageActions } from "@/components/chat/chat-message";
 import { makeMessageAt } from "@/components/chat/__tests__/chat-message-fixtures";
@@ -43,7 +42,6 @@ import {
 } from "@/lib/registries/epic-session-registry";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { readCourierReply } from "@/stores/courier/courier-reply-store";
-import { encodeBase64 } from "@/stores/epics/open-epic/runtime/dirty-watermark";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
@@ -116,6 +114,7 @@ declare global {
       /** The height the message box takes over the list's foot (`--transcript-end-inset`). */
       readonly setComposerInset: (px: number) => void;
       readonly hasThreadTab: () => boolean;
+      readonly hasThreadDraftTab: () => boolean;
     };
   }
 }
@@ -734,9 +733,8 @@ function groupRows(at: number): ChatMessage[] {
   ];
 }
 
-function makeMeta(): SnapshotMetaEpic {
+function makeMeta(): EarlyMetaEpic {
   return {
-    schemaVersion: "1.0",
     epicLight: {
       id: EPIC_ID,
       title: "Task",
@@ -757,15 +755,13 @@ function makeMeta(): SnapshotMetaEpic {
     repoMapping: [],
     workspaceFolders: [],
     unresolvedRepos: [],
-    hostStateVectorBase64: encodeBase64(Y.encodeStateVector(new Y.Doc())),
   };
 }
 
 const SESSION = openFixtureSession({
   epicId: EPIC_ID,
   userId: null,
-  meta: makeMeta(),
-  seedDoc: Y.encodeStateAsUpdate(new Y.Doc()),
+  context: makeMeta(),
 });
 handleHostIds.set(SESSION, HOST_ID);
 const THREAD_CHAT_ID = "courier-bubble-line-room-thread";
@@ -898,6 +894,17 @@ function Conversation(): ReactNode {
             canvas !== undefined &&
             Object.values(canvas.tilesByInstanceId).some(
               (tile) => tile?.type === "chat" && tile.id === THREAD_CHAT_ID,
+            ),
+        );
+      },
+      hasThreadDraftTab: () => {
+        const store = useEpicCanvasStore.getState();
+        return Object.values(store.canvasByTabId).some(
+          (canvas) =>
+            canvas !== undefined &&
+            Object.values(canvas.tilesByInstanceId).some(
+              (tile) =>
+                tile?.type === "chat-draft" && tile.name === "New thread",
             ),
         );
       },

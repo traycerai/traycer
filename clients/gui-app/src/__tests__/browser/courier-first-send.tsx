@@ -53,13 +53,13 @@ import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { ThemeProvider } from "@/providers/theme-provider";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
-import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import {
   registerInitialChatHandoff,
   useInitialChatHandoffStore,
 } from "@/stores/epics/initial-chat-handoff-store";
 import { startNewBotInView } from "@/stores/courier/courier-detailed-view-store";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import "@/lib/theme-applier";
 import "@/index.css";
 
@@ -333,22 +333,10 @@ __setChatStreamClientFactoryForTests((_epicId, _chatId, callbacks) => {
   };
 });
 
-const noopEpicStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
-
 const SESSION = openStoreForTest({
   epicId: EPIC_ID,
   userId: OWNER_ID,
-  factories: {
-    streamClientFactory: noopEpicStreamClientFactory,
-    laneSelection: null,
-  },
+  factories: silentLaneFactories(),
   writeCommand: null,
 });
 handleHostIds.set(SESSION, HOST_ID);

@@ -1,3 +1,4 @@
+import * as chatCloneModule from "@/components/epic-canvas/renderers/use-chat-clone-on-host-switch";
 import { optimisticQueuedItemId } from "@/stores/chats/optimistic-queue";
 import * as chatMessagesModule from "@/components/chat/chat-messages";
 import { toast } from "sonner";
@@ -1339,7 +1340,6 @@ import { epicHoldsUnsavedDraft } from "@/lib/epics/epic-draft-guard";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
 import { resetQueuedPromptBlobRepairForTests } from "@/hooks/chats/use-queued-prompt-blob-repair";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import * as Y from "yjs";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { OpenMessage } from "@traycer/protocol/host/agent/gui/open-harness-wire";
 import {
@@ -1420,7 +1420,14 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { parkServingRetainForTile } from "@/lib/chats/chat-serving-witness";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { TestEpicSessionWrapper } from "./test-epic-session";
-import { createEpicSessionTestHarness } from "./test-epic-session-harness";
+import {
+  createEpicSessionTestHarness,
+  type EpicHarnessSeed,
+} from "./test-epic-session-harness";
+import {
+  listChatRecords,
+  listedChatRecord,
+} from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import type { EpicStateStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-state-stream-client";
 import type { EpicStatusStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-status-stream-client";
 import { epicStateSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/state-subscribe";
@@ -1841,29 +1848,20 @@ interface ChatHarness {
 const harness = createEpicSessionTestHarness(EPIC_ID);
 const chatHarness = createChatHarness();
 
-function seedDocWithChat(doc: Y.Doc): void {
-  const epic = doc.getMap("epic");
-  const chats = new Y.Map<unknown>();
-  const chat = new Y.Map<unknown>();
-  chat.set("id", CHAT_ARTIFACT.id);
-  chat.set("title", CHAT_ARTIFACT.name);
-  chat.set("parentId", null);
-  chat.set("createdAt", 0);
-  chat.set("updatedAt", 0);
-  const messages = new Y.Array<unknown>();
-  messages.push([
-    {
-      role: "user",
-      content: "Stale Epic Y.Doc chat content",
-      timestamp: 1,
-    },
-  ]);
-  chat.set("messages", messages);
-  chats.set(CHAT_ARTIFACT.id, chat);
-  epic.set("title", "Epic Chat Tile");
-  epic.set("artifacts", new Y.Map<unknown>());
-  epic.set("chats", chats);
-}
+const SEED: EpicHarnessSeed = {
+  title: "Epic Chat Tile",
+  artifactRecords: [],
+  chats: [
+    listedChatRecord({
+      chatId: CHAT_ARTIFACT.id,
+      title: CHAT_ARTIFACT.name,
+      parentChatId: null,
+      ownerUserId: "owner-1",
+      originHostId: HOST_ID,
+      docResident: true,
+    }),
+  ],
+};
 
 function createChatHarness(): ChatHarness {
   const sent: ChatSubscribeClientFrame[] = [];
@@ -3460,14 +3458,6 @@ function installCompletePoolTaskWorker(): CapturedPoolTaskCallbacks[] {
     const session: CapturedPoolTaskCallbacks = { status: null, state: null };
     sessions.push(session);
     return createInProcessEpicRuntimeWorker({
-      streamClientFactory: () => ({
-        applyUpdate: () => undefined,
-        awareness: () => undefined,
-        applyArtifactRoomUpdate: () => undefined,
-        artifactRoomAwareness: () => undefined,
-        retryMigration: () => undefined,
-        close: () => undefined,
-      }),
       laneSelection: {
         support: () => "supported",
         subscribeSupport: () => () => undefined,
@@ -4160,7 +4150,7 @@ describe("<ChatTile />", () => {
         profileId: null,
       },
     });
-    harness.install(seedDocWithChat, "editor");
+    harness.install(SEED, "editor");
     chatHarness.install("owner", []);
     useInitialChatHandoffStore.getState().resetForTests();
     useWorktreeIntentStagingStore.getState().resetForTests();
@@ -4296,7 +4286,11 @@ describe("<ChatTile />", () => {
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false, gcTime: 0 } },
     });
-    const epicSession = newEmptyEpicSessionForUser(EPIC_ID, HOST_ID, "owner-1");
+    const epicSession = newEmptyEpicSessionForUser(
+      EPIC_ID,
+      HOST_ID,
+      "owner-1",
+    ).handle;
     epicSession.store
       .getState()
       .applyChatRecords(
@@ -4317,6 +4311,63 @@ describe("<ChatTile />", () => {
       screen.queryByRole("button", { name: /fork|clone|continue/i }),
     ).toBeNull();
     expect(screen.queryByRole("dialog")).toBeNull();
+
+    // The lane's result naming this chat and its owner unchecked ends the
+    // wait: Report instead of the spinner, still no session or normal actions.
+    useDesktopDialogStore.getState().setReportIssueAvailable(true);
+    const spinnerId = "chat-tile-pending-move-chat-1-spinner";
+    const setUnchecked = (ownerUserId: string | null) => {
+      act(() => {
+        epicSession.store.setState({
+          chatMigration: {
+            generation: "generation-1",
+            seq: 1,
+            result: {
+              runId: 1,
+              quiet: false,
+              outcome: "updating",
+              reason: null,
+              kindlessAreUpdating: true,
+              chatCreateReadiness: "ready",
+              uncheckedChatIds:
+                ownerUserId === null
+                  ? []
+                  : [
+                      {
+                        chatId: CHAT_ARTIFACT.id,
+                        ownerUserId,
+                        reason: "no-evidence",
+                      },
+                    ],
+              setAsideChatIds: [],
+              counts: { labelled: 0, unchecked: 1, setAside: 0, waiting: 0 },
+            },
+            lastFinished: null,
+          },
+        });
+      });
+    };
+    expect(screen.getByTestId(spinnerId)).toBeTruthy();
+
+    setUnchecked("another-owner");
+    await advanceLegendListTime(0);
+    expect(screen.getByTestId(spinnerId)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Report issue" })).toBeNull();
+
+    setUnchecked("owner-1");
+    await advanceLegendListTime(0);
+    expect(screen.queryByTestId(spinnerId)).toBeNull();
+    expect(screen.getByRole("button", { name: "Report issue" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: /fork|clone|continue/i }),
+    ).toBeNull();
+    expect(chatHarness.streamCreations()).toBe(0);
+
+    setUnchecked(null);
+    await advanceLegendListTime(0);
+    expect(screen.getByTestId(spinnerId)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Report issue" })).toBeNull();
 
     act(() => {
       epicSession.store.getState().applyChatRecordDelta({
@@ -4348,7 +4399,11 @@ describe("<ChatTile />", () => {
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false, gcTime: 0 } },
     });
-    const epicSession = newEmptyEpicSessionForUser(EPIC_ID, HOST_ID, "owner-1");
+    const epicSession = newEmptyEpicSessionForUser(
+      EPIC_ID,
+      HOST_ID,
+      "owner-1",
+    ).handle;
     epicSession.store.getState().applyChatRecords(
       [
         {
@@ -4376,7 +4431,11 @@ describe("<ChatTile />", () => {
     useComposerRunSettingsStore.setState({
       globalLastRunSettingsByHostId: { [HOST_ID]: QUEUED_SETTINGS },
     });
-    const epicSession = newEmptyEpicSessionForUser(EPIC_ID, HOST_ID, "owner-1");
+    const epicSession = newEmptyEpicSessionForUser(
+      EPIC_ID,
+      HOST_ID,
+      "owner-1",
+    ).handle;
     epicSession.store.getState().applyChatRecords(
       [
         {
@@ -4408,7 +4467,11 @@ describe("<ChatTile />", () => {
     useComposerRunSettingsStore.setState({
       globalLastRunSettingsByHostId: { [HOST_ID]: QUEUED_SETTINGS },
     });
-    const epicSession = newEmptyEpicSessionForUser(EPIC_ID, HOST_ID, "owner-1");
+    const epicSession = newEmptyEpicSessionForUser(
+      EPIC_ID,
+      HOST_ID,
+      "owner-1",
+    ).handle;
     epicSession.store
       .getState()
       .applyChatRecords([chatStarterRecord(null)], null);
@@ -4430,7 +4493,11 @@ describe("<ChatTile />", () => {
   });
 
   it("uses persisted chat settings ahead of an initial permission mode", async () => {
-    const epicSession = newEmptyEpicSessionForUser(EPIC_ID, HOST_ID, "owner-1");
+    const epicSession = newEmptyEpicSessionForUser(
+      EPIC_ID,
+      HOST_ID,
+      "owner-1",
+    ).handle;
     epicSession.store.getState().applyChatRecords(
       [
         {
@@ -7677,7 +7744,7 @@ describe("<ChatTile />", () => {
       poolChatRoutingTestState.enabled = true;
       mountColdNamedChatOwner(HOST_ID, true);
       harness.teardown();
-      const epic = newEmptyEpicSessionForUser(EPIC_ID, HOST_ID, viewer);
+      const epic = newEmptyEpicSessionForUser(EPIC_ID, HOST_ID, viewer).handle;
       const listed = {
         chatId: CHAT_ARTIFACT.id,
         ownerUserId: owner,
@@ -7685,6 +7752,7 @@ describe("<ChatTile />", () => {
         title: label,
         publicId: startsWithNoPublicId ? null : publicId,
         pendingMove: false,
+        runSettingsSummary: null,
       };
       epic.store.getState().applyChatRecordRefs([listed], null, true, viewer);
       const canvas = useEpicCanvasStore.getState();
@@ -7984,7 +8052,11 @@ describe("<ChatTile />", () => {
       new Map([["chat.subscribe", { major: 1, minor: 48 }]]),
     );
     harness.teardown();
-    const epic = newEmptyEpicSessionForUser(EPIC_ID, requestingHost, viewer);
+    const epic = newEmptyEpicSessionForUser(
+      EPIC_ID,
+      requestingHost,
+      viewer,
+    ).handle;
     const canvas = useEpicCanvasStore.getState();
     canvas.openEpicTabWithId(tabId, EPIC_ID, "Requested task");
     canvas.setActiveTab(tabId);
@@ -9251,7 +9323,7 @@ describe("<ChatTile />", () => {
 
   it.each([
     ["before a session handle", null],
-    ["with a handle, before its snapshot", seedDocWithChat],
+    ["with a handle, before its snapshot", SEED],
   ] as const)(
     "says a stopping sandbox's own line, never the dead-host body, %s",
     async (_case, seed) => {
@@ -9290,7 +9362,7 @@ describe("<ChatTile />", () => {
 
   it.each([
     ["before a session handle", null],
-    ["with a handle, before its snapshot", seedDocWithChat],
+    ["with a handle, before its snapshot", SEED],
   ] as const)(
     "says a starting sandbox's own line alone, never the host-starting banner, %s",
     async (_case, seed) => {
@@ -9348,7 +9420,10 @@ describe("<ChatTile />", () => {
       };
       chatHarness.teardown();
       chatHarness.install(access, []);
-      renderChatTile();
+      const cloneOffer = vi.spyOn(chatCloneModule, "useChatCloneOnHostSwitch");
+      onTestFinished(() => cloneOffer.mockRestore());
+      const openedOwner = "opened-sandbox-owner";
+      renderChatTileWithNode({ ...CHAT_ARTIFACT, ownerUserId: openedOwner });
       await advanceLegendListTime(0);
       await waitFor(() => {
         expect(screen.queryByTestId("chat-tile-pre-content-chat-1")).toBeNull();
@@ -9367,6 +9442,13 @@ describe("<ChatTile />", () => {
       );
       expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
       expect(screen.queryByText(/Read-only viewer/)).toBeNull();
+      expect(cloneOffer).toHaveBeenCalledWith(
+        expect.objectContaining({
+          chatId: CHAT_ARTIFACT.id,
+          sourceHostId: HOST_ID,
+          sourceOwnerUserId: openedOwner,
+        }),
+      );
     },
   );
 
@@ -9990,7 +10072,6 @@ describe("<ChatTile />", () => {
     await waitForChatTileLoaded();
 
     expect(screen.getByText("Host chat content")).not.toBeNull();
-    expect(screen.queryByText("Stale Epic Y.Doc chat content")).toBeNull();
 
     const sendButton = screen.getByRole("button", { name: "Send" });
     if (!(sendButton instanceof HTMLButtonElement)) {
@@ -10002,33 +10083,6 @@ describe("<ChatTile />", () => {
 
     expect(chatHarness.sent).toHaveLength(1);
     expect(chatHarness.sent[0]?.kind).toBe("send");
-
-    const handle = __getOpenEpicRegistryForTests().get(EPIC_ID);
-    if (handle === null) {
-      throw new Error("expected live epic handle");
-    }
-    // A registry handle is a PRODUCTION one and has no `Y.Doc` - the replica
-    // is on the worker thread. The message count is not projected either
-    // (`ChatProjection` carries no `messages`), so the honest read is the
-    // root-state port: `encodeRootState` is the production member that hands
-    // the replica's bytes across, and decoding them here reconstructs exactly
-    // the map this assertion always walked.
-    const rootState = new Y.Doc();
-    Y.applyUpdate(rootState, await handle.encodeRootState());
-    const chats = rootState.getMap("epic").get("chats");
-    if (!(chats instanceof Y.Map)) {
-      throw new Error("expected chats map");
-    }
-    const entry: unknown = chats.get(CHAT_ARTIFACT.id);
-    if (!(entry instanceof Y.Map)) {
-      throw new Error("expected chat entry");
-    }
-    const messages: unknown = entry.get("messages");
-    if (!(messages instanceof Y.Array)) {
-      throw new Error("expected messages array");
-    }
-    expect(messages.length).toBe(1);
-    rootState.destroy();
   });
 
   it("shows team member and former-member names and pictures on chat rows", async () => {
@@ -10339,7 +10393,7 @@ describe("<ChatTile />", () => {
             outcome: "updating",
             reason: null,
             kindlessAreUpdating: true,
-            exemptChatIds: [],
+            chatCreateReadiness: "ready",
             uncheckedChatIds: [],
             setAsideChatIds: [],
             counts: { labelled: 0, unchecked: 0, setAside: 0, waiting: 1 },
@@ -11240,7 +11294,7 @@ describe("<ChatTile />", () => {
       expect(workspaceSelectorTestState.hasActiveTurn).toBe(false);
     });
 
-    it("locks from Enter, before any host frame answers the send", async () => {
+    it("reports a turn from Enter, before any host frame answers the send", async () => {
       renderChatTile();
       await waitForChatTileLoaded();
 
@@ -12342,10 +12396,11 @@ describe("<ChatTile />", () => {
       throw new Error("expected live epic handle");
     }
 
-    await act(async () => {
-      await handle.store
-        .getState()
-        .renameArtifact(CHAT_ARTIFACT.id, "Latest title");
+    act(() => {
+      listChatRecords(
+        handle,
+        SEED.chats.map((row) => ({ ...row, title: "Latest title" })),
+      );
       emitChatSnapshotWithMessages({
         callbacks: chatHarness.callbacks(),
         access: "owner",
@@ -13264,7 +13319,16 @@ describe("<ChatTile />", () => {
 
     await waitForChatTileLoaded();
 
+    const handle = __getOpenEpicRegistryForTests().get(EPIC_ID);
+    if (handle === null) {
+      throw new Error("expected live epic handle");
+    }
+
     act(() => {
+      listChatRecords(
+        handle,
+        SEED.chats.map((row) => ({ ...row, chatKind: "agent" })),
+      );
       emitChatSnapshotWithMessages({
         callbacks: chatHarness.callbacks(),
         access: "owner",
@@ -13282,7 +13346,7 @@ describe("<ChatTile />", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Cross Question" }));
 
-    const titleInput = await screen.findByLabelText("Fork bot title");
+    const titleInput = await screen.findByLabelText("Fork worker title");
     if (!(titleInput instanceof HTMLInputElement)) {
       throw new Error("expected fork title input");
     }
@@ -14703,7 +14767,7 @@ describe("<ChatTile />", () => {
   it("does not send an initial handoff while the chat opens read-only", async () => {
     harness.teardown();
     chatHarness.teardown();
-    harness.install(seedDocWithChat, "editor");
+    harness.install(SEED, "editor");
     chatHarness.install("viewer", []);
     registerWaitingChatHandoff();
 
@@ -14727,7 +14791,7 @@ describe("<ChatTile />", () => {
     poolChatRoutingTestState.directoryConcluded = true;
     poolChatRoutingTestState.directoryEntryHostId = HOST_ID;
     const authority = startChatTileLossAuthority(HOST_ID);
-    harness.install(seedDocWithChat, "editor");
+    harness.install(SEED, "editor");
     chatHarness.install("owner", []);
     cloudChatListTestState.knownChatIds.add(CHAT_ARTIFACT.id);
 
@@ -14843,7 +14907,7 @@ describe("<ChatTile />", () => {
     const authority = startChatTileLossAuthority(HOST_ID);
     const sandboxHostId = "ownerless-chat-sandbox";
     offerPersonalSandbox(authority, sandboxHostId, "ownerless-chat-sandbox-id");
-    harness.install(seedDocWithChat, "editor");
+    harness.install(SEED, "editor");
     chatHarness.install("owner", []);
     cloudChatListTestState.knownChatIds.add(CHAT_ARTIFACT.id);
     useComposerDraftStore.setState({ drafts: {} });
@@ -14982,7 +15046,7 @@ describe("<ChatTile />", () => {
   });
 
   it("keeps a composing word's message box out of an inert record when the hosted session turns read-only, until the word ends", async () => {
-    harness.install(seedDocWithChat, "editor");
+    harness.install(SEED, "editor");
     chatHarness.install("owner", []);
     cloudChatListTestState.knownChatIds.add(CHAT_ARTIFACT.id);
     useComposerDraftStore.setState({ drafts: {} });
@@ -15086,7 +15150,7 @@ describe("<ChatTile />", () => {
     poolChatRoutingTestState.directoryConcluded = true;
     poolChatRoutingTestState.directoryEntryHostId = HOST_ID;
     const authority = startChatTileLossAuthority(HOST_ID);
-    harness.install(seedDocWithChat, "editor");
+    harness.install(SEED, "editor");
     chatHarness.install("owner", []);
     cloudChatListTestState.knownChatIds.add(CHAT_ARTIFACT.id);
     renderChatTile();
@@ -15107,7 +15171,7 @@ describe("<ChatTile />", () => {
     poolChatRoutingTestState.directoryConcluded = true;
     poolChatRoutingTestState.directoryEntryHostId = HOST_ID;
     const authority = startChatTileLossAuthority(HOST_ID);
-    harness.install(seedDocWithChat, "editor");
+    harness.install(SEED, "editor");
     chatHarness.install("owner", []);
     cloudChatListTestState.knownChatIds.add(CHAT_ARTIFACT.id);
     useComposerDraftStore.setState({ drafts: {} });
@@ -15149,7 +15213,7 @@ describe("<ChatTile />", () => {
       poolChatRoutingTestState.enabled = true;
       harness.teardown();
       chatHarness.teardown();
-      harness.install(seedDocWithChat, "editor");
+      harness.install(SEED, "editor");
       chatHarness.install("owner", []);
       cloudChatListTestState.knownChatIds.add(CHAT_ARTIFACT.id);
       useComposerDraftStore.setState({ drafts: {} });
@@ -15213,7 +15277,7 @@ describe("<ChatTile />", () => {
     poolChatRoutingTestState.directoryConcluded = true;
     poolChatRoutingTestState.directoryEntryHostId = HOST_ID;
     const authority = startChatTileLossAuthority(HOST_ID);
-    harness.install(seedDocWithChat, "editor");
+    harness.install(SEED, "editor");
     chatHarness.install("owner", []);
     cloudChatListTestState.knownChatIds.add(CHAT_ARTIFACT.id);
     useComposerDraftStore.setState({ drafts: {} });
@@ -15249,7 +15313,7 @@ describe("<ChatTile />", () => {
       },
     ];
     const authority = startChatTileLossAuthority(HOST_ID);
-    harness.install(seedDocWithChat, "editor");
+    harness.install(SEED, "editor");
     chatHarness.install("owner", []);
     useComposerDraftStore.setState({ drafts: {} });
     renderChatTile();
@@ -15296,7 +15360,7 @@ describe("<ChatTile />", () => {
     poolChatRoutingTestState.authority = authority;
     harness.teardown();
     chatHarness.teardown();
-    harness.install(seedDocWithChat, "editor");
+    harness.install(SEED, "editor");
     chatHarness.install("owner", []);
     renderChatTile();
     await waitForChatTileLoaded();
@@ -15329,7 +15393,7 @@ describe("<ChatTile />", () => {
   it("lets a read-only environment viewer clone through the existing fork dialog", async () => {
     harness.teardown();
     chatHarness.teardown();
-    harness.install(seedDocWithChat, "editor");
+    harness.install(SEED, "editor");
     chatHarness.install("viewer", []);
     taskSandboxTestState.task = {
       kind: "sandbox",
@@ -18583,14 +18647,10 @@ describe("<ChatTile />", () => {
   describe("turn-completed announcement title", () => {
     const REF_NAME = "Untitled agent";
 
-    function seedDocWithChatTitle(title: string) {
-      return (doc: Y.Doc): void => {
-        seedDocWithChat(doc);
-        const chat = doc.getMap("epic").get("chats");
-        if (!(chat instanceof Y.Map)) throw new Error("expected chats map");
-        const record: unknown = chat.get(CHAT_ARTIFACT.id);
-        if (!(record instanceof Y.Map)) throw new Error("expected chat record");
-        record.set("title", title);
+    function seedChatTitled(title: string): EpicHarnessSeed {
+      return {
+        ...SEED,
+        chats: SEED.chats.map((row) => ({ ...row, title })),
       };
     }
 
@@ -18610,7 +18670,7 @@ describe("<ChatTile />", () => {
     }): Promise<string> {
       harness.teardown();
       chatHarness.teardown();
-      harness.install(seedDocWithChatTitle(input.liveTitle), "editor");
+      harness.install(seedChatTitled(input.liveTitle), "editor");
       chatHarness.install("owner", []);
       const queryClient = new QueryClient({
         defaultOptions: { queries: { retry: false, gcTime: 0 } },
@@ -18641,6 +18701,7 @@ describe("<ChatTile />", () => {
                 title: input.liveTitle,
                 publicId: null,
                 pendingMove: false,
+                runSettingsSummary: null,
               },
             ],
             null,
@@ -19154,37 +19215,6 @@ describe("<ChatTile />", () => {
       });
     });
 
-    it("an open request engages the fullscreen blocker until it closes", async () => {
-      await mountHiddenStreamingTile();
-      expect(isFullscreenBlocked()).toBe(false);
-      const frame = {
-        hasBinaryPayload: false,
-        epicId: EPIC_ID,
-        chatId: CHAT_ARTIFACT.id,
-      } as const;
-      act(() => {
-        chatHarness.callbacks().onRequestFrame({
-          ...frame,
-          kind: "requestOpened",
-          request: inputRequest(
-            "req-1",
-            questionInput("Which one?", [choiceField("f1", {})]),
-            {},
-          ),
-        });
-      });
-      expect(isFullscreenBlocked()).toBe(true);
-
-      act(() => {
-        chatHarness.callbacks().onRequestFrame({
-          ...frame,
-          kind: "requestClosed",
-          requestId: "req-1",
-        });
-      });
-      expect(isFullscreenBlocked()).toBe(false);
-    });
-
     const D_QUEUE_ITEM: ChatQueuedItem = {
       kind: "prompt",
       queueItemId: "queue-hidden-item",
@@ -19574,7 +19604,6 @@ describe("<ChatTile />", () => {
         script: "bot",
         mode: "fixed",
         at: GREETED_AT,
-        opensInTabId: null,
       });
     }
 

@@ -1,4 +1,4 @@
-import { useCallback, useSyncExternalStore } from "react";
+import { useCallback, useMemo, useSyncExternalStore } from "react";
 import type { HostRequester } from "@traycer-clients/shared/host-client/host-client";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { subscribeAnyHostRowChanged } from "@traycer-clients/shared/host-client/host-connection-registry";
@@ -50,6 +50,66 @@ export function useReactiveHostReadiness<Registry extends VersionedRpcRegistry>(
     useSyncExternalStore(subscribe, getSnapshot, () =>
       readHostReadinessSnapshot(null),
     ),
+  );
+}
+
+const LIST_SEPARATOR = "\u0001";
+const NO_READINESS: ReadonlyArray<ReactiveHostReadiness> = [];
+
+/**
+ * {@link useReactiveHostReadiness} for a list of clients, for a surface that
+ * reads from several hosts at once. Answers one entry per client, in order;
+ * keep `clients` stable.
+ *
+ * It also wakes on each client's change events, which is where an identity
+ * transition (`setRequestContext`) is announced: a surface that gates on
+ * `requestContextUserId` matching its viewer has no row change to wait for
+ * when only the credentials catch up.
+ */
+export function useReactiveHostsReadiness<
+  Registry extends VersionedRpcRegistry,
+>(
+  clients: ReadonlyArray<HostRequester<Registry> | null>,
+): ReadonlyArray<ReactiveHostReadiness> {
+  const subscribe = useCallback(
+    (callback: () => void) => {
+      const offRows = subscribeAnyHostRowChanged(callback);
+      const offClients = clients.map(
+        (client) => client?.onChange(() => callback()) ?? null,
+      );
+      return () => {
+        offRows();
+        for (const off of offClients) off?.();
+      };
+    },
+    [clients],
+  );
+  const getSnapshot = useCallback(
+    () =>
+      clients
+        .map((client) => readHostReadinessSnapshot(client))
+        .join(LIST_SEPARATOR),
+    [clients],
+  );
+  const getServerSnapshot = useCallback(
+    () =>
+      clients.map(() => readHostReadinessSnapshot(null)).join(LIST_SEPARATOR),
+    [clients],
+  );
+  const snapshot = useSyncExternalStore(
+    subscribe,
+    getSnapshot,
+    getServerSnapshot,
+  );
+  const count = clients.length;
+  return useMemo(
+    () =>
+      count === 0
+        ? NO_READINESS
+        : snapshot
+            .split(LIST_SEPARATOR)
+            .map((part) => parseHostReadinessSnapshot(part)),
+    [count, snapshot],
   );
 }
 

@@ -36,7 +36,10 @@ export interface OwnershipEntry {
 
 export type OwnershipClaimResult =
   | { readonly ok: true }
-  | { readonly ok: false; readonly currentOwner: string };
+  | { readonly ok: false; readonly currentOwner: string }
+  | { readonly ok: false; readonly unadmitted: true };
+
+export type OwnershipReleaseResult = { readonly released: boolean };
 
 /**
  * Which Epics one window currently has a VISIBLE pane of - the cross-window

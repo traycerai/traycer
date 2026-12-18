@@ -661,6 +661,7 @@ export const HOST_UNARY_RPC_ROUTES = {
   // The sandbox host the person continues a removed sandbox's chat on.
   "chat.continueHere": "target-host",
   "chat.connectorProposal": "target-host",
+  "chat.triggerProposal": "target-host",
   "chat.give": "target-host",
   "chat.prestartRuntime": "target-host",
   "chat.fallback.cancel": "target-host",
@@ -853,6 +854,10 @@ export const HOST_UNARY_RPC_ROUTES = {
   // local-homed rows, preserved orphans and tombstones - comes from that
   // host's own `epic.localHistory.read`, and the app composes the two.
   "epic.listTasks": "account-wide",
+  // Pinned tasks and their saved order: account-wide so the serving computer
+  // appends its local-homed pins and the pool covers hosts without the method.
+  "epic.listPinned": "account-wide",
+  "epic.reorderPinned": "account-wide",
   // The host's local History contribution, from the host that holds it.
   "epic.localHistory.read": "target-host",
   "epic.mentionArtifacts": "target-host",
@@ -906,6 +911,8 @@ export const HOST_UNARY_RPC_ROUTES = {
   "git.listChangedFiles": "target-host",
   "host.agent.createFromRemoteSender": "target-host",
   "host.chatFork.get": "target-host",
+  // A pair's page follows the feed it resumes: the same peer serves both.
+  "host.communicationGraph.readPairPage": "addressed-peer",
   "host.doctor": "target-host",
   "host.factory.dashboard.get": "target-host",
   "host.factory.dashboard.reset": "target-host",

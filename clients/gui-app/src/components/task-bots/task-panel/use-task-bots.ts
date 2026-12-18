@@ -12,7 +12,6 @@ import {
   type MobileTileSelection,
 } from "@/components/epic-canvas/mobile/mobile-tile-selection";
 import { useEpicViewTabId } from "@/components/epic-canvas/view-tab-context";
-import { threadWritten } from "@/components/task-bots/chat-rows";
 import {
   sameChatIdentity,
   tileChatIdentity,
@@ -60,7 +59,6 @@ import {
   type TaskBotSummary,
   type TaskChatRow,
   threadsOf,
-  writtenThreadsOnly,
 } from "./task-bots-model";
 import { useFirstTaskBot } from "./use-first-task-bot";
 import { uncheckedTaskChatIds } from "@/lib/bots-in-tasks/task-chat-census";
@@ -285,7 +283,7 @@ function sameFailures(
   return true;
 }
 
-/** The open task's bots, with their states and the threads written in. */
+/** The open task's bots, their states and threads. */
 export function useOpenTaskBots(epicId: string): ReadonlyArray<TaskBotSummary> {
   const bots = useOpenTaskBotSummaries(epicId);
   useMeetThreads(bots);
@@ -315,10 +313,6 @@ export function useOpenTaskBotSummaries(
   epicId: string,
 ): ReadonlyArray<TaskBotSummary> {
   const rows = useOpenTaskChatRows();
-  const chats = useMaybeEpicStore(
-    (state) => state.chats,
-    EMPTY_PROJECTED_SLICES.chats,
-  );
   const artifacts = useMaybeEpicStore(
     (state) => state.artifacts,
     EMPTY_PROJECTED_SLICES.artifacts,
@@ -339,35 +333,25 @@ export function useOpenTaskBotSummaries(
         [
           activity,
           artifacts,
-          chats,
           deletedArtifacts,
           uncheckedChatIds,
           epicId,
           failures,
           needsYou,
         ],
-        () => {
-          const writtenIds = new Set(
-            chats.allIds.filter(
-              (id) =>
-                Object.hasOwn(chats.byId, id) && threadWritten(chats.byId[id]),
-            ),
-          );
-          const summaries = summarizeTaskBots({
+        () =>
+          summarizeTaskBots({
             chats: rows,
             artifactIds: taskArtifactIds({ artifacts, deletedArtifacts }),
             uncheckedChatIds,
             activity,
             needsYou,
             failures,
-          });
-          return writtenThreadsOnly(summaries, writtenIds);
-        },
+          }),
       ),
     [
       activity,
       artifacts,
-      chats,
       deletedArtifacts,
       uncheckedChatIds,
       epicId,
@@ -646,6 +630,32 @@ export function useChatInFrontOnCanvas(
         shown !== null && chats.some((chat) => sameChatIdentity(shown, chat))
       );
     });
+  });
+}
+
+/**
+ * The id of the one of `chats` shown by the tab in front of the canvas's active
+ * pane, as {@link useChatInFrontOnCanvas} tells chats apart, or `null` when
+ * that tab shows none of them.
+ */
+export function useChatInActivePane(
+  chats: ReadonlyArray<ChatIdentity>,
+): string | null {
+  const tabId = useEpicViewTabId();
+  const screen = usePanelCanvasScreen();
+  return useEpicCanvasStore((state) => {
+    if (tabId === null || chats.length === 0) return null;
+    const canvas = state.canvasByTabId[tabId];
+    if (canvas === undefined || canvas.activePaneId === null) return null;
+    const active = tilesInFront(
+      canvas,
+      state.mobileSecondaryTileByTabId[tabId],
+      screen,
+    ).find(({ paneId }) => paneId === canvas.activePaneId);
+    if (active === undefined) return null;
+    const shown = tileChatIdentity(active.ref);
+    if (shown === null) return null;
+    return chats.find((chat) => sameChatIdentity(shown, chat))?.id ?? null;
   });
 }
 

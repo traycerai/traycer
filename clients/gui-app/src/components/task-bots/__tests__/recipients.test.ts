@@ -212,18 +212,14 @@ describe("taskRecipients", () => {
     ]);
   });
 
-  it("leaves out workers, archived chats, threads nobody has written in, an artifact's chat and the threads of an archived bot", () => {
+  it("lists a live thread with an empty title, and leaves out workers, archived chats, an artifact's chat and the threads of an archived bot", () => {
     const state = openTask(
       [
         bot("bot-live", { createdAt: 1 }),
         bot("bot-archived", { createdAt: 2, archivedAt: 100 }),
         thread("thread-written", "bot-live", { updatedAt: 9 }),
+        thread("thread-empty", "bot-live", { title: "", updatedAt: 8 }),
         thread("thread-archived", "bot-live", { archivedAt: 100 }),
-        thread("thread-unwritten", "bot-live", { title: "" }),
-        thread("thread-blank-anchor", "bot-live", {
-          title: "",
-          anchorMessageId: "",
-        }),
         thread("thread-of-archived-bot", "bot-archived", {}),
         worker("worker-of-bot", "bot-live", {}),
         worker("worker-of-thread", "thread-written", {}),
@@ -234,6 +230,7 @@ describe("taskRecipients", () => {
 
     expect(ids(taskRecipients(state, HERE, null))).toEqual([
       "bot-live",
+      "thread-empty",
       "thread-written",
     ]);
   });
@@ -406,9 +403,13 @@ describe("taskRecipients", () => {
               outcome: "done",
               reason: null,
               kindlessAreUpdating: false,
-              exemptChatIds: [],
+              chatCreateReadiness: "ready",
               uncheckedChatIds: [
-                { chatId: "bot-unchecked", ownerUserId: "owner-1" },
+                {
+                  chatId: "bot-unchecked",
+                  ownerUserId: "owner-1",
+                  reason: "no-evidence",
+                },
               ],
               setAsideChatIds: [],
               counts: { labelled: 0, unchecked: 1, setAside: 0, waiting: 0 },
@@ -434,11 +435,11 @@ describe("botBehindChat", () => {
   const chats = [
     bot("bot-a", {}),
     thread("thread-written", "bot-a", { title: "Written" }),
-    thread("thread-unwritten", "bot-a", { title: "" }),
+    thread("thread-empty", "bot-a", { title: "" }),
     worker("worker-of-bot", "bot-a", {}),
     worker("worker-of-written", "thread-written", {}),
     worker("worker-of-worker", "worker-of-written", {}),
-    worker("worker-of-unwritten", "thread-unwritten", {}),
+    worker("worker-of-empty", "thread-empty", {}),
     chatProjection("loop-1", { parentId: "loop-2" }),
     chatProjection("loop-2", { parentId: "loop-1" }),
   ];
@@ -451,9 +452,9 @@ describe("botBehindChat", () => {
       "thread-written",
     ],
     [
-      "a worker under a thread nobody has written in",
-      "worker-of-unwritten",
-      "bot-a",
+      "a worker under a thread with an empty title",
+      "worker-of-empty",
+      "thread-empty",
     ],
     ["a thread", "thread-written", "bot-a"],
     ["a bot", "bot-a", null],

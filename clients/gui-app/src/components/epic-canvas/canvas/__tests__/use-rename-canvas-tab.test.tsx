@@ -21,14 +21,21 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import * as Y from "yjs";
 import {
   openStoreForTest,
   type OpenedStoreForTest,
 } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import { dispatchEpicWriteCommand } from "@/stores/epics/open-epic/runtime/epic-write-command-dispatch";
-import { createArtifactInDocForTests } from "@/stores/epics/open-epic/__tests__/projection-helpers-test-shims";
-import { type EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
+import {
+  answeringWorkspaceContext,
+  createLaneSessionDriver,
+  emptyWorkspaceContext,
+  laneArtifactRecord,
+  laneTask,
+  listedChatRecord,
+  NO_LANE_STATE_CHANGES,
+  type LaneSessionDriver,
+} from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { readWriteFieldBusy } from "@/hooks/epic/use-write-field-busy";
 import { mountWriteGateFleet } from "@/lib/host/test-support/write-gate-fleet";
@@ -43,8 +50,6 @@ import {
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { AUTHENTICATED_USER_FIXTURE_ID } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
-import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
-import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
 import type {
   EpicArtifactRef,
@@ -125,37 +130,6 @@ const HOST_ID = "host-1";
 /** A same-id clone's host, distinct from the session's own `HOST_ID`. */
 const OTHER_HOST_ID = "host-2";
 
-function encodeBase64(bytes: Uint8Array): string {
-  return btoa(String.fromCharCode(...bytes));
-}
-
-function makeMeta(): SnapshotMetaEpic {
-  return {
-    schemaVersion: "1.0",
-    epicLight: {
-      id: EPIC_ID,
-      title: "Epic test",
-      initialUserPrompt: "",
-      ticketCount: 0,
-      specCount: 0,
-      storyCount: 0,
-      reviewCount: 0,
-      status: "open",
-      createdAt: 0,
-      updatedAt: 0,
-      createdBy: "u",
-      version: "1",
-    },
-    permissionRole: "editor",
-    repos: [],
-    workspaces: [],
-    repoMapping: [],
-    workspaceFolders: [],
-    unresolvedRepos: [],
-    hostStateVectorBase64: encodeBase64(Y.encodeStateVector(new Y.Doc())),
-  };
-}
-
 /**
  * A real `HostRequester` wired to an in-memory `MockHostMessenger`, in place
  * of the `mutateAsync` control the retired `use-epic-node-mutations` mock
@@ -207,19 +181,24 @@ function buildCommandRequester(): HostRequester<HostRpcRegistry> {
   return spine.createRequester(entry);
 }
 
+/** The records lane of the session `newSession` last opened. */
+let lanes: LaneSessionDriver | null = null;
+let rowSeq = 0;
+const artifactRevisions = new Map<string, number>();
+
 function newSession(): OpenedStoreForTest {
-  const captured: { value: EpicStreamCallbacks | null } = { value: null };
-  const factory: EpicStreamClientFactory = (_id, callbacks) => {
-    captured.value = callbacks;
-    return {
-      applyUpdate: () => undefined,
-      awareness: () => undefined,
-      applyArtifactRoomUpdate: () => undefined,
-      artifactRoomAwareness: () => undefined,
-      retryMigration: () => undefined,
-      close: () => undefined,
-    };
-  };
+  const driver = createLaneSessionDriver({
+    unaries: answeringWorkspaceContext(
+      emptyWorkspaceContext({
+        epicId: EPIC_ID,
+        title: "Epic test",
+        permissionRole: "editor",
+      }),
+    ),
+    onLanesOpened: null,
+  });
+  lanes = driver;
+  artifactRevisions.clear();
   // The write command is dispatched on MAIN now - the queue is worker-side and
   // the requester is the session's, so `main/write-command` crosses between
   // them. The mock requester still drives the REAL dispatcher rather than a
@@ -229,12 +208,7 @@ function newSession(): OpenedStoreForTest {
   const handle = openStoreForTest({
     epicId: EPIC_ID,
     userId: null,
-    factories: {
-      streamClientFactory: factory,
-      // No lane stream clients in this suite - the legacy @1 arm, which is
-      // what these tests drive.
-      laneSelection: null,
-    },
+    factories: driver.factories,
     writeCommand: (commandId, intent) =>
       dispatchEpicWriteCommand(
         {
@@ -246,15 +220,85 @@ function newSession(): OpenedStoreForTest {
         intent,
       ),
   });
-  if (captured.value === null) throw new Error("factory not invoked");
-  // Transport must reach "open" BEFORE the root snapshot lands: the control
-  // replica clears `hasFreshRootSnapshotForOpenCycle` on every transport-status
-  // transition, including into "open" - so opening AFTER the snapshot would
-  // wipe the freshness the snapshot just set, and every enqueued write command
-  // would stall in "queued" behind `EpicWriteCommandTransportUnavailableError`.
-  captured.value.onConnectionStatus("open", null, false, null);
-  captured.value.onSnapshot(makeMeta(), Y.encodeStateAsUpdate(new Y.Doc()));
+  driver.serve(laneTask({ title: "Epic test", permissionRole: "editor" }));
   return handle;
+}
+
+function laneSession(): LaneSessionDriver {
+  if (lanes === null) throw new Error("no session is open");
+  return lanes;
+}
+
+/** A spec row the records lane serves, titled "New spec". */
+async function addSpec(handle: OpenedStoreForTest): Promise<string> {
+  const id = `spec-${++rowSeq}`;
+  artifactRevisions.set(id, 1);
+  act(() => {
+    laneSession().deliverStateDelta({
+      ...NO_LANE_STATE_CHANGES,
+      artifactUpserts: [
+        laneArtifactRecord({
+          id,
+          kind: "spec",
+          title: "New spec",
+          parentId: null,
+          revision: 1,
+        }),
+      ],
+    });
+  });
+  await act(async () => handle.flush());
+  return id;
+}
+
+/** The records lane's echo of a rename: the row again, titled `title`, one revision on. */
+async function echoTitle(
+  handle: OpenedStoreForTest,
+  id: string,
+  title: string,
+): Promise<void> {
+  const revision = (artifactRevisions.get(id) ?? 1) + 1;
+  artifactRevisions.set(id, revision);
+  await act(async () => {
+    laneSession().deliverStateDelta({
+      ...NO_LANE_STATE_CHANGES,
+      artifactUpserts: [
+        laneArtifactRecord({
+          id,
+          kind: "spec",
+          title,
+          parentId: null,
+          revision,
+        }),
+      ],
+    });
+    await handle.flush();
+  });
+}
+
+/** A chat the record list lists, bound to `HOST_ID`. */
+async function addChat(
+  handle: OpenedStoreForTest,
+  docResident: boolean,
+): Promise<string> {
+  const chatId = `chat-${++rowSeq}`;
+  act(() => {
+    handle.store.getState().applyChatRecords(
+      [
+        listedChatRecord({
+          chatId,
+          title: "A chat",
+          parentChatId: null,
+          ownerUserId: "user-a",
+          originHostId: HOST_ID,
+          docResident,
+        }),
+      ],
+      null,
+    );
+  });
+  await act(async () => handle.flush());
+  return chatId;
 }
 
 /** A REGISTRY chat row, bound to `HOST_ID` unless overridden. */
@@ -328,13 +372,13 @@ describe("useRenameCanvasTab", () => {
   it("stamps a trimmed optimistic rename before the RPC fires, and marks it landed (not deleted) once the RPC settles OK", async () => {
     const handle = newSession();
     mocks.handle.current = handle;
-    const id = createArtifactInDocForTests(handle.doc, "spec", null);
+    const id = await addSpec(handle);
     const { result, unmount } = renderHook(() =>
       useRenameCanvasTab(EPIC_ID, VIEW_TAB_ID),
     );
 
     // The commit is a ROUND TRIP now: the overlay stamp is minted by the
-    // worker's queue and the doc write's verdict comes back over the
+    // worker's queue and the write's verdict comes back over the
     // bridge. Asserting straight after the call reads state still in
     // flight.
     await act(async () => {
@@ -359,22 +403,13 @@ describe("useRenameCanvasTab", () => {
     expect(handle.store.getState().artifacts.byId[id].title).toBe(
       "Trimmed title",
     );
-    const rawArtifactsMap = handle.doc.getMap("epic").get("artifacts");
-    if (!(rawArtifactsMap instanceof Y.Map)) throw new Error("expected map");
-    const artifactsMap: Y.Map<unknown> = rawArtifactsMap;
-    const rawEntry = artifactsMap.get(id);
-    if (!(rawEntry instanceof Y.Map)) throw new Error("expected entry");
-    const entry: Y.Map<unknown> = rawEntry;
-    // No doc write at any point - only the in-memory overlay changed.
-    expect(entry.get("title")).toBe("New spec");
-
     await act(async () => {
       mocks.pendingSettles[0]?.();
       await flushMicrotasks();
     });
 
     // A "landed" retire is NOT a deletion (item 8 of the contract): the
-    // entry survives until the doc visibly echoes the ack, so the row keeps
+    // entry survives until the records lane echoes the ack, so the row keeps
     // showing the optimistic value here. If the hook wired success to
     // `retirePendingMutation(id, "failed")` instead of `"landed"` by
     // mistake, this would immediately revert to "New spec" and fail.
@@ -388,13 +423,13 @@ describe("useRenameCanvasTab", () => {
     const handle = newSession();
     mocks.handle.current = handle;
     mocks.settleAs = "error";
-    const id = createArtifactInDocForTests(handle.doc, "spec", null);
+    const id = await addSpec(handle);
     const { result, unmount } = renderHook(() =>
       useRenameCanvasTab(EPIC_ID, VIEW_TAB_ID),
     );
 
     // The commit is a ROUND TRIP now: the overlay stamp is minted by the
-    // worker's queue and the doc write's verdict comes back over the
+    // worker's queue and the write's verdict comes back over the
     // bridge. Asserting straight after the call reads state still in
     // flight.
     await act(async () => {
@@ -432,13 +467,13 @@ describe("useRenameCanvasTab", () => {
     // the optimistic value either way, which would prove nothing about
     // whether retire actually ran post-unmount.
     mocks.settleAs = "error";
-    const id = createArtifactInDocForTests(handle.doc, "spec", null);
+    const id = await addSpec(handle);
     const { result, unmount } = renderHook(() =>
       useRenameCanvasTab(EPIC_ID, VIEW_TAB_ID),
     );
 
     // The commit is a ROUND TRIP now: the overlay stamp is minted by the
-    // worker's queue and the doc write's verdict comes back over the
+    // worker's queue and the write's verdict comes back over the
     // bridge. Asserting straight after the call reads state still in
     // flight.
     await act(async () => {
@@ -472,7 +507,7 @@ describe("useRenameCanvasTab", () => {
     const handle = newSession();
     mocks.handle.current = handle;
     mocks.settleAs = "error";
-    const id = createArtifactInDocForTests(handle.doc, "spec", null);
+    const id = await addSpec(handle);
     function RenameEditor() {
       const rename = useRenameCanvasTab(EPIC_ID, VIEW_TAB_ID);
       const editor = useInlineRename({
@@ -532,13 +567,13 @@ describe("useRenameCanvasTab", () => {
   it("routes a chat tab rename through beginRenameMutation and the chat mutation", async () => {
     const handle = newSession();
     mocks.handle.current = handle;
-    const chatId = createArtifactInDocForTests(handle.doc, "chat", null);
+    const chatId = await addChat(handle, false);
     const { result, unmount } = renderHook(() =>
       useRenameCanvasTab(EPIC_ID, VIEW_TAB_ID),
     );
 
     // The commit is a ROUND TRIP now: the overlay stamp is minted by the
-    // worker's queue and the doc write's verdict comes back over the
+    // worker's queue and the write's verdict comes back over the
     // bridge. Asserting straight after the call reads state still in
     // flight.
     await act(async () => {
@@ -562,8 +597,11 @@ describe("useRenameCanvasTab", () => {
     unmount();
   });
 
-  async function commitChatRename(handle: OpenedStoreForTest): Promise<string> {
-    const chatId = createArtifactInDocForTests(handle.doc, "chat", null);
+  async function commitChatRename(
+    handle: OpenedStoreForTest,
+    docResident: boolean,
+  ): Promise<string> {
+    const chatId = await addChat(handle, docResident);
     const { result, unmount } = renderHook(() =>
       useRenameCanvasTab(EPIC_ID, VIEW_TAB_ID),
     );
@@ -578,6 +616,16 @@ describe("useRenameCanvasTab", () => {
     return chatId;
   }
 
+  it("holds rename for a listed document-resident chat", async () => {
+    const handle = newSession();
+    mocks.handle.current = handle;
+
+    const chatId = await commitChatRename(handle, true);
+
+    expect(handle.store.getState().chats.byId[chatId].title).toBe("A chat");
+    expect(mocks.chatCalls).toEqual([]);
+  });
+
   it("sends no chat rename on Traycer cloud when the tab's computer is off", async () => {
     mountWriteGateFleet({
       servedBy: "cloud",
@@ -586,7 +634,7 @@ describe("useRenameCanvasTab", () => {
     const handle = newSession();
     mocks.handle.current = handle;
 
-    await commitChatRename(handle);
+    await commitChatRename(handle, false);
 
     expect(mocks.chatCalls).toEqual([]);
   });
@@ -600,7 +648,7 @@ describe("useRenameCanvasTab", () => {
     const handle = newSession();
     mocks.handle.current = handle;
 
-    const chatId = await commitChatRename(handle);
+    const chatId = await commitChatRename(handle, false);
 
     expect(mocks.chatCalls).toEqual([
       { chatId, title: "New chat name", hostId: HOST_ID },
@@ -701,7 +749,7 @@ describe("useRenameCanvasTab", () => {
     );
 
     // The commit is a ROUND TRIP now: the overlay stamp is minted by the
-    // worker's queue and the doc write's verdict comes back over the
+    // worker's queue and the write's verdict comes back over the
     // bridge. Asserting straight after the call reads state still in
     // flight.
     await act(async () => {
@@ -726,7 +774,7 @@ describe("useRenameCanvasTab", () => {
   it("calls renameArtifactInTab (the persisted tab snapshot) only on the RPC's SUCCESS arm - not before settle, not on failure", async () => {
     const handle = newSession();
     mocks.handle.current = handle;
-    const id = createArtifactInDocForTests(handle.doc, "spec", null);
+    const id = await addSpec(handle);
     const renameArtifactInTabSpy = vi.spyOn(
       useEpicCanvasStore.getState(),
       "renameArtifactInTab",
@@ -736,7 +784,7 @@ describe("useRenameCanvasTab", () => {
     );
 
     // The commit is a ROUND TRIP now: the overlay stamp is minted by the
-    // worker's queue and the doc write's verdict comes back over the
+    // worker's queue and the write's verdict comes back over the
     // bridge. Asserting straight after the call reads state still in
     // flight.
     await act(async () => {
@@ -770,7 +818,7 @@ describe("useRenameCanvasTab", () => {
     renameArtifactInTabSpy.mockClear();
     mocks.settleAs = "error";
     // The commit is a ROUND TRIP now: the overlay stamp is minted by the
-    // worker's queue and the doc write's verdict comes back over the
+    // worker's queue and the write's verdict comes back over the
     // bridge. Asserting straight after the call reads state still in
     // flight.
     await act(async () => {
@@ -801,7 +849,7 @@ describe("useRenameCanvasTab", () => {
   it("admits only the first of two canvas renames in the same turn", async () => {
     const handle = newSession();
     mocks.handle.current = handle;
-    const id = createArtifactInDocForTests(handle.doc, "spec", null);
+    const id = await addSpec(handle);
     const renameArtifactInTabSpy = vi.spyOn(
       useEpicCanvasStore.getState(),
       "renameArtifactInTab",
@@ -837,7 +885,7 @@ describe("useRenameCanvasTab", () => {
   it("shares the title gate between two mounted instances of the same artifact", async () => {
     const handle = newSession();
     mocks.handle.current = handle;
-    const id = createArtifactInDocForTests(handle.doc, "spec", null);
+    const id = await addSpec(handle);
     const first = renderHook(() => useRenameCanvasTab(EPIC_ID, VIEW_TAB_ID));
     const second = renderHook(() => useRenameCanvasTab(EPIC_ID, VIEW_TAB_ID));
 
@@ -890,7 +938,7 @@ describe("useRenameCanvasTab", () => {
   it("a refused canvas rename allows a new gesture once its stamp retires", async () => {
     const handle = newSession();
     mocks.handle.current = handle;
-    const id = createArtifactInDocForTests(handle.doc, "spec", null);
+    const id = await addSpec(handle);
     const renameArtifactInTabSpy = vi.spyOn(
       useEpicCanvasStore.getState(),
       "renameArtifactInTab",
@@ -940,7 +988,7 @@ describe("useRenameCanvasTab", () => {
   it("two SEQUENTIAL (non-overlapping) renames of one node both write - the guard must not suppress an ordinary, non-racing rename", async () => {
     const handle = newSession();
     mocks.handle.current = handle;
-    const id = createArtifactInDocForTests(handle.doc, "spec", null);
+    const id = await addSpec(handle);
     const renameArtifactInTabSpy = vi.spyOn(
       useEpicCanvasStore.getState(),
       "renameArtifactInTab",
@@ -950,7 +998,7 @@ describe("useRenameCanvasTab", () => {
     );
 
     // The commit is a ROUND TRIP now: the overlay stamp is minted by the
-    // worker's queue and the doc write's verdict comes back over the
+    // worker's queue and the write's verdict comes back over the
     // bridge. Asserting straight after the call reads state still in
     // flight.
     await act(async () => {
@@ -979,22 +1027,11 @@ describe("useRenameCanvasTab", () => {
       null,
     );
 
-    const artifacts: unknown = handle.doc.getMap("epic").get("artifacts");
-    if (!(artifacts instanceof Y.Map))
-      throw new Error("expected artifacts map");
-    const artifact: unknown = artifacts.get(id);
-    if (!(artifact instanceof Y.Map)) throw new Error("expected artifact map");
-    await act(async () => {
-      handle.doc.transact(() => {
-        artifact.set("title", "B");
-        artifact.set("updatedAt", 123);
-      });
-      await handle.flush();
-    });
+    await echoTitle(handle, id, "B");
 
     // The later gesture follows the authoritative echo that clears the stamp.
     // The commit is a ROUND TRIP now: the overlay stamp is minted by the
-    // worker's queue and the doc write's verdict comes back over the
+    // worker's queue and the write's verdict comes back over the
     // bridge. Asserting straight after the call reads state still in
     // flight.
     await act(async () => {
@@ -1030,7 +1067,7 @@ describe("useRenameCanvasTab", () => {
   it("keeps a matching artifact echo pending until the unary succeeds before writing its snapshot", async () => {
     const handle = newSession();
     mocks.handle.current = handle;
-    const id = createArtifactInDocForTests(handle.doc, "spec", null);
+    const id = await addSpec(handle);
     const renameArtifactInTabSpy = vi.spyOn(
       useEpicCanvasStore.getState(),
       "renameArtifactInTab",
@@ -1047,19 +1084,7 @@ describe("useRenameCanvasTab", () => {
       await act(async () => {
         await handle.flush();
       });
-      const rawArtifactsMap = handle.doc.getMap("epic").get("artifacts");
-      if (!(rawArtifactsMap instanceof Y.Map)) throw new Error("expected map");
-      const artifactsMap: Y.Map<unknown> = rawArtifactsMap;
-      const rawEntry = artifactsMap.get(id);
-      if (!(rawEntry instanceof Y.Map)) throw new Error("expected entry");
-      const entry: Y.Map<unknown> = rawEntry;
-      await act(async () => {
-        handle.doc.transact(() => {
-          entry.set("title", "B");
-          entry.set("updatedAt", 123);
-        });
-        await handle.flush();
-      });
+      await echoTitle(handle, id, "B");
       const pendingCommand = handle.store
         .getState()
         .writeCommands.find(
@@ -1098,7 +1123,7 @@ describe("useRenameCanvasTab", () => {
   it("keeps an answer-first rename busy until its echo is swept, then admits the next gesture", async () => {
     const handle = newSession();
     mocks.handle.current = handle;
-    const id = createArtifactInDocForTests(handle.doc, "spec", null);
+    const id = await addSpec(handle);
     const { result, unmount } = renderHook(() =>
       useRenameCanvasTab(EPIC_ID, VIEW_TAB_ID),
     );
@@ -1143,19 +1168,7 @@ describe("useRenameCanvasTab", () => {
       });
       expect(mocks.artifactCalls).toHaveLength(1);
 
-      const artifacts: unknown = handle.doc.getMap("epic").get("artifacts");
-      if (!(artifacts instanceof Y.Map))
-        throw new Error("expected artifacts map");
-      const artifact: unknown = artifacts.get(id);
-      if (!(artifact instanceof Y.Map))
-        throw new Error("expected artifact map");
-      await act(async () => {
-        handle.doc.transact(() => {
-          artifact.set("title", "First title");
-          artifact.set("updatedAt", 123);
-        });
-        await handle.flush();
-      });
+      await echoTitle(handle, id, "First title");
       await waitFor(() => {
         expect(readWriteFieldBusy(handle, "rename", id)).toBe(false);
         expect(handle.store.getState().artifacts.byId[id]?.title).toBe(
@@ -1218,7 +1231,7 @@ describe("useRenameCanvasTab", () => {
   it("a PEER's different-titled write kills the chain and must NOT persist our title over theirs", async () => {
     const handle = newSession();
     mocks.handle.current = handle;
-    const id = createArtifactInDocForTests(handle.doc, "spec", null);
+    const id = await addSpec(handle);
     const renameArtifactInTabSpy = vi.spyOn(
       useEpicCanvasStore.getState(),
       "renameArtifactInTab",
@@ -1228,7 +1241,7 @@ describe("useRenameCanvasTab", () => {
     );
 
     // The commit is a ROUND TRIP now: the overlay stamp is minted by the
-    // worker's queue and the doc write's verdict comes back over the
+    // worker's queue and the write's verdict comes back over the
     // bridge. Asserting straight after the call reads state still in
     // flight.
     await act(async () => {
@@ -1262,18 +1275,7 @@ describe("useRenameCanvasTab", () => {
     // chain the same way it does for our own echo (the resolution alone
     // cannot tell the two apart), but the row now carries the peer's title,
     // not ours.
-    const rawArtifactsMap = handle.doc.getMap("epic").get("artifacts");
-    if (!(rawArtifactsMap instanceof Y.Map)) throw new Error("expected map");
-    const artifactsMap: Y.Map<unknown> = rawArtifactsMap;
-    const rawEntry = artifactsMap.get(id);
-    if (!(rawEntry instanceof Y.Map)) throw new Error("expected entry");
-    const entry: Y.Map<unknown> = rawEntry;
-    act(() => {
-      handle.doc.transact(() => {
-        entry.set("title", "Peer title");
-        entry.set("updatedAt", 123);
-      });
-    });
+    await echoTitle(handle, id, "Peer title");
 
     // Confirms the chain actually died: nothing left to retire.
     //
@@ -1308,7 +1310,7 @@ describe("useRenameCanvasTab", () => {
     // failure takes, and what `classifyEpicWriteCommandFailure` classifies as
     // "rejected" (its final, unconditional fallback arm).
     mocks.settleAs = "error";
-    const id = createArtifactInDocForTests(handle.doc, "spec", null);
+    const id = await addSpec(handle);
     const renameArtifactInTabSpy = vi.spyOn(
       useEpicCanvasStore.getState(),
       "renameArtifactInTab",
@@ -1318,7 +1320,7 @@ describe("useRenameCanvasTab", () => {
     );
 
     // The commit is a ROUND TRIP now: the overlay stamp is minted by the
-    // worker's queue and the doc write's verdict comes back over the
+    // worker's queue and the write's verdict comes back over the
     // bridge. Asserting straight after the call reads state still in
     // flight.
     await act(async () => {

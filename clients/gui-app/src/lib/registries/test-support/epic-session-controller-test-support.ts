@@ -23,11 +23,15 @@ import type { QueryClient } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
-import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
-import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import type { AttributableDurableStreamTransport } from "@/lib/host/durable-stream-transport";
-import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/runtime/legacy-epic-stream-adapter";
 import { createInProcessEpicRuntimeWorker } from "@/stores/epics/open-epic/test-support/in-process-epic-runtime-worker";
+import {
+  answeringWorkspaceContext,
+  createLaneSessionDriver,
+  emptyWorkspaceContext,
+  laneTask,
+  type LaneSessionDriver,
+} from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import { fakeDurableStreamTransports } from "@/lib/host/test-support/fake-durable-stream-transport";
 import { __setEpicRuntimeWorkerFactoryForTests } from "@/lib/registries/epic-runtime-worker-factory-slot";
 import {
@@ -62,56 +66,35 @@ export interface TestEpicSessionEnvironment {
     | null;
 }
 
-export interface ControlledTestEpicStream {
-  readonly callbacks: EpicStreamCallbacks;
-  closeCount: number;
-}
-
-/** Install a real in-process document runtime with a controlled stream edge. */
-export function installTestLegacyEpicStreamFactory(
-  streams: ControlledTestEpicStream[],
+/**
+ * Install a real in-process document runtime whose sessions open on lanes the
+ * suite drives. A session joins `sessions` once its lanes have opened.
+ */
+export function installTestLaneEpicSessions(
+  sessions: LaneSessionDriver[],
 ): void {
-  const factory: EpicStreamClientFactory = (_epicId, callbacks) => {
-    const stream: ControlledTestEpicStream = { callbacks, closeCount: 0 };
-    streams.push(stream);
-    return {
-      applyUpdate: () => undefined,
-      awareness: () => undefined,
-      applyArtifactRoomUpdate: () => undefined,
-      artifactRoomAwareness: () => undefined,
-      retryMigration: () => undefined,
-      close: () => {
-        stream.closeCount += 1;
+  __setEpicRuntimeWorkerFactoryForTests(() => {
+    const lanes: LaneSessionDriver = createLaneSessionDriver({
+      onLanesOpened: () => {
+        if (!sessions.includes(lanes)) sessions.push(lanes);
       },
-    };
-  };
-  __setEpicRuntimeWorkerFactoryForTests(() =>
-    createInProcessEpicRuntimeWorker({
-      streamClientFactory: factory,
-      laneSelection: null,
-    }).createWorker(),
-  );
+      // An editor's context naming no task summary, as a fresh task's has none.
+      unaries: answeringWorkspaceContext({
+        ...emptyWorkspaceContext({
+          epicId: "",
+          title: "",
+          permissionRole: "editor",
+        }),
+        epicLight: null,
+      }),
+    });
+    return createInProcessEpicRuntimeWorker(lanes.factories).createWorker();
+  });
 }
 
-/** Publish the first open and snapshot from a controlled legacy stream. */
-export function deliverTestLegacyEpicSnapshot(
-  stream: ControlledTestEpicStream,
-  roomId: string,
-): void {
-  const snapshot: SnapshotMetaEpic = {
-    schemaVersion: "2.0.0",
-    roomId,
-    epicLight: null,
-    permissionRole: "editor",
-    repos: [],
-    workspaces: [],
-    repoMapping: [],
-    workspaceFolders: [],
-    unresolvedRepos: [],
-    hostStateVectorBase64: "AA==",
-  };
-  stream.callbacks.onConnectionStatus("open", null, false, null);
-  stream.callbacks.onSnapshot(snapshot, new Uint8Array([0, 0]));
+/** Serve an editor's untitled, empty task on a session's lanes. */
+export function serveTestLaneEpicTask(lanes: LaneSessionDriver): void {
+  lanes.serve(laneTask({ title: "", permissionRole: "editor" }));
 }
 
 /**

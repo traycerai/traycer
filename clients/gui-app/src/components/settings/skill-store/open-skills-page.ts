@@ -11,8 +11,9 @@ import {
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { useSkillsPickStore } from "@/stores/settings/skills-pick-store";
 import {
+  armSkillPageOpenIntent,
   armSkillReviewOpenIntent,
-  type SkillReviewAsked,
+  type SkillOpened,
 } from "@/stores/tabs/settings-open-intent-store";
 
 /** The sidebar's Environment pick that shows `environment`. */
@@ -43,25 +44,47 @@ export function openSkillsPage(pick: SkillsPick): void {
 }
 
 /**
- * Opens an environment's Skills page with a waiting change's review over it,
- * as the bell's Review does. The page opens the review once its own list
- * confirms it still waits.
- */
-export function openSkillReview(
-  environment: SkillsPickEnvironment,
-  review: SkillReviewAsked,
-): void {
-  openSkillsPage(environmentPick(environment));
-  armSkillReviewOpenIntent(review);
-}
-
-/**
- * Opens an environment's Skills page with a skill open over it, as a click on
- * the skill's row does: from anywhere, as {@link openSkillReview} does.
+ * Opens an environment's Skills page from anywhere with `opens` over it: the
+ * skill as a click on its row opens it, a waiting change's review as the
+ * bell's Review does, or the skill's History at the change a chat's card
+ * stands for. The page opens it once its own list confirms it.
  */
 export function openSkill(
   environment: SkillsPickEnvironment,
-  skill: { readonly environmentId: string; readonly skillId: string },
+  skillId: string,
+  opens: SkillOpened,
 ): void {
-  openSkillReview(environment, { ...skill, version: null });
+  openSkillsPage(environmentPick(environment));
+  armSkillReviewOpenIntent({
+    environmentId: environment.environmentId,
+    skillId,
+    opens,
+  });
+}
+
+/**
+ * Opens an environment's Skills page on its Activity tab, as the bell's
+ * changed-without-approval line does. The tab's opening marks it read.
+ */
+export function openSkillActivity(environment: SkillsPickEnvironment): void {
+  openSkillsPage(environmentPick(environment));
+  armSkillPageOpenIntent({
+    environmentId: environment.environmentId,
+    opens: "activity",
+  });
+}
+
+/**
+ * Opens an environment's Skills page on its Skills tab with nothing open over
+ * it, where Needs approval leads, as the bell's row for several skills waiting
+ * there does.
+ */
+export function openSkillsNeedsApproval(
+  environment: SkillsPickEnvironment,
+): void {
+  openSkillsPage(environmentPick(environment));
+  armSkillPageOpenIntent({
+    environmentId: environment.environmentId,
+    opens: "needs approval",
+  });
 }

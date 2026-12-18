@@ -1759,6 +1759,9 @@ const hooksEpicAppWideByCallerExemptions = [
   "src/hooks/epic/use-epic-batch-delete-mutation.ts",
   // Epics list panel + tab strip.
   "src/hooks/epic/use-epic-set-pinned-mutation.ts",
+  // Account-wide pinned list and saved order (task list + Home).
+  "src/hooks/epic/use-epic-list-pinned-query.ts",
+  "src/hooks/epic/use-epic-reorder-pinned-mutation.ts",
   // Tab strip.
   "src/hooks/epic/use-epic-task-pinned-states-query.ts",
   // Sweep-worktrees dialog (app-wide).

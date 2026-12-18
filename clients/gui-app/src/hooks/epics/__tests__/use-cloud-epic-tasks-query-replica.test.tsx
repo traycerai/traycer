@@ -142,7 +142,7 @@ describe("useCloudEpicTasksQuery with the replica tier", () => {
       subscriptionStatus: null,
     });
     recordNegotiatedHostManifest(HOST_ID, {
-      "epic.listTasks": { major: 1, minor: 6 },
+      "epic.listTasks": { major: 1, minor: 11 },
     });
   });
 

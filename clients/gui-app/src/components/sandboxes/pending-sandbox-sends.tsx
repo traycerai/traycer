@@ -31,7 +31,10 @@ import {
 import { useSurfaceHostPinWithDefault } from "@/hooks/host/use-surface-host-pin";
 import { useSandboxOperation } from "@/hooks/sandboxes/use-sandbox-operation";
 import { useStageFallbackHostLine } from "@/hooks/sandboxes/use-stage-fallback-host-line";
-import { useSandboxSettingsStatus } from "@/hooks/sandboxes/use-sandbox-settings-status";
+import {
+  useSandboxSettingsStatus,
+  type SandboxSettingsStatusNow,
+} from "@/hooks/sandboxes/use-sandbox-settings-status";
 import {
   sandboxSettingsFailureLine,
   sandboxSettingsStepsLine,
@@ -74,7 +77,7 @@ import type {
 } from "@/stores/chats/chat-session-store";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import type { HostSandboxState } from "@traycer/protocol/host/host-status";
-import type { CreateChatResponseV12 } from "@traycer/protocol/host/epic/unary-schemas";
+import type { CreateChatResponseV17 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
 import type { ProviderProfile } from "@traycer/protocol/host/provider-schemas";
 import {
@@ -1715,6 +1718,25 @@ const claimSettingsReady = (
   (settings.data === undefined &&
     claimedStartCurrent(sendId, settings.episode, dispatch, row));
 
+/** Live issue-boundary settings check: live answer wins; only an unanswered read falls back to this page's claim. */
+function liveClaimSettingsReady(
+  sendId: string,
+  settings: {
+    readonly statusNow: () => SandboxSettingsStatusNow;
+    readonly episode: string;
+  },
+  dispatch: PendingSandboxSendDispatch,
+  row: SandboxSummary | null,
+): boolean {
+  if (row?.guestConfigured === false) return false;
+  const status = settings.statusNow();
+  if (status === "ready") return true;
+  return (
+    status === "pending" &&
+    claimedStartCurrent(sendId, settings.episode, dispatch, row)
+  );
+}
+
 function useWatchedSandboxRow(
   sandboxId: string | null,
   surfaceKey: string,
@@ -2325,7 +2347,7 @@ async function contentForHost(
 
 type CreateChatAsync = (
   input: PendingChatMutationInput,
-) => Promise<CreateChatResponseV12>;
+) => Promise<CreateChatResponseV17>;
 
 /** Records the exact chat payload durably before any host request can begin. */
 function deliverPendingSend(input: {
@@ -2528,6 +2550,7 @@ function PendingDispatchDriver(props: {
         dispatch={dispatch}
         client={client}
         environment={policy.environment}
+        settingsReadyNow={policy.settingsReadyNow}
       />
     ) : null;
   return send.request.kind === "message" ? (
@@ -2554,6 +2577,7 @@ function PendingCreateDispatchDriver(props: {
   readonly policy: PendingDispatchPolicy;
 }): ReactNode {
   const { send, dispatch, client, policy } = props;
+  const { settingsReadyNow } = policy;
   const createChat = useEpicCreateChatForPendingSandbox(client, send.userId);
   const createChatAsync = createChat.mutateAsync;
   const navigateNestedFocus = useEpicNestedFocusNavigation();
@@ -2563,11 +2587,13 @@ function PendingCreateDispatchDriver(props: {
     const ownership = holdPendingSandboxSendOwnership(send.id);
     void ownership.ready
       .then((granted) => {
-        if (!disposed && granted) {
+        if (!disposed && granted && settingsReadyNow()) {
           return runPendingDispatch(send, dispatch, {
             environment: policy.environment,
             create: () =>
-              createSandboxChat(send, dispatch.input, createChatAsync, null),
+              createSandboxChat(send, dispatch.input, createChatAsync, () =>
+                settingsReadyNow(),
+              ),
             register: () => registerDispatchHandoff(send, dispatch),
             refuse: () => refusePendingDispatch(send, dispatch),
             finish: (response) =>
@@ -2593,6 +2619,7 @@ function PendingCreateDispatchDriver(props: {
     policy.dispatchAllowed,
     policy.environment,
     send,
+    settingsReadyNow,
   ]);
   return null;
 }
@@ -2770,8 +2797,9 @@ function MarkedPendingDispatchDriver(props: {
   readonly dispatch: PendingSandboxSendDispatch;
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly environment: PendingSendFacts;
+  readonly settingsReadyNow: () => boolean;
 }): ReactNode {
-  const { send, dispatch, client, environment } = props;
+  const { send, dispatch, client, environment, settingsReadyNow } = props;
   const createChat = useEpicCreateChatForPendingSandbox(client, send.userId);
   const createChatAsync = createChat.mutateAsync;
   const navigateNestedFocus = useEpicNestedFocusNavigation();
@@ -2919,7 +2947,8 @@ function MarkedPendingDispatchDriver(props: {
         const clientCurrent = (): boolean => liveClient.current === captured;
         return runMarkedPendingDispatch(send, dispatch, {
           environment,
-          operationCurrent: () => reservation() && clientCurrent(),
+          operationCurrent: () =>
+            reservation() && clientCurrent() && settingsReadyNow(),
           recordCurrent: reservation,
           create: (issueCurrent) =>
             createSandboxChat(
@@ -2959,6 +2988,7 @@ function MarkedPendingDispatchDriver(props: {
     navigateNestedFocus,
     scheduled,
     send,
+    settingsReadyNow,
   ]);
   return null;
 }
@@ -2989,6 +3019,7 @@ function PendingMessageDispatchSession(props: {
   readonly handle: ChatSessionStoreHandle;
 }): ReactNode {
   const { send, dispatch, client, policy, handle } = props;
+  const { settingsReadyNow } = policy;
   const snapshot = useStore(
     handle.store,
     useShallow((state) => ({
@@ -3047,7 +3078,8 @@ function PendingMessageDispatchSession(props: {
     // the send; another account's leaves it held for its own.
     if (
       !plan.effects.includes("dispatch") ||
-      !sendsAsQueueOwner(client, send.userId)
+      !sendsAsQueueOwner(client, send.userId) ||
+      !settingsReadyNow()
     )
       return;
     if (
@@ -3069,6 +3101,7 @@ function PendingMessageDispatchSession(props: {
     policy.dispatchAllowed,
     policy.environment,
     send,
+    settingsReadyNow,
     snapshot,
   ]);
   return null;
@@ -3285,6 +3318,7 @@ function sandboxObservation(
 interface PendingDispatchPolicy {
   readonly dispatchAllowed: boolean;
   readonly environment: PendingSendFacts;
+  readonly settingsReadyNow: () => boolean;
 }
 
 /** The same kernel controls replay, wake, terminal recovery, and blocked views. */
@@ -3304,6 +3338,20 @@ function usePendingDispatchLifecycle(
   const wakeRequested = useRef<number | null>(null);
   const [owned, setOwned] = useState(() => ownsPendingSandboxSend(send.id));
   const settings = useSandboxSettingsStatus(row.row);
+  // Re-checked at the issue boundary so a receipt turning negative after
+  // observe/ownership still stops the outgoing frame before React re-renders.
+  const liveSettingsReady = useRef<(() => boolean) | null>(null);
+  useLayoutEffect(() => {
+    liveSettingsReady.current = () =>
+      liveClaimSettingsReady(send.id, settings, dispatch, row.row);
+    return () => {
+      liveSettingsReady.current = null;
+    };
+  }, [dispatch, row.row, send.id, settings]);
+  const settingsReadyNow = useCallback(
+    () => liveSettingsReady.current?.() === true,
+    [],
+  );
   useEffect(() => {
     let disposed = false;
     const ownership = holdPendingSandboxSendOwnership(send.id);
@@ -3428,6 +3476,7 @@ function usePendingDispatchLifecycle(
   return {
     dispatchAllowed: owned && plan.effects.includes("dispatch"),
     environment,
+    settingsReadyNow,
   };
 }
 
@@ -3436,7 +3485,7 @@ async function createSandboxChat(
   input: CreateChatMutationInput,
   createChat: CreateChatAsync,
   issueCurrent: PendingChatMutationInput["issueCurrent"],
-): Promise<CreateChatResponseV12> {
+): Promise<CreateChatResponseV17> {
   const { initialMessage, hostId, epicId, chatId } = input;
   const accountId = send.userId;
   const drafts = send.draftDeliveries;
@@ -3630,7 +3679,7 @@ function refusePendingDispatch(
 function finishDispatchUi(
   send: PendingSandboxSend,
   dispatch: PendingSandboxSendDispatch,
-  response: CreateChatResponseV12,
+  response: CreateChatResponseV17,
   navigateNestedFocus: NavigateNestedFocus,
 ): void {
   if (send.request.kind === "chat") {

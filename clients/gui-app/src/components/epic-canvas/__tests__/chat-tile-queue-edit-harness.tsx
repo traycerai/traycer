@@ -13,7 +13,6 @@ import {
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import * as Y from "yjs";
 import type { WorktreeIntent } from "@traycer/protocol/host/worktree-schemas";
 import type { ManagedCommand } from "@traycer/protocol/host/managed-command/unary-schemas";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -37,7 +36,10 @@ import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
-import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
+import {
+  __getOpenEpicRegistryForTests,
+  EpicSessionContext,
+} from "@/lib/registries/epic-session-registry";
 import {
   __getChatSessionRegistryForTests,
   __setChatStreamClientFactoryForTests,
@@ -48,7 +50,11 @@ import {
   installLegendListViewportMetrics,
 } from "@/components/chat/__tests__/legend-list-test-environment";
 import { TestEpicSessionWrapper } from "./test-epic-session";
-import { createEpicSessionTestHarness } from "./test-epic-session-harness";
+import {
+  createEpicSessionTestHarness,
+  type EpicHarnessSeed,
+} from "./test-epic-session-harness";
+import { listedChatRecord } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import { resetFocusedComposerControlsForTests } from "@/lib/commands/composer-controls-registry";
 import {
   selectorCapture,
@@ -159,31 +165,27 @@ export function editingPillQueueItemId(): string | null {
 }
 
 const epicHarness = createEpicSessionTestHarness(EPIC_ID);
+
+/** Holds the task's chat record list back, for a case whose subject is the chat's record not having landed. */
+export function holdChatRecordList(): () => void {
+  return epicHarness.holdRecordList();
+}
 export const chatHarness = createChatHarness();
 
-function seedDocWithChat(doc: Y.Doc): void {
-  const epic = doc.getMap("epic");
-  const chats = new Y.Map<unknown>();
-  const chat = new Y.Map<unknown>();
-  chat.set("id", CHAT_ARTIFACT.id);
-  chat.set("title", CHAT_ARTIFACT.name);
-  chat.set("parentId", null);
-  chat.set("createdAt", 0);
-  chat.set("updatedAt", 0);
-  const messages = new Y.Array<unknown>();
-  messages.push([
-    {
-      role: "user",
-      content: "Host chat content",
-      timestamp: 1,
-    },
-  ]);
-  chat.set("messages", messages);
-  chats.set(CHAT_ARTIFACT.id, chat);
-  epic.set("title", "Epic Queue Edit Steer");
-  epic.set("artifacts", new Y.Map<unknown>());
-  epic.set("chats", chats);
-}
+const SEED: EpicHarnessSeed = {
+  title: "Epic Queue Edit Steer",
+  artifactRecords: [],
+  chats: [
+    listedChatRecord({
+      chatId: CHAT_ARTIFACT.id,
+      title: CHAT_ARTIFACT.name,
+      parentChatId: null,
+      ownerUserId: "owner-1",
+      originHostId: CHAT_ARTIFACT.hostId,
+      docResident: true,
+    }),
+  ],
+};
 
 function createChatHarness(): {
   readonly sent: ChatSubscribeClientFrame[];
@@ -257,6 +259,10 @@ export const hostState: {
   /** The chat's shells. */
   shells: ReadonlyArray<ManagedCommand>;
   boundFolder: BoundFolder;
+  sessionSettings: ChatRunSettings | null;
+  sessionOwnerUserId: string;
+  /** Whether the chat runs with no folder by choice: its binding has no entries. */
+  folderless: boolean;
   /**
    * Message ids of queued prompts the host has begun: the snapshot's
    * transcript holds each, while its queue can still list the row.
@@ -268,6 +274,9 @@ export const hostState: {
   turnRunning: true,
   shells: [],
   boundFolder: LOCAL_FOLDER,
+  sessionSettings: QUEUED_SETTINGS,
+  sessionOwnerUserId: "owner-1",
+  folderless: false,
   begunQueuedMessageIds: [],
   queuePaused: false,
 };
@@ -294,7 +303,7 @@ export function emitChatSnapshot(
         archivedAt: null,
         pinnedUserProviderHandle: null,
         isTitleEditedByUser: false,
-        settings: QUEUED_SETTINGS,
+        settings: hostState.sessionSettings,
         activeSessionChain: null,
         claudePendingWakes: [],
         messages: [
@@ -335,7 +344,7 @@ export function emitChatSnapshot(
       },
       access: {
         role: access,
-        ownerUserId: "owner-1",
+        ownerUserId: hostState.sessionOwnerUserId,
         canAct: access === "owner",
       },
       queue: {
@@ -363,22 +372,27 @@ export function emitChatSnapshot(
       pendingInterviews: [],
       pendingRequests: [],
       worktreeBinding: {
-        entries: [
-          {
-            workspacePath: PROJECT_PATH,
-            ...hostState.boundFolder,
-            repoIdentifier: null,
-            branch: "main",
-            isPrimary: true,
-            isImported: false,
-            setupState: "not_required",
-            setupTerminalSessionId: null,
-            setupExitCode: null,
-            setupFailedAt: null,
-            createdAt: 1,
-            ownedSubmodules: [],
-          },
-        ],
+        ...(hostState.folderless
+          ? { workspaceMode: "folderless" as const }
+          : {}),
+        entries: hostState.folderless
+          ? []
+          : [
+              {
+                workspacePath: PROJECT_PATH,
+                ...hostState.boundFolder,
+                repoIdentifier: null,
+                branch: "main",
+                isPrimary: true,
+                isImported: false,
+                setupState: "not_required",
+                setupTerminalSessionId: null,
+                setupExitCode: null,
+                setupFailedAt: null,
+                createdAt: 1,
+                ownedSubmodules: [],
+              },
+            ],
       },
       missingWorktreePaths: [],
       pendingFileEditApprovals: [],
@@ -517,6 +531,9 @@ export function resetQueueEditTileTest(): void {
   createChatCapture.calls.length = 0;
   createChatMutationTestState.mutateAsync = null;
   hostState.boundFolder = LOCAL_FOLDER;
+  hostState.sessionSettings = QUEUED_SETTINGS;
+  hostState.sessionOwnerUserId = "owner-1";
+  hostState.folderless = false;
   hostState.shells = [];
   hostState.begunQueuedMessageIds = [];
   hostState.queuePaused = false;
@@ -524,7 +541,7 @@ export function resetQueueEditTileTest(): void {
   useWorktreeIntentStagingStore.getState().resetForTests();
   hostState.turnRunning = true;
   tileSlashLookups.length = 0;
-  epicHarness.install(seedDocWithChat, "editor");
+  epicHarness.install(SEED, "editor");
   chatHarness.install("owner", []);
 }
 
@@ -538,6 +555,19 @@ export function cleanUpQueueEditTileTest(): void {
 }
 
 export function renderChatTile(): { rerender: () => void } {
+  return renderChatTileForOwner(undefined);
+}
+
+export function renderChatTileForOwner(ownerUserId: string | undefined): {
+  rerender: () => void;
+} {
+  return renderChatTileWithSession(ownerUserId, null);
+}
+
+export function renderChatTileWithSession(
+  ownerUserId: string | undefined,
+  session: import("@/stores/epics/open-epic/store").OpenEpicStoreHandle | null,
+): { rerender: () => void } {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: 0 } },
   });
@@ -550,21 +580,32 @@ export function renderChatTile(): { rerender: () => void } {
     hasLocalHost: undefined,
     traycerCli: undefined,
   });
+  const tile = () => (
+    <TabHostProvider hostId={CHAT_ARTIFACT.hostId}>
+      <ChatTile
+        node={
+          ownerUserId === undefined
+            ? CHAT_ARTIFACT
+            : { ...CHAT_ARTIFACT, ownerUserId }
+        }
+        viewTabId="tab-queue-edit-steer"
+        tileId="pane-queue-edit-steer"
+        isActive
+      />
+    </TabHostProvider>
+  );
   const tree = () => (
     <TestRouterProvider>
       <QueryClientProvider client={queryClient}>
         <RunnerHostProvider runnerHost={runnerHost}>
           <TooltipProvider>
-            <TestEpicSessionWrapper epicId={EPIC_ID}>
-              <TabHostProvider hostId={CHAT_ARTIFACT.hostId}>
-                <ChatTile
-                  node={CHAT_ARTIFACT}
-                  viewTabId="tab-queue-edit-steer"
-                  tileId="pane-queue-edit-steer"
-                  isActive
-                />
-              </TabHostProvider>
-            </TestEpicSessionWrapper>
+            {session === null ? (
+              <TestEpicSessionWrapper epicId={EPIC_ID}>
+                {tile()}
+              </TestEpicSessionWrapper>
+            ) : (
+              <EpicSessionContext value={session}>{tile()}</EpicSessionContext>
+            )}
           </TooltipProvider>
         </RunnerHostProvider>
       </QueryClientProvider>

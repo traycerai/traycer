@@ -2,10 +2,9 @@ import { describe, expect, it } from "vitest";
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import { teammateTaskBots, type TeammateTaskBot } from "../teammate-task-chats";
 
-const STATED = { statesKinds: true, artifactIds: [] } as const;
+const STATED = { artifactIds: [] } as const;
 
 interface TaskFacts {
-  readonly statesKinds: boolean;
   readonly artifactIds: ReadonlyArray<string> | null;
 }
 
@@ -114,6 +113,31 @@ describe("teammateTaskBots", () => {
     ]);
   });
 
+  it("lists a teammate's thread with no title, as it is", () => {
+    const bots = listBots([
+      row({ chatId: "bot-a", kind: "bot" }),
+      row({
+        chatId: "thread-null-title",
+        kind: "thread",
+        threadOf: "bot-a",
+        title: null,
+        createdAt: 1,
+      }),
+      row({
+        chatId: "thread-empty-title",
+        kind: "thread",
+        threadOf: "bot-a",
+        title: "",
+        createdAt: 2,
+      }),
+    ]);
+
+    expect(ids(bots[0]?.threads.map((chat) => ({ chat })) ?? [])).toEqual([
+      "thread-empty-title",
+      "thread-null-title",
+    ]);
+  });
+
   it("lists bots in the order they were added", () => {
     const bots = listBots([
       row({ chatId: "bot-late", kind: "bot", createdAt: 900 }),
@@ -125,18 +149,6 @@ describe("teammateTaskBots", () => {
   });
 
   describe("what is not listed", () => {
-    it("a chat whose computer stated no kind, from a list that states none", () => {
-      expect(
-        listBotsWith(
-          [
-            row({ chatId: "unsorted" }),
-            row({ chatId: "also-unsorted", threadOf: undefined }),
-          ],
-          { statesKinds: false, artifactIds: [] },
-        ),
-      ).toEqual([]);
-    });
-
     it("an agent", () => {
       expect(listBots([row({ chatId: "agent-a", kind: "agent" })])).toEqual([]);
     });
@@ -176,26 +188,6 @@ describe("teammateTaskBots", () => {
           }),
         ]),
       ).toEqual([]);
-    });
-
-    it("a thread nobody has written in yet, with no title", () => {
-      const bots = listBots([
-        row({ chatId: "bot-a", kind: "bot" }),
-        row({
-          chatId: "thread-untitled",
-          kind: "thread",
-          threadOf: "bot-a",
-          title: null,
-        }),
-        row({
-          chatId: "thread-empty-title",
-          kind: "thread",
-          threadOf: "bot-a",
-          title: "",
-        }),
-      ]);
-
-      expect(bots[0]?.threads).toEqual([]);
     });
 
     it("a thread whose origin names another owner's bot", () => {
@@ -299,10 +291,7 @@ describe("teammateTaskBots", () => {
       expect(
         listBotsWith(
           [row({ chatId: "under-artifact", parentId: "artifact-1" })],
-          {
-            statesKinds: true,
-            artifactIds: ["artifact-1"],
-          },
+          { artifactIds: ["artifact-1"] },
         ),
       ).toEqual([]);
     });
@@ -312,7 +301,7 @@ describe("teammateTaskBots", () => {
         ids(
           listBotsWith(
             [row({ chatId: "under-purged", parentId: "artifact-purged" })],
-            { statesKinds: true, artifactIds: ["artifact-other"] },
+            { artifactIds: ["artifact-other"] },
           ),
         ),
       ).toEqual(["under-purged"]);
@@ -325,7 +314,7 @@ describe("teammateTaskBots", () => {
           row({ chatId: "under-artifact", parentId: "artifact-1" }),
           row({ chatId: "stated", kind: "bot", createdAt: 300 }),
         ],
-        { statesKinds: true, artifactIds: null },
+        { artifactIds: null },
       );
 
       expect(ids(bots)).toEqual(["stated"]);
@@ -334,19 +323,6 @@ describe("teammateTaskBots", () => {
 
     it("does not list an archived top-level one", () => {
       expect(listBots([row({ chatId: "top", archived: true })])).toEqual([]);
-    });
-
-    it("lists nothing unlabelled from a list that states no kinds, and still lists a stated bot", () => {
-      const bots = listBotsWith(
-        [
-          row({ chatId: "top" }),
-          row({ chatId: "stated", kind: "bot", createdAt: 300 }),
-        ],
-        { statesKinds: false, artifactIds: [] },
-      );
-
-      expect(ids(bots)).toEqual(["stated"]);
-      expect(bots[0]?.unlabelled).toBe(false);
     });
 
     it("keeps a labelled bot unmarked, with its threads", () => {

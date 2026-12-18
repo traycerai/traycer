@@ -95,6 +95,11 @@ import {
 } from "@/components/courier/courier-reaction-marks";
 import { CourierAnsweredQuestionCard } from "@/components/courier/courier-answered-question-card";
 import { useCourierSkin } from "@/components/courier/courier-skin-context";
+import {
+  isCourierLine,
+  leadingLineCount,
+} from "@/components/courier/courier-lines";
+import { CourierLine } from "@/components/courier/courier-line";
 import { useCourierThreadMarks } from "@/components/courier/courier-thread-context";
 import { courierSegmentKey } from "@/components/courier/courier-thread-marks";
 import { CourierBubbleQuote } from "@/components/courier/courier-bubble-quote";
@@ -421,6 +426,11 @@ export function AssistantMessageBody({
       thinkingShown,
     ],
   );
+  // Lines open only the turn's first part, as items before any other. Counted
+  // over the turn's own segments, as its row counts the lines it draws above
+  // it, so a hidden notice among them leaves each line drawn once. Only the
+  // bot view's projection marks lines.
+  const leadingLines = leadingLineCount(segments);
   const timelineKeys = useMemo(
     () =>
       distinctRenderKeys(
@@ -438,6 +448,7 @@ export function AssistantMessageBody({
     if (!partView.isSplit) {
       return timeline.map((item, index) => ({
         item,
+        index,
         key: timelineKeys[index],
       }));
     }
@@ -445,10 +456,14 @@ export function AssistantMessageBody({
       timeline,
       assistantTurnPartCuts(segments),
     );
-    const drawn: { item: ChatActivityTimelineItem; key: string }[] = [];
+    const drawn: {
+      item: ChatActivityTimelineItem;
+      index: number;
+      key: string;
+    }[] = [];
     timeline.forEach((item, index) => {
       if (partIndexes[index] !== partView.index) return;
-      drawn.push({ item, key: timelineKeys[index] });
+      drawn.push({ item, index, key: timelineKeys[index] });
     });
     return drawn;
   }, [partView, segments, timeline, timelineKeys]);
@@ -527,7 +542,7 @@ export function AssistantMessageBody({
     // nested subagent cards included (`ChatRowTurnContext`).
     <ChatRowTurnContext value={turnId}>
       <div className={assistantTurnClassName(courierSkin)} data-assistant-turn>
-        {partItems.map(({ item, key }) => {
+        {partItems.map(({ item, index, key }) => {
           if (item.kind === "activity_group") {
             return <ActivityGroupSegment key={key} group={item.group} />;
           }
@@ -570,6 +585,8 @@ export function AssistantMessageBody({
               />
             );
           }
+          const line = courierLineItem(item.segment, index < leadingLines, key);
+          if (line !== undefined) return line;
           if (courierSkin && item.segment.kind === "interview") {
             return (
               <ChatBlockNavigationAnchor
@@ -653,6 +670,21 @@ export function AssistantMessageBody({
       </div>
     </ChatRowTurnContext>
   );
+}
+
+/**
+ * What a turn draws for a line naming the chats its bot messaged or the
+ * documents it changed: the line, or nothing for a line the turn opens with,
+ * which its row draws above it; `undefined` for a segment that is no line.
+ * Only the bot view's projection marks lines.
+ */
+function courierLineItem(
+  segment: MessageSegment,
+  leading: boolean,
+  key: string,
+): ReactNode {
+  if (!isCourierLine(segment)) return undefined;
+  return leading ? null : <CourierLine key={key} item={segment} />;
 }
 
 /**
@@ -880,7 +912,6 @@ function CourierTextItem({
           <CourierThreadChip
             scope={scope}
             anchorId={segment.id}
-            anchorText={segment.markdown}
             align="start"
           />
         )}
@@ -2059,6 +2090,7 @@ export function AssistantSegment({
           mcpApp={segment.mcpApp}
           feedbackDraft={segment.feedbackDraft}
           connectorProposal={segment.connectorProposal}
+          triggerProposal={segment.triggerProposal}
           sandbox={segment.sandbox ?? null}
           skillChange={segment.skillChange ?? null}
           personNextSteps={

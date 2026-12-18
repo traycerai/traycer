@@ -38,67 +38,62 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
 
 import { cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
-import * as Y from "yjs";
 import { useCommGraphAgents } from "@/components/epic-canvas/comm-graph/use-comm-graph-agents";
 import { TestEpicSessionWrapper } from "@/components/epic-canvas/__tests__/test-epic-session";
-import { createEpicSessionTestHarness } from "@/components/epic-canvas/__tests__/test-epic-session-harness";
+import {
+  createEpicSessionTestHarness,
+  type EpicHarnessSeed,
+} from "@/components/epic-canvas/__tests__/test-epic-session-harness";
+import { createAppQueryClient } from "@/lib/query-client";
+import { listedChatRecord } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 const EPIC_ID = "epic-comm-graph-agents";
-const SETTLED_CHAT_ID = "chat-settled";
+const ORCHESTRATOR_CHAT_ID = "chat-orchestrator";
 const BARE_CHAT_ID = "chat-bare";
 const HOST_A = "host-a";
 
 const harness = createEpicSessionTestHarness(EPIC_ID);
 
-function seedDoc(doc: Y.Doc): void {
-  const epic = doc.getMap("epic");
-  const chats = new Y.Map<unknown>();
-
-  // A chat that has been given run settings carries a harness and a model.
-  const settled = new Y.Map<unknown>();
-  settled.set("id", SETTLED_CHAT_ID);
-  settled.set("title", "Orchestrator");
-  settled.set("parentId", null);
-  settled.set("createdAt", 1);
-  settled.set("updatedAt", 1);
-  settled.set("hostId", HOST_A);
-  const settings = new Y.Map<unknown>();
-  settings.set("harnessId", "claude");
-  settings.set("model", "opus");
-  settings.set("permissionMode", "full_access");
-  settings.set("reasoningEffort", null);
-  settings.set("agentMode", "regular");
-  settled.set("settings", settings);
-  settled.set("messages", new Y.Array<unknown>());
-  chats.set(SETTLED_CHAT_ID, settled);
-
-  // One that has not: both fields stay unresolved rather than being guessed.
-  const bare = new Y.Map<unknown>();
-  bare.set("id", BARE_CHAT_ID);
-  bare.set("title", "Fresh");
-  bare.set("parentId", null);
-  bare.set("createdAt", 2);
-  bare.set("updatedAt", 2);
-  bare.set("hostId", HOST_A);
-  bare.set("messages", new Y.Array<unknown>());
-  chats.set(BARE_CHAT_ID, bare);
-
-  epic.set("title", "Epic");
-  epic.set("artifacts", new Y.Map<unknown>());
-  epic.set("chats", chats);
-}
+const SEED: EpicHarnessSeed = {
+  title: "Epic",
+  artifactRecords: [],
+  chats: [
+    listedChatRecord({
+      chatId: ORCHESTRATOR_CHAT_ID,
+      title: "Orchestrator",
+      parentChatId: null,
+      ownerUserId: "user-1",
+      originHostId: HOST_A,
+      docResident: true,
+    }),
+    listedChatRecord({
+      chatId: BARE_CHAT_ID,
+      title: "Fresh",
+      parentChatId: null,
+      ownerUserId: "user-1",
+      originHostId: HOST_A,
+      docResident: true,
+    }),
+  ],
+};
 
 function wrapper(props: { readonly children: ReactNode }) {
   return (
-    <TestEpicSessionWrapper epicId={EPIC_ID}>
-      {props.children}
-    </TestEpicSessionWrapper>
+    <QueryClientProvider client={queryClient}>
+      <TestEpicSessionWrapper epicId={EPIC_ID}>
+        {props.children}
+      </TestEpicSessionWrapper>
+    </QueryClientProvider>
   );
 }
 
+let queryClient = createAppQueryClient();
+
 beforeEach(() => {
-  harness.install(seedDoc, "owner");
+  queryClient = createAppQueryClient();
+  harness.install(SEED, "owner");
 });
 
 afterEach(() => {
@@ -112,21 +107,8 @@ afterEach(() => {
  * persisted run settings are flattened into that one shape here.
  */
 describe("useCommGraphAgents harness and model", () => {
-  it("reads a chat's harness and model out of its run settings", async () => {
-    const { result } = renderHook(() => useCommGraphAgents(), { wrapper });
-
-    await waitFor(() => {
-      expect(result.current.nodes.length).toBe(2);
-    });
-    const settled = result.current.nodes.find(
-      (node) => node.id === SETTLED_CHAT_ID,
-    );
-    expect(settled?.harnessId).toBe("claude");
-    expect(settled?.model).toBe("opus");
-  });
-
   it("leaves both unresolved for a chat with no run settings", async () => {
-    const { result } = renderHook(() => useCommGraphAgents(), { wrapper });
+    const { result } = renderHook(() => useCommGraphAgents(false), { wrapper });
 
     await waitFor(() => {
       expect(result.current.nodes.length).toBe(2);

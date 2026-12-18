@@ -1090,12 +1090,6 @@ describe("desktop landing receipts and imported handoffs", () => {
       const hasSavedDrafts = drafts === "saved" || separateCopy;
       const taskIntro = {
         kind: "task",
-        environment: {
-          id: "personal",
-          bucket: "personal",
-          ownerId: null,
-          hostId: null,
-        },
         badgeColor: null,
         openedAt: Date.now(),
         accountId: ALICE,

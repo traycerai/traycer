@@ -2,10 +2,14 @@ import * as setup from "./use-sandbox-setup-held";
 import {
   queryOptions,
   useQuery,
+  type QueryClient,
   type UseQueryOptions,
   type UseQueryResult,
 } from "@tanstack/react-query";
-import type { SandboxListResponse } from "@traycer/protocol/host/sandbox-control";
+import type {
+  SandboxListResponse,
+  SandboxSummary,
+} from "@traycer/protocol/host/sandbox-control";
 import type { AuthService } from "@/lib/auth/auth-service";
 import { useHostBinding } from "@/lib/host";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
@@ -37,6 +41,56 @@ export function sandboxListReadSequence(
 
 // Each account's latest read: another account's read never supersedes it.
 const latestReadByUser = new Map<string | null, number>();
+
+function sandboxRowAnswerUpdate(
+  client: QueryClient,
+  queryKey: readonly unknown[],
+  row: SandboxSummary,
+): {
+  readonly previous: SandboxListResponse;
+  readonly updatedAt: number;
+} | null {
+  const previous = client.getQueryData<SandboxListResponse | null>(queryKey);
+  const state = client.getQueryState(queryKey);
+  if (previous === undefined || previous === null || state === undefined)
+    return null;
+  const cached = previous.sandboxes.find((item) => item.id === row.id);
+  if (cached === undefined || cached.lastTransitionAt > row.lastTransitionAt)
+    return null;
+  return { previous, updatedAt: state.dataUpdatedAt };
+}
+
+/**
+ * Records the row a lifecycle verb's answer carried as the server's answer for
+ * that sandbox, `destroyed` included: the row stays until the next list read
+ * replaces the list, and that read does not contain it. Any list read already
+ * in flight is cancelled first so a response sent before this answer cannot
+ * land afterwards and put the older row back. A list that has not been read is
+ * left alone, and so is a cached row the server moved on from since. The list's
+ * read time is kept as it was, so this write neither marks the list freshly
+ * read nor outranks a read that failed after it.
+ */
+export async function recordSandboxRowAnswer(
+  client: QueryClient,
+  queryKey: readonly unknown[],
+  row: SandboxSummary,
+  isCurrentAccount: () => boolean,
+): Promise<void> {
+  if (!isCurrentAccount()) return;
+  if (sandboxRowAnswerUpdate(client, queryKey, row) === null) return;
+  await client.cancelQueries({ queryKey, exact: true });
+  if (!isCurrentAccount()) return;
+  const current = sandboxRowAnswerUpdate(client, queryKey, row);
+  if (current === null) return;
+  const next: SandboxListResponse = {
+    sandboxes: current.previous.sandboxes.map((item) =>
+      item.id === row.id ? row : item,
+    ),
+  };
+  const provenance = listReadStarts.get(current.previous);
+  if (provenance !== undefined) listReadStarts.set(next, provenance);
+  client.setQueryData(queryKey, next, { updatedAt: current.updatedAt });
+}
 
 export function sandboxListQueryOptions(
   auth: Pick<AuthService, "listSandboxes"> | null,

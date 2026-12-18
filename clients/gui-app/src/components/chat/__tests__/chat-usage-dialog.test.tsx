@@ -35,6 +35,7 @@ import {
 } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { useChatUsageDialogStore } from "@/stores/chats/chat-usage-dialog-store";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 type UsageSummaryResponse = ResponseOfMethod<
   HostRpcRegistry,
@@ -382,17 +383,7 @@ describe("<ChatUsageDialog /> names the chat by its kind", () => {
     const handle = openStoreForTest({
       epicId: "epic-usage-kind",
       userId: null,
-      factories: {
-        streamClientFactory: () => ({
-          applyUpdate: () => undefined,
-          awareness: () => undefined,
-          applyArtifactRoomUpdate: () => undefined,
-          artifactRoomAwareness: () => undefined,
-          retryMigration: () => undefined,
-          close: () => undefined,
-        }),
-        laneSelection: null,
-      },
+      factories: silentLaneFactories(),
       writeCommand: null,
     });
     opened.push(handle);

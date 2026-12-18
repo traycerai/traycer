@@ -6,7 +6,6 @@ import { useEpicRenameArtifact } from "@/hooks/epic/use-epic-node-mutations";
 import { useTerminalRenameFor } from "@/hooks/terminal/use-terminal-rename-for-mutation";
 import { useEpicRecordMutationClient } from "@/hooks/epic/use-epic-record-mutation-client";
 import { resolveChatWriteRoute } from "@/hooks/epic/use-chat-write-route";
-import { getEpicSessionHandleHostId } from "@/lib/registries/epic-session-registry";
 import { settleDetachedEpicMutation } from "@/lib/artifacts/detached-epic-mutation";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 
@@ -106,7 +105,6 @@ export function useSwitcherRename(
           chatsById: epicHandle.store.getState().chats.byId,
           isChatRow: true,
           nodeId,
-          sessionHostId: getEpicSessionHandleHostId(epicHandle),
         }) === "unavailable"
       ) {
         return;

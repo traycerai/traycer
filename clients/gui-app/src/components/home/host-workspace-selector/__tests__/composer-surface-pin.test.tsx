@@ -86,6 +86,8 @@ vi.mock("@/lib/host", () => ({
       selectById: mocks.selectById,
       getLocalHostId: () => null,
       onChange: () => ({ dispose: () => undefined }),
+      isRefreshing: () => false,
+      onRefreshStateChange: () => ({ dispose: () => undefined }),
     },
   }),
   useHostClient: () => null,

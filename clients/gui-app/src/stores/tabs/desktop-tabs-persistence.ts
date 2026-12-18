@@ -5,6 +5,7 @@ import {
   currentDesktopClearRevision,
   desktopWriteAdmission,
   installedAccountPreferences,
+  subscribeAccountPreferences,
   type PreferenceAdmission,
 } from "@/lib/persist/preference-storage";
 import { admitsLocalPlane, useAuthStore } from "@/stores/auth/auth-store";
@@ -76,6 +77,7 @@ interface DesktopTabsPersistenceController {
   canApplySnapshot(snapshot: DesktopPerWindowSnapshot): boolean;
   commitAppliedSnapshot(snapshot: DesktopPerWindowSnapshot): void;
   hasPending(): boolean;
+  offerDeclinedWrite(): void;
   dispose(): void;
 }
 
@@ -109,6 +111,7 @@ let admittedLandingRoute: string | null = null;
 let admittedLandingAdmission: number | null = null;
 let admittedLandingClearRevision = 0;
 let appliedLandingAdmission: number | null = null;
+let accountScopedLanding = false;
 interface AppliedPendingLandingDraft {
   readonly id: string;
   readonly admission: number;
@@ -223,8 +226,11 @@ export function observeDesktopLandingRoute(
   snapshot: DesktopPerWindowSnapshot,
 ): void {
   const applied = snapshot.landingAdmissionId ?? null;
+  if (snapshot.landingRoutePending === true || applied !== null)
+    accountScopedLanding = true;
   let changed = appliedLandingAdmission !== applied;
   appliedLandingAdmission = applied;
+  if (changed) activeController?.offerDeclinedWrite();
   appliedPendingLandingDraft = pendingLandingDraftOf(snapshot);
   if (landingRouteState === "ready" && admittedLandingRoute !== null) {
     if (!admittedLandingRouteHolds(snapshot, admittedLandingRoute)) {
@@ -818,6 +824,7 @@ export function clearDesktopTabsPersistence(): void {
   admittedLandingAdmission = null;
   admittedLandingClearRevision = 0;
   appliedLandingAdmission = null;
+  accountScopedLanding = false;
   appliedPendingLandingDraft = null;
   startupNavigation = false;
   startupNavigationId = 0;
@@ -914,8 +921,22 @@ function createDesktopTabsPersistenceController(
     clearTimer();
   };
 
+  let declined = false;
   const schedule = (): void => {
     if (disposed || failed) return;
+    const landingAdmission = agreedDesktopLandingAdmission(
+      appliedLandingAdmission,
+    );
+    // A new account can already be installed while the strip still shows the old one.
+    if (
+      (accountScopedLanding || desktopWriteAdmission() !== null) &&
+      (landingAdmission === null ||
+        landingAdmission !== appliedLandingAdmission)
+    ) {
+      declined = true;
+      return;
+    }
+    declined = false;
     if (!isProjectionCoherent(activeRoute, currentLayout())) {
       supersede();
       return;
@@ -941,7 +962,7 @@ function createDesktopTabsPersistenceController(
       sequence: latestSequence,
       projection: desktopLayoutJson(layout),
       route,
-      landingAdmission: agreedDesktopLandingAdmission(appliedLandingAdmission),
+      landingAdmission,
     };
     clearTimer();
     timer = setTimeout(() => {
@@ -1011,14 +1032,18 @@ function createDesktopTabsPersistenceController(
         failed = true;
         clearTimer();
         configureDesktopTabsAuthority(false);
-      } else if (pending === null) {
-        // Main refused an older admission: offer the layout again under this one.
-        schedule();
+      } else {
+        acknowledgedSequence = Math.max(acknowledgedSequence, sequence);
+        if (pending === null) schedule();
       }
       throw error;
     });
   };
 
+  const offerDeclinedWrite = (): void => {
+    if (declined) schedule();
+  };
+  const unsubscribeInstall = subscribeAccountPreferences(offerDeclinedWrite);
   const unsubscribe = useTabsStore.subscribe((state, previous) => {
     if (
       state.items !== previous.items ||
@@ -1046,10 +1071,12 @@ function createDesktopTabsPersistenceController(
       revisionFloor = revision;
     },
     hasPending: () => pending !== null || superseded,
+    offerDeclinedWrite,
     dispose: () => {
       disposed = true;
       clearTimer();
       unsubscribe();
+      unsubscribeInstall();
     },
   };
 }
@@ -1502,7 +1529,12 @@ function desktopRefJson(ref: TabRef): DesktopJsonValue {
 }
 
 function desktopSystemTabJson(tab: SystemTab | null): DesktopJsonValue {
-  return tab === null
-    ? null
-    : { id: tab.id, kind: tab.kind, name: tab.name, lastPath: tab.lastPath };
+  if (tab === null) return null;
+  const json = {
+    id: tab.id,
+    kind: tab.kind,
+    name: tab.name,
+    lastPath: tab.lastPath,
+  };
+  return tab.openedAsTab === true ? { ...json, openedAsTab: true } : json;
 }

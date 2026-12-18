@@ -34,6 +34,12 @@ export const TILE_KIND_DELETED_ARTIFACTS = "deleted-artifacts";
  * addressable at once.
  */
 export const TILE_KIND_PUBLISHED_CHAT = "published-chat";
+/**
+ * The messages two chats of a task, bots or threads, sent each other, read
+ * from the task's communication log. Read-only, and opens no chat session.
+ * Epic-scoped like `comm-graph`, so it carries no host binding.
+ */
+export const TILE_KIND_AGENT_CONVERSATION = "agent-conversation";
 export const TILE_KIND_PR_DETAIL = "pr-detail";
 export const TILE_KIND_PR_DIFF = "pr-diff";
 /**
@@ -47,6 +53,7 @@ export const TILE_KIND_SIMULATOR = "simulator";
 export const TILE_KIND_BLANK = "blank";
 
 export type TileKindId =
+  | "chat-draft"
   | typeof TILE_KIND_CHAT
   | typeof TILE_KIND_SPEC
   | typeof TILE_KIND_TICKET
@@ -64,12 +71,14 @@ export type TileKindId =
   | typeof TILE_KIND_COMM_GRAPH
   | typeof TILE_KIND_DELETED_ARTIFACTS
   | typeof TILE_KIND_PUBLISHED_CHAT
+  | typeof TILE_KIND_AGENT_CONVERSATION
   | typeof TILE_KIND_PR_DETAIL
   | typeof TILE_KIND_PR_DIFF
   | typeof TILE_KIND_SIMULATOR
   | typeof TILE_KIND_BLANK;
 
 export const isTileKind = makeLiteralGuard<TileKindId>({
+  "chat-draft": true,
   [TILE_KIND_CHAT]: true,
   [TILE_KIND_SPEC]: true,
   [TILE_KIND_TICKET]: true,
@@ -87,6 +96,7 @@ export const isTileKind = makeLiteralGuard<TileKindId>({
   [TILE_KIND_COMM_GRAPH]: true,
   [TILE_KIND_DELETED_ARTIFACTS]: true,
   [TILE_KIND_PUBLISHED_CHAT]: true,
+  [TILE_KIND_AGENT_CONVERSATION]: true,
   [TILE_KIND_PR_DETAIL]: true,
   [TILE_KIND_PR_DIFF]: true,
   [TILE_KIND_SIMULATOR]: true,

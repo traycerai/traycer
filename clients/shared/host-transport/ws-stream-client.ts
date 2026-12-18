@@ -2080,6 +2080,10 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
 
   private status: StreamConnectionStatus = "connecting";
   private negotiatedSchemaVersion: SchemaVersion | null = null;
+  private handshakeManifests: {
+    readonly client: ConnectionManifest;
+    readonly host: ConnectionManifest;
+  } | null = null;
   /** {@link IStreamSession.hasSentOpenRequest}. */
   private openRequestSent = false;
   declare private firstDial?: StreamDialCapture;
@@ -2381,6 +2385,19 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
 
   getNegotiatedSchemaVersion(): SchemaVersion | null {
     return this.negotiatedSchemaVersion;
+  }
+
+  getHandshakeMethodSupport(method: string): boolean | null {
+    if (this.activeSocket === null || this.handshakeManifests === null)
+      return null;
+    const { client, host } = this.handshakeManifests;
+    return checkStreamMethodCompatibility(
+      this.config.registry,
+      client,
+      host,
+      "client",
+      method,
+    ).ok;
   }
 
   captureFirstSubscribeDial(capture: StreamDialCapture): void {
@@ -3450,6 +3467,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
     }
     this.openRequestSent = true;
     this.negotiatedSchemaVersion = onWireVersion;
+    this.handshakeManifests = { client: selectedManifest, host: theirManifest };
     this.config.onManifest(
       theirManifest,
       this.config.method,
@@ -4858,6 +4876,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
 
   private resetConnection(preserveManifest: boolean): void {
     this.negotiatedSchemaVersion = null;
+    this.handshakeManifests = null;
     if (!preserveManifest) this.config.onTransportReconnect(this.config.method);
     this.clearHeartbeat();
     if (this.openAckTimer !== null) {

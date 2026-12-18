@@ -486,7 +486,6 @@ describe("GettingStartedSettingsPanel", () => {
     fireEvent.click(screen.getByTestId("getting-started-card-task"));
     expect(startNewTaskMock).toHaveBeenCalledExactlyOnceWith({
       replace: false,
-      environmentId: null,
     });
     expect(activateTabIntentMock).not.toHaveBeenCalled();
 

@@ -1,3 +1,4 @@
+import type { EpicArtifactRecord } from "@traycer/protocol/host/epic/state-subscribe";
 /**
  * A body whose room leaves `ready` while a tile still holds it, and comes
  * back.
@@ -82,6 +83,7 @@ import type { EpicLaneSelectionSources } from "@/stores/epics/open-epic/runtime/
 import { encodeDocStateVectorBase64 } from "@/stores/epics/open-epic/runtime/dirty-watermark";
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
+import { laneArtifactRecord } from "../test-support/lane-session-fixture";
 import { absentLaneUnaries } from "../test-support/absent-lane-unaries";
 
 const ARTIFACT = "art-1";
@@ -112,6 +114,7 @@ function statusSnapshot(authorityEpoch: string): EpicStatusSnapshotFrame {
 function stateSnapshot(
   authorityEpoch: string,
   basis: EpicStateSnapshotFrame["basis"],
+  artifacts: EpicArtifactRecord[],
 ): EpicStateSnapshotFrame {
   const parsed = epicStateSubscribeServerFrameSchemaV11.parse({
     kind: "snapshot",
@@ -120,7 +123,7 @@ function stateSnapshot(
     basis,
     position: 1,
     reconciledWithCloud: true,
-    artifactRecords: [],
+    artifactRecords: artifacts,
     deletedArtifacts: [],
     commentThreads: [],
     epicMeta: {
@@ -165,6 +168,14 @@ interface RecoveryRig {
     authorityEpoch: string,
     basis: EpicStateSnapshotFrame["basis"],
   ): Promise<void>;
+  /** Only the records lane drops and reopens; no lead frame follows. */
+  reconnectRecords(): Promise<void>;
+  openRecordsTransport(): Promise<void>;
+  refuseRecords(recordsSupport: "supported" | "unsupported"): Promise<void>;
+  denyStatusProbeAuthentication(): Promise<void>;
+  deliverStatus(): Promise<void>;
+  /** The records lane's fresh lead frame at the current authority. */
+  deliverRecords(basis: EpicStateSnapshotFrame["basis"]): Promise<void>;
   /** Recover the body socket before its seed arrives. */
   recoverBodyTransport(): Promise<void>;
   resetBodyTransport(): Promise<void>;
@@ -452,7 +463,10 @@ function writeIndexFor(rig: RecoveryRig, docGuid: string): number {
   return index;
 }
 
-function createRecoveryRig(): RecoveryRig {
+function createRecoveryRig(input: {
+  readonly role: EpicStatusSnapshotFrame["permissionRole"];
+  readonly artifactRecords: EpicArtifactRecord[];
+}): RecoveryRig {
   let statusCallbacks: EpicStatusStreamCallbacks | null = null;
   let stateCallbacks: EpicStateStreamCallbacks | null = null;
   let bodyCallbacks: ArtifactStreamCallbacks | null = null;
@@ -489,8 +503,10 @@ function createRecoveryRig(): RecoveryRig {
     };
   };
 
+  let recordsSupport: "supported" | "unsupported" = "supported";
   const laneSelection: EpicLaneSelectionSources = {
-    support: () => "supported",
+    support: (method) =>
+      method === "epic.state.subscribe" ? recordsSupport : "supported",
     subscribeSupport: () => () => {},
     unaries: absentLaneUnaries(),
     stateStreamClientFactory: stateFactory,
@@ -502,9 +518,6 @@ function createRecoveryRig(): RecoveryRig {
     epicId: `epic-room-leaves-ready-recovery-${++nextRecoveryEpicId}`,
     userId: "synthetic-user",
     factories: {
-      streamClientFactory: () => {
-        throw new Error("the legacy stream must not open on the lane arm");
-      },
       laneSelection,
     },
     writeCommand: null,
@@ -700,8 +713,13 @@ function createRecoveryRig(): RecoveryRig {
     async announceEpoch(): Promise<void> {
       liveStatus().onConnectionStatus("open", null, null, null);
       liveState().onConnectionStatus("open", null, null, null);
-      liveStatus().onSnapshot(statusSnapshot(EPOCH), true);
-      liveState().onSnapshot(stateSnapshot(EPOCH, "cold"));
+      liveStatus().onSnapshot(
+        { ...statusSnapshot(EPOCH), permissionRole: input.role },
+        true,
+      );
+      liveState().onSnapshot(
+        stateSnapshot(EPOCH, "cold", input.artifactRecords),
+      );
       await settle();
     },
     async mountTile(): Promise<TileLeases> {
@@ -772,7 +790,76 @@ function createRecoveryRig(): RecoveryRig {
       liveStatus().onConnectionStatus("open", null, null, null);
       liveState().onConnectionStatus("open", null, null, null);
       liveStatus().onSnapshot(statusSnapshot(authorityEpoch), true);
-      liveState().onSnapshot(stateSnapshot(authorityEpoch, basis));
+      liveState().onSnapshot(
+        stateSnapshot(authorityEpoch, basis, input.artifactRecords),
+      );
+      await settle();
+    },
+    async refuseRecords(supportAfterRefusal): Promise<void> {
+      recordsSupport = supportAfterRefusal;
+      liveState().onConnectionStatus(
+        "closed",
+        {
+          kind: "fatalError",
+          signInVerdict: null,
+          details: {
+            code: "INCOMPATIBLE",
+            reason: "epic.state.subscribe is not served by this host",
+            incompatibleMethods: null,
+            upgradeGuidance: null,
+          },
+        },
+        null,
+        null,
+      );
+      await settle();
+    },
+    async denyStatusProbeAuthentication(): Promise<void> {
+      const probe = liveStatus();
+      recordsSupport = "supported";
+      probe.onHandshake?.(() => true);
+      probe.onConnectionStatus("open", null, null, null);
+      probe.onConnectionStatus(
+        "closed",
+        {
+          kind: "fatalError",
+          signInVerdict: null,
+          details: {
+            code: "UNAUTHORIZED",
+            reason: "The host rejected the sign-in",
+            incompatibleMethods: null,
+            upgradeGuidance: null,
+          },
+        },
+        null,
+        null,
+      );
+      await settle();
+    },
+    async deliverStatus(): Promise<void> {
+      liveStatus().onConnectionStatus("open", null, null, null);
+      liveStatus().onSnapshot(
+        { ...statusSnapshot(EPOCH), permissionRole: input.role },
+        true,
+      );
+      await settle();
+    },
+    async openRecordsTransport(): Promise<void> {
+      liveState().onConnectionStatus("open", null, null, null);
+      await settle();
+    },
+    async reconnectRecords(): Promise<void> {
+      liveState().onConnectionStatus("reconnecting", null, null, null);
+      liveState().onConnectionStatus("open", null, null, null);
+      await settle();
+    },
+    async deliverRecords(
+      basis: EpicStateSnapshotFrame["basis"],
+    ): Promise<void> {
+      liveState().onConnectionStatus("open", null, null, null);
+      liveState().onSnapshot(
+        stateSnapshot(EPOCH, basis, input.artifactRecords),
+      );
       await settle();
     },
     async recoverBodyTransport(): Promise<void> {
@@ -830,6 +917,12 @@ function createRecoveryRig(): RecoveryRig {
         { ...statusSnapshot(EPOCH), permissionRole: role, securityEpoch },
         true,
       );
+      // A changed security epoch resets every record, so a regrant lands only
+      // with fresh records; a restated revocation leaves none to send.
+      if (role !== null)
+        liveState().onSnapshot(
+          stateSnapshot(EPOCH, "cold", input.artifactRecords),
+        );
       await settle();
     },
     bodyUpdateRequests: () => bodyUpdateRequests,
@@ -929,10 +1022,220 @@ describe("a body whose room leaves ready while a lease is still held", () => {
   });
 
   function rigUnderTest(): RecoveryRig {
-    const rig = createRecoveryRig();
+    const rig = createRecoveryRig({ role: "editor", artifactRecords: [] });
     opened.push(rig.handle);
     return rig;
   }
+
+  it("keeps pending artifact divergence through a records-only reseed", async () => {
+    const rig = rigUnderTest();
+    const registry = __getOpenEpicRegistryForTests();
+    await rig.announceEpoch();
+    const tile = await rig.mountTile();
+    const authority = await rig.seed("saved");
+    try {
+      await editBody(rig, " pending");
+      expect(rig.writes()).toHaveLength(1);
+      expect(rig.handle.store.getState().locallyDivergentRoomIds).toEqual([
+        ARTIFACT,
+      ]);
+
+      await rig.reconnectRecords();
+      await rig.deliverRecords("resumeTooOld");
+      const after = rig.handle.store.getState();
+      expect(after.snapshotLoaded).toBe(true);
+      expect(after.locallyDivergentRoomIds).toEqual([ARTIFACT]);
+      expect(after.getArtifactFragment(ARTIFACT)?.toJSON()).toContain(
+        "saved pending",
+      );
+      expect(registry.hasUnsyncedEdits(rig.handle.epicId)).toBe(true);
+
+      await rig.applyAndAcknowledgeWrite(0, DOC_GUID, authority, EPOCH);
+      expect(rig.handle.store.getState().locallyDivergentRoomIds).toEqual([]);
+      expect(registry.hasUnsyncedEdits(rig.handle.epicId)).toBe(false);
+    } finally {
+      tile.release();
+      authority.destroy();
+    }
+  });
+
+  it("keeps unacknowledged text and the exit guard when a refusal probe reports terminal authentication failure", async () => {
+    const rig = rigUnderTest();
+    const { handle } = rig;
+    const registry = __getOpenEpicRegistryForTests();
+    await rig.announceEpoch();
+    const tile = await rig.mountTile();
+    const authority = await rig.seed("saved");
+    try {
+      await editBody(rig, " unacknowledged");
+      expect(rig.writes()).toHaveLength(1);
+      await rig.refuseRecords("unsupported");
+      expect(handle.store.getState().snapshotFetchError?.code).toBe(
+        "INCOMPATIBLE",
+      );
+      handle.requestFreshSnapshot();
+      await handle.flush();
+      await rig.denyStatusProbeAuthentication();
+      expect(handle.store.getState()).toMatchObject({
+        snapshotFetchError: {
+          code: "UNAUTHORIZED",
+          message: "The host rejected the sign-in",
+        },
+        accessLost: false,
+        isDirty: true,
+        permissionRole: null,
+      });
+      expect(
+        handle.store.getState().getArtifactFragment(ARTIFACT)?.toJSON(),
+      ).toContain("saved unacknowledged");
+      expect(registry.hasUnsyncedEdits(handle.epicId)).toBe(true);
+      expect(rig.writes()).toHaveLength(1);
+    } finally {
+      tile.release();
+      authority.destroy();
+    }
+  });
+
+  it("retains an unacknowledged edit on refusal and sends it only after the retry's status and records agree", async () => {
+    const rig = createRecoveryRig({
+      role: "editor",
+      artifactRecords: [
+        laneArtifactRecord({
+          id: ARTIFACT,
+          kind: "spec",
+          title: "Spec",
+          parentId: null,
+          revision: 0,
+        }),
+      ],
+    });
+    const { handle } = rig;
+    opened.push(handle);
+    const registry = __getOpenEpicRegistryForTests();
+    await rig.announceEpoch();
+    const tile = await rig.mountTile();
+    const authority = await rig.seed("saved");
+    try {
+      const oldAck = rig.captureBodyAcknowledger();
+      await editBody(rig, " pending");
+      expect(rig.writes()).toHaveLength(1);
+      expect(registry.hasUnsyncedEdits(handle.epicId)).toBe(true);
+
+      await rig.refuseRecords("supported");
+      expect(handle.store.getState().snapshotFetchError?.code).toBe(
+        "INCOMPATIBLE",
+      );
+      expect(registry.hasUnsyncedEdits(handle.epicId)).toBe(true);
+
+      handle.requestFreshSnapshot();
+      await handle.flush();
+      await rig.deliverStatus();
+      await rig.openRecordsTransport();
+      await rig.recoverBodyTransport();
+      await rig.reseed(authority, DOC_GUID, EPOCH);
+      expect(handle.store.getState()).toMatchObject({
+        hostTransportStatus: "open",
+        permissionRole: null,
+      });
+      expect(
+        handle.store.getState().getArtifactFragment(ARTIFACT)?.toJSON(),
+      ).toContain("saved pending");
+      expect(handle.store.getState().isDirty).toBe(true);
+      expect(registry.hasUnsyncedEdits(handle.epicId)).toBe(true);
+      expect(rig.writes()).toHaveLength(1);
+
+      await rig.deliverRecords("cold");
+      expect(handle.store.getState().permissionRole).toBe("editor");
+      expect(rig.writes()).toHaveLength(2);
+      expect(handle.store.getState().isDirty).toBe(true);
+      expect(registry.hasUnsyncedEdits(handle.epicId)).toBe(true);
+      const replay = rig.writes()[1];
+      Y.applyUpdate(authority, replay.update);
+      expect(bodyText(authority)).toContain("saved pending");
+      await oldAck(authority);
+      expect(handle.store.getState().isDirty).toBe(true);
+      expect(registry.hasUnsyncedEdits(handle.epicId)).toBe(true);
+
+      const currentAck = rig.captureBodyAcknowledger();
+      await currentAck(authority);
+      expect(handle.store.getState().isDirty).toBe(false);
+      expect(registry.hasUnsyncedEdits(handle.epicId)).toBe(false);
+    } finally {
+      tile.release();
+      authority.destroy();
+    }
+  });
+
+  it.each(["unsent", "applied without acknowledgment"] as const)(
+    "rejoins records and body after an owner-to-editor security reset with a %s edit",
+    async (delivery) => {
+      const rig = createRecoveryRig({
+        role: "owner",
+        artifactRecords: [
+          laneArtifactRecord({
+            id: ARTIFACT,
+            kind: "spec",
+            title: "Spec",
+            parentId: null,
+            revision: 0,
+          }),
+        ],
+      });
+      const { handle } = rig;
+      opened.push(handle);
+      const registry = __getOpenEpicRegistryForTests();
+      await rig.announceEpoch();
+      const tile = await rig.mountTile();
+      const unobserve = handle.observeMountedBody?.(ARTIFACT);
+      const authority = await rig.seed("saved");
+      try {
+        expect(handle.store.getState().permissionRole).toBe("owner");
+        const oldAck = rig.captureBodyAcknowledger();
+        if (delivery === "unsent") await rig.holdBodyTransport();
+        await editBody(rig, " before reset");
+        const oldWriteCount = delivery === "unsent" ? 0 : 1;
+        expect(rig.writes()).toHaveLength(oldWriteCount);
+        if (delivery !== "unsent") {
+          applyFirstWriteWithoutAcknowledging(rig, authority);
+          expect(bodyText(authority)).toContain("before reset");
+        }
+        expect(registry.hasUnsyncedEdits(handle.epicId)).toBe(true);
+
+        await rig.changePermission("editor", 2);
+        expect(handle.store.getState().permissionRole).toBeNull();
+        await oldAck(authority);
+        expect(rig.writes()).toHaveLength(oldWriteCount);
+        await rig.deliverRecords("cold");
+        await rig.recoverBodyTransport();
+        await rig.reseedFresh(authority);
+
+        const rejoined = handle.store.getState();
+        expect(rejoined.permissionRole).toBe("editor");
+        expect(rejoined.accessLost).toBe(false);
+        expect(rejoined.displayedWriterByArtifactId[ARTIFACT]).toBe("writable");
+        expect(rejoined.getArtifactBodyAvailability(ARTIFACT)).toBe("ready");
+        expect(rejoined.getArtifactFragment(ARTIFACT)?.toJSON()).toContain(
+          "saved before reset",
+        );
+        if (delivery === "unsent") {
+          expect(bodyText(authority)).not.toContain("before reset");
+          expect(registry.hasUnsyncedEdits(handle.epicId)).toBe(true);
+        }
+
+        await editBody(rig, " after rejoin");
+        await oldAck(authority);
+        expect(handle.store.getState().isDirty).toBe(true);
+        expect(registry.hasUnsyncedEdits(handle.epicId)).toBe(true);
+        expect(
+          handle.store.getState().getArtifactFragment(ARTIFACT)?.toJSON(),
+        ).toContain("after rejoin");
+      } finally {
+        unobserve?.();
+        tile.release();
+        authority.destroy();
+      }
+    },
+  );
 
   it("keeps the same editor body across an outage and saves its late typing on acknowledgement", async () => {
     const rig = rigUnderTest();
@@ -996,6 +1299,22 @@ describe("a body whose room leaves ready while a lease is still held", () => {
     await rig.seed("hello");
     await rig.dropRoom();
     const donor = await rig.seed("recovered");
+
+    const beforeLedger = rig.handle.store.getState();
+    const seeded = beforeLedger.getArtifactFragment(ARTIFACT)?.toJSON();
+    expect(seeded).toContain("recovered");
+    const beforeLedgerWrite = Y.encodeStateVector(donor);
+    donor.getMap("commandLedger").set("committed-command", {
+      outcome: { kind: "done" },
+      atMs: 1000,
+    });
+    await rig.deliverRemoteEdit(donor, beforeLedgerWrite);
+
+    const afterLedger = rig.handle.store.getState();
+    expect(afterLedger.artifacts).toBe(beforeLedger.artifacts);
+    expect(afterLedger.tree).toBe(beforeLedger.tree);
+    expect(afterLedger.epic).toBe(beforeLedger.epic);
+    expect(afterLedger.getArtifactFragment(ARTIFACT)?.toJSON()).toBe(seeded);
 
     const beforeEdit = Y.encodeStateVector(donor);
     const paragraph = donor
@@ -1183,6 +1502,63 @@ describe("a body whose room leaves ready while a lease is still held", () => {
       }
     },
   );
+
+  describe("while only the records lane is reconnecting", () => {
+    const enqueueTitle = (rig: RecoveryRig, title: string) =>
+      rig.handle.store.getState().enqueueWriteCommand({
+        kind: "update-epic-title",
+        title,
+        updatedAt: 1,
+      });
+
+    async function typeWhileRecordsReconnect(rig: RecoveryRig) {
+      await rig.announceEpoch();
+      const tile = await rig.mountTile();
+      const authority = await rig.seed("abcd");
+      await rig.reconnectRecords();
+      await changeBodyText(rig, (text) => text.insert(text.length, " local"));
+      expect(bodyText(residentBodyDoc(rig))).toContain("abcd local");
+      expect(rig.writes()).toHaveLength(0);
+      expect(await enqueueTitle(rig, "before records")).toBeNull();
+      return { tile, authority };
+    }
+
+    it("keeps local words, sends nothing and refuses task actions until fresh records, then delivers them", async () => {
+      const rig = rigUnderTest();
+      const { tile, authority } = await typeWhileRecordsReconnect(rig);
+      try {
+        await rig.deliverRecords("cold");
+        expect(rig.handle.store.getState().permissionRole).toBe("editor");
+        expect(await enqueueTitle(rig, "after records")).not.toBeNull();
+        expect(rig.writes()).toHaveLength(1);
+        await rig.applyAndAcknowledgeWrite(0, DOC_GUID, authority, EPOCH);
+        expect(bodyText(authority)).toContain("abcd local");
+        expect(rig.handle.store.getState().isDirty).toBe(false);
+      } finally {
+        tile.release();
+        authority.destroy();
+      }
+    });
+
+    it("still discards the unsent words when the role is explicitly revoked", async () => {
+      const rig = rigUnderTest();
+      const { tile, authority } = await typeWhileRecordsReconnect(rig);
+      try {
+        await rig.changePermission(null, 1);
+        await rig.deliverRecords("cold");
+        expect(rig.subscriptionIsOpen()).toBe(false);
+        expect(rig.handle.store.getState()).toMatchObject({
+          permissionRole: null,
+          accessLost: true,
+        });
+        expect(rig.writes()).toHaveLength(0);
+        expect(await enqueueTitle(rig, "revoked")).toBeNull();
+      } finally {
+        tile.release();
+        authority.destroy();
+      }
+    });
+  });
 
   it("does not reopen a held lane when discard clears only queued writes", async () => {
     const rig = rigUnderTest();

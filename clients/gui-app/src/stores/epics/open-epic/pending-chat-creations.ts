@@ -64,6 +64,12 @@ export interface PendingChatCreation {
   readonly ownerUserId: string | null;
   /** The bot thread the create opened, absent for every other chat. */
   readonly thread?: CreateChatThread | undefined;
+  /**
+   * The harness the chat's record will state (`runSettingsSummary`), as the
+   * host decides it: the create's settings, else a thread's bot's. Absent when
+   * the create stated none, as a fork that sends no settings does.
+   */
+  readonly harnessId?: string | undefined;
 }
 
 /**
@@ -103,6 +109,7 @@ export interface RetainedChatCreation {
  * (see `chatProjectionFromRecord`): the row this one stands in for cannot carry
  * a settings tuple, so putting the submitted settings here would flip to `null`
  * the moment the real record lands - a visible change with no fact behind it.
+ * The harness, which the record does carry, is stated from the first frame.
  */
 export function chatProjectionFromPendingCreation(
   retained: RetainedChatCreation,
@@ -126,6 +133,7 @@ export function chatProjectionFromPendingCreation(
     // the window the create-then-rename flow lives in.
     docResident: false,
     settings: null,
+    runSettingsSummary: retained.pending.harnessId,
     archivedAt: null,
     pendingMove: false,
     // No kind: only the host states one, and a store that cannot hold it

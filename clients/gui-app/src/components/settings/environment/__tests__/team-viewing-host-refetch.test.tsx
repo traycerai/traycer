@@ -12,7 +12,7 @@ import {
   HostRpcError,
   RetryableTransportError,
 } from "@traycer-clients/shared/host-transport/host-messenger";
-import { TeamProviders } from "@/components/settings/environment/team-providers";
+import { EnvironmentProviderSource } from "@/components/settings/environment/environment-provider-source";
 import { ENVIRONMENT_CLOUD_QUERY_SCOPE } from "@/hooks/environment/use-environment-cloud";
 import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
@@ -155,7 +155,7 @@ async function mountPage(
   negotiateMethodsOn(viewingHost.hostId, {
     "providers.list": { major: 10, minor: 20 },
   });
-  render(<TeamProviders />, {
+  render(<EnvironmentProviderSource />, {
     wrapper: (props) => (
       <harness.Wrapper>
         <RunnerHostProvider runnerHost={harness.runnerHost}>

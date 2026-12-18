@@ -13,6 +13,7 @@ import {
   setEpicCanvasBrowserPersistenceHydrating,
 } from "@/stores/epics/canvas/store";
 import { createCanvasBrowserStorage } from "@/stores/epics/canvas/canvas-browser-storage";
+import { resetFind } from "@/stores/tile-find/tile-find-store";
 import { toastFromRunnerError } from "@/lib/runner-error-toast";
 import { epicCanvasKey } from "@/lib/persist";
 import {
@@ -103,6 +104,7 @@ async function hydrateBrowserCanvas(
     });
     // Do not expose the outgoing account while reading the incoming one, or
     // write this temporary empty state over its saved layout.
+    resetFind();
     useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState());
     // Starts immediately: Zustand cancels an earlier account's hydration even
     // if its database read completes later. The readiness signal is awaited.

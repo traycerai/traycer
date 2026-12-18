@@ -348,6 +348,39 @@ describe("useOpenLink", () => {
     expect(harness.bridged).toEqual([]);
   });
 
+  it("opens an in-app link on the accepted remote desktop window and places the tab it returned", async () => {
+    const openTabOnWindow = vi.fn<BrowserSessionsState["openTabOnWindow"]>(() =>
+      Promise.resolve({
+        ok: true,
+        placement: "placed",
+        sessionId: "session-window",
+        tabId: "tab-window",
+        handoffToken: null,
+      }),
+    );
+    harness.sessions = {
+      ...liveSessions([]),
+      remoteDesktopAcceptance: {
+        desktopWindowId: "win-1",
+        accepted: true,
+        refusalReason: null,
+      },
+      openTabOnWindow,
+    };
+    const { current: openLink } = renderOpenLink();
+
+    void openLink(DOCS_URL, "markdown", null);
+
+    await waitFor(() => expect(harness.intents).toHaveLength(1));
+    expect(openTabOnWindow).toHaveBeenCalledWith(null, null, DOCS_URL, "win-1");
+    expect(openTab).not.toHaveBeenCalled();
+    expect(harness.intents[0].node).toMatchObject({
+      type: "browser-session",
+      sessionId: "session-window",
+      tabId: "tab-window",
+    });
+  });
+
   it.each(["auth", "docs", "account", "app"] as const)(
     "sends a %s link straight out and never touches sessions",
     (kind) => {

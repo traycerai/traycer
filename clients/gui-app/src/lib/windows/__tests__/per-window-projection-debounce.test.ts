@@ -223,7 +223,7 @@ describe("createDesktopPerWindowProjectionBridge", () => {
     bridge.dispose();
   });
 
-  it("retries neutral changes after admission changes without replaying the old account's draft patch", async () => {
+  it("drops a stale tab and draft patch when its admission changes", async () => {
     const main = mainWindowState();
     const bridge = createDesktopPerWindowProjectionBridge(main);
     bridge.setLandingAdmission(17);
@@ -264,23 +264,31 @@ describe("createDesktopPerWindowProjectionBridge", () => {
         landingDrafts: [draft],
         activeLandingDraftId: draft.id,
       },
-      {
-        landingAdmissionId: 18,
-        epicTabs: [
-          { id: "tab-neutral", epicId: "epic-neutral", name: "Neutral" },
-        ],
-        activeTabId: "tab-neutral",
-        canvasByTabId: { "tab-neutral": { layout: "kept" } },
-      },
     ]);
-    expect(main.state).toMatchObject({
-      epicTabs: [{ id: "tab-neutral" }],
-      activeTabId: "tab-neutral",
-      canvasByTabId: { "tab-neutral": { layout: "kept" } },
-    });
+    expect(main.state).not.toHaveProperty("epicTabs");
     expect(main.state).not.toHaveProperty("landingDrafts");
     expect(main.state).not.toHaveProperty("activeLandingDraftId");
     bridge.dispose();
+  });
+
+  it("refuses every account-scoped projection while the window is unadmitted", async () => {
+    const main = mainWindowState();
+    const bridge = createDesktopPerWindowProjectionBridge(main);
+    try {
+      bridge.setLandingAdmission(null);
+      await expect(
+        bridge.update({
+          epicTabs: [{ id: "tab-a", epicId: "epic-a", name: "Alpha" }],
+          activeTabId: "tab-a",
+          landingDrafts: [],
+          activeLandingDraftId: null,
+        }),
+      ).rejects.toThrow("The window has no admitted account");
+      expect(main.sent).toEqual([]);
+      expect(main.state).not.toHaveProperty("epicTabs");
+    } finally {
+      bridge.dispose();
+    }
   });
 
   it.each([false, true])(

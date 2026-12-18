@@ -30,8 +30,8 @@ import {
   useChatPowers,
   useChatRowPowers,
 } from "@/lib/bots-in-tasks/use-chat-powers";
-import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 /** What the host directory holds and this app's own version; a case sets them. */
 const world = vi.hoisted(() => ({
@@ -80,7 +80,7 @@ const STATE = {
       outcome: "done",
       reason: null,
       kindlessAreUpdating: false,
-      exemptChatIds: [],
+      chatCreateReadiness: "ready",
       uncheckedChatIds: [],
       setAsideChatIds: [{ ownerUserId: OWNER, chatId: CHAT }],
       counts: { labelled: 0, unchecked: 0, setAside: 1, waiting: 0 },
@@ -168,55 +168,54 @@ describe("chatPowersIn", () => {
     ).toBe("unknown");
   });
 
-  it("reads the kind of a row with no host, a legacy or carried row, as this chat's", () => {
-    const carried = {
-      ...STATE,
-      chats: {
-        allIds: [CHAT],
-        byId: {
-          [CHAT]: {
-            ...chatProjection(CHAT, { hostId: null, userId: OWNER }),
-            chatKind: "bot" as const,
+  it.each([
+    [
+      "the lane host and opened owner",
+      { hostId: LANE_HOST, ownerUserId: OWNER, laneHostId: LANE_HOST },
+      { powers: "full", statedKind: "bot" },
+    ],
+    [
+      "a namesake on another host",
+      { hostId: "host-b", ownerUserId: OWNER, laneHostId: LANE_HOST },
+      { powers: "unknown", statedKind: null },
+    ],
+    [
+      "a namesake for another owner",
+      { hostId: LANE_HOST, ownerUserId: "other-owner", laneHostId: LANE_HOST },
+      { powers: "unknown", statedKind: null },
+    ],
+    [
+      "a task session with no known host",
+      { hostId: LANE_HOST, ownerUserId: OWNER, laneHostId: null },
+      { powers: "unknown", statedKind: null },
+    ],
+  ] as const)(
+    "qualifies a hostless chat by its task session for %s",
+    (
+      _scenario,
+      { hostId, ownerUserId, laneHostId },
+      { powers, statedKind },
+    ) => {
+      const carried = {
+        ...STATE,
+        chats: {
+          allIds: [CHAT],
+          byId: {
+            [CHAT]: chatProjection(CHAT, {
+              hostId: null,
+              userId: OWNER,
+              chatKind: "bot",
+            }),
           },
         },
-      },
-      chatMigration: { ...STATE.chatMigration, result: null },
-    };
+        chatMigration: { ...STATE.chatMigration, result: null },
+      };
+      const chat = { chatId: CHAT, hostId, ownerUserId };
 
-    expect(
-      chatPowersIn(
-        carried,
-        { chatId: CHAT, hostId: LANE_HOST },
-        LANE_HOST,
-        NONE,
-      ),
-    ).toBe("full");
-  });
-});
-
-describe("statedKindOn", () => {
-  it("reads an exempt entry's kind only for the lane host's chat whose row states none", () => {
-    const exemptAgent = {
-      ...STATE,
-      chatMigration: {
-        ...STATE.chatMigration,
-        result: {
-          ...STATE.chatMigration.result,
-          setAsideChatIds: [],
-          exemptChatIds: [
-            { ownerUserId: OWNER, chatId: CHAT, kind: "agent" as const },
-          ],
-        },
-      },
-    };
-
-    expect(
-      statedKindOn(exemptAgent, { chatId: CHAT, hostId: LANE_HOST }, LANE_HOST),
-    ).toBe("agent");
-    expect(
-      statedKindOn(exemptAgent, { chatId: CHAT, hostId: "host-b" }, LANE_HOST),
-    ).toBeNull();
-  });
+      expect(chatPowersIn(carried, chat, laneHostId, NONE)).toBe(powers);
+      expect(statedKindOn(carried, chat, laneHostId)).toBe(statedKind);
+    },
+  );
 });
 
 describe("useChatPowers with no task open", () => {
@@ -242,15 +241,6 @@ describe("useChatPowers with no task open", () => {
 describe("useChatPowers in an open task before the chat record arrives", () => {
   const EPIC_ID = "epic-unlisted-powers";
   const OTHER_EPIC_ID = "epic-unlisted-other";
-  const noopStreamFactory: EpicStreamClientFactory = () => ({
-    applyUpdate: () => undefined,
-    awareness: () => undefined,
-    applyArtifactRoomUpdate: () => undefined,
-    artifactRoomAwareness: () => undefined,
-    retryMigration: () => undefined,
-    close: () => undefined,
-  });
-
   function inTask(epicId: string) {
     return function Wrapper(props: {
       readonly children: ReactNode;
@@ -340,10 +330,7 @@ describe("useChatPowers in an open task before the chat record arrives", () => {
     const handle = openStoreForTest({
       epicId: EPIC_ID,
       userId: OWNER,
-      factories: {
-        streamClientFactory: noopStreamFactory,
-        laneSelection: null,
-      },
+      factories: silentLaneFactories(),
       writeCommand: null,
     });
     handleHostIds.set(handle, LANE_HOST);
@@ -379,10 +366,7 @@ describe("useChatPowers in an open task before the chat record arrives", () => {
         openStoreForTest({
           epicId: reopenEpicId,
           userId: OWNER,
-          factories: {
-            streamClientFactory: noopStreamFactory,
-            laneSelection: null,
-          },
+          factories: silentLaneFactories(),
           writeCommand: null,
         }),
       );

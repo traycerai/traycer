@@ -25,7 +25,7 @@ const DONE: ChatMigrationResult = {
   outcome: "done",
   reason: null,
   kindlessAreUpdating: false,
-  exemptChatIds: [],
+  chatCreateReadiness: "ready",
   uncheckedChatIds: [],
   setAsideChatIds: [],
   counts: { labelled: 4, unchecked: 0, setAside: 0, waiting: 0 },
@@ -105,9 +105,7 @@ describe("the row while a run is shown", () => {
   });
 
   it("the sentence is the first one of the refused-create message, and the still-usable one is the row's own", () => {
-    expect(TASK_UPDATING_MESSAGE).toBe(
-      `${SENTENCE} Try again after Traycer restarts on its computer.`,
-    );
+    expect(TASK_UPDATING_MESSAGE).toBe(`${SENTENCE} Try again shortly.`);
     expect(TASK_STILL_USABLE_COPY).toBe("The task is still usable.");
     expect(
       chatMigrationRowCopy({ kind: "could-not-finish", reason: null }).text,

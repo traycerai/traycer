@@ -31,10 +31,8 @@ import {
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { HostRpcError } from "@traycer/protocol/host-transport/remote/rpc-types";
 import type { ChatContinueHereResponse } from "@traycer/protocol/host/chat-serving/index";
-import type {
-  CloudChatSummary,
-  ListCloudChatsResponse,
-} from "@traycer/protocol/host/epic/cloud-chat";
+import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
+import type { ListCloudChatsResponseV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import type { EnvironmentListResponse } from "@traycer/protocol/host/environment/contracts";
 import type { HostRpcRegistry } from "@/lib/host";
 import type { TileOpenIntent } from "@/lib/canvas/tile-open/intent";
@@ -126,6 +124,7 @@ import {
   type OpenedStoreForTest,
 } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 type ContinueHere = {
   readonly eligible: boolean;
@@ -710,12 +709,14 @@ describe("useChatContinueHere list refresh", () => {
   }
 
   it("ends with the target as the chat's owner when the first list read, still pending, answers with the source host after the move", async () => {
-    let releaseFirstRead: (answer: ListCloudChatsResponse) => void = () => {};
-    const firstRead = new Promise<ListCloudChatsResponse>((resolve) => {
+    let releaseFirstRead: (
+      answer: ListCloudChatsResponseV13,
+    ) => void = () => {};
+    const firstRead = new Promise<ListCloudChatsResponseV13>((resolve) => {
       releaseFirstRead = resolve;
     });
     let reads = 0;
-    const observer = new QueryObserver<ListCloudChatsResponse>(queryClient, {
+    const observer = new QueryObserver<ListCloudChatsResponseV13>(queryClient, {
       queryKey: cloudChatsKey("epic-1"),
       queryFn: () => {
         reads += 1;
@@ -812,7 +813,7 @@ describe("useChatContinueHere errors", () => {
     await press(clientFailing(rpcError("TASK_UPDATING")));
 
     expect(harness.toast).toHaveBeenCalledWith(
-      "This task's chats are still being updated. Try again after Traycer restarts on its computer.",
+      "This task's chats are still being updated. Try again shortly.",
     );
     expect(harness.toastFromHostError).not.toHaveBeenCalled();
     expect(harness.fallback).not.toHaveBeenCalled();
@@ -860,17 +861,7 @@ describe("useChatContinueHere names the chat by its kind", () => {
     const handle = openStoreForTest({
       epicId: "epic-1",
       userId: null,
-      factories: {
-        streamClientFactory: () => ({
-          applyUpdate: () => undefined,
-          awareness: () => undefined,
-          applyArtifactRoomUpdate: () => undefined,
-          artifactRoomAwareness: () => undefined,
-          retryMigration: () => undefined,
-          close: () => undefined,
-        }),
-        laneSelection: null,
-      },
+      factories: silentLaneFactories(),
       writeCommand: null,
     });
     handles.push(handle);

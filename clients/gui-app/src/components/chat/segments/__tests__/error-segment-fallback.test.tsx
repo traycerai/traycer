@@ -722,7 +722,7 @@ describe("ErrorSegment failed-turn card, through the transcript row", () => {
   // pause reason. A block with no matching turn id is not the manual-rung
   // anchor for any live attempt, so this pins the row in isolation - drawing
   // its message like any other error block.
-  it("draws its message for a QUEUE_PAUSED_AFTER_ERROR block that is not the manual-rung anchor", () => {
+  it("shows a held-message notice outside the manual-rung anchor without instructing the user to resume", () => {
     render(
       <TooltipProvider>
         <TabHostProvider hostId={FALLBACK_LIVE_GATE_HOST_ID}>
@@ -752,7 +752,7 @@ describe("ErrorSegment failed-turn card, through the transcript row", () => {
     );
     expect(
       screen.getByText(
-        "1 queued message was held because this turn ended with an error, and it was not sent. Resume the queue to send it.",
+        "1 queued message was held because this turn ended with an error, and it was not sent.",
       ),
     ).toBeDefined();
   });

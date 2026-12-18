@@ -3,7 +3,6 @@ import {
   chatRunSettingsSchema,
   chatRunSettingsSchemaPreProfileBinding,
   chatRunSettingsStrictSchema,
-  chatRunSettingsStrictSchemaPreProfileBinding,
 } from "@traycer/protocol/persistence/epic/foundation";
 import { browserAnnotationRecordSchema } from "@traycer/protocol/persistence/epic/messages";
 /**
@@ -44,7 +43,6 @@ import {
 } from "@traycer/protocol/host/search-text-preview-schema";
 import {
   chatRunSettingsSchemaPreUltracode,
-  chatRunSettingsStrictSchemaPreUltracode,
   userMessageSenderSchema,
 } from "@traycer/protocol/persistence/epic/schemas";
 import { z } from "zod";
@@ -53,6 +51,7 @@ import {
   supportedImageMediaTypeSchema,
 } from "@traycer/protocol/persistence/epic/images";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
+import { organizationVersionSchema } from "@traycer/protocol/host/organization/version-schema";
 
 const latestEpicArtifactKindSchema = getRecordSchema(
   commonRecordRegistry,
@@ -1072,12 +1071,6 @@ export const taskLightSchema = lazySchema(() =>
 );
 export type TaskLight = z.infer<typeof taskLightSchema>;
 
-// The task list carries viewer-specific presentation state in addition to the
-// reusable TaskLight core. Keep the v1.0 row frozen so a v1.1 client can bridge
-// an older host by defaulting every row to unpinned.
-export const listTaskLightSchemaV10 = taskLightSchemaPreHtml;
-export type ListTaskLightV10 = z.infer<typeof listTaskLightSchemaV10>;
-
 export const listTaskLightSchemaPre13 = lazySchema(() =>
   taskLightSchemaPreHtml.extend({
     pinned: z.boolean().optional(),
@@ -1281,16 +1274,6 @@ export const listTasksFacetsSchema = lazySchema(() =>
 );
 export type ListTasksFacets = z.infer<typeof listTasksFacetsSchema>;
 
-export const listTasksResponseSchemaV10 = lazySchema(() =>
-  z.object({
-    tasks: z.array(listTaskLightSchemaV10),
-    nextCursor: z.string().optional(),
-    hasMore: z.boolean(),
-    facets: listTasksFacetsSchemaPre13.optional(),
-  }),
-);
-export type ListTasksResponseV10 = z.infer<typeof listTasksResponseSchemaV10>;
-
 export const listTasksResponseSchemaPre13 = lazySchema(() =>
   z.object({
     tasks: z.array(listTaskLightSchemaPre13),
@@ -1469,25 +1452,9 @@ export type ListTasksResponsePre18 = z.infer<
   typeof listTasksResponseSchemaPre18
 >;
 
-// `epic.listTasks@1.8` response: optional artifact counts on the row. FROZEN -
-// `@1.9` adds `ownerEnvironmentId` to the row.
-export const listTasksResponseSchemaPre19 = lazySchema(() =>
-  listTasksResponseSchemaPre18.extend({
-    tasks: z.array(listTaskLightSchemaPre19),
-  }),
-);
-export type ListTasksResponsePre19 = z.infer<
-  typeof listTasksResponseSchemaPre19
->;
-
-export const listTasksResponseSchemaPre111 = lazySchema(() =>
-  listTasksResponseSchemaPre19.extend({
-    tasks: z.array(listTaskLightSchemaPre111),
-  }),
-);
-
+// The `epic.listTasks@1.11` response: the `@1.7` page with the live row.
 export const listTasksResponseSchema = lazySchema(() =>
-  listTasksResponseSchemaPre19.extend({
+  listTasksResponseSchemaPre18.extend({
     tasks: z.array(listTaskLightSchema),
   }),
 );
@@ -1538,6 +1505,50 @@ export const setEpicPinnedResponseSchema = lazySchema(() =>
 );
 export type SetEpicPinnedResponse = z.infer<typeof setEpicPinnedResponseSchema>;
 
+// ─── Pinned tasks list & saved order (epic.listPinned@1.0, epic.reorderPinned@1.0)
+
+export const PINNED_TASKS_MAX = 1000;
+
+export const listPinnedTasksRequestSchema = lazySchema(() =>
+  z.object({
+    extensionPhaseVersion: z.string(),
+    extensionEpicVersion: z.string(),
+  }),
+);
+export type ListPinnedTasksRequest = z.infer<
+  typeof listPinnedTasksRequestSchema
+>;
+
+export const listPinnedTasksResponseSchema = lazySchema(() =>
+  z.object({
+    version: organizationVersionSchema,
+    tasks: z.array(listTaskLightSchema).max(PINNED_TASKS_MAX),
+  }),
+);
+export type ListPinnedTasksResponse = z.infer<
+  typeof listPinnedTasksResponseSchema
+>;
+
+export const reorderPinnedTasksRequestSchema = lazySchema(() =>
+  z.object({
+    taskIds: z.array(z.string().min(1).max(36)).min(1).max(PINNED_TASKS_MAX),
+    expectedVersion: organizationVersionSchema,
+  }),
+);
+export type ReorderPinnedTasksRequest = z.infer<
+  typeof reorderPinnedTasksRequestSchema
+>;
+
+export const reorderPinnedTasksResponseSchema = lazySchema(() =>
+  z.discriminatedUnion("saved", [
+    z.object({ saved: z.literal(true), version: organizationVersionSchema }),
+    z.object({ saved: z.literal(false) }),
+  ]),
+);
+export type ReorderPinnedTasksResponse = z.infer<
+  typeof reorderPinnedTasksResponseSchema
+>;
+
 // ─── Personal task view recency (epic.recordViewed@1.0) ─────────────────────
 
 export const recordEpicViewedRequestSchema = lazySchema(() =>
@@ -1558,15 +1569,14 @@ export type RecordEpicViewedResponse = z.infer<
   typeof recordEpicViewedResponseSchema
 >;
 
-// ─── Batch task context (epic.getTaskContexts@1.0+) ──────────────────────────
+// ─── Batch task context (epic.getTaskContexts@1.5) ───────────────────────────
 // Optional (non-floor) capability: resolve a small set of task ids to list-row
 // shapes for title/context (e.g. worktree owner titles). Old hosts fail only
 // this call with E_HOST_UNSUPPORTED; callers degrade to cache-only resolution.
 //
-// v1.0's `null` response row was ambiguous: a deleted task, an inaccessible
-// task, and a failed cloud lookup all looked identical. v1.1 makes that
-// distinction explicit. Its `unknown` arm deliberately preserves uncertainty
-// rather than licensing destructive client reconciliation.
+// A row says which of a deleted task, an inaccessible task and a failed cloud
+// lookup it is. Its `unknown` arm deliberately preserves uncertainty rather
+// than licensing destructive client reconciliation.
 
 export const GET_TASK_CONTEXTS_MAX_IDS = 50;
 
@@ -1579,18 +1589,8 @@ export type GetTaskContextsRequest = z.infer<
   typeof getTaskContextsRequestSchema
 >;
 
-export const getTaskContextsResponseSchemaV10 = lazySchema(() =>
-  z.object({
-    tasks: z.record(z.string(), listTaskLightSchemaPre13.nullable()),
-  }),
-);
-export type GetTaskContextsResponseV10 = z.infer<
-  typeof getTaskContextsResponseSchemaV10
->;
-
 export const taskContextUnknownReasonSchema = lazySchema(() =>
   z.enum([
-    "legacy",
     "not-found-or-not-permitted",
     "transport",
     "server",
@@ -1603,41 +1603,19 @@ export type TaskContextUnknownReason = z.infer<
   typeof taskContextUnknownReasonSchema
 >;
 
-export const taskContextResolutionSchemaPre12 = lazySchema(() =>
-  z.discriminatedUnion("status", [
-    z.object({
-      status: z.literal("found"),
-      task: listTaskLightSchemaPre13,
-    }),
-    z.object({
-      status: z.literal("confirmed-absent"),
-    }),
-    z.object({
-      status: z.literal("unknown"),
-      reason: taskContextUnknownReasonSchema,
-    }),
-  ]),
-);
-
+// Exhaustive on purpose: accepting the all-optional list-row shape would let a
+// malformed arm parse as an empty task.
 export const taskContextResolutionSchema = lazySchema(() =>
   z.discriminatedUnion("status", [
     z.object({
       status: z.literal("found"),
-      // FROZEN at the row shape `epic.getTaskContexts@1.2` released with, NOT
-      // the live `listTaskLightSchema`.
-      //
-      // This reference is shared by every getTaskContexts minor, so pointing it
-      // at the live row silently reshapes ALREADY-RELEASED versions whenever
-      // `epic.listTasks` grows a row key - which is a different method, on its
-      // own minor line, whose authors have no reason to look here. `@1.2` picked
-      // up `home` and `preservation` that way, with nobody editing a
-      // getTaskContexts schema, and the released-baseline gate caught it as a
-      // BREAKING structural change at a shipped version.
-      //
-      // `@1.3` answers the local-home question with a sibling id list.
-      // `@1.4` likewise carries recent activity in a sibling map, and `@1.5`
-      // each task's kind and look, because changing this record value would
-      // reshape a released minor.
+      // Pinned to the `epic.listTasks@1.3` row, NOT the live
+      // `listTaskLightSchema`. Pointing it at the live row would silently
+      // reshape this method whenever `epic.listTasks` grows a row key - a
+      // different method, on its own minor line, whose authors have no reason
+      // to look here. What this method adds about a task goes in a sibling
+      // map on the response (`localHomedTaskIds`, `recentAtByTaskId`,
+      // `taskKindByTaskId`), never in this record's value.
       task: listTaskLightSchemaPre14,
     }),
     z.object({
@@ -1650,12 +1628,6 @@ export const taskContextResolutionSchema = lazySchema(() =>
   ]),
 );
 export type TaskContextResolution = z.infer<typeof taskContextResolutionSchema>;
-
-// Older-host values are parsed by their v1.0 schema and upgraded at the
-// transport boundary. Canonical v1.1 data therefore stays exhaustive here:
-// accepting the all-optional legacy list shape would let malformed v1.1 arms
-// parse as an empty task.
-export const taskContextResultSchema = taskContextResolutionSchema;
 export type TaskContextResult = TaskContextResolution;
 
 export function isFoundTaskContext(
@@ -1670,73 +1642,29 @@ export function isConfirmedAbsentTaskContext(
   return result?.status === "confirmed-absent";
 }
 
-export const getTaskContextsResponseSchemaPre12 = lazySchema(() =>
-  z.object({
-    tasks: z.record(z.string(), taskContextResolutionSchemaPre12),
-  }),
-);
-export type GetTaskContextsResponsePre12 = z.infer<
-  typeof getTaskContextsResponseSchemaPre12
->;
-
-/**
- * `epic.getTaskContexts@1.2` response - FROZEN. Rows are the resolution
- * union; the `@1.3` growth below is a sibling key on the response object,
- * never a change to this record's value shape.
- */
-export const getTaskContextsResponseSchemaPre13 = lazySchema(() =>
-  z.object({
-    tasks: z.record(z.string(), taskContextResultSchema),
-  }),
-);
-export type GetTaskContextsResponsePre13 = z.infer<
-  typeof getTaskContextsResponseSchemaPre13
->;
-
-/**
- * `epic.getTaskContexts@1.3` - which of the returned ids are local-homed.
- *
- * The host has always KNOWN this here: the resolver overlays owned local-home
- * rows precisely so a released GUI reconciling its open tabs does not read an
- * unpromoted epic as deleted. It just had nowhere on the wire to say so, and
- * the consequence is `s5-parity-gaps` gap 4 - the tab strip learns about its
- * epics through this method ALONE, so it offered a CLOUD-ONLY pin action on a
- * local epic, fired the mutation, and toasted that it had pinned it.
- *
- * ## A sibling id list rather than `home` on the row
- *
- * `epic.listTasks@1.4` puts `home` on the row and this would ideally match it.
- * It cannot: `tasks` is a `z.record`, which the additivity gate compares
- * structurally as an opaque node, so growing its VALUE schema is a hard
- * compatibility violation even when the added key is optional. Adding an
- * optional sibling property to the response object is the additive shape the
- * gate is built around, and it carries the same fact.
- *
- * Absence means the host did not say - an older host, or a `@1.0`-`@1.2`
- * negotiation - and must be read as cloud-or-unknown, never as local.
- */
-export const getTaskContextsResponseSchemaPre14 = lazySchema(() =>
-  getTaskContextsResponseSchemaPre13.extend({
-    localHomedTaskIds: z.array(z.string()).optional(),
-  }),
-);
-/**
- * `@1.4` carries viewer activity beside frozen context rows. FROZEN - `@1.5`
- * adds each task's kind and look.
- */
-export const getTaskContextsResponseSchemaPre15 = lazySchema(() =>
-  getTaskContextsResponseSchemaPre14.extend({
-    recentAtByTaskId: z.record(z.string(), z.number()).optional(),
-  }),
-);
-
-/**
- * `@1.5` carries each found task's kind and look beside the frozen context
- * rows, as the `epic.listTasks@1.11` row carries them. No entry - an older
- * host's answer, or a row that named no kind - leaves the kind unknown.
- */
 export const getTaskContextsResponseSchema = lazySchema(() =>
-  getTaskContextsResponseSchemaPre15.extend({
+  z.object({
+    tasks: z.record(z.string(), taskContextResolutionSchema),
+    /**
+     * Which of the returned ids are local-homed. The tab strip learns about
+     * its epics through this method alone, so without it a local epic would
+     * be offered a cloud-only pin action.
+     *
+     * A sibling id list rather than `home` on the row: `tasks` is a
+     * `z.record`, which the additivity gate compares structurally as an
+     * opaque node, so growing its VALUE schema is a compatibility violation
+     * even when the added key is optional.
+     *
+     * Absence means the answerer did not say (the pool, which cannot know)
+     * and must be read as cloud-or-unknown, never as local.
+     */
+    localHomedTaskIds: z.array(z.string()).optional(),
+    /** The viewer's recent activity per found task. */
+    recentAtByTaskId: z.record(z.string(), z.number()).optional(),
+    /**
+     * Each found task's kind and look, as the `epic.listTasks` row carries
+     * them. No entry - a row that named no kind - leaves the kind unknown.
+     */
     taskKindByTaskId: z.record(z.string(), taskKindFactsSchema).optional(),
   }),
 );
@@ -2413,15 +2341,21 @@ export type RenameChatResponse = z.infer<typeof renameChatResponseSchema>;
 // Optional (non-floor) capability: old hosts fail only this call with
 // E_HOST_UNSUPPORTED and the renderer degrades to the legacy
 // persist-on-next-send behavior.
-export const updateChatRunSettingsRequestSchema = lazySchema(() =>
+//
+// `settings` is the wire-strict tuple (every field required, no zod
+// defaults): this method is a whole-tuple WYSIWYG replace, and the strict
+// schema makes a subset-field "patch" a validation error instead of a silent
+// null-clobber of omitted fields. Profile-only changes belong on
+// `epic.updateChatProfile` below.
+export const updateChatRunSettingsRequestSchemaV13 = lazySchema(() =>
   z.object({
     epicId: z.string(),
     chatId: z.string(),
-    settings: chatRunSettingsSchemaPreUltracode,
+    settings: chatRunSettingsStrictSchema,
   }),
 );
-export type UpdateChatRunSettingsRequest = z.infer<
-  typeof updateChatRunSettingsRequestSchema
+export type UpdateChatRunSettingsRequestV13 = z.infer<
+  typeof updateChatRunSettingsRequestSchemaV13
 >;
 
 export const updateChatRunSettingsResponseSchema = lazySchema(() =>
@@ -2431,22 +2365,6 @@ export const updateChatRunSettingsResponseSchema = lazySchema(() =>
 );
 export type UpdateChatRunSettingsResponse = z.infer<
   typeof updateChatRunSettingsResponseSchema
->;
-
-// v1.1 tightens `settings` to the wire-strict tuple (every field required, no
-// zod defaults): this method is a whole-tuple WYSIWYG replace, and the strict
-// schema makes a subset-field "patch" a validation error instead of a silent
-// null-clobber of omitted fields. See `chatRunSettingsStrictSchemaPreUltracode`.
-// Profile-only changes belong on `epic.updateChatProfile` below.
-export const updateChatRunSettingsRequestSchemaV11 = lazySchema(() =>
-  z.object({
-    epicId: z.string(),
-    chatId: z.string(),
-    settings: chatRunSettingsStrictSchemaPreUltracode,
-  }),
-);
-export type UpdateChatRunSettingsRequestV11 = z.infer<
-  typeof updateChatRunSettingsRequestSchemaV11
 >;
 
 // Narrow, safe-by-construction field update: move a chat onto another
@@ -3685,12 +3603,15 @@ export const createChatRequestSchemaV15 = lazySchema(() =>
 export type CreateChatRequestV15 = z.infer<typeof createChatRequestSchemaV15>;
 
 /**
- * Opens the new chat as one thread of a bot chat in the same task. The thread
- * starts with no transcript: `anchorMessageId` is the content-block id of the
- * bot message it was branched from, at most 128 characters (null for a fresh
- * thread), and `anchorAt` is that message's time. The host refuses, before
- * creating anything, a `botChatId` that is not a bot of this task and an
- * `anchorMessageId` longer than 128 characters.
+ * Opens the new chat as one thread of a bot chat in the same task.
+ * `anchorMessageId` is the content-block id of the bot message it was branched
+ * from, at most 128 characters (null for a fresh thread), and `anchorAt` is
+ * that message's time. A thread with no `forkSource` starts with no
+ * transcript; one with a `forkSource` is a fork of the bot or of another
+ * thread of that bot, with its transcript and provider session. The host
+ * refuses, before creating anything, a `botChatId` that is not a bot of this
+ * task, an `anchorMessageId` longer than 128 characters, and a `forkSource`
+ * that is neither the bot nor one of its threads.
  */
 export const createChatThreadSchema = lazySchema(() =>
   z.object({
@@ -3718,21 +3639,92 @@ export const createEpicRequestSchemaV15 = lazySchema(() =>
   }),
 );
 export type CreateEpicRequestV15 = z.infer<typeof createEpicRequestSchemaV15>;
-export const updateChatRunSettingsRequestSchemaV12 = lazySchema(() =>
-  updateChatRunSettingsRequestSchemaV11.extend({
-    settings: chatRunSettingsStrictSchemaPreProfileBinding,
-  }),
+
+const createRefusal = lazySchema(() =>
+  z.union([
+    epicCreateRefusalSchemaV12,
+    epicCreateRefusalSchemaV12.extend({
+      kind: z.literal("mismatch"),
+      destination: z
+        .object({ epicId: z.string().min(1), chatId: z.string().min(1) })
+        .nullable(),
+    }),
+  ]),
 );
-export type UpdateChatRunSettingsRequestV12 = z.infer<
-  typeof updateChatRunSettingsRequestSchemaV12
+export const createEpicResponseSchemaV16 = lazySchema(() =>
+  createEpicResponseSchemaV12.extend({ refusal: createRefusal.optional() }),
+);
+export const createChatResponseSchemaV17 = lazySchema(() =>
+  createChatResponseSchemaV12.extend({ refusal: createRefusal.optional() }),
+);
+export type CreateEpicResponseV16 = z.infer<typeof createEpicResponseSchemaV16>;
+export type CreateChatResponseV17 = z.infer<typeof createChatResponseSchemaV17>;
+export const CHAT_SETTINGS_OVERRIDE_MASK_KEYS = [
+  "harnessId",
+  "model",
+  "permissionMode",
+  "reasoningEffort",
+  "serviceTier",
+  "agentMode",
+  "profileId",
+  "ultracode",
+] as const;
+
+// Every choice is explicit: false inherits the bot's value, true uses the
+// submitted value (including null or false). profileBinding follows profileId.
+export const chatSettingsOverrideMaskSchema = lazySchema(() =>
+  z.record(z.enum(CHAT_SETTINGS_OVERRIDE_MASK_KEYS), z.boolean()),
+);
+export type ChatSettingsOverrideMask = z.infer<
+  typeof chatSettingsOverrideMaskSchema
 >;
 
-/** Portable account provenance first rides this settings-write minor. */
-export const updateChatRunSettingsRequestSchemaV13 = lazySchema(() =>
-  updateChatRunSettingsRequestSchemaV12.extend({
-    settings: chatRunSettingsStrictSchema,
+export const chatRunSettingsOverrideValuesSchema = lazySchema(() =>
+  chatRunSettingsStrictSchema.partial(),
+);
+export type ChatRunSettingsOverrideValues = z.infer<
+  typeof chatRunSettingsOverrideValuesSchema
+>;
+
+export const createChatInitialMessageSchemaV18 = lazySchema(() =>
+  createChatInitialMessageSchemaV15.extend({
+    settings: chatRunSettingsOverrideValuesSchema.nullable().optional(),
   }),
 );
-export type UpdateChatRunSettingsRequestV13 = z.infer<
-  typeof updateChatRunSettingsRequestSchemaV13
+export type CreateChatInitialMessageV18 = z.infer<
+  typeof createChatInitialMessageSchemaV18
 >;
+
+// Keep the exact 1.7 union arms for additivity. Parse the partial tuples
+// first so persisted-record defaults never fill in an inherited setting.
+export const createChatRequestSchemaV18 = lazySchema(() =>
+  createChatRequestSchemaV16.extend({
+    settings: z
+      .union([chatRunSettingsOverrideValuesSchema, chatRunSettingsSchema])
+      .nullable()
+      .optional(),
+    initialMessage: z
+      .union([
+        createChatInitialMessageSchemaV18,
+        createChatInitialMessageSchemaV15,
+      ])
+      .nullable()
+      .optional(),
+    overrideMask: chatSettingsOverrideMaskSchema.optional(),
+  }),
+);
+export type CreateChatRequestV18 = z.infer<typeof createChatRequestSchemaV18>;
+
+// For appended and reopened, the response chatId is the existing thread
+// that received the message, not the proposed id used for retries.
+export const createChatResolutionSchema = lazySchema(() =>
+  z.enum(["created", "appended", "reopened"]),
+);
+export type CreateChatResolution = z.infer<typeof createChatResolutionSchema>;
+
+export const createChatResponseSchemaV18 = lazySchema(() =>
+  createChatResponseSchemaV17.extend({
+    resolution: createChatResolutionSchema.optional(),
+  }),
+);
+export type CreateChatResponseV18 = z.infer<typeof createChatResponseSchemaV18>;

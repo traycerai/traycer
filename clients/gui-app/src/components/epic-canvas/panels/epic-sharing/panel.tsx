@@ -28,6 +28,7 @@ function SharingPanelContent(props: {
 }) {
   const {
     canInvitePeople,
+    showAgentSharing,
     showTeams,
     inviteCardProps,
     peopleHint,
@@ -64,7 +65,9 @@ function SharingPanelContent(props: {
 
       {/* Deliberately last: the panel's primary job is granting people access;
           the per-viewer agents default is a secondary, personal control. */}
-      <MyAgentsSharingSection epicId={props.epicId} />
+      {showAgentSharing ? (
+        <MyAgentsSharingSection epicId={props.epicId} />
+      ) : null}
 
       <ConfirmDestructiveDialog
         blockedReason={null}

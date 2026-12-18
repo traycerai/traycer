@@ -11,9 +11,6 @@ import {
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { taskPanelLayout } from "@/components/task-bots/task-panel/__tests__/task-panel-virtual-layout";
-import * as Y from "yjs";
-import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
-import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import { recordNegotiatedHostMethods } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { EpicShell } from "@/components/epic-canvas/epic-shell";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
@@ -28,6 +25,13 @@ import {
   getEpicRuntimeWorkerFactoryOverride,
 } from "@/lib/registries/epic-runtime-worker-factory-slot";
 import { createInProcessEpicRuntimeWorker } from "@/stores/epics/open-epic/test-support/in-process-epic-runtime-worker";
+import {
+  answeringWorkspaceContext,
+  createLaneSessionDriver,
+  emptyWorkspaceContext,
+  laneTask,
+  type LaneSessionDriver,
+} from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import type { RuntimeWorkerLike } from "@/stores/epics/open-epic/runtime/worker/spawn-epic-runtime-worker";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
@@ -234,72 +238,32 @@ const EPIC_ID = "epic-usage-request";
 const VIEWER = "viewer-1";
 const TAB_ID = "tab-usage-request";
 
-interface ControlledStream {
-  readonly callbacks: EpicStreamCallbacks;
-}
-
-interface ControlledStreams {
-  readonly streams: () => ReadonlyArray<ControlledStream>;
-}
-
-function buildMeta(): SnapshotMetaEpic {
-  return {
-    schemaVersion: "1.0",
-    epicLight: {
-      id: EPIC_ID,
-      title: "Task",
-      initialUserPrompt: "",
-      ticketCount: 0,
-      specCount: 0,
-      storyCount: 0,
-      reviewCount: 0,
-      status: "open",
-      createdAt: 0,
-      updatedAt: 0,
-      createdBy: "u",
-      version: "1",
-    },
-    permissionRole: "editor",
-    repos: [],
-    workspaces: [],
-    repoMapping: [],
-    workspaceFolders: [],
-    unresolvedRepos: [],
-    hostStateVectorBase64: "AA==",
-  };
-}
-
-function buildSnapshot(): Uint8Array {
-  const donor = new Y.Doc();
-  const epic = donor.getMap("epic");
-  epic.set("title", "Task");
-  epic.set("artifacts", new Y.Map<unknown>());
-  epic.set("chats", new Y.Map<unknown>());
-  return Y.encodeStateAsUpdate(donor);
-}
-
 let previousWorkerFactory: (() => RuntimeWorkerLike) | null = null;
 
-function installControlledFactory(): ControlledStreams {
-  const streams: ControlledStream[] = [];
+interface ControlledSession {
+  readonly driver: LaneSessionDriver;
+  readonly opened: () => number;
+}
+
+function installControlledFactory(): ControlledSession {
+  let opened = 0;
+  const driver = createLaneSessionDriver({
+    unaries: answeringWorkspaceContext(
+      emptyWorkspaceContext({
+        epicId: EPIC_ID,
+        title: "Task",
+        permissionRole: "editor",
+      }),
+    ),
+    onLanesOpened: () => {
+      opened += 1;
+    },
+  });
   previousWorkerFactory = getEpicRuntimeWorkerFactoryOverride();
   __setEpicRuntimeWorkerFactoryForTests(() =>
-    createInProcessEpicRuntimeWorker({
-      streamClientFactory: (_epicId, callbacks) => {
-        streams.push({ callbacks });
-        return {
-          applyUpdate: () => undefined,
-          awareness: () => undefined,
-          applyArtifactRoomUpdate: () => undefined,
-          artifactRoomAwareness: () => undefined,
-          retryMigration: () => undefined,
-          close: () => undefined,
-        };
-      },
-      laneSelection: null,
-    }).createWorker(),
+    createInProcessEpicRuntimeWorker(driver.factories).createWorker(),
   );
-  return { streams: () => streams };
+  return { driver, opened: () => opened };
 }
 
 function signIn(userId: string): void {
@@ -332,15 +296,12 @@ function renderTask(children: ReactNode): void {
 }
 
 /** Lets the task's session take its snapshot, so the shell's body is drawn. */
-async function liveSession(controlled: ControlledStreams): Promise<void> {
+async function liveSession(controlled: ControlledSession): Promise<void> {
   await waitFor(() => {
-    expect(controlled.streams().length).toBeGreaterThan(0);
+    expect(controlled.opened()).toBeGreaterThan(0);
   });
   act(() => {
-    controlled
-      .streams()[0]
-      .callbacks.onConnectionStatus("open", null, true, null);
-    controlled.streams()[0].callbacks.onSnapshot(buildMeta(), buildSnapshot());
+    controlled.driver.serve(laneTask({ title: "Task" }));
   });
   await screen.findAllByTestId("tile-canvas-stub");
 }
@@ -491,8 +452,25 @@ describe("the task panel's More menu, its groups", () => {
     expect(screen.queryByTestId("epic-usage-menu-item")).toBeNull();
   });
 
+  it("opens Dashboard independently of Usage", async () => {
+    recordNegotiatedHostMethods("host-test", [
+      "host.usage.summary",
+      "host.factory.metrics",
+    ]);
+    await openMenu(true);
+    expect(screen.getByTestId("epic-usage-menu-item")).toBeDefined();
+    await userEvent
+      .setup()
+      .click(screen.getByRole("menuitem", { name: "Dashboard" }));
+    expect(
+      await screen.findByRole("dialog", { name: "Dashboard" }),
+    ).toBeDefined();
+    expect(usageDialogs()).toHaveLength(0);
+  });
+
   it("draws the Usage group's separator, once, before Usage when the snapshot is loaded", async () => {
     const menu = await openMenu(true);
+    expect(screen.queryByTestId("task-dashboard-menu-item")).toBeNull();
 
     expect(separators(menu)).toHaveLength(1);
     expect(separators(menu)[0].nextElementSibling).toBe(

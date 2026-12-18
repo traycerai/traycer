@@ -3049,6 +3049,7 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
       await waitFor(() => {
         expect(mocks.wake).toHaveBeenCalledWith(SANDBOX_HOST, "send");
       });
+      await settleAsyncWork();
       expect(createChatCalls()).toEqual([]);
 
       answerSandboxRows([rowIn("awake")], FRESH + 1);
@@ -3073,6 +3074,7 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
         screen.getByTestId("pending-sandbox-dispatch").textContent,
       ).toContain("Applying settings…");
     });
+    await settleAsyncWork();
     expect(createChatCalls()).toEqual([]);
   });
 
@@ -3265,6 +3267,123 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
     },
   );
 
+  it("still holds a claiming-page claim when host registration flaps A -> B -> A on the same start", async () => {
+    seed(SEEDED);
+    answerHost(SANDBOX_HOST, CODEX_READY);
+    const findHost = mocks.findById.getMockImplementation();
+    let mutated = false;
+    const claims = spyClaim(() => {
+      settingsNeverAnswer();
+      mutated = true;
+      mocks.findById.mockImplementation((hostId) => {
+        const entry = findHost?.(hostId) ?? null;
+        return entry === null || !mutated
+          ? entry
+          : { ...entry, websocketUrl: "ws://sbx-host-b.test" };
+      });
+    });
+    mount();
+
+    await waitFor(() => {
+      expect(claims).toHaveBeenCalledTimes(1);
+      expect(
+        screen.getByTestId("pending-sandbox-dispatch").textContent,
+      ).toContain("Applying settings…");
+    });
+    await settleAsyncWork();
+    expect(createChatCalls()).toEqual([]);
+
+    // Host registration returns to A while settings remain unanswered.
+    mutated = false;
+    answerSandboxRows([rowIn("awake")], FRESH + 1);
+    await settleAsyncWork();
+    expect(
+      screen.getByTestId("pending-sandbox-dispatch").textContent,
+    ).toContain("Applying settings…");
+    expect(createChatCalls()).toEqual([]);
+
+    answerReadySettings();
+    answerSandboxRows([rowIn("awake")], FRESH + 2);
+    await waitForCreateChats(1);
+    expect(createChatCalls().map((call) => call.input)).toEqual([
+      claims.mock.calls[0]?.[1].input,
+    ]);
+  });
+
+  it("does not issue a legacy claimed create when a live negative settings receipt arrives while awaiting ownership.ready", async () => {
+    const input = await seedClaim("chat", "sending", SANDBOX_ID);
+    answerSandboxRows([rowIn("awake")], FRESH);
+    answerHost(SANDBOX_HOST, CODEX_READY);
+    const preOwn = holdPendingSandboxSendOwnership(SEND_ID);
+    onTestFinished(() => {
+      preOwn.release();
+    });
+    const origThen = preOwn.ready.then.bind(preOwn.ready);
+    const gate = deferred<void>();
+    const thenSpy = vi
+      .spyOn(preOwn.ready, "then")
+      .mockImplementation(((
+        onFulfilled: ((value: boolean) => unknown) | null | undefined,
+        onRejected: ((reason: unknown) => unknown) | null | undefined,
+      ) =>
+        origThen(
+          (granted: boolean) => gate.promise.then(() => onFulfilled?.(granted)),
+          onRejected,
+        )) as typeof preOwn.ready.then);
+    onTestFinished(() => {
+      thenSpy.mockRestore();
+      gate.resolve();
+    });
+
+    mount();
+    expect(createChatCalls()).toEqual([]);
+
+    // Negative receipt lands in cache before ownership.ready resolves (no rerender yet).
+    mocks.settingsStatus = {
+      principal: { kind: "personal" },
+      items: [{ kind: "variable", status: "failed" }],
+    };
+    mocks.settingsReady = false;
+    thenSpy.mockRestore();
+    gate.resolve();
+    await settleAsyncWork();
+
+    expect(createChatCalls()).toEqual([]);
+    expect(
+      usePendingSandboxSendStore.getState().sends[SEND_ID]?.dispatch,
+    ).toMatchObject({ status: "sending", input });
+
+    answerReadySettings();
+    answerSandboxRows([rowIn("awake")], FRESH + 1);
+    await waitForCreateChats(1);
+    expect(createChatCalls()[0]?.input).toEqual(input);
+  });
+
+  it("aborts a legacy missing-attachment-bytes redispatch when a live negative settings receipt arrives during re-upload", async () => {
+    await seedClaim("chat", "sending", SANDBOX_ID);
+    const upload = deferred<void>();
+    mocks.createChatMissingAttachmentRetry = upload.promise;
+    answerSandboxRows([rowIn("awake")], FRESH);
+    answerHost(SANDBOX_HOST, CODEX_READY);
+    mount();
+
+    await waitForCreateChats(1);
+
+    // Negative receipt arrives during attachment re-upload before redispatch.
+    mocks.settingsStatus = {
+      principal: { kind: "personal" },
+      items: [{ kind: "variable", status: "failed" }],
+    };
+    mocks.settingsReady = false;
+    upload.resolve();
+    await settleAsyncWork();
+
+    expect(createChatCalls()).toHaveLength(1);
+    expect(
+      usePendingSandboxSendStore.getState().sends[SEND_ID]?.dispatch,
+    ).toMatchObject({ status: "uncertain" });
+  });
+
   it.each([
     "a new start after the claim",
     "a re-admission on the claiming page",
@@ -3316,7 +3435,6 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
       ]);
     },
   );
-
   it("offers Retry only once the stored claim reads uncertain, so a click is never lost to a view that runs ahead", async () => {
     await seedClaim("chat", "sending", SANDBOX_ID);
     answerSandboxRows([rowIn("suspended")], FRESH);

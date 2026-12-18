@@ -115,6 +115,7 @@ function optionsOf(
     localHostSettingUp: false,
     localHostTerminalRunNote: null,
     sandboxes: null,
+    sandboxListFailed: false,
     nowMs: 0,
   });
 }
@@ -210,6 +211,10 @@ beforeEach(() => {
 });
 
 afterEach(cleanup);
+
+vi.mock("@/hooks/host/use-refresh-host-directory-on-open", () => ({
+  useRefreshHostDirectoryOnOpen: () => undefined,
+}));
 
 describe("the action that takes a stage off a composer", () => {
   it("names the local machine the same way its chip does", () => {

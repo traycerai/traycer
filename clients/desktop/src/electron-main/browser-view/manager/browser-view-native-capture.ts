@@ -34,6 +34,11 @@ const INTERACTION_MIN_INTERVAL_MS = 500;
 
 export type BrowserViewTakeoverTrigger = "pointer" | "keyboard" | "wheel";
 
+export type BrowserViewDesktopInput =
+  | BrowserViewTakeoverTrigger
+  | "press"
+  | "release";
+
 export interface BrowserViewNativeTakeover {
   readonly key: BrowserViewNativeTabCapability;
   readonly trigger: BrowserViewTakeoverTrigger;
@@ -169,6 +174,9 @@ export class BrowserViewNativeCapture {
       holdDrawn: () => this.options.drawing.hold(entry),
       drawSignal: this.options.drawSignal,
       devicePixelRatio: () => this.options.devicePixelRatio(entry),
+      invalidate: () => {
+        if (!entry.webContents.isDestroyed()) entry.webContents.invalidate();
+      },
       pageZoom: () =>
         entry.webContents.isDestroyed() ? 1 : entry.webContents.getZoomFactor(),
       dialogsUnrelayed: () => {
@@ -211,7 +219,6 @@ export class BrowserViewNativeCapture {
         fieldSubscription ??= this.fieldObserverFor(entry).subscribe(
           report,
           ready,
-          () => source.fieldReaderFailed(),
         );
       },
       setTextFieldObservation: (enabled, observationGeneration) =>
@@ -275,26 +282,32 @@ export class BrowserViewNativeCapture {
   /** The person at this desktop gave the guest input. */
   observeDesktopInput(
     entry: BrowserViewEntry,
-    trigger: BrowserViewTakeoverTrigger,
+    trigger: BrowserViewDesktopInput,
   ): void {
     const state = this.inputFor(entry);
     const now = this.options.now();
     const paced = (at: number | null): boolean =>
       at !== null && now - at < INTERACTION_MIN_INTERVAL_MS;
-    if (!paced(state.lastInteractionAt)) {
+    // Take control immediately, but resizing before release can move
+    // the link the person pressed out from under the pointer.
+    if (trigger !== "press" && !paced(state.lastInteractionAt)) {
       state.lastInteractionAt = now;
       for (const listener of Array.from(this.interactionListeners)) {
         listener(entry);
       }
     }
     // Paced on its own: input before any capture ran took nothing over.
-    if (!this.captures.has(entry) || paced(state.lastTakeoverAt)) {
+    if (
+      trigger === "release" ||
+      !this.captures.has(entry) ||
+      paced(state.lastTakeoverAt)
+    ) {
       return;
     }
     state.lastTakeoverAt = now;
     const key = captureKey(entry);
     for (const listener of Array.from(this.takeoverListeners)) {
-      listener({ key, trigger });
+      listener({ key, trigger: trigger === "press" ? "pointer" : trigger });
     }
   }
 
@@ -365,9 +378,7 @@ export class BrowserViewNativeCapture {
     const observer = new BrowserFieldObserver(session);
     if ((this.navigations.get(entry)?.outstanding ?? 0) > 0)
       observer.navigationStarted();
-    session.setFieldEditHandler((operation, ensureAllowed) =>
-      observer.apply(operation, ensureAllowed),
-    );
+    session.setFieldEditHandler(observer.apply.bind(observer));
     this.fieldObservers.set(entry, observer);
     return observer;
   }

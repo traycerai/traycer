@@ -49,9 +49,26 @@ interface NotificationFeedSeparatorItem {
   readonly group: NotificationTemporalGroup;
 }
 
+/**
+ * A row that is not a notification, such as a skill change waiting for the
+ * person's decision: the section that placed it draws it by its `feedId`.
+ */
+interface NotificationFeedOtherItem {
+  readonly kind: "other";
+  readonly key: string;
+  readonly feedId: string;
+}
+
 export type NotificationFeedItem =
   | NotificationFeedRowItem
-  | NotificationFeedSeparatorItem;
+  | NotificationFeedSeparatorItem
+  | NotificationFeedOtherItem;
+
+/** A row that is not a notification, with the time it sorts by. */
+export interface TimedFeedRow {
+  readonly feedId: string;
+  readonly at: number;
+}
 
 interface NotificationFeedRowPlacement {
   readonly indexByFeedId: ReadonlyMap<string, number>;
@@ -59,16 +76,59 @@ interface NotificationFeedRowPlacement {
   readonly setSize: number;
 }
 
+/** Where a notification sorts in Attention: its tier, then newest first. */
+export interface AttentionPlace {
+  readonly createdAt: number;
+  readonly blocking: boolean;
+}
+
+/**
+ * Attention's notification rows in the order given (blocking first, newest
+ * first within a tier), with each of `others` sorted in as a blocking row of
+ * its time: it waits on the person as a prompt does. So it comes after the
+ * newer blocking rows and before the older ones and every failure. A
+ * notification whose place is unknown places nothing.
+ */
 export function attentionFeedItems(
   ids: readonly string[],
+  others: readonly TimedFeedRow[],
+  placeByFeedId: ReadonlyMap<string, AttentionPlace>,
 ): readonly NotificationFeedItem[] {
-  return ids.map((feedId) => ({
-    kind: "row",
-    key: feedId,
-    feedId,
-    departing: false,
-    highlightRelocation: false,
-  }));
+  const waiting = others.toSorted((a, b) => b.at - a.at);
+  const items: NotificationFeedItem[] = [];
+  const placeBefore = (place: AttentionPlace): void => {
+    while (
+      waiting.length > 0 &&
+      (!place.blocking || waiting[0].at > place.createdAt)
+    ) {
+      const other = waiting.shift();
+      if (other !== undefined) items.push(otherItem(other.feedId));
+    }
+  };
+  for (const feedId of ids) {
+    const place = placeByFeedId.get(feedId);
+    if (place !== undefined) placeBefore(place);
+    items.push({
+      kind: "row",
+      key: feedId,
+      feedId,
+      departing: false,
+      highlightRelocation: false,
+    });
+  }
+  for (const other of waiting) items.push(otherItem(other.feedId));
+  return items;
+}
+
+function otherItem(feedId: string): NotificationFeedOtherItem {
+  return { kind: "other", key: feedId, feedId };
+}
+
+/** The feed ids `items` draws, in its order: every row, notification or not. */
+export function feedItemIds(items: readonly NotificationFeedItem[]): string[] {
+  return items.flatMap((item) =>
+    item.kind === "separator" ? [] : [item.feedId],
+  );
 }
 
 /**
@@ -212,7 +272,8 @@ export function feedRowPlacement(
   const positionByFeedId = new Map<string, number>();
   let setSize = 0;
   items.forEach((item, index) => {
-    if (item.kind !== "row" || item.departing) return;
+    if (item.kind === "separator" || (item.kind === "row" && item.departing))
+      return;
     setSize += 1;
     indexByFeedId.set(item.feedId, index);
     positionByFeedId.set(item.feedId, setSize);

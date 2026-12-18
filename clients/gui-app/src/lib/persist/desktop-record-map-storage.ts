@@ -62,12 +62,17 @@ function storeName(name: string): UndeliveredSendStoreName {
  * from memory read before a clear main has accepted is fenced whole; the
  * reload that follows leaves no pre-clear record in memory for a later
  * continuation to act on.
+ *
+ * Only records `owns` names belong to the map: `getItem` and `setItem`
+ * ignore any other record in the store, which its own owner writes.
+ * `removeItem` still clears the whole store.
  */
 export function createDesktopRecordMapStorage(
   field: string,
   extraWrites: (
     name: UndeliveredSendStoreName,
   ) => readonly UndeliveredSendWrite[],
+  owns: (id: string) => boolean,
 ): RecordMapStorage {
   let revision = 0;
   let observed = new Map<string, string>();
@@ -120,6 +125,7 @@ export function createDesktopRecordMapStorage(
       for (const [key, record] of Object.entries(listing.entries)) {
         if (!key.startsWith(prefix)) continue;
         const id = decodeURIComponent(key.slice(prefix.length));
+        if (!owns(id)) continue;
         if (record === UNDELIVERED_SEND_TOMBSTONE) {
           gone.add(id);
           continue;
@@ -142,10 +148,9 @@ export function createDesktopRecordMapStorage(
     setItem: (name, value) => {
       const snapshot = parseSnapshot(value, field);
       const next = new Map(
-        Object.entries(snapshot.records).map(([id, record]) => [
-          id,
-          JSON.stringify(record),
-        ]),
+        Object.entries(snapshot.records)
+          .filter(([id]) => owns(id))
+          .map(([id, record]) => [id, JSON.stringify(record)]),
       );
       const writes: UndeliveredSendWrite[] = [];
       const ids: (string | null)[] = [];

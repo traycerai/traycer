@@ -1,4 +1,3 @@
-import { changeEnvironmentTick } from "@/lib/persist/device-preference-lists";
 import { create } from "zustand";
 import { createJSONStorage } from "zustand/middleware";
 import { persistRouted } from "@/lib/persist/routed-persist";
@@ -7,6 +6,10 @@ import {
   SIDE_STRIP_MAX_WIDTH_PX,
   SIDE_STRIP_MIN_WIDTH_PX,
 } from "@/components/layout/tabs/side-strip/side-strip-tokens";
+import {
+  TASK_LIST_GROUPINGS,
+  type TaskListGroupBy,
+} from "@/components/layout/tabs/side-strip/task-list-grouping";
 import {
   basePersistOptions,
   installCrossWindowRehydrate,
@@ -26,25 +29,18 @@ import {
 export interface SideTabStripState {
   readonly widthPx: number;
   readonly collapsed: boolean;
+  /** How the task list is grouped on this device; "none" draws one flat list. */
+  readonly groupBy: TaskListGroupBy;
   /**
-   * Environment switcher ids the person has unticked. Storing the exclusions
-   * rather than the ticks means a team that appears later stays listed until
-   * they untick it. Empty is every environment.
-   */
-  readonly excludedEnvironmentIds: readonly string[];
-  /**
-   * The task list's folded sections, by section key (an environment's, or
-   * "Shared with me"'s). A section that is not here is open.
+   * The task list's folded sections, by section key (an environment's,
+   * "Shared"'s, or an ownership's). A section that is not here is
+   * open.
    */
   readonly foldedSectionKeys: readonly string[];
   /** Clamped to the strip's minimum and maximum. */
   readonly setWidthPx: (widthPx: number) => void;
   readonly setCollapsed: (collapsed: boolean) => void;
-  readonly setEnvironmentTicked: (
-    id: string,
-    ticked: boolean,
-    visibleIds: readonly string[],
-  ) => void;
+  readonly setGroupBy: (groupBy: TaskListGroupBy) => void;
   readonly setSectionFolded: (key: string, folded: boolean) => void;
   /** Back to the default width. */
   readonly resetWidth: () => void;
@@ -85,20 +81,16 @@ function persistedIdList(value: unknown): readonly string[] {
   return ids;
 }
 
-/**
- * The one switcher id every computer's tasks shared before each computer had
- * its own group (`local:<hostId>`). An exclusion an older build saved under it
- * names no group now, so it is dropped on load rather than read as any one
- * computer's.
- */
-const LEGACY_LOCAL_ENVIRONMENT_ID = "local";
+function persistedGroupBy(value: unknown): TaskListGroupBy {
+  return TASK_LIST_GROUPINGS.find((groupBy) => groupBy === value) ?? "none";
+}
 
 export const useSideTabStripStore = create<SideTabStripState>()(
   persistRouted(
     (set) => ({
       widthPx: SIDE_STRIP_DEFAULT_WIDTH_PX,
       collapsed: false,
-      excludedEnvironmentIds: [],
+      groupBy: "none",
       foldedSectionKeys: [],
       setWidthPx: (widthPx) => {
         set({ widthPx: clampSideStripWidth(widthPx) });
@@ -106,19 +98,8 @@ export const useSideTabStripStore = create<SideTabStripState>()(
       setCollapsed: (collapsed) => {
         set({ collapsed });
       },
-      setEnvironmentTicked: (id, ticked, visibleIds) => {
-        withPreferenceOperation(
-          { kind: "environment-tick", id, ticked, visibleIds },
-          () =>
-            set((state) => ({
-              excludedEnvironmentIds: changeEnvironmentTick(
-                state.excludedEnvironmentIds,
-                id,
-                ticked,
-                visibleIds,
-              ),
-            })),
-        );
+      setGroupBy: (groupBy) => {
+        set({ groupBy });
       },
       setSectionFolded: (key, folded) => {
         withPreferenceOperation(
@@ -153,11 +134,12 @@ export const useSideTabStripStore = create<SideTabStripState>()(
       partialize: (state) => ({
         widthPx: state.widthPx,
         collapsed: state.collapsed,
-        excludedEnvironmentIds: state.excludedEnvironmentIds,
+        groupBy: state.groupBy,
         foldedSectionKeys: state.foldedSectionKeys,
       }),
       // Field by field: a record from another build, or hand-edited storage,
-      // cannot put an out-of-range width or a non-boolean flag in the store.
+      // cannot put an out-of-range width, a non-boolean flag or a grouping
+      // the list has no name for in the store.
       // A payload from before the list existed has none of the list fields, so
       // those stay at their defaults and the old width still loads. The folds
       // an older build kept for its Factories and Tasks headings name no
@@ -172,9 +154,7 @@ export const useSideTabStripStore = create<SideTabStripState>()(
               ? clampSideStripWidth(widthPx)
               : SIDE_STRIP_DEFAULT_WIDTH_PX,
           collapsed: collapsed === true,
-          excludedEnvironmentIds: persistedIdList(
-            persistedField(persistedState, "excludedEnvironmentIds"),
-          ).filter((id) => id !== LEGACY_LOCAL_ENVIRONMENT_ID),
+          groupBy: persistedGroupBy(persistedField(persistedState, "groupBy")),
           foldedSectionKeys: persistedIdList(
             persistedField(persistedState, "foldedSectionKeys"),
           ),

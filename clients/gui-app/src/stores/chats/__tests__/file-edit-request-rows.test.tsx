@@ -1,3 +1,4 @@
+import { NO_EXCHANGE_PEERS } from "@/components/courier/courier-bot-exchanges";
 import { renderHook } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import type { Message } from "@traycer/protocol/persistence/epic/schemas";
@@ -250,6 +251,7 @@ describe("a file edit that became a permission request", () => {
   it("is kept in a bot's transcript, and an unstamped edit is dropped", () => {
     const [stamped, , plain] = renderedSegments(APPROVAL_BLOCKS, null);
     const drawn = projectCourierTranscript({
+      exchangePeers: NO_EXCHANGE_PEERS,
       messages: [
         { ...makeMessage(0, "user"), content: "what changed?" },
         {

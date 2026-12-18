@@ -18,7 +18,10 @@
  */
 import type { EpicArtifactKind } from "@traycer/protocol/common/registry";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
-import type { ChatRunSettings } from "@traycer/protocol/persistence/epic/schemas";
+import type {
+  ChatRunSettings,
+  GuiHarnessId,
+} from "@traycer/protocol/persistence/epic/schemas";
 import type { CommentThreadWire } from "@traycer/protocol/host/epic/unary-schemas";
 import type {
   ChatKind,
@@ -167,6 +170,23 @@ export interface ChatProjection {
   readonly docResident: boolean | null;
   /** Persisted run settings (harness/model/permission). `null` until set. */
   readonly settings: ChatRunSettings | null;
+  /**
+   * The harness the chat's host lists it on: the record row's
+   * `runSettingsSummary`, or a document entry's settings harness. Not
+   * `settings.harnessId`, which only a document entry carries.
+   *
+   * As fresh as the row that carried it. A foreign row repeats what the
+   * owning host last published, so it stays stale while that host is offline;
+   * a document entry is frozen. Absent when the row names no harness or one
+   * this build does not know, and on a pending creation.
+   */
+  readonly listedHarnessId?: GuiHarnessId | undefined;
+  /**
+   * The raw harness id from the record row, or the harness expected on a
+   * pending creation. A thread can inherit its bot's harness even when this
+   * build does not recognize the id. Document-only chats have no summary.
+   */
+  readonly runSettingsSummary?: string | undefined;
   /**
    * Host-backed archive flag (`epic.setChatArchived`). `null` = active. The
    * sidebar applies the selected archive visibility to this timestamp. Records
@@ -367,25 +387,11 @@ export function hasUnprovenArtifactBody(
   );
 }
 
-/**
- * Single projected snapshot of the entire Epic Y.Doc. Returned by
- * `projectFullState` on attach and on every `onSnapshot` so the store
- * can apply it as one atomic `setState` (no per-slice flicker).
- */
+/** One atomic projection of the task's records. */
 export interface EpicProjectedSlices {
   readonly epic: EpicHeader;
   readonly artifacts: ArtifactsSlice;
   readonly deletedArtifacts: DeletedArtifactsSlice;
-  /**
-   * The Y.Doc's own chat entries, before the host's store-backed records are
-   * folded in. Not for components - it is the projector's INPUT state, kept
-   * separate so an incremental doc patch (including the upgrade sweep's
-   * DELETE of a proven-published entry) reconciles against the doc's history
-   * rather than against the union, which would let a doc removal take a live
-   * store-backed chat with it.
-   */
-  readonly docChats: ChatsSlice;
-  /** Doc entries unioned with the host's records. Components read THIS. */
   readonly chats: ChatsSlice;
   readonly tree: TreeSlice;
 }
@@ -479,7 +485,6 @@ export const EMPTY_PROJECTED_SLICES: EpicProjectedSlices = Object.freeze({
     byId: Object.freeze({} as Record<string, DeletedArtifactProjection>),
     allIds: EMPTY_ARRAY,
   }),
-  docChats: EMPTY_CHATS_SLICE,
   chats: EMPTY_CHATS_SLICE,
   tree: EMPTY_TREE_SLICE,
 });

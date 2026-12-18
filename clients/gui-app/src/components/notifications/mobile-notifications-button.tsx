@@ -9,8 +9,10 @@ import { useOpenMobileNotificationCenter } from "@/hooks/notifications/use-open-
 import { useMotionEnabled } from "@/lib/animation/use-motion-enabled";
 import { bellAccessibleLabel, bellMarkOf } from "@/lib/notifications/bell-mark";
 import { cn } from "@/lib/utils";
-import { useNotificationBellState } from "@/stores/notifications/merged-notifications";
-import { useSkillReviewNeedsYouCount } from "@/stores/notifications/needs-you-task-count-store";
+import {
+  useBellState,
+  useChangedWithoutApprovalCount,
+} from "@/stores/notifications/needs-you-task-count-store";
 
 /**
  * The same arrival the desktop bell's badge uses, at the `LeaderDigitBadge`
@@ -67,13 +69,15 @@ function MobileCountBadge(props: {
  * Radix popover; on mobile the center is the full-screen
  * `NotificationsMobileSheet` driven by the same store, so this is a plain
  * button that flips it open. It picks its mark as the desktop bell does, with
- * the skill changes waiting for the person as its amber count (the phone
- * counts no tasks here), and draws nothing for a status it cannot read.
+ * the skills count as its amber count (the phone counts no tasks here), and
+ * draws nothing for a status it cannot read.
  */
 export function MobileNotificationsButton(): ReactNode {
   const handleOpen = useOpenMobileNotificationCenter();
-  const bellState = useNotificationBellState();
-  const needsYouCount = useSkillReviewNeedsYouCount();
+  const bellState = useBellState();
+  const changedWithoutApproval = useChangedWithoutApprovalCount();
+  // The phone counts no tasks: its amber count is the changed lines alone.
+  const needsYouCount = changedWithoutApproval;
   const mark = bellMarkOf(bellState, needsYouCount);
   const motionEnabled = useMotionEnabled();
   const sizeClass = useTaskListTopButtonClass();
@@ -83,7 +87,11 @@ export function MobileNotificationsButton(): ReactNode {
       type="button"
       variant="muted"
       size="icon-sm"
-      aria-label={bellAccessibleLabel(bellState, needsYouCount)}
+      aria-label={bellAccessibleLabel(
+        bellState,
+        needsYouCount,
+        changedWithoutApproval,
+      )}
       data-testid="mobile-notifications-button"
       className={cn("relative shrink-0", sizeClass)}
       onClick={handleOpen}

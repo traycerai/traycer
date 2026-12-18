@@ -1,4 +1,5 @@
-import { useId, useState, type ReactNode } from "react";
+import { useId, useMemo, useState, type ReactNode } from "react";
+import { listedSandboxRows } from "@/lib/sandboxes/listed-sandbox-rows";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@/lib/host";
 import type {
@@ -50,18 +51,23 @@ export function SandboxUsageSummary(
   );
 }
 
+const NO_ROWS: readonly SandboxSummary[] = [];
+
 // Account Usage and tasks without navigation both resolve names from the list.
 function ReportSandboxUsageSummary(props: SandboxUsageSummaryProps): ReactNode {
   const list = useSandboxList();
+  const data = list.data;
+  const rows = useMemo(
+    () =>
+      data === undefined || data === null ? undefined : listedSandboxRows(data),
+    [data],
+  );
   const confirmedEmptyList =
-    list.isSuccess &&
-    !list.isFetching &&
-    !list.isStale &&
-    list.data?.sandboxes.length === 0;
+    list.isSuccess && !list.isFetching && !list.isStale && rows?.length === 0;
   return (
     <SandboxUsageSummaryContent
       {...props}
-      sandboxRows={list.data?.sandboxes ?? []}
+      sandboxRows={rows ?? NO_ROWS}
       confirmedEmptyList={confirmedEmptyList}
     />
   );

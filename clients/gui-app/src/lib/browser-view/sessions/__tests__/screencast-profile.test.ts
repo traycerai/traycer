@@ -29,16 +29,12 @@ describe("screencastProfile", () => {
     expect(clampScreencastDpr(screencastProfile(), 1)).toBe(1);
   });
 
-  it("asks a phone for a smaller, cheaper frame than a desktop tile", () => {
+  it("asks a phone for a cheaper frame than a desktop tile", () => {
     setMobileApp(false);
     const desktop = screencastProfile();
     setMobileApp(true);
     const mobile = screencastProfile();
     expect(mobile.quality).toBeLessThan(desktop.quality);
-    expect(mobile.maxWidth).toBeLessThan(desktop.maxWidth);
-    // Portrait, unlike the landscape desktop default: a phone frame trimmed to
-    // 720 tall would lose most of the page it is showing.
-    expect(mobile.maxHeight).toBeGreaterThan(mobile.maxWidth);
   });
 
   it("costs a phone frame a fraction of an unclamped one", () => {
@@ -56,5 +52,18 @@ describe("screencastProfile", () => {
       );
     const unclamped = viewport.width * 3 * (viewport.height * 3);
     expect(clamped * 3).toBeLessThan(unclamped);
+  });
+
+  it.each([
+    { name: "portrait", width: 390, height: 844 },
+    { name: "landscape", width: 844, height: 390 },
+  ])("keeps a rotated phone's pixel density in $name", ({ width, height }) => {
+    setMobileApp(true);
+    const profile = screencastProfile();
+    const dpr = clampScreencastDpr(profile, 3);
+    const frameWidth = Math.min(width * dpr, profile.maxWidth);
+    const frameHeight = Math.min(height * dpr, profile.maxHeight);
+    expect(frameWidth / width).toBe(dpr);
+    expect(frameHeight / height).toBe(dpr);
   });
 });

@@ -65,11 +65,14 @@ type MarkdownArtifactCardSegmentProps = Omit<
  * real button, sibling to the open-artifact button, so the header has valid
  * interactive markup. Opens / closes the merged diff connected below the card.
  */
-function ArtifactDiffToggle(props: {
+export function ArtifactDiffToggle(props: {
   readonly open: boolean;
   readonly onToggle: () => void;
+  /** What the diff is of, for its name among several; `null` on a card. */
+  readonly subject: string | null;
 }) {
   const label = props.open ? "Hide diff" : "View diff";
+  const name = props.subject === null ? label : `${label}: ${props.subject}`;
   return (
     <TooltipWrapper
       label={label}
@@ -79,7 +82,7 @@ function ArtifactDiffToggle(props: {
     >
       <button
         type="button"
-        aria-label={label}
+        aria-label={name}
         aria-expanded={props.open}
         onClick={(event) => {
           event.stopPropagation();
@@ -88,6 +91,7 @@ function ArtifactDiffToggle(props: {
         className={cn(
           "flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-md border transition-colors",
           "focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none",
+          // muted-fill-ok: open, a border-border outlines the toggle and its glyph swings to text-foreground
           props.open
             ? "border-border bg-muted/60 text-foreground"
             : "border-transparent text-muted-foreground hover:bg-muted/50 hover:text-foreground",
@@ -249,10 +253,12 @@ const ARTIFACT_KIND_HOVER_CLASSES: Readonly<
  */
 function ArtifactOperationBadge(props: {
   readonly operation: ArtifactOperationAction;
+  /** Its tooltip and accessible name. */
+  readonly label: string;
 }) {
   const base =
     "flex size-5 shrink-0 items-center justify-center rounded-md border text-ui-base font-semibold leading-none shadow-sm";
-  const label = artifactOperationVerb(props.operation);
+  const { label } = props;
   if (props.operation === "create") {
     return (
       <TooltipWrapper
@@ -406,6 +412,7 @@ function ArtifactDiffControls(props: {
         <ArtifactDiffToggle
           open={props.diffOpen}
           onToggle={props.onToggleDiff}
+          subject={null}
         />
       ) : null}
       {props.diffOpen && props.change !== null ? (
@@ -414,6 +421,7 @@ function ArtifactDiffControls(props: {
           beforeHash={props.change.beforeHash}
           afterHash={props.change.afterHash}
           title={props.openTitle}
+          subject={null}
         />
       ) : null}
     </>
@@ -622,9 +630,10 @@ const NO_CARD_DRAG: ObjectCardDrag = {
 /**
  * The frame of a one-row card: an html page's or a canvas's, and a changed
  * skill's (`SkillChangeCard`). The icon, the title over its kind line, an
- * action beside the badge, and the badge. `onOpen` null: the title opens
- * nothing; a struck one says why in `struckLabel`. `drag` null: nothing is
- * dragged from the card (a changed skill's).
+ * action beside the badge, and the badge, named `label`. `onOpen` null: the
+ * title opens nothing. `drag` null: nothing is dragged from the card (a
+ * changed skill's). `badge` null: no badge (a change that has not taken
+ * effect).
  */
 export function ObjectCardFrame(props: {
   readonly tone: ObjectCardTone;
@@ -632,12 +641,14 @@ export function ObjectCardFrame(props: {
   readonly icon: ReactNode;
   readonly title: string;
   readonly struck: boolean;
-  readonly struckLabel: string | undefined;
   readonly kindLine: ReactNode;
   readonly onOpen: ((event: MouseEvent<HTMLButtonElement>) => void) | null;
   readonly drag: ObjectCardDrag | null;
   readonly action: ReactNode;
-  readonly operation: ArtifactOperationAction;
+  readonly badge: {
+    readonly operation: ArtifactOperationAction;
+    readonly label: string;
+  } | null;
 }): ReactNode {
   const { tone, onOpen } = props;
   const drag = props.drag ?? NO_CARD_DRAG;
@@ -653,21 +664,14 @@ export function ObjectCardFrame(props: {
         {props.icon}
       </span>
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <TooltipWrapper
-          label={props.struck ? props.struckLabel : undefined}
-          side="top"
-          sideOffset={undefined}
-          align={undefined}
+        <span
+          className={cn(
+            "min-w-0 flex-1 truncate text-ui-base font-semibold text-foreground/95",
+            props.struck && "text-muted-foreground line-through",
+          )}
         >
-          <span
-            className={cn(
-              "min-w-0 flex-1 truncate text-ui-base font-semibold text-foreground/95",
-              props.struck && "text-muted-foreground line-through",
-            )}
-          >
-            {props.title}
-          </span>
-        </TooltipWrapper>
+          {props.title}
+        </span>
         <span className="truncate text-ui-xs text-muted-foreground">
           {props.kindLine}
         </span>
@@ -711,7 +715,12 @@ export function ObjectCardFrame(props: {
           </button>
         )}
         {props.action}
-        <ArtifactOperationBadge operation={props.operation} />
+        {props.badge === null ? null : (
+          <ArtifactOperationBadge
+            operation={props.badge.operation}
+            label={props.badge.label}
+          />
+        )}
       </ArtifactCardHeaderRow>
     </div>
   );
@@ -849,7 +858,6 @@ function ObjectArtifactCard(props: ObjectArtifactCardProps) {
       icon={<StaticEpicNodeIcon type={kind} className="size-3.5" />}
       title={openTitle}
       struck={unavailable}
-      struckLabel={undefined}
       kindLine={
         unavailable
           ? `${EPIC_NODE_LABELS[kind]} · Unavailable`
@@ -863,7 +871,10 @@ function ObjectArtifactCard(props: ObjectArtifactCardProps) {
         isDragging,
       }}
       action={null}
-      operation={props.operation}
+      badge={{
+        operation: props.operation,
+        label: artifactOperationVerb(props.operation),
+      }}
     />
   );
 }
@@ -876,7 +887,10 @@ function ArtifactCardInert(props: MarkdownArtifactCardSegmentProps) {
       data-testid="artifact-card-inert"
       className="flex w-full items-center gap-2 rounded-md border border-border/60 px-2.5 py-2 text-left text-ui-sm"
     >
-      <ArtifactOperationBadge operation={props.operation} />
+      <ArtifactOperationBadge
+        operation={props.operation}
+        label={artifactOperationVerb(props.operation)}
+      />
       <span className="min-w-0 flex-1 truncate">
         {title ?? EPIC_NODE_LABELS[props.artifactKind]}
       </span>
@@ -1022,7 +1036,10 @@ function ArtifactCardSegmentContent(props: MarkdownArtifactCardSegmentProps) {
         change={change}
         openTitle={openTitle}
       />
-      <ArtifactOperationBadge operation={operation} />
+      <ArtifactOperationBadge
+        operation={operation}
+        label={artifactOperationVerb(operation)}
+      />
     </>
   );
 

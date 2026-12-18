@@ -20,18 +20,14 @@ export const SIDE_STRIP_MAX_WIDTH_PX = 400;
 export const SIDE_STRIP_MAX_WIDTH_CLASS = "max-w-[40vw]";
 /**
  * When the strip owns the title bar (macOS, left) the expanded strip is never
- * narrower than its leading inset plus the title row's controls and its room
- * to drag: five 1.75rem buttons (back, forward, the bell, History, the
- * collapse toggle), the environment switcher's icon at its widest (2.5rem,
- * with a count), the bell and History's 0.125rem gap, four 0.25rem gaps and
- * the 0.5rem trailing inset (12.875rem in all), plus 24px to drag the window
- * by and the 2px a roomier form needs to spare before it takes over
- * (`TOP_ROW_HYSTERESIS_PX`), so the icon is drawn at the floor however the
- * row got there; and never under 232px past the inset, at any interface
- * size. The controls are in rem and the drag room in px, so the floor holds
- * at every type size. The inset is the traffic lights' while the window shows
- * them (it shrinks when the inspector docks left and takes them), and the
- * row's own 0.5rem in full screen, where they are hidden.
+ * narrower than its leading inset plus 12.875rem and 26px, and never under
+ * 232px past the inset at any interface size: room for the title row's five
+ * 1.75rem buttons (back, forward, the bell, History, the collapse toggle),
+ * their gaps and the 0.5rem trailing inset, with the rest left to drag the
+ * window by. The controls are in rem and the drag room in px, so the floor
+ * holds at every type size. The inset is the traffic lights' while the window
+ * shows them (it shrinks when the inspector docks left and takes them), and
+ * the row's own 0.5rem in full screen, where they are hidden.
  */
 export const SIDE_STRIP_TITLE_ROW_MIN_WIDTH_CLASS = cn(
   "min-w-[calc(0.5rem_+_max(232px,_12.875rem_+_26px))]",
@@ -133,6 +129,13 @@ export const SIDE_STRIP_ARRIVAL_GLOW_MS = 600;
  * the row's own padding.
  */
 export const SIDE_TAB_LEADING_CLASS = "size-4 me-2";
+/**
+ * A fixed row over the task list (Home, a Settings tab): its icon on the row's
+ * padding, where a task title starts, and its title after an 8px gap, in a
+ * task row's title tone, so the rows read as the list's own.
+ */
+export const SIDE_FIXED_ROW_ICON_CLASS = "size-4 me-2";
+export const SIDE_FIXED_ROW_TONE = { title: "normal", detail: null } as const;
 export const SIDE_TAB_TITLE_CLASS = "text-[0.8125rem] leading-4";
 export const SIDE_TAB_TRAILING_CLASS = "min-w-5 h-5";
 export const SIDE_TAB_ACTIVE_CLASS = "bg-foreground/8";
@@ -223,9 +226,8 @@ export const PIP_FILL: Readonly<Record<MeterPip, string>> = {
 export const STRIP_AGENT_GROUP_CLASS =
   "flex flex-col ms-2 border-s border-foreground/15 dark:border-border/70";
 /**
- * A task list section's factories, or its tasks: flush with the list's own
- * rows under the section's header, a step apart as the list spaces its
- * children.
+ * A task list section's rows: flush with the list's own rows under the
+ * section's header, a step apart as the list spaces its children.
  */
 export const TASK_LIST_SECTION_ROWS_CLASS = "flex flex-col gap-0.5";
 /**
@@ -345,6 +347,12 @@ export const SIDE_TAB_TITLE_INPUT_CLASS =
 export const SIDE_TAB_ROW_PLACEHOLDER_CLASS = "h-8 w-full rounded-lg";
 /** The 8px inline inset of the top block's rows. */
 export const SIDE_STRIP_INSET_CLASS = "px-2";
+/**
+ * How long the pointer rests on a control above the list (the top block's,
+ * the list's "Tasks" line's) before its label shows: longer than the app's,
+ * because the pointer crosses them on its way to the list.
+ */
+export const SIDE_STRIP_TOP_LABEL_DELAY_MS = 700;
 /** The foot: 8px around and between its controls. */
 export const SIDE_STRIP_FOOT_CLASS = "gap-2 p-2";
 /**

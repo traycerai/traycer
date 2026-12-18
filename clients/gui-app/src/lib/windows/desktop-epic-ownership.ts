@@ -1,14 +1,26 @@
 import type {
   DesktopOwnershipClaimResult,
+  DesktopOwnershipReleaseResult,
   DesktopWindowsBridge,
 } from "@/lib/windows/types";
 
 let desktopWindowsBridge: DesktopWindowsBridge | null = null;
+let readAdmission: (() => number | undefined) | undefined;
 
 export function setDesktopEpicOwnershipBridge(
   bridge: DesktopWindowsBridge | null,
 ): void {
   desktopWindowsBridge = bridge;
+  readAdmission = undefined;
+}
+
+export function setOwnershipAdmission(read: () => number | undefined): void {
+  readAdmission = read;
+}
+
+/** The admission a claim or release from this window is sent with now. */
+export function currentOwnershipAdmission(): number | undefined {
+  return readAdmission?.();
 }
 
 export function getDesktopEpicOwnershipBridge(): DesktopWindowsBridge | null {
@@ -18,16 +30,19 @@ export function getDesktopEpicOwnershipBridge(): DesktopWindowsBridge | null {
 export async function claimDesktopEpicOwnership(
   tabId: string,
   epicId: string,
-): Promise<DesktopOwnershipClaimResult> {
+): Promise<DesktopOwnershipClaimResult & { admission?: number | undefined }> {
   if (desktopWindowsBridge === null) return { ok: true };
-  return desktopWindowsBridge.ownership.claim(tabId, epicId);
+  const admission = readAdmission?.();
+  const { ownership } = desktopWindowsBridge;
+  return { ...(await ownership.claim(tabId, epicId, admission)), admission };
 }
 
 export async function releaseDesktopEpicOwnership(
   tabId: string,
-): Promise<void> {
+  admission: number | undefined,
+): Promise<DesktopOwnershipReleaseResult | void> {
   if (desktopWindowsBridge === null) return;
-  await desktopWindowsBridge.ownership.release(tabId);
+  return desktopWindowsBridge.ownership.release(tabId, admission);
 }
 
 export async function releaseDesktopEpicOwnershipForEpic(
@@ -35,10 +50,13 @@ export async function releaseDesktopEpicOwnershipForEpic(
 ): Promise<void> {
   if (desktopWindowsBridge === null) return;
   const bridge = desktopWindowsBridge;
+  const token = readAdmission?.();
   const entries = await bridge.ownership.snapshot();
+  if (bridge !== desktopWindowsBridge || token !== readAdmission?.()) return;
+  const { ownership } = bridge;
   await Promise.all(
     entries.flatMap((entry) =>
-      entry.epicId === epicId ? [bridge.ownership.release(entry.tabId)] : [],
+      entry.epicId === epicId ? [ownership.release(entry.tabId, token)] : [],
     ),
   );
 }

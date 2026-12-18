@@ -25,7 +25,6 @@ type KindedRecord = ChatRecordSummaryV17 &
 const HOST = "host-of-the-lane";
 const OWNER = "owner-1";
 const OLD_CHAT = "chat-old";
-const NEW_CHAT = "chat-new";
 
 function result(
   overrides: Partial<ChatMigrationResultFrame>,
@@ -40,7 +39,7 @@ function result(
     outcome: "done",
     reason: null,
     kindlessAreUpdating: false,
-    exemptChatIds: [],
+    chatCreateReadiness: "ready",
     uncheckedChatIds: [],
     setAsideChatIds: [],
     counts: { labelled: 0, unchecked: 0, setAside: 0, waiting: 0 },
@@ -119,7 +118,14 @@ function powersOf(rig: LaneRig, chatId: string): ChatPowers {
 describe("a chat's powers through the status apply path", () => {
   it("a chat the result names takes that reason before its record arrives and after", async () => {
     const rig = await openWindow();
-    await deliver(rig, result({ uncheckedChatIds: [named(OLD_CHAT)] }));
+    await deliver(
+      rig,
+      result({
+        uncheckedChatIds: [
+          { ...named(OLD_CHAT), reason: "no-evidence" as const },
+        ],
+      }),
+    );
     expect(powersOf(rig, OLD_CHAT)).toBe("unchecked");
 
     await holdRecords(rig, [kindless(OLD_CHAT)]);
@@ -163,7 +169,9 @@ describe("a chat's powers through the status apply path", () => {
       result({
         seq: 2,
         runId: 7,
-        uncheckedChatIds: [named("chat-unchecked")],
+        uncheckedChatIds: [
+          { ...named("chat-unchecked"), reason: "no-evidence" as const },
+        ],
         setAsideChatIds: [named("chat-set-aside")],
         counts: { labelled: 1, unchecked: 1, setAside: 1, waiting: 0 },
       }),
@@ -218,39 +226,5 @@ describe("a chat's powers through the status apply path", () => {
 
     await deliver(rig, held);
     expect(powersOf(rig, OLD_CHAT)).toBe("set-aside");
-  });
-
-  it("a chat made while the chats are held is exempt in the window that made it and in one already open, whichever of its record and exemption arrives first", async () => {
-    const creating = await openWindow();
-    const other = await openWindow();
-    const heldFrame = result({
-      seq: 1,
-      outcome: "waiting-for-next-open",
-      kindlessAreUpdating: true,
-    });
-    const exempting = result({
-      seq: 2,
-      outcome: "waiting-for-next-open",
-      kindlessAreUpdating: true,
-      exemptChatIds: [named(NEW_CHAT)],
-    });
-    for (const window of [creating, other]) {
-      await holdRecords(window, [kindless(OLD_CHAT)]);
-      await deliver(window, heldFrame);
-    }
-
-    // The creating window has the record before the restatement.
-    await holdRecords(creating, [kindless(OLD_CHAT), kindless(NEW_CHAT)]);
-    expect(powersOf(creating, NEW_CHAT)).toBe("updating");
-    await deliver(creating, exempting);
-
-    // The other window has the restatement before the record.
-    await deliver(other, exempting);
-    await holdRecords(other, [kindless(OLD_CHAT), kindless(NEW_CHAT)]);
-
-    for (const window of [creating, other]) {
-      expect(powersOf(window, NEW_CHAT)).toBe("full");
-      expect(powersOf(window, OLD_CHAT)).toBe("updating");
-    }
   });
 });

@@ -2,6 +2,7 @@ import { useMatch } from "@tanstack/react-router";
 import { useEffect, useLayoutEffect, type ReactNode } from "react";
 import { EpicRouteSessionBody } from "@/components/epic-canvas/epic-route-session-body";
 import { MobileEpicHeaderActionsBinder } from "@/components/epic-canvas/mobile/epic-mobile-header-actions";
+import { ArtifactFolderActivationBridge } from "@/components/epic-canvas/sidebar/epic-sidebar-artifact-tree";
 import { EpicSidebarColumn } from "@/components/epic-canvas/sidebar/epic-sidebar-column";
 import { remeasureTileSurfaceGeometry } from "@/components/epic-canvas/surface-host/tile-surface-geometry-coordinator";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
@@ -109,6 +110,7 @@ export function EpicSurface(props: EpicSurfaceProps) {
                   effects below unmounted. Self-gates on mobile, so desktop
                   registers nothing either way. */}
                 <MobileEpicHeaderActionsBinder tabId={props.tabId} />
+                <ArtifactFolderActivationBridge tabId={props.tabId} />
                 <EpicSurfaceSheets
                   tabId={props.tabId}
                   sidebarSide={sidebarSide}
@@ -133,7 +135,10 @@ export function EpicSurface(props: EpicSurfaceProps) {
                   viewTabId={props.tabId}
                   surfaceVisible={activity.visible}
                 />
-                <BotSettingsDialogMount epicId={props.epicId} />
+                <BotSettingsDialogMount
+                  epicId={props.epicId}
+                  usageActive={Boolean(activity.focused && routeMatches)}
+                />
               </SimulatorCatalogProvider>
             </BrowserSessionsProvider>
           </EpicViewTabContext.Provider>

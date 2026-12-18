@@ -34,6 +34,7 @@ import {
   SplitSquareHorizontal,
   SplitSquareVertical,
   Trash2,
+  ArrowLeftRight,
   X,
 } from "lucide-react";
 import { LayoutGroup, useReducedMotion, type Transition } from "motion/react";
@@ -64,7 +65,6 @@ import {
   setUnwrittenBotDetailedView,
   useCourierDetailedView,
 } from "@/stores/courier/courier-detailed-view-store";
-import { isUnwritten } from "@/lib/bots-in-tasks/unused-chat";
 import { revealedPanelRowOf } from "@/components/task-bots/task-panel/task-panel-reveal";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { useThreadTabTitle } from "./use-thread-tab-title";
@@ -665,7 +665,7 @@ const NO_SESSION_SUBSCRIBE = (): (() => void) => () => {};
 /**
  * Whether the chat is a bot's, not a thread, and the session its tile
  * instance selected has loaded with nothing in it and nothing of this
- * window's on its way (`isUnwritten`): a first message still sending is
+ * window's on its way: a first message still sending is
  * not empty. `false` while nothing is loaded, and before the tile has
  * selected a session: what is not known here is not empty.
  */
@@ -687,7 +687,15 @@ function useIsEmptyBotChat(chat: ActiveChatTile): boolean {
     handle === null ? NO_SESSION_SUBSCRIBE : handle.store.subscribe,
     () => {
       if (handle === null) return false;
-      return isUnwritten(handle.store.getState());
+      const state = handle.store.getState();
+      return (
+        state.snapshotLoaded &&
+        state.messages.length === 0 &&
+        state.transcriptWindow.rowCount === 0 &&
+        state.queue.items.length === 0 &&
+        state.pendingUserMessages.length === 0 &&
+        Object.keys(state.pendingActions).length === 0
+      );
     },
   );
 }
@@ -869,7 +877,7 @@ function useTabRenameControl(args: {
     epicId,
     terminalHostClient,
   );
-  const threadTitle = useThreadTabTitle(epicId, tab);
+  const threadTitle = useThreadTabTitle(tab);
   const liveTitle = threadTitle ?? fallbackDisplayTitle.display;
   useRecordTitleWriteThrough(
     tab,
@@ -1631,6 +1639,7 @@ function renderFixedTabIcon(
       return (
         <GitPullRequest className="size-3.5 shrink-0 text-muted-foreground" />
       );
+    case "chat-draft":
     case "blank":
       return <FilePlus className="size-3.5 shrink-0 text-muted-foreground" />;
     case "managed-command-output":
@@ -1647,6 +1656,10 @@ function renderFixedTabIcon(
       return <Lock className="size-3.5 shrink-0 text-muted-foreground" />;
     case "deleted-artifacts":
       return <Trash2 className="size-3.5 shrink-0 text-muted-foreground" />;
+    case "agent-conversation":
+      return (
+        <ArrowLeftRight className="size-3.5 shrink-0 text-muted-foreground" />
+      );
     case "simulator":
       return <Smartphone className="size-3.5 shrink-0 text-muted-foreground" />;
     default:

@@ -38,6 +38,7 @@ import {
   type ListedSkill,
 } from "@/lib/skill-store/skill-store-answers";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { useSkillChangeLinesStore } from "@/stores/notifications/skill-change-lines-store";
 import {
   skillReviewFeedId,
   useSkillReviewRequests,
@@ -110,7 +111,6 @@ function proposal(
       description: null,
       places: [{ kind: "environment" }],
       changedAt: at,
-      usedInstead: null,
     },
     waiting: [waitingChange({ version, name, at, by: byBot("Scribe") })],
   }) as ListedSkill;
@@ -212,7 +212,7 @@ function listResult(answer: ListAnswer): SkillsRequestResult {
   return {
     kind: "answered",
     status: 200,
-    text: JSON.stringify({ skills: answer.skills }),
+    text: JSON.stringify({ newSkillsFrozen: false, skills: answer.skills }),
   };
 }
 
@@ -227,7 +227,8 @@ function installSkills(harness: TeamPageHarness): void {
     // A round left running by the previous test must not count as this one.
     if (mine !== session) return { kind: "no_response" };
     if (route === "write") {
-      writes.push(operationOf(body));
+      const operation = operationOf(body);
+      writes.push(operation);
       if (holdWrites) {
         await new Promise<void>((resolve) => {
           heldWrites.push(resolve);
@@ -236,7 +237,7 @@ function installSkills(harness: TeamPageHarness): void {
       return {
         kind: "answered",
         status: 200,
-        text: JSON.stringify({ outcome: "live" }),
+        text: JSON.stringify({ outcome: "live", skillId: operation.skillId }),
       };
     }
     if (route !== "list") return { kind: "answered", status: 404, text: null };
@@ -374,7 +375,7 @@ function AcceptChange(props: {
       type="button"
       onClick={() => {
         const change = props.skill.waiting[0];
-        settle.mutate({ choice: "accept", change });
+        settle.mutate({ choice: "accept", change, frozen: null });
       }}
     >
       Accept
@@ -406,6 +407,7 @@ afterEach(() => {
   __resetDocumentVisibilitySubscribersForTests();
   viewer.current = "";
   useSkillReviewRequestsStore.setState({ userId: null, requests: [] });
+  useSkillChangeLinesStore.setState({ userId: null, lines: [] });
   signOut();
 });
 
@@ -567,7 +569,6 @@ describe("the bell's skill requests", () => {
         description: null,
         places: [{ kind: "environment" }],
         changedAt: 2_000,
-        usedInstead: null,
       },
       waiting: [
         waitingChange({

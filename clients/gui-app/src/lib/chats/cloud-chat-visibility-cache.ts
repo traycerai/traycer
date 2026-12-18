@@ -2,8 +2,8 @@ import type { QueryClient } from "@tanstack/react-query";
 import type {
   CloudChatSummary,
   CloudChatVisibility,
-  ListCloudChatsResponse,
 } from "@traycer/protocol/host/epic/cloud-chat";
+import type { ListCloudChatsResponseV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import { cloudChatListQueryKey } from "@/lib/chats/cloud-chat-list-cache";
 import { cloudChatQueryKeys } from "@/lib/query-keys/cloud-chat-query-keys";
 
@@ -41,7 +41,7 @@ export function reconcileCloudChatSummary(
   },
 ): void {
   if (args.hostId === null || args.viewerUserId.length === 0) return;
-  queryClient.setQueryData<ListCloudChatsResponse>(
+  queryClient.setQueryData<ListCloudChatsResponseV13>(
     cloudChatListQueryKey({
       hostId: args.hostId,
       viewerUserId: args.viewerUserId,
@@ -69,7 +69,7 @@ export function applyOwnCloudChatVisibility(
   },
 ): void {
   if (args.hostId === null || args.viewerUserId.length === 0) return;
-  queryClient.setQueryData<ListCloudChatsResponse>(
+  queryClient.setQueryData<ListCloudChatsResponseV13>(
     cloudChatListQueryKey({
       hostId: args.hostId,
       viewerUserId: args.viewerUserId,

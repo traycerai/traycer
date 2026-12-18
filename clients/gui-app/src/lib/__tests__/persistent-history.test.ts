@@ -2,12 +2,34 @@ import {
   createMemoryHistory,
   type RouterHistory,
 } from "@tanstack/react-router";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createPersistentMemoryHistory,
   getHistoryController,
   type PersistentHistoryController,
 } from "../persistent-history";
+import { bindAccountPreferences } from "@/lib/persist/preference-storage";
+
+// A history listens for its window's account until destroyed, so every history
+// a case makes is destroyed after it.
+const created = vi.hoisted(() => [] as Array<{ readonly destroy: () => void }>);
+vi.mock("../persistent-history", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../persistent-history")>();
+  return {
+    ...actual,
+    createPersistentMemoryHistory: (
+      initialRoute: string | null,
+      windowId: string | null,
+    ) => {
+      const history = actual.createPersistentMemoryHistory(
+        initialRoute,
+        windowId,
+      );
+      created.push(history);
+      return history;
+    },
+  };
+});
 
 function storageKey(windowId: string): string {
   return `traycer-gui-app:last-route:${windowId}`;
@@ -79,7 +101,62 @@ beforeEach(() => {
   window.sessionStorage.clear();
 });
 
+afterEach(() => {
+  for (const history of created.splice(0)) history.destroy();
+});
+
 describe("createPersistentMemoryHistory", () => {
+  it("clears legacy History filters while retaining the desktop stack cursor and unrelated href data", () => {
+    const legacyHref =
+      "/epics?historyQuery=private&historySort=title-asc&campaign=keep#results";
+    const currentHref = "/draft/draft-a";
+    window.localStorage.setItem(
+      storageKey("window-a"),
+      JSON.stringify({ entries: [legacyHref, currentHref], index: 1 }),
+    );
+
+    const history = createPersistentMemoryHistory(null, "window-a");
+    const controller = controllerOf(history);
+
+    expect(controller.getEntries()).toEqual([
+      "/epics?campaign=keep#results",
+      currentHref,
+    ]);
+    expect(controller.getIndex()).toBe(1);
+    expect(readPersisted("window-a")).toEqual({
+      entries: ["/epics?campaign=keep#results", currentHref],
+      index: 1,
+    });
+
+    history.back();
+    expect(controller.getIndex()).toBe(0);
+    expect(history.location.pathname).toBe("/epics");
+    expect(history.location.search).toBe("?campaign=keep");
+    expect(history.location.hash).toBe("#results");
+
+    const committedSearch =
+      "/epics?historyQuery=private-write&campaign=keep#write";
+    history.push(committedSearch);
+    expect(controller.getEntries()[1]).toBe(committedSearch);
+    expect(readPersisted("window-a")).toEqual({
+      entries: ["/epics?campaign=keep#results", "/epics?campaign=keep#write"],
+      index: 1,
+    });
+  });
+
+  it("keeps search from a newly arriving shell History link", () => {
+    const externalHref =
+      "/epics?historyQuery=shared-link&historyScope=messages&campaign=keep#incoming";
+
+    const history = createPersistentMemoryHistory(externalHref, "window-a");
+
+    expect(history.location.pathname).toBe("/epics");
+    expect(history.location.search).toBe(
+      "?historyQuery=shared-link&historyScope=messages&campaign=keep",
+    );
+    expect(history.location.hash).toBe("#incoming");
+  });
+
   it("treats bare landing as an explicit shell override", () => {
     window.localStorage.setItem(
       storageKey("window-a"),
@@ -1225,5 +1302,299 @@ describe("PersistentHistoryController", () => {
       ]);
       expect(controller.getIndex()).toBe(1);
     });
+  });
+});
+
+describe("History filters follow the account that saved them", () => {
+  const ACCOUNT_A = "history-filter-account-a";
+  const ACCOUNT_B = "history-filter-account-b";
+  const FILTERED =
+    "/epics?historyQuery=private&historyScope=messages&campaign=keep";
+  const STRIPPED = "/epics?historyScope=messages&campaign=keep";
+  const TAIL = "/draft/draft-a";
+
+  function bindAccount(accountId: string | null): void {
+    bindAccountPreferences(
+      accountId === null ? null : { accountId, legacyEmail: null },
+    );
+  }
+
+  function savedAccount(windowId: string): string | null {
+    const raw = window.localStorage.getItem(storageKey(windowId));
+    const parsed: unknown = raw === null ? null : JSON.parse(raw);
+    return typeof parsed === "object" &&
+      parsed !== null &&
+      "account" in parsed &&
+      typeof parsed.account === "string"
+      ? parsed.account
+      : null;
+  }
+
+  /** A window's stack saved under `accountId`, its cursor on the filtered entry. */
+  function saveFilteredStack(windowId: string, accountId: string): void {
+    bindAccount(accountId);
+    const history = seedStack(windowId, [FILTERED, TAIL]);
+    history.back();
+    history.destroy();
+    expect(readPersisted(windowId)).toEqual({
+      entries: [FILTERED, TAIL],
+      index: 0,
+    });
+    expect(savedAccount(windowId)).toBe(accountId);
+  }
+
+  afterEach(() => {
+    bindAccount(null);
+  });
+
+  it("puts the filters back in place once the account that saved them is known, keeping the current entry's key", () => {
+    saveFilteredStack("window-a", ACCOUNT_A);
+    bindAccount(null);
+
+    const history = createPersistentMemoryHistory(null, "window-a");
+    const controller = controllerOf(history);
+    expect(controller.getEntries()).toEqual([STRIPPED, TAIL]);
+    const key = readEntryKeyOf(history.location.state);
+    const keys = controller.getEntryKeys();
+
+    bindAccount(ACCOUNT_A);
+
+    expect(controller.getEntries()).toEqual([FILTERED, TAIL]);
+    expect(history.location.search).toBe(
+      "?historyQuery=private&historyScope=messages&campaign=keep",
+    );
+    expect(readEntryKeyOf(history.location.state)).toBe(key);
+    expect(controller.getEntryKeys()).toEqual(keys);
+    expect(savedAccount("window-a")).toBe(ACCOUNT_A);
+  });
+
+  it("gives another account a stack with no filters, on disk too", () => {
+    saveFilteredStack("window-a", ACCOUNT_A);
+    bindAccount(null);
+
+    const history = createPersistentMemoryHistory(null, "window-a");
+    bindAccount(ACCOUNT_B);
+
+    expect(controllerOf(history).getEntries()).toEqual([STRIPPED, TAIL]);
+    expect(readPersisted("window-a")).toEqual({
+      entries: [STRIPPED, TAIL],
+      index: 0,
+    });
+    expect(savedAccount("window-a")).toBe(ACCOUNT_B);
+  });
+
+  it("leaves the marked stack on disk while the window's account is not known", () => {
+    saveFilteredStack("window-a", ACCOUNT_A);
+    bindAccount(null);
+
+    const history = createPersistentMemoryHistory(null, "window-a");
+    history.push("/epics/epic-a/tab-a");
+
+    expect(readPersisted("window-a")).toEqual({
+      entries: [FILTERED, TAIL],
+      index: 0,
+    });
+    expect(savedAccount("window-a")).toBe(ACCOUNT_A);
+  });
+
+  it("never hands one account's filters to the next account in the same session, and gives them back to the first on its return", () => {
+    saveFilteredStack("window-a", ACCOUNT_A);
+    const live = createPersistentMemoryHistory(null, "window-a");
+    expect(controllerOf(live).getEntries()).toEqual([FILTERED, TAIL]);
+
+    bindAccount(ACCOUNT_B);
+    live.push("/draft/draft-b");
+    const next = createPersistentMemoryHistory(null, "window-a");
+
+    expect(
+      controllerOf(next)
+        .getEntries()
+        .some((href) => href.includes("historyQuery")),
+    ).toBe(false);
+    expect(savedAccount("window-a")).toBe(ACCOUNT_B);
+
+    window.localStorage.clear();
+    saveFilteredStack("window-b", ACCOUNT_A);
+    const mirror = createPersistentMemoryHistory(null, "window-b");
+    expect(controllerOf(mirror).getEntries()).toEqual([FILTERED, TAIL]);
+  });
+
+  it("discards remembered mark and held filters on a bare landing shell override", () => {
+    bindAccount(ACCOUNT_A);
+    seedStack("window-a", [TAIL, FILTERED]).destroy();
+    expect(savedAccount("window-a")).toBe(ACCOUNT_A);
+    bindAccount(null);
+
+    const history = createPersistentMemoryHistory("/", "window-a");
+    const controller = controllerOf(history);
+    expect(window.localStorage.getItem(storageKey("window-a"))).toBeNull();
+
+    history.push(STRIPPED);
+    expect(readPersisted("window-a")).toEqual({
+      entries: ["/", STRIPPED],
+      index: 1,
+    });
+    expect(savedAccount("window-a")).toBeNull();
+
+    bindAccount(ACCOUNT_A);
+
+    expect(controller.getEntries()).toEqual(["/", STRIPPED]);
+    expect(history.location.search).toBe(
+      "?historyScope=messages&campaign=keep",
+    );
+    expect(readPersisted("window-a")).toEqual({
+      entries: ["/", STRIPPED],
+      index: 1,
+    });
+    expect(savedAccount("window-a")).toBe(ACCOUNT_A);
+  });
+
+  it("keeps held filters aligned when capping an oversized persisted marked stack", () => {
+    bindAccount(null);
+    const oversized = Array.from({ length: 105 }, (_unused, i) =>
+      i === 102 ? FILTERED : `/epics/epic-${i}/tab-${i}`,
+    );
+    window.localStorage.setItem(
+      storageKey("window-a"),
+      JSON.stringify({
+        entries: oversized,
+        index: oversized.length - 1,
+        account: ACCOUNT_A,
+      }),
+    );
+
+    const history = createPersistentMemoryHistory(null, "window-a");
+    const controller = controllerOf(history);
+    expect(controller.getEntries().length).toBe(100);
+    expect(controller.getEntries()[97]).toBe(STRIPPED);
+    const keys = controller.getEntryKeys();
+
+    bindAccount(ACCOUNT_A);
+
+    expect(controller.getEntries().length).toBe(100);
+    expect(controller.getEntries()[97]).toBe(FILTERED);
+    expect(controller.getEntryKeys()).toEqual(keys);
+    expect(savedAccount("window-a")).toBe(ACCOUNT_A);
+    expect(readPersisted("window-a")?.entries[97]).toBe(FILTERED);
+  });
+
+  it("collapses adjacent duplicates created when stripping A's History entries on A to B switch", () => {
+    bindAccount(ACCOUNT_A);
+    const history = seedStack("window-a", [
+      "/epics?historyQuery=foo",
+      "/epics?historyQuery=bar",
+    ]);
+    const controller = controllerOf(history);
+    const currentKey = readEntryKeyOf(history.location.state);
+    const onControllerChange = vi.fn();
+    controller.subscribe(onControllerChange);
+
+    bindAccount(ACCOUNT_B);
+
+    expect(controller.getEntries()).toEqual(["/epics"]);
+    expect(controller.getIndex()).toBe(0);
+    expect(controller.canGoBack()).toBe(false);
+    expect(controller.getEntryKeys()).toEqual([currentKey]);
+    expect(readEntryKeyOf(history.location.state)).toBe(currentKey);
+    expect(history.location.state.__TSR_index).toBe(0);
+    expect(onControllerChange).toHaveBeenCalledTimes(1);
+    expect(readPersisted("window-a")).toEqual({
+      entries: ["/epics"],
+      index: 0,
+    });
+    expect(savedAccount("window-a")).toBe(ACCOUNT_B);
+  });
+
+  it("does not misapply held filters after pre-bind prune and forward-drop push, while restoring exact surviving entries", () => {
+    const FILTERED_0 = "/epics?historyQuery=first&campaign=0";
+    const STRIPPED_0 = "/epics?campaign=0";
+    const DEAD = "/draft/dead";
+    const FILTERED_1 = "/epics?historyQuery=second&campaign=1";
+    const STRIPPED_1 = "/epics?campaign=1";
+    const FILTERED_2 = "/epics?historyQuery=third&campaign=keep";
+    const STRIPPED_2 = "/epics?campaign=keep";
+
+    bindAccount(null);
+    window.localStorage.setItem(
+      storageKey("window-a"),
+      JSON.stringify({
+        entries: [FILTERED_0, DEAD, FILTERED_1, FILTERED_2],
+        index: 2,
+        account: ACCOUNT_A,
+      }),
+    );
+
+    const history = createPersistentMemoryHistory(null, "window-a");
+    const controller = controllerOf(history);
+    expect(controller.getEntries()).toEqual([
+      STRIPPED_0,
+      DEAD,
+      STRIPPED_1,
+      STRIPPED_2,
+    ]);
+    const survivingKey = controller.getEntryKeys()[2];
+
+    // Prune shifts FILTERED_1 from index 2 -> 1; pushing drops forward entry
+    // FILTERED_2 and inserts a brand-new entry with the same stripped href.
+    expect(controller.prune((href) => href === DEAD)).toBe(true);
+    history.push(STRIPPED_2);
+    expect(controller.getEntries()).toEqual([
+      STRIPPED_0,
+      STRIPPED_1,
+      STRIPPED_2,
+    ]);
+    const pushedKey = controller.getEntryKeys()[2];
+
+    bindAccount(ACCOUNT_A);
+
+    expect(controller.getEntries()).toEqual([
+      FILTERED_0,
+      FILTERED_1,
+      STRIPPED_2,
+    ]);
+    expect(controller.getEntryKeys()[1]).toBe(survivingKey);
+    expect(controller.getEntryKeys()[2]).toBe(pushedKey);
+  });
+
+  it("preserves an explicit shell initialRoute with historyQuery when B resolves over A's persisted stack", () => {
+    bindAccount(ACCOUNT_A);
+    seedStack("window-a", [FILTERED, TAIL]).destroy();
+    bindAccount(null);
+
+    const INCOMING = "/epics?historyQuery=shell-link&campaign=incoming";
+    const history = createPersistentMemoryHistory(INCOMING, "window-a");
+    const controller = controllerOf(history);
+    expect(controller.getEntries()).toEqual([STRIPPED, TAIL, INCOMING]);
+
+    bindAccount(ACCOUNT_B);
+
+    expect(controller.getEntries()).toEqual([STRIPPED, TAIL, INCOMING]);
+    expect(history.location.search).toBe(
+      "?historyQuery=shell-link&campaign=incoming",
+    );
+    expect(savedAccount("window-a")).toBe(ACCOUNT_B);
+  });
+
+  it("keeps distinct held-query History entries separate when pruning a dead entry between them before account resolution", () => {
+    const FILTERED_ALPHA = "/epics?historyQuery=alpha";
+    const FILTERED_BETA = "/epics?historyQuery=beta";
+    const DEAD = "/draft/dead";
+
+    bindAccount(ACCOUNT_A);
+    seedStack("window-a", [FILTERED_ALPHA, DEAD, FILTERED_BETA]).destroy();
+    bindAccount(null);
+
+    const history = createPersistentMemoryHistory(null, "window-a");
+    const controller = controllerOf(history);
+    expect(controller.getEntries()).toEqual(["/epics", DEAD, "/epics"]);
+
+    expect(controller.prune((href) => href === DEAD)).toBe(true);
+    expect(controller.getEntries()).toEqual(["/epics", "/epics"]);
+
+    bindAccount(ACCOUNT_A);
+
+    expect(controller.getEntries()).toEqual([FILTERED_ALPHA, FILTERED_BETA]);
+    expect(history.location.search).toBe("?historyQuery=beta");
+    expect(savedAccount("window-a")).toBe(ACCOUNT_A);
   });
 });

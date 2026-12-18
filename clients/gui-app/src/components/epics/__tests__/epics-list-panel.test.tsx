@@ -186,7 +186,6 @@ import {
   openStoreForTest,
   type OpenedStoreForTest,
 } from "@/stores/epics/open-epic/test-support/open-store-for-test";
-import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import { useTabsStore } from "@/stores/tabs/store";
 import type { EpicCanvasState, EpicViewTab } from "@/stores/epics/canvas/types";
 import { createEmptyCanvas } from "@/stores/epics/canvas/canvas-state";
@@ -198,6 +197,7 @@ import {
 import { holdEpicBatchDelete } from "@/hooks/epic/__tests__/hold-epic-batch-delete";
 import { ownTaskLabel } from "@/__tests__/organization-label-fixtures";
 import { EPIC_DELETE_ACCOUNT_CHANGED_MESSAGE } from "@/hooks/epic/use-epic-batch-delete-mutation";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
 });
@@ -622,23 +622,11 @@ const TEST_ACCESS_HOST_ID = "host-local-first-delete-race";
 const TEST_ACCESS_USER_ID = "user-1";
 const TEST_ACCESS_CANVAS: EpicCanvasState = createEmptyCanvas();
 
-const testAccessStreamFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => {},
-  awareness: () => {},
-  applyArtifactRoomUpdate: () => {},
-  artifactRoomAwareness: () => {},
-  retryMigration: () => {},
-  close: () => {},
-});
-
 function openAccessSession(epicId: string): OpenedStoreForTest {
   const handle = openStoreForTest({
     epicId,
     userId: null,
-    factories: {
-      streamClientFactory: testAccessStreamFactory,
-      laneSelection: null,
-    },
+    factories: silentLaneFactories(),
     writeCommand: null,
   });
   __getOpenEpicRegistryForTests().acquire(epicId, () => handle);

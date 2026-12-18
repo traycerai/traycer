@@ -47,22 +47,35 @@ export function useSandboxSettingsStatus(sandbox: SandboxSummary | null) {
       ? sandboxSettingsEvidence(query.data?.items ?? [], false)
       : readiness.failure;
   // A receipt can change in the cache before React renders the next poll.
-  function readyNow(): boolean {
-    if (supported !== true) return legacyReady;
+  function statusNow(): SandboxSettingsStatusNow {
+    if (supported !== true) return legacyReady ? "ready" : "pending";
     const current = cache.get<typeof query.data>(query.entryHash)?.state.data;
-    return current !== undefined && sandboxSettingsReadiness(current).ready;
+    if (current === undefined) return "pending";
+    return sandboxSettingsReadiness(current).ready ? "ready" : "unready";
+  }
+  function readyNow(): boolean {
+    return statusNow() === "ready";
   }
   return {
     ...query,
     ready: readiness.ready,
     failure,
     readyNow,
+    statusNow,
     legacyReady,
     episode: episode.identity,
   };
 }
 
-/** Identity of one settings-read episode: host registration, wake start, admission stamp and account. */
+export type SandboxSettingsStatusNow = "ready" | "unready" | "pending";
+
+let nextSettingsEpisodeToken = 0;
+const settingsEpisodeByHost = new Map<
+  string,
+  { readonly identity: string; readonly token: number }
+>();
+
+/** Monotonic per-host settings episode token across host registration, wake start, admission stamp and account changes. */
 export function sandboxSettingsEpisode(
   sandbox: SandboxSummary | null,
   host: Pick<
@@ -71,7 +84,7 @@ export function sandboxSettingsEpisode(
   > | null,
   userId: string | null | undefined,
 ): string {
-  return JSON.stringify([
+  const identity = JSON.stringify([
     sandbox?.hostId,
     sandbox?.state === "awake",
     sandbox?.lastTransitionAt,
@@ -81,6 +94,13 @@ export function sandboxSettingsEpisode(
     host?.transportDialability,
     userId,
   ]);
+  const hostId = sandbox?.hostId;
+  if (!hostId) return identity;
+  const current = settingsEpisodeByHost.get(hostId);
+  if (current?.identity === identity) return `${hostId}:${current.token}`;
+  const token = ++nextSettingsEpisodeToken;
+  settingsEpisodeByHost.set(hostId, { identity, token });
+  return `${hostId}:${token}`;
 }
 
 /** Cache identity fences both a prior mount's evidence and requests from an earlier wake. */

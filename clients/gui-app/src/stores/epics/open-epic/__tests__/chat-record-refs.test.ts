@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
-  noopStreamClientFactory,
   signedInViewerId,
   streamedChatRecord,
 } from "@/components/chat/__tests__/agent-reference-chip-support";
@@ -18,6 +17,7 @@ import {
   type ChatRecordRefRow,
   type ChatRecordRefs,
 } from "../chat-record-refs";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 function row(
   chatId: string,
@@ -31,6 +31,7 @@ function row(
     title: `title ${chatId}`,
     publicId,
     pendingMove: false,
+    runSettingsSummary: null,
   };
 }
 
@@ -114,6 +115,24 @@ describe("chatRecordRefsFromSnapshot", () => {
     const held = snapshot(EMPTY_CHAT_RECORD_REFS, rows, 0);
 
     expect(snapshot(held, [...rows], 0)).toBe(held);
+  });
+
+  it("replaces the raw harness even when both listings are unknown", () => {
+    const source = row("chat-a", "owner-1", "pub-a");
+    const first = snapshot(
+      EMPTY_CHAT_RECORD_REFS,
+      [{ ...source, runSettingsSummary: "future-harness-a" }],
+      0,
+    );
+    const updated = snapshot(
+      first,
+      [{ ...source, runSettingsSummary: "future-harness-b" }],
+      0,
+    );
+
+    expect(
+      updated.byKey[chatRecordKey("owner-1", "chat-a")].runSettingsSummary,
+    ).toBe("future-harness-b");
   });
 
   it("keeps pendingMove on the ref of every row it carries", () => {
@@ -300,10 +319,7 @@ describe("the open-epic store's chat references", () => {
     return openStoreForTest({
       epicId: EPIC,
       userId: null,
-      factories: {
-        streamClientFactory: noopStreamClientFactory,
-        laneSelection: null,
-      },
+      factories: silentLaneFactories(),
       writeCommand: null,
     });
   }

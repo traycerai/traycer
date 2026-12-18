@@ -49,7 +49,7 @@ function chat(overrides: Partial<ChatProjection>): ChatProjection {
 }
 
 function mountTask(rows: readonly ChatProjection[]): void {
-  const session = newEmptyEpicSession("epic-live", "host-a");
+  const session = newEmptyEpicSession("epic-live", "host-a").handle;
   session.store.setState({
     chats: {
       allIds: rows.map((row) => row.id),

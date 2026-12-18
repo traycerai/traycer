@@ -41,7 +41,6 @@ import {
   disposeOpenEpicListings,
   listTaskLight,
   listedRefRow,
-  noopStreamClientFactory,
   openEpicListing,
   referencedAgent,
 } from "@/components/chat/__tests__/agent-reference-chip-support";
@@ -77,6 +76,7 @@ import {
 } from "@/stores/epics/task-loss-register-store";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 const TASK_ID = "6f1c2a9e-4b7d-4e21-9c3a-1d2e3f4a5b6c";
 /** A second task whose id shares its first 8 characters with `TASK_ID`. */
@@ -310,10 +310,7 @@ describe.each(ROWS)("task chips in an open epic on %s", (_where, boundary) => {
     const mounted = openStoreForTest({
       epicId: TASK_ID,
       userId: null,
-      factories: {
-        streamClientFactory: noopStreamClientFactory,
-        laneSelection: null,
-      },
+      factories: silentLaneFactories(),
       writeCommand: null,
     });
     mounted.store.setState((state) => ({

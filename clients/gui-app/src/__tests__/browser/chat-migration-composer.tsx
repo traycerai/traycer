@@ -17,12 +17,14 @@ import {
   guiHarnessOptionSchema,
 } from "@traycer/protocol/host/agent/gui/unary-schemas";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
-import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { Message } from "@traycer/protocol/persistence/epic/schemas";
 import { ChatTile } from "@/components/epic-canvas/renderers/chat-tile";
+import {
+  forgetChatCreatedHere,
+  noteChatCreatedHere,
+} from "@/lib/bots-in-tasks/created-here";
 import { Toaster } from "@/components/ui/sonner";
-import { createBotThread } from "@/lib/bots-in-tasks";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
@@ -46,8 +48,8 @@ import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-s
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import type { ChatMigrationResult } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
-import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import "@/lib/theme-applier";
 import "@/index.css";
 
@@ -56,18 +58,16 @@ import "@/index.css";
  *
  * The real `ChatTile` over the real chat session store and a real task store;
  * only the two transports are fakes: the chat's stream, which records the
- * frames the app sends, and the host's RPCs, which only refuse a new thread, as
- * a host does while the task's chats are in their old format. The model
+ * frames the app sends, and the host's RPCs, which this page needs none of. The model
  * catalog the composer sends with is seeded. The host serves Try again and
  * reporting is available. The tile decides for itself what a reason closes.
  *
- * `window.__migrationComposer` is the driver: `giveReason` writes the task's
- * migration result naming the chat, `endReason` the result that leaves it open, and `sent`
- * lists the frames sent to the chat's stream. The chat has no stated kind and
- * is open at load, because the task's result names it exempt; a reason
- * replaces that result, and `endReason` puts it back.
- * `browser-tests/chat-migration-composer.spec.ts` types into it and takes the
- * pictures of its screens.
+ * `window.__migrationComposer` is the driver: the chat starts with no stated
+ * kind and noted as created here so it is open at load; `giveReason` drops
+ * that note and writes the task's migration result naming the kindless chat,
+ * `endReason` labels it a bot with no reason, and `sent` lists the frames sent
+ * to the chat's stream. `browser-tests/chat-migration-composer.spec.ts` types
+ * into it and takes the pictures of its screens.
  */
 
 type Reason = "updating" | "unchecked" | "set-aside";
@@ -81,8 +81,6 @@ interface MigrationComposerDriver {
   readonly askQuestion: () => void;
   /** The chat's record comes to state that it is an agent's. */
   readonly labelAgent: () => void;
-  /** The person asks for a new thread under the chat. */
-  readonly startThread: () => void;
   readonly setDarkTheme: () => void;
 }
 
@@ -294,22 +292,10 @@ __setChatStreamClientFactoryForTests((_epicId, _chatId, callbacks) => {
   };
 });
 
-const noopEpicStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
-
 const SESSION = openStoreForTest({
   epicId: EPIC_ID,
   userId: OWNER_ID,
-  factories: {
-    streamClientFactory: noopEpicStreamClientFactory,
-    laneSelection: null,
-  },
+  factories: silentLaneFactories(),
   writeCommand: null,
 });
 handleHostIds.set(SESSION, HOST_ID);
@@ -323,23 +309,24 @@ const NO_REASON: ChatMigrationResult = {
   outcome: "done",
   reason: null,
   kindlessAreUpdating: false,
-  exemptChatIds: [],
+  chatCreateReadiness: "ready",
   uncheckedChatIds: [],
   setAsideChatIds: [],
   counts: { labelled: 0, unchecked: 0, setAside: 0, waiting: 0 },
 };
 
-// The result that leaves the chat open: it names the chat exempt, so a chat
-// with no stated kind takes a person's message. A reason REPLACES it.
-const OPEN: Partial<ChatMigrationResult> = { exemptChatIds: NAMED };
-
 const REASONS: Readonly<Record<Reason, Partial<ChatMigrationResult>>> = {
   updating: { kindlessAreUpdating: true },
-  unchecked: { uncheckedChatIds: NAMED },
+  unchecked: {
+    uncheckedChatIds: [
+      { ownerUserId: OWNER_ID, chatId: CHAT_ID, reason: "unreachable" },
+    ],
+  },
   "set-aside": { setAsideChatIds: NAMED },
 };
 
 let seq = 0;
+let revision = 0;
 
 function setResult(result: Partial<ChatMigrationResult>): void {
   seq += 1;
@@ -353,9 +340,8 @@ function setResult(result: Partial<ChatMigrationResult>): void {
   });
 }
 
-// The chat as the task lists it, on the status lane's host. With no stated
-// kind and no migration result it carries no reason.
-function listChat(chatKind: "agent" | null, revision: number): void {
+function listChat(chatKind: "bot" | "agent" | null): void {
+  revision += 1;
   SESSION.store.getState().applyChatRecords(
     [
       {
@@ -383,11 +369,17 @@ function listChat(chatKind: "agent" | null, revision: number): void {
     null,
   );
 }
-listChat(null, 1);
-setResult(OPEN);
+
+function endReason(): void {
+  listChat("bot");
+  setResult({});
+}
+
+listChat(null);
+noteChatCreatedHere(CHAT_ID);
+setResult({});
 
 recordNegotiatedHostManifest(HOST_ID, {
-  "epic.createChat": { major: 1, minor: 6, supportedMajors: [1] },
   "epic.retryChatMigration": { major: 1, minor: 0 },
 });
 useDesktopDialogStore.setState({ reportIssueAvailable: true });
@@ -399,6 +391,7 @@ function askQuestion(): void {
 }
 
 function giveReason(reason: Reason): void {
+  forgetChatCreatedHere(CHAT_ID);
   setResult(REASONS[reason]);
 }
 
@@ -469,17 +462,7 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
   new MockHostMessenger<HostRpcRegistry>({
     registry,
     requestId: () => `chat-migration-composer-${String(++requestCounter)}`,
-    handlers: {
-      "epic.createChat": () => {
-        throw new HostRpcError({
-          code: "TASK_UPDATING",
-          message: "The host refused this create. Nothing was changed.",
-          requestId: "chat-migration-composer-refused",
-          method: "epic.createChat",
-          fatalDetails: null,
-        });
-      },
-    },
+    handlers: {},
   });
 
 /** Holds the page back until the host client can send a request. */
@@ -559,10 +542,9 @@ createRoot(container).render(<RouterProvider router={router} />);
 window.__migrationComposer = {
   ready: true,
   giveReason,
-  endReason: () => setResult(OPEN),
+  endReason,
   sent: () => [...sentFrames],
   askQuestion,
-  labelAgent: () => listChat("agent", 2),
-  startThread: () => createBotThread(EPIC_ID, CHAT_ID, null),
+  labelAgent: () => listChat("agent"),
   setDarkTheme: () => useSettingsStore.getState().setTheme("dark"),
 };

@@ -9,6 +9,7 @@ import { toast } from "sonner";
 import { browserSessionsRefusal } from "@traycer-clients/shared/platform/browser-view";
 import { useBrowserSessionInventoryForHost } from "@/components/epic-canvas/renderers/use-browser-sessions";
 import type { BrowserSessionsState } from "@/lib/browser-view/sessions/browser-sessions-coordinator";
+import { openBrowserTabFromSessions } from "@/lib/browser-view/tiles/pending-browser-tab";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import {
   browserTabHostname,
@@ -244,8 +245,7 @@ export function useBrowserOpenerItems(
       return;
     }
     const hostId = inventory.hostId;
-    void inventory
-      .openTab(null, url)
+    void openBrowserTabFromSessions(inventory, null, url)
       .then((opened) => {
         openTileIntoTargetGroup({
           tabId: ctx.activeTabId,

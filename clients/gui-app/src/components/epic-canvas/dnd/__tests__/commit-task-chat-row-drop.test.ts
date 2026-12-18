@@ -17,11 +17,11 @@ import type {
   EpicCanvasTileRef,
   EpicNodeRef,
 } from "@/stores/epics/canvas/types";
-import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import type { ChatMigrationResult } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 import type { NavigateNestedFocus } from "@/lib/epic-nested-focus-navigation";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 const EPIC_ID = "epic-chat-row-drop";
 const HOST_ID = "host-h";
@@ -36,7 +36,7 @@ const SET_ASIDE_RESULT: ChatMigrationResult = {
   outcome: "done",
   reason: null,
   kindlessAreUpdating: false,
-  exemptChatIds: [],
+  chatCreateReadiness: "ready",
   uncheckedChatIds: [],
   setAsideChatIds: [{ ownerUserId: OWNER_ID, chatId: CHAT_ID }],
   counts: { labelled: 0, unchecked: 0, setAside: 1, waiting: 0 },
@@ -50,15 +50,6 @@ const INELIGIBLE_CHAT_CHANGES: ReadonlyArray<
   ["set aside", "set-aside"],
   ["no longer listed as a bot", "not-listed"],
 ];
-
-const noopStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
 
 const CHAT: ChatProjection = {
   id: CHAT_ID,
@@ -230,10 +221,7 @@ beforeAll(() => {
   const handle = openStoreForTest({
     epicId: EPIC_ID,
     userId: OWNER_ID,
-    factories: {
-      streamClientFactory: noopStreamClientFactory,
-      laneSelection: null,
-    },
+    factories: silentLaneFactories(),
     writeCommand: null,
   });
   handleHostIds.set(handle, HOST_ID);

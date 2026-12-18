@@ -49,7 +49,7 @@ const DONE: ChatMigrationResult = {
   outcome: "done",
   reason: null,
   kindlessAreUpdating: false,
-  exemptChatIds: [],
+  chatCreateReadiness: "ready",
   uncheckedChatIds: [],
   setAsideChatIds: [],
   counts: { labelled: 0, unchecked: 0, setAside: 0, waiting: 0 },
@@ -83,6 +83,7 @@ function renderCard(taskId: string): void {
             servingHostId: null,
             tabId: "tab-1",
             factoryBadge: null,
+            environmentName: null,
             close: {
               label: "Close",
               testId: "tab-close-task-1",
@@ -153,7 +154,11 @@ const READ_ONLY_ROWS = [
   },
   {
     why: "named unchecked",
-    result: { uncheckedChatIds: [{ ownerUserId: OWNER, chatId: "bot-1" }] },
+    result: {
+      uncheckedChatIds: [
+        { ownerUserId: OWNER, chatId: "bot-1", reason: "no-evidence" },
+      ],
+    },
     line: CHAT_POWERS_ROW_LINE.unchecked,
   },
   {

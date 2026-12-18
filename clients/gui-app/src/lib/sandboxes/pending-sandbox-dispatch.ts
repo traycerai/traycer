@@ -1,4 +1,4 @@
-import type { CreateChatResponseV12 } from "@traycer/protocol/host/epic/unary-schemas";
+import type { CreateChatResponseV17 } from "@traycer/protocol/host/epic/unary-schemas";
 import { mayHaveReachedHost } from "@traycer-clients/shared/host-transport/host-messenger";
 import { appLogger } from "@/lib/logger";
 import { isFieldRecord } from "@traycer-clients/shared/preference-field-edits";
@@ -52,10 +52,10 @@ export function pendingDispatchInFlight(id: string): boolean {
 
 interface PendingDispatchExecution {
   readonly environment: PendingSendFacts;
-  readonly create: () => Promise<CreateChatResponseV12>;
+  readonly create: () => Promise<CreateChatResponseV17>;
   readonly register: () => void;
   readonly refuse: () => void;
-  readonly finish: (response: CreateChatResponseV12) => void;
+  readonly finish: (response: CreateChatResponseV17) => void;
   readonly fail: (error: unknown) => void;
 }
 
@@ -82,7 +82,7 @@ export async function runPendingDispatch(
       null
     )
       return;
-    let response: CreateChatResponseV12;
+    let response: CreateChatResponseV17;
     try {
       response = await execution.create();
     } catch (error: unknown) {
@@ -152,9 +152,9 @@ interface MarkedPendingDispatchExecution {
   /** `issueCurrent` is read at the transport's issue boundary and each resend. */
   readonly create: (
     issueCurrent: () => boolean,
-  ) => Promise<CreateChatResponseV12>;
+  ) => Promise<CreateChatResponseV17>;
   readonly register: () => void;
-  readonly finish: (response: CreateChatResponseV12) => void;
+  readonly finish: (response: CreateChatResponseV17) => void;
   /** The legacy classification: whether a failed create was definitely refused. */
   readonly refusal: (error: unknown) => boolean;
   /** The legacy known refusal's report and what it says, once main recorded it. */
@@ -489,7 +489,7 @@ interface MarkedRun {
 }
 
 type MarkedCreateAnswer =
-  | { readonly answered: true; readonly response: CreateChatResponseV12 }
+  | { readonly answered: true; readonly response: CreateChatResponseV17 }
   | { readonly answered: false; readonly error: unknown };
 
 /** The run's boundary, written by main for a claim the kernel dispatches, and the record it reloaded. */
@@ -618,7 +618,7 @@ async function recordMarkedCreateFailure(
 /** The host accepted the claim: main records its receipt, and the UI finishes as legacy's does. */
 async function recordMarkedCreateReceipt(
   run: MarkedRun,
-  response: CreateChatResponseV12,
+  response: CreateChatResponseV17,
   plan: PendingSendTransition,
 ): Promise<void> {
   const { send, dispatch, execution, latch } = run;
@@ -697,7 +697,7 @@ function recordMarkedReceipt(
  */
 async function recordUnsavedMarkedReceipt(
   run: MarkedRun,
-  response: CreateChatResponseV12,
+  response: CreateChatResponseV17,
   recorded: "held" | "uncertain",
 ): Promise<void> {
   const { send, dispatch, execution, latch } = run;

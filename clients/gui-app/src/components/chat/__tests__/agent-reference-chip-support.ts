@@ -22,15 +22,13 @@ import { handleHostIds } from "@/lib/registries/epic-session-registry";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import type { ChatRecordDelta } from "@traycer-clients/shared/host-transport/chat-records-stream-client";
 import type { ChatRecordRefRow } from "@/stores/epics/open-epic/chat-record-refs";
-import type {
-  EpicStreamClientFactory,
-  OpenEpicStoreHandle,
-} from "@/stores/epics/open-epic/store";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import type {
   ArtifactProjection,
   ChatProjection,
 } from "@/stores/epics/open-epic/types";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 /**
  * What the agent-reference chip suites share: ids and the open task's list,
@@ -48,15 +46,6 @@ export const OPEN_TASK_ID = "5b4a3c2d-1e0f-4a9b-8c7d-6e5f4a3b2c1d";
 /** The storage id tiles are keyed by: not the public id the text names. */
 export const STORAGE_CHAT_ID = "chat-storage-1";
 export const OWNER_KEY = "owner-key-1";
-
-export const noopStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
 
 export function listTaskLight(id: string, title: string): ListTaskLight {
   return {
@@ -296,10 +285,7 @@ export function openEpicListing(listing: {
   const handle = openStoreForTest({
     epicId: OPEN_TASK_ID,
     userId: null,
-    factories: {
-      streamClientFactory: noopStreamClientFactory,
-      laneSelection: null,
-    },
+    factories: silentLaneFactories(),
     writeCommand: null,
   });
   openedListings.push(handle);
@@ -336,6 +322,8 @@ export function listedRefRow(row: {
   readonly ownerUserId: string;
   readonly publicId: string | null;
   readonly title: string;
+  /** The harness the row lists; none when the row names no harness. */
+  readonly runSettingsSummary?: string | null | undefined;
 }): ChatRecordRefRow {
   return {
     chatId: row.chatId,
@@ -344,6 +332,7 @@ export function listedRefRow(row: {
     title: row.title,
     publicId: row.publicId,
     pendingMove: false,
+    runSettingsSummary: row.runSettingsSummary ?? null,
   };
 }
 

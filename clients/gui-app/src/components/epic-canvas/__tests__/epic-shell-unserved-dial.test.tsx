@@ -1,5 +1,6 @@
 import { act, waitFor } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
+import { fakeDurableStreamTransports } from "@/lib/host/test-support/fake-durable-stream-transport";
 import {
   advance,
   FIRST_TASK,
@@ -24,7 +25,15 @@ describe("the pool dial an unserved card waits on", () => {
       teamOwned: false,
       route: "relay",
     } as const;
-    const { authority, endpoint, presentationKind } =
+    const transports = fakeDurableStreamTransports();
+    const openTransport = transports.opener;
+    transports.opener = (hostId) => {
+      const transport = openTransport(hostId);
+      if (hostId === computer.hostId)
+        transport.wsStreamClient.getMethodSupport = () => "supported";
+      return transport;
+    };
+    const { authority, endpoint, attempts, presentation } =
       await servedTasksLoseTheirPoolFloor(
         POOL_KEEPS_MISSING_THE_FLOOR,
         { computers: [computer] },
@@ -34,11 +43,23 @@ describe("the pool dial an unserved card waits on", () => {
       authority.connectComputer(computer.hostId);
       authority.finishReturnDamping();
     });
-    await waitFor(() => expect(presentationKind()).not.toBe("failed"));
+    await waitFor(() =>
+      expect(presentation()).toMatchObject({
+        kind: "establishing",
+        targetHostId: computer.hostId,
+      }),
+    );
     await advance(30_000);
-    await waitFor(() => expect(presentationKind()).toBe("failed"));
+    await waitFor(() =>
+      expect(presentation()).toMatchObject({
+        kind: "failed",
+        targetHostId: computer.hostId,
+      }),
+    );
+    const attemptsAtFailure = attempts.count;
     const socketsAtFailure = endpoint.sockets.length;
     await advance(120_000);
+    expect(attempts.count).toBe(attemptsAtFailure);
     expect(endpoint.sockets.length).toBe(socketsAtFailure);
   });
 

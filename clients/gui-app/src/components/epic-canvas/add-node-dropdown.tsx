@@ -32,6 +32,8 @@ export interface AddArtifactDropdownProps {
    * Optional set of kinds to omit from the dropdown.
    */
   excludeTypes: ReadonlyArray<EpicNodeKind> | undefined;
+  /** Runs as the menu closes, just before focus returns to the trigger. */
+  onCloseAutoFocus: ((event: Event) => void) | undefined;
 }
 
 /**
@@ -52,6 +54,7 @@ export function AddNodeDropdown(props: AddArtifactDropdownProps) {
     disabledTooltip,
     disabledTypes,
     excludeTypes,
+    onCloseAutoFocus,
   } = props;
   const visibleTypes =
     excludeTypes === undefined || excludeTypes.length === 0
@@ -93,6 +96,7 @@ export function AddNodeDropdown(props: AddArtifactDropdownProps) {
         avoidCollisions={placement === null || menuPlacement !== "header"}
         className="w-[min(90vw,11rem)]"
         data-testid={menuTestId}
+        onCloseAutoFocus={onCloseAutoFocus}
       >
         {visibleTypes.map((type) => {
           const itemDisabled = disabledTypes?.includes(type) ?? false;

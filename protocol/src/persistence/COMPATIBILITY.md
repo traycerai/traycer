@@ -197,11 +197,9 @@ receive the frozen event without the key through the negotiated-minor projection
 
 `epic.listCloudChats` 1.3 adds optional `chatKind` and `threadOf` to a listed
 row, copied from the cloud row the owning host wrote them to. No record changes:
-the host reads both from the server's row and stores nothing. A host below 1.3
-sends neither key, and a caller reads their absence as "not stated", never as a
-kind. The 1.2 row is unchanged. 1.3 is unreleased; if `main` reaches its own
-1.3 first, this line is renumbered above main's at the merge
-(`LIST_CLOUD_CHATS_KIND_MINOR`).
+the host reads both from the server's row and stores nothing. A caller reads
+their absence as "not stated", never as a kind. The line starts at 1.3: every
+peer that passes the compatibility epoch speaks it.
 
 ## Frozen epic-schema guard
 
@@ -916,3 +914,15 @@ since without its stamp it would draw as a second row of the agent's own call.
 No reader floor: an older chat-sync reader keeps the raw block,
 which its preserved variant re-emits verbatim. The legacy epic record is
 unchanged and never carries the key.
+
+### Trigger proposal (chat-sync 1.26)
+
+An optional `triggerProposal` on the host's own tool block describes one
+rule, its dismissal state and the set of installation keys the host observed
+or an explicit disconnected state. A reopened card must compare these keys
+with current offers before allowing a selection. A disconnected card first
+needs a connection decision. The block ID identifies the proposal. Older
+chat-sync readers preserve the raw block, so there is no reader floor. The
+legacy epic record is unchanged. Registered `chat.subscribe` lines keep
+their frozen leaves. Below 1.62, the host omits the
+completion and the row projection omits that block.

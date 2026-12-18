@@ -44,6 +44,7 @@ interface PopupGestureOpener {
 interface BrowserViewPopupOpener {
   readonly surface: BrowserViewEntryKey | null;
   readonly currentUrl: string;
+  readonly takeTileActivation: (() => boolean) | null;
 }
 
 interface BrowserViewPopupsOptions {
@@ -201,13 +202,11 @@ export class BrowserViewPopups {
           details.disposition === "background-tab"
             ? "background"
             : "foreground",
-        // PEEKED, not consumed: the native-popup gate below spends this same
-        // budget to decide whether a real popup may open, so consuming it
-        // here would deny that popup. This branch is reached BEFORE that gate
-        // precisely because a tile open is not a popup - which is also why
-        // the renderer had no way to tell a reader's click from a page's own
-        // script until this field existed.
-        openerHadUserGesture: this.hadRecentGuestGesture(gestureOpener),
+        // A tile guest knows which input was local. Its activation is
+        // independent of the gesture a native sign-in popup can consume.
+        openerHadUserGesture:
+          opener.takeTileActivation?.() ??
+          this.hadRecentGuestGesture(gestureOpener),
       });
       return { action: "deny" };
     }
@@ -293,7 +292,11 @@ export class BrowserViewPopups {
     });
     webContents.setWindowOpenHandler((details) =>
       this.handleWindowOpen(
-        { surface: popupOpener.surface, currentUrl: popupOpener.currentUrl },
+        {
+          surface: popupOpener.surface,
+          currentUrl: popupOpener.currentUrl,
+          takeTileActivation: null,
+        },
         details,
         webContents,
       ),

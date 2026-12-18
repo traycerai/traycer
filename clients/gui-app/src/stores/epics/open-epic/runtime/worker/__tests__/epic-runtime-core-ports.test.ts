@@ -65,9 +65,6 @@ function createSource(
     readBodyReplaySource: () => null,
     retryArtifactBody: () => {},
     setArtifactPublishedSeqDemand: () => {},
-    renameArtifact: () => false,
-    deleteArtifact: () => false,
-    reparentArtifact: () => false,
     beginRenameMutation: () => null,
     beginEpicTitleMutation: () => null,
     beginReparentMutation: () => null,
@@ -97,8 +94,6 @@ function createSource(
     enqueueWriteCommand: () => null,
     adoptReplacementWrites: () => false,
     readWriteCommandIntent: () => null,
-    encodeRootState: () => Promise.resolve(new Uint8Array()),
-    applyRootUpdate: () => Promise.resolve(false),
     detachTransport: () => {},
     dispose: () => {},
     ...overrides,
@@ -438,6 +433,10 @@ describe("commands.apply", () => {
     ports.commands.apply({ kind: "reproject-for-viewer-change", payload: {} });
     ports.commands.apply({ kind: "discard-unsynced-edits", payload: {} });
     ports.commands.apply({ kind: "request-fresh-snapshot", payload: {} });
+    ports.commands.apply({
+      kind: "request-fresh-snapshot",
+      payload: { hostChanged: true },
+    });
     ports.commands.apply({ kind: "retry-migration", payload: {} });
     ports.commands.apply({ kind: "retry-chat-migration", payload: {} });
     ports.commands.apply({
@@ -459,7 +458,8 @@ describe("commands.apply", () => {
       "republish()",
       "reproject()",
       "discardUnsyncedEdits()",
-      "requestFreshSnapshot()",
+      "requestFreshSnapshot(false)",
+      "requestFreshSnapshot(true)",
       "retryMigration()",
       "retryChatMigration()",
       'retryWriteCommand("cmd-1")',
@@ -506,6 +506,7 @@ describe("commands.apply", () => {
       parentChatId: null,
       title: "",
       ownerUserId: "user-1",
+      harnessId: "codex",
     };
 
     ports.commands.apply({
@@ -514,6 +515,31 @@ describe("commands.apply", () => {
     });
 
     expect(begun).toEqual([pending]);
+  });
+
+  it("drops a pending creation whose harness id is not a string", () => {
+    const begun: unknown[] = [];
+    const ports = buildPorts(
+      createSource({
+        beginPendingChatCreation: (pending) => begun.push(pending),
+      }),
+    );
+
+    ports.commands.apply({
+      kind: "begin-pending-chat-creation",
+      payload: {
+        pending: {
+          chatId: "chat-1",
+          hostId: "host-1",
+          parentChatId: null,
+          title: "",
+          ownerUserId: "user-1",
+          harnessId: false,
+        },
+      },
+    });
+
+    expect(begun).toEqual([]);
   });
 
   it("carries each retained creation that narrows and drops the rest", () => {

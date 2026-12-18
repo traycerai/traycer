@@ -1,9 +1,10 @@
 /**
  * Registry for system overlay kinds (history | settings).
  *
- * On a wide window both are only ever modals, open while the URL carries
+ * On a wide window both open as modals, open while the URL carries
  * `?settingsOverlay=` / `?historyOverlay=`. A `/settings/...` or `/epics`
- * path is the phone's page, and a wide window shows it as the modal instead.
+ * path is the phone's page, and a wide window shows it as the modal instead,
+ * unless the person moved the modal into a tab ("Open as a tab").
  *
  * This file centralises all overlay-specific dispatch so consumer code
  * can call `renderOverlayBody(active, onClose)` instead of switching on
@@ -50,6 +51,27 @@ export interface SystemOverlayModule<K extends SystemOverlayKind> {
    * so it is the only place a body can keep Escape from closing the frame.
    */
   readonly consumeEscape: () => boolean;
+  /**
+   * How the modal becomes its tab ("Open as a tab"), or `null` for an overlay
+   * that is only ever a modal.
+   */
+  readonly promotion: SystemOverlayPromotion | null;
+}
+
+export interface SystemOverlayPromotion {
+  /**
+   * Runs just before the modal is promoted into its tab, while the modal's
+   * body is still mounted - for state that has to survive the body
+   * unmounting and the tab's body mounting later.
+   */
+  readonly prepare: () => void;
+  /**
+   * Runs when a promotion that `prepare` prepared for is refused (the tab
+   * navigation's `onRejected`): the modal stays open, and no tab will arrive
+   * to take what was handed over, so any handoff marked there must end here -
+   * or it would outlive the modal's real close.
+   */
+  readonly abandon: () => void;
 }
 
 // ---------------------------------------------------------------------------
@@ -86,6 +108,13 @@ export function overlayMeta(active: SystemModalActive): {
 /** Whether the active overlay's body consumed an Escape the modal received. */
 export function overlayConsumesEscape(active: SystemModalActive): boolean {
   return SYSTEM_OVERLAYS[active.kind].consumeEscape();
+}
+
+/** How the active overlay becomes its tab, or `null` when it cannot. */
+export function overlayPromotion(
+  active: SystemModalActive,
+): SystemOverlayPromotion | null {
+  return SYSTEM_OVERLAYS[active.kind].promotion;
 }
 
 /**

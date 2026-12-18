@@ -5,11 +5,11 @@ import { uiQueryKeys } from "@/lib/query-keys/ui-query-keys";
 export {
   cloudQueryKeys,
   isCloudEpicTasksQueryKey,
-  isCurrentTasksPinTailQueryKey,
   isEpicPinReadingQueryKey,
 } from "@/lib/query-keys/cloud-query-keys";
 export {
   hostQueryKeys,
+  isEpicListPinnedQueryKey,
   isEpicTaskContextsQueryKey,
 } from "@/lib/query-keys/host-query-keys";
 export { uiQueryKeys } from "@/lib/query-keys/ui-query-keys";
@@ -129,6 +129,7 @@ export {
   sandboxQueryKeys,
 } from "@/lib/query-keys/sandbox-query-keys";
 export {
+  isSkillActivityOf,
   isSkillListOf,
   skillStoreMutationKeys,
   skillStoreQueryKeys,

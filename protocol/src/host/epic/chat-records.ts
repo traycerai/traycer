@@ -1,7 +1,3 @@
-import {
-  chatRunSettingsSchema,
-  chatRunSettingsSchemaPreProfileBinding,
-} from "@traycer/protocol/persistence/epic/foundation";
 import { z } from "zod";
 import { defineStreamRpcContract } from "@traycer/protocol/framework/versioned-stream-rpc";
 import { cloudChatVisibilitySchema } from "@traycer/protocol/host/epic/cloud-chat";
@@ -16,12 +12,8 @@ import {
 // partial WRITE from null-clobbering fields it never looked at. Parsing a
 // legacy record with it would fail the read outright.
 import {
-  agentModeSchema,
-  chatRunSettingsSchemaPreUltracode,
-  chatRunSettingsSchemaPreCommandCode,
-  guiHarnessIdSchema,
+  chatRunSettingsSchema,
   permissionModeSchema,
-  permissionModeSchemaPreAuto,
 } from "@traycer/protocol/persistence/epic/foundation";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import { chatAppearanceSchema } from "@traycer/protocol/host/epic/chat-appearance";
@@ -951,7 +943,7 @@ export type ChatRecordSummaryStreamV111 = z.infer<
 >;
 
 /**
- * `epic.getChatRunSettings@1.0` - ONE chat's full run-settings tuple.
+ * `epic.getChatRunSettings` - ONE chat's full run-settings tuple.
  *
  * ## Why a second read exists next to the row above
  *
@@ -1008,17 +1000,17 @@ export type GetChatRunSettingsRequest = z.infer<
   typeof getChatRunSettingsRequestSchema
 >;
 
-export const getChatRunSettingsResponseSchema = lazySchema(() =>
+export const getChatRunSettingsResponseSchemaV42 = lazySchema(() =>
   z.object({
-    settings: chatRunSettingsSchemaPreUltracode.nullable(),
+    settings: chatRunSettingsSchema.nullable(),
   }),
 );
-export type GetChatRunSettingsResponse = z.infer<
-  typeof getChatRunSettingsResponseSchema
+export type GetChatRunSettingsResponseV42 = z.infer<
+  typeof getChatRunSettingsResponseSchemaV42
 >;
 
 /**
- * `epic.getChatRunSettingsBatch@1.0` - the N-chat counterpart of the unary
+ * `epic.getChatRunSettingsBatch` - the N-chat counterpart of the unary
  * above. Same owner-scoped nulls, same store-first precedence, one round trip.
  *
  * Cap matches `epic.getTaskContexts` so id-batch methods share one number.
@@ -1039,220 +1031,20 @@ export type GetChatRunSettingsBatchRequest = z.infer<
   typeof getChatRunSettingsBatchRequestSchema
 >;
 
-export const getChatRunSettingsBatchEntrySchema = lazySchema(() =>
+export const getChatRunSettingsBatchEntrySchemaV22 = lazySchema(() =>
   z.object({
     chatId: z.string().min(1),
-    settings: chatRunSettingsSchemaPreUltracode.nullable(),
+    settings: chatRunSettingsSchema.nullable(),
   }),
 );
-export type GetChatRunSettingsBatchEntry = z.infer<
-  typeof getChatRunSettingsBatchEntrySchema
->;
 
-export const getChatRunSettingsBatchResponseSchema = lazySchema(() =>
+export const getChatRunSettingsBatchResponseSchemaV22 = lazySchema(() =>
   z.object({
-    entries: z.array(getChatRunSettingsBatchEntrySchema),
+    entries: z.array(getChatRunSettingsBatchEntrySchemaV22),
   }),
 );
-export type GetChatRunSettingsBatchResponse = z.infer<
-  typeof getChatRunSettingsBatchResponseSchema
->;
-
-/**
- * Frozen harness id set for `epic.getChatRunSettings@1.0`, as the v1.2.0 tags
- * (2026-08-24) shipped it.
- *
- * This method is the reason the freeze audit cannot stop at the three canonical
- * id-carrying methods: its response embeds the PERSISTED `guiHarnessIdSchema`
- * (`persistence/epic/foundation.ts`), a second, deliberately-independent copy of
- * the harness enum, and nothing about the method's name suggests a catalog. It
- * is also `degrade: unsupported` and outside `RELEASED_FLOOR`, so a plain
- * `bun run test` stays green - only the tag-based `protocol-compat` gate saw it,
- * which is exactly the shape of the Hermes A2A-profiles trap recorded in
- * `adding-a-harness.md`.
- *
- * `.extract()` off the live persisted enum rather than a hand-written list, the
- * same idiom `guiHarnessIdSchemaV70` uses in `agent/shared.ts`: removing an id
- * from the live enum then fails to compile here instead of silently narrowing a
- * released line. Do NOT add ids here - extend the persisted enum and let the
- * v2.0 line carry them.
- */
-export const chatRunSettingsHarnessIdSchemaV10 = lazySchema(() =>
-  guiHarnessIdSchema.extract([
-    "claude",
-    "codex",
-    "opencode",
-    "traycer",
-    "cursor",
-    "grok",
-    "qwen",
-    "kiro",
-    "droid",
-    "kimi",
-    "copilot",
-    "kilocode",
-    "openrouter",
-    "amp",
-    "devin",
-    "pi",
-    "hermes",
-    "omp",
-    "huggingface",
-  ]),
-);
-
-/**
- * Frozen `epic.getChatRunSettings@1.0` settings tuple. Hand-copied off
- * `chatRunSettingsSchemaPreUltracode` rather than `.extend()`ed from it, so a field added to
- * the persisted tuple cannot leak onto this released line - the same discipline
- * `providerLoginCapabilitySchemaV10` and `guiHarnessOptionBaseShapeV70` follow,
- * and for the same reason: pinning only the id over a LIVE body is a half
- * freeze.
- *
- * Keeps the persisted variant's `.default(...)` backstops verbatim (see the
- * import comment at the top of this file): this is a READ of a record that may
- * predate `serviceTier` / `profileId`, and the strict schema would fail it.
- *
- * `permissionMode` is pinned for the same half-freeze reason the id is: a v1.0
- * caller decodes this response against a three-mode enum, so an `auto` chat
- * read on that line would fail the whole response rather than one field. 2.0
- * below is RELEASED and carries the identical pin for the identical reason;
- * major 3 first carries `auto` through its frozen tuple. The separate current
- * line carries later additions.
- */
-export const chatRunSettingsSchemaV10 = lazySchema(() =>
-  z.object({
-    harnessId: chatRunSettingsHarnessIdSchemaV10,
-    model: z.string().min(1),
-    permissionMode: permissionModeSchemaPreAuto,
-    reasoningEffort: z.string().nullable(),
-    serviceTier: z.string().nullable().default(null),
-    agentMode: agentModeSchema,
-    profileId: z.string().nullable().default(null),
-  }),
-);
-export type ChatRunSettingsV10 = z.infer<typeof chatRunSettingsSchemaV10>;
-
-export const getChatRunSettingsResponseSchemaV10 = lazySchema(() =>
-  z.object({
-    settings: chatRunSettingsSchemaV10.nullable(),
-  }),
-);
-export type GetChatRunSettingsResponseV10 = z.infer<
-  typeof getChatRunSettingsResponseSchemaV10
->;
-
-/**
- * Frozen harness id set for `epic.getChatRunSettings@2.0`, as the `1.3.0` tags
- * shipped it - everything through Reasonix, before Antigravity.
- *
- * v2.0 was opened to carry the ids v1.0 froze off, and bound the live
- * persisted enum on the reading that it was the unreleased head. 1.3.0 was cut
- * from a branch that predates Antigravity, so the tag froze v2.0 here while
- * `main` widened the enum underneath it - the same trap one line down, which
- * is the argument for pinning a released line the moment it ships rather than
- * when the next id arrives.
- *
- * `.extract()` off the live persisted enum for the reason the V10 note gives:
- * removing an id upstream then fails to compile here instead of silently
- * narrowing a released line.
- */
-const chatRunSettingsHarnessIdSchemaV20 = lazySchema(() =>
-  guiHarnessIdSchema.extract([
-    "claude",
-    "codex",
-    "opencode",
-    "traycer",
-    "cursor",
-    "grok",
-    "qwen",
-    "kiro",
-    "droid",
-    "kimi",
-    "copilot",
-    "kilocode",
-    "openrouter",
-    "amp",
-    "devin",
-    "pi",
-    "hermes",
-    "omp",
-    "huggingface",
-    "reasonix",
-  ]),
-);
-
-/**
- * Frozen `epic.getChatRunSettings@2.0` settings tuple. Hand-copied off
- * `chatRunSettingsSchemaPreUltracode` for the same reason the V10 copy is: pinning only
- * the id over a LIVE body is a half freeze.
- */
-export const chatRunSettingsSchemaV20 = lazySchema(() =>
-  z.object({
-    harnessId: chatRunSettingsHarnessIdSchemaV20,
-    model: z.string().min(1),
-    // Pinned pre-`auto` for the same half-freeze reason the id is: 2.0 is
-    // RELEASED, so an `auto` chat read on that line would fail the whole
-    // response rather than one field. Major 3 first carries `auto` through
-    // its frozen tuple; later additions belong to the separate current line.
-    permissionMode: permissionModeSchemaPreAuto,
-    reasoningEffort: z.string().nullable(),
-    serviceTier: z.string().nullable().default(null),
-    agentMode: agentModeSchema,
-    profileId: z.string().nullable().default(null),
-  }),
-);
-export type ChatRunSettingsV20 = z.infer<typeof chatRunSettingsSchemaV20>;
-
-export const getChatRunSettingsResponseSchemaV20 = lazySchema(() =>
-  z.object({
-    settings: chatRunSettingsSchemaV20.nullable(),
-  }),
-);
-export type GetChatRunSettingsResponseV20 = z.infer<
-  typeof getChatRunSettingsResponseSchemaV20
->;
-
-/**
- * Frozen `epic.getChatRunSettings@3.0` response, as the 1.5.0 tags shipped it:
- * the settings tuple with `harnessId` pinned through Antigravity. 3.0 bound the
- * live tuple on the reading that it was the unreleased head, the same trap the
- * 1.0 and 2.0 notes above record. v4.0 is the head line.
- *
- * The tuple is `chatRunSettingsSchemaPreCommandCode`, shared with the other
- * released reads of a stored tuple rather than copied a third time here. It is
- * the first of these three lines able to spell `auto`.
- */
-export const getChatRunSettingsResponseSchemaV30 = lazySchema(() =>
-  z.object({
-    settings: chatRunSettingsSchemaPreCommandCode.nullable(),
-  }),
-);
-export type GetChatRunSettingsResponseV30 = z.infer<
-  typeof getChatRunSettingsResponseSchemaV30
->;
-
-/**
- * Frozen `epic.getChatRunSettingsBatch@1.0` entry and response, as the 1.5.0
- * tags shipped them. v2.0 carries the live tuple.
- */
-export const getChatRunSettingsBatchEntrySchemaV10 = lazySchema(() =>
-  z.object({
-    chatId: z.string().min(1),
-    settings: chatRunSettingsSchemaPreCommandCode.nullable(),
-  }),
-);
-export type GetChatRunSettingsBatchEntryV10 = z.infer<
-  typeof getChatRunSettingsBatchEntrySchemaV10
->;
-
-export const getChatRunSettingsBatchResponseSchemaV10 = lazySchema(() =>
-  z.object({
-    entries: z.array(getChatRunSettingsBatchEntrySchemaV10),
-  }),
-);
-export type GetChatRunSettingsBatchResponseV10 = z.infer<
-  typeof getChatRunSettingsBatchResponseSchemaV10
+export type GetChatRunSettingsBatchResponseV22 = z.infer<
+  typeof getChatRunSettingsBatchResponseSchemaV22
 >;
 
 /**
@@ -1633,66 +1425,3 @@ export const hostChatRecordsSubscribeV111 = defineStreamRpcContract({
   serverFrameSchema: hostChatRecordsSubscribeServerFrameSchemaV111,
   clientFrameSchema: hostChatRecordsSubscribeClientFrameSchemaV10,
 });
-
-export const getChatRunSettingsResponseSchemaV41 = lazySchema(() =>
-  getChatRunSettingsResponseSchema.extend({
-    settings: chatRunSettingsSchemaPreProfileBinding.nullable(),
-  }),
-);
-export type GetChatRunSettingsResponseV41 = z.infer<
-  typeof getChatRunSettingsResponseSchemaV41
->;
-export const getChatRunSettingsBatchEntrySchemaV21 = lazySchema(() =>
-  getChatRunSettingsBatchEntrySchema.extend({
-    settings: chatRunSettingsSchemaPreProfileBinding.nullable(),
-  }),
-);
-export const getChatRunSettingsBatchResponseSchemaV21 = lazySchema(() =>
-  getChatRunSettingsBatchResponseSchema.extend({
-    entries: z.array(getChatRunSettingsBatchEntrySchemaV21),
-  }),
-);
-export type GetChatRunSettingsBatchResponseV21 = z.infer<
-  typeof getChatRunSettingsBatchResponseSchemaV21
->;
-
-export function projectChatRunSettingsResponseBeforeUltracode(
-  response: GetChatRunSettingsResponseV41,
-): GetChatRunSettingsResponse {
-  if (response.settings === null) return response;
-  const { ultracode: _ultracode, ...settings } = response.settings;
-  return { settings };
-}
-export function projectChatRunSettingsBatchResponseBeforeUltracode(
-  response: GetChatRunSettingsBatchResponseV21,
-): GetChatRunSettingsBatchResponse {
-  return {
-    entries: response.entries.map((entry) => ({
-      chatId: entry.chatId,
-      ...projectChatRunSettingsResponseBeforeUltracode(entry),
-    })),
-  };
-}
-
-/** Portable provenance is absent on the released 4.1 / 2.1 read lines. */
-export const getChatRunSettingsResponseSchemaV42 = lazySchema(() =>
-  getChatRunSettingsResponseSchemaV41.extend({
-    settings: chatRunSettingsSchema.nullable(),
-  }),
-);
-export type GetChatRunSettingsResponseV42 = z.infer<
-  typeof getChatRunSettingsResponseSchemaV42
->;
-export const getChatRunSettingsBatchEntrySchemaV22 = lazySchema(() =>
-  getChatRunSettingsBatchEntrySchemaV21.extend({
-    settings: chatRunSettingsSchema.nullable(),
-  }),
-);
-export const getChatRunSettingsBatchResponseSchemaV22 = lazySchema(() =>
-  getChatRunSettingsBatchResponseSchemaV21.extend({
-    entries: z.array(getChatRunSettingsBatchEntrySchemaV22),
-  }),
-);
-export type GetChatRunSettingsBatchResponseV22 = z.infer<
-  typeof getChatRunSettingsBatchResponseSchemaV22
->;

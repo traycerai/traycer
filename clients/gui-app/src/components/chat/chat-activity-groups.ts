@@ -483,6 +483,7 @@ export function isMcpAppToolCall(call: {
 function isHostMadeCard(segment: ToolSegment): boolean {
   return (
     segment.connectorProposal !== undefined ||
+    segment.triggerProposal !== undefined ||
     segment.sandboxSetupProposal !== undefined ||
     segment.sandbox !== undefined ||
     segment.skillChange !== undefined

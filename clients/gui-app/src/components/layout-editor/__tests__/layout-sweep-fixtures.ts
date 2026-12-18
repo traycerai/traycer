@@ -11,7 +11,6 @@ import type { HostNotificationsIndicatorStateResponse } from "@traycer/protocol/
 import type { HostRpcRegistry, MessengerFactory } from "@/lib/host";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
-import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import {
   openStoreForTest,
   type OpenedStoreForTest,
@@ -30,6 +29,7 @@ import { tabItemId, type StripItem } from "@/stores/tabs/layout";
 import { useTabsStore } from "@/stores/tabs/store";
 import type { TabRef } from "@/stores/tabs/types";
 import type { LayoutSnapshot } from "@/lib/layout/layout-snapshot";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 /**
  * The fixed facts the layout sweep composes its windows from: the host boundary's
@@ -351,15 +351,6 @@ function chatNode(
   };
 }
 
-const noopStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
-
 /**
  * Epsilon's session: a real open-epic store with its agents in the tree and as
  * chats, registered so the strip names them, with the activity plane saying
@@ -369,10 +360,7 @@ export function openEpicSession(): OpenedStoreForTest {
   const handle = openStoreForTest({
     epicId: EPIC_SURFACE_ID,
     userId: null,
-    factories: {
-      streamClientFactory: noopStreamClientFactory,
-      laneSelection: null,
-    },
+    factories: silentLaneFactories(),
     writeCommand: null,
   });
   const nodeById: Record<string, TreeNode> = {};

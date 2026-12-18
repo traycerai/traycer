@@ -14,6 +14,7 @@ import {
 } from "@/hooks/bot-connectors/bot-connector-settings-client";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
+  botConnectorQueryKeys,
   isBotConnectorRead,
   type BotConnectorReadScope,
 } from "@/lib/query-keys";
@@ -144,7 +145,7 @@ export function sendBotConnectorRead<
   return sendBotConnectorCall(viewer.client, request, origin);
 }
 
-/** Every one of `bot`'s reads under `scope`, whatever it lists. */
+/** The bot's settings and any catalogue that may include it. */
 export function botConnectorReadsOf(
   scope: BotConnectorReadScope,
   bot: ConnectorBotKey,
@@ -165,6 +166,25 @@ export async function refreshBotConnectorReads(
   queryClient: QueryClient,
   filters: QueryFilters,
 ): Promise<void> {
+  // Ordinary triggers, mention choices and Slack bindings all settle by
+  // refreshing the bindings prefix. Include the catalogue even when the
+  // bot editor has already closed and its own query is inactive.
+  const key = filters.queryKey;
+  if (
+    key &&
+    !filters.exact &&
+    botConnectorQueryKeys.bindingsPrefix.every(
+      (part, index) => key[index] === part,
+    )
+  )
+    void refreshConnectorUsage(queryClient);
   await queryClient.cancelQueries(filters);
   await queryClient.invalidateQueries(filters);
+}
+
+/** A task loss can affect every account in a catalogue, including reads
+ * still in flight. Reset drops cached titles and cancels the old promise
+ * before asking active viewers again, even if the new read stays offline. */
+export function refreshConnectorUsage(client: QueryClient): Promise<void> {
+  return client.resetQueries({ queryKey: botConnectorQueryKeys.usagePrefix });
 }

@@ -3,7 +3,7 @@
  * mark, one lifetime. It lives while its handoff does, and ends on the
  * handoff's consumption and when the last tab of the task closes. The task's
  * snapshot, and the first chat's record in it, do not end it. Real controller and registry over a real in-process
- * runtime; only the stream edge is controlled.
+ * runtime; only the lane edge is controlled.
  */
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -17,12 +17,12 @@ import {
 import {
   closeTestEpicTab,
   defaultTestEpicSessionEnvironment,
-  deliverTestLegacyEpicSnapshot,
+  serveTestLaneEpicTask,
   installTestEpicSessionEnvironment,
-  installTestLegacyEpicStreamFactory,
+  installTestLaneEpicSessions,
   openTestEpicTab,
-  type ControlledTestEpicStream,
 } from "@/lib/registries/test-support/epic-session-controller-test-support";
+import type { LaneSessionDriver } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { resetFakeDurableStreamTransports } from "@/lib/host/test-support/fake-durable-stream-transport";
 import { __resetEpicParkingForTests } from "@/lib/epics/epic-parking";
@@ -96,13 +96,13 @@ async function openLoadedSession(): Promise<void> {
     readyComputers: ["host-a"],
     pool: "disabled",
   });
-  const streams: ControlledTestEpicStream[] = [];
-  installTestLegacyEpicStreamFactory(streams);
+  const sessions: LaneSessionDriver[] = [];
+  installTestLaneEpicSessions(sessions);
   openTestEpicTab(TAB_ID, EPIC_ID, "Synthetic task");
   getEpicSessionController().attachSurface(EPIC_ID, TAB_ID);
-  await waitFor(() => expect(streams).toHaveLength(1));
+  await waitFor(() => expect(sessions).toHaveLength(1));
   act(() => {
-    deliverTestLegacyEpicSnapshot(streams[0], "room-new-task-opening");
+    serveTestLaneEpicTask(sessions[0]);
   });
   await waitFor(() =>
     expect(__getOpenEpicRegistryForTests().peek(EPIC_ID)).not.toBeNull(),

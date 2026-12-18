@@ -1265,7 +1265,7 @@ vi.mock("@/components/ui/dropdown-menu", async () => ({
 
 // These broad panel cases cover provider settings, not the separate Details
 // drawer. Its subject gate is exercised with a real team environment in the
-// TeamProviders suite; keep this host-scoped harness from issuing an unrelated
+// EnvironmentProviderSource suite; keep this host-scoped harness from issuing an unrelated
 // environment lookup for every selected profile.
 vi.mock(
   "@/components/settings/details/use-provider-row-details-subject",
@@ -1520,19 +1520,19 @@ vi.mock(
     }),
   }),
 );
-// The team page has its own suite (`team-providers.test.tsx`); here it only
-// shows where a Providers link landed, and whether it was ever drawn: drawn,
-// it would take the link.
-const teamPage = vi.hoisted(() => ({ drawn: false }));
+// The environment page has its own suites (`team-providers.test.tsx` and
+// beside it); here it only shows where a Providers link landed, and whether it
+// was ever drawn: drawn, it would take the link.
+const environmentPage = vi.hoisted(() => ({ drawn: false }));
 vi.mock(
-  "@/components/settings/environment/team-providers",
+  "@/components/settings/environment/environment-provider-source",
   async (importOriginal) => ({
     ...(await importOriginal<
-      typeof import("@/components/settings/environment/team-providers")
+      typeof import("@/components/settings/environment/environment-provider-source")
     >()),
-    TeamProviders: () => {
-      teamPage.drawn = true;
-      return <div data-testid="team-providers-page" />;
+    EnvironmentProviderSource: () => {
+      environmentPage.drawn = true;
+      return <div data-testid="environment-providers-page" />;
     },
   }),
 );
@@ -2419,7 +2419,7 @@ beforeEach(() => {
 afterEach(() => {
   useSettingsEnvironmentPickStore.setState({ pick: null });
   useSettingsHostScopeStore.getState().reset();
-  teamPage.drawn = false;
+  environmentPage.drawn = false;
 });
 
 describe("<ProvidersSettingsPanel />", () => {
@@ -4040,7 +4040,7 @@ describe("<ProvidersSettingsPanel />", () => {
       hostId: "host-a",
       hostName: "host-a",
     });
-    expect(screen.queryByTestId("team-providers-page")).toBeNull();
+    expect(screen.queryByTestId("environment-providers-page")).toBeNull();
     await waitFor(() => {
       expect(providerMocks.startLoginMutate).toHaveBeenCalledWith(
         {
@@ -4124,7 +4124,7 @@ describe("<ProvidersSettingsPanel />", () => {
     expect(railProviderRow(/^Cursor/, false).getAttribute("aria-current")).toBe(
       "true",
     );
-    expect(teamPage.drawn).toBe(false);
+    expect(environmentPage.drawn).toBe(false);
   });
 
   /** host-a's status read: the read before the link fails, then `later`. */
@@ -4215,7 +4215,7 @@ describe("<ProvidersSettingsPanel />", () => {
       </QueryClientProvider>,
     );
 
-    await screen.findByTestId("team-providers-page");
+    await screen.findByTestId("environment-providers-page");
     expect(status.reads()).toBe(2);
     expect(useSettingsHostScopeStore.getState().pendingHostId).toBeNull();
     expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
@@ -5132,6 +5132,58 @@ describe("<ProvidersSettingsPanel />", () => {
     ).toBeDefined();
     expect(
       screen.getByRole("button", { name: "Add custom path" }),
+    ).toBeDefined();
+  });
+
+  it("offers the pack's version menu on the computer's own CLI & Args", () => {
+    providerMocks.listResult.data = {
+      providers: [
+        {
+          ...providerState({
+            providerId: "claude-code",
+            selected: { kind: "bundled" },
+            candidates: [
+              {
+                kind: "bundled",
+                path: "/opt/traycer/bin/claude",
+                version: "1.0.0",
+                available: true,
+                versionPending: false,
+              },
+            ],
+            envOverrides: [],
+            nativeCapabilities: {
+              supportedTabs: ["general", "env"],
+              mcp: null,
+              plugins: null,
+              skills: null,
+              modelProviders: null,
+            },
+          }),
+          packId: "claude-pack",
+          managedVersions: {
+            autoDownload: true,
+            pinnedVersion: null,
+            updateAvailable: null,
+            sharedWithProviders: [],
+            totalSizeBytes: null,
+            available: [],
+          },
+        },
+      ],
+    };
+
+    render(
+      <RunnerHostContext.Provider value={createRunnerHost()}>
+        <TooltipProvider>
+          <ProvidersSettingsPanel />
+        </TooltipProvider>
+      </RunnerHostContext.Provider>,
+    );
+    selectTab("CLI & Args");
+
+    expect(
+      screen.getByRole("button", { name: "claude-pack CLI version" }),
     ).toBeDefined();
   });
 

@@ -142,12 +142,19 @@ vi.mock("@/lib/host", () => {
     findById: () => null,
     onChange: () => ({ dispose: () => undefined }),
     getLocalHostId: () => null,
+    isRefreshing: () => false,
+    onRefreshStateChange: () => ({ dispose: () => undefined }),
   } satisfies Pick<
     HostDirectoryService,
-    "findById" | "onChange" | "getLocalHostId"
+    | "findById"
+    | "onChange"
+    | "getLocalHostId"
+    | "isRefreshing"
+    | "onRefreshStateChange"
   >;
   return {
     useHostBinding: () => ({
+      auth: null,
       directory: {
         selectById: mocks.selectHost,
         refresh: mocks.refreshDirectory,

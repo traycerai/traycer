@@ -11,6 +11,12 @@ import {
   type StoredReturnedSandbox,
 } from "@/lib/sandboxes/returned-sandbox";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  readTerminalRequest,
+  releaseTerminalRequestLive,
+  swapTerminalRequest,
+} from "@/lib/sandboxes/pending-stage-storage";
+import { suggestionIsEditable } from "@/components/composer/use-pool-sandbox-default";
 import { sandboxSetupStageTarget } from "@/lib/sandboxes/sandbox-setup-draft-stage";
 import {
   readStagedSandbox,
@@ -113,9 +119,10 @@ function landingSetupTarget(
 }
 
 /**
- * The landing composer: stages its open draft's returned sandbox, or a setup
- * draft's sandbox when none applies. Only the `active` one acts: retained
- * drafts share the window's surface.
+ * The landing composer: stages its open draft's returned sandbox, else the
+ * terminal request the draft saved (`readTerminalRequest`), else a setup
+ * draft's sandbox. Only the `active` one acts: retained drafts share the
+ * window's surface.
  */
 export function useLandingReturnedSandbox(
   surfaceKey: string,
@@ -123,24 +130,38 @@ export function useLandingReturnedSandbox(
   active: boolean,
 ): void {
   const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
-  const returned = useStoreWithEqualityFn(
+  const given = useStoreWithEqualityFn(
     useLandingDraftStore,
     (state) => landingReturnedSandbox(state.drafts, draftId, userId),
     sameStoredReturnedSandbox,
   );
-  const read = useCallback(
+  // Read for the draft shown, and again each time it is shown or the account
+  // changes (a teardown comes only with one): a retained draft reads nothing.
+  const saved = useMemo(
     () =>
-      landingReturnedSandbox(
-        useLandingDraftStore.getState().drafts,
-        draftId,
-        signedInUserId(),
-      ),
-    [draftId],
+      active && draftId !== null ? readTerminalRequest(userId, draftId) : null,
+    [active, draftId, userId],
   );
-  const forget = useCallback(() => {
-    if (draftId !== null)
-      useLandingDraftStore.getState().setDraftReturnedSandbox(draftId, null);
+  const returned = given ?? saved;
+  const read = useCallback(() => {
+    const signedIn = signedInUserId();
+    const drafts = useLandingDraftStore.getState().drafts;
+    return (
+      landingReturnedSandbox(drafts, draftId, signedIn) ??
+      (draftId === null ? null : readTerminalRequest(signedIn, draftId))
+    );
   }, [draftId]);
+  const forget = useCallback(() => {
+    if (draftId === null) return;
+    useLandingDraftStore.getState().setDraftReturnedSandbox(draftId, null);
+    // A pick in its place replaces the restored terminal request. This
+    // surface's own run lets go first; another window's live run keeps it.
+    const owner = saved?.userId ?? null;
+    if (saved === null || owner === null) return;
+    void releaseTerminalRequestLive(surfaceKey, null).then(() =>
+      swapTerminalRequest(owner, draftId, saved, null),
+    );
+  }, [draftId, saved, surfaceKey]);
   const setupTarget = useLandingDraftStore((state) =>
     landingSetupTarget(state.drafts, draftId, userId),
   );
@@ -166,6 +187,32 @@ export function useLandingReturnedSandbox(
     read,
     forget,
     setup,
+  });
+}
+
+const keepTerminalRequest = (): void => undefined;
+
+/**
+ * A task tab's terminal picker: stages the tab's saved terminal request
+ * (`readTerminalRequest`) while it holds no stage of its own, so a repeated
+ * Open terminal after a restart sends the same create key. A pick in its
+ * place, a handoff or a close ends that request in the staged store.
+ */
+export function useTaskTerminalRequest(surfaceKey: string): void {
+  const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
+  const returned = useMemo(
+    () => readTerminalRequest(userId, surfaceKey),
+    [surfaceKey, userId],
+  );
+  const read = useCallback(
+    () => readTerminalRequest(signedInUserId(), surfaceKey),
+    [surfaceKey],
+  );
+  useReturnedSandboxStage(surfaceKey, {
+    returned,
+    read,
+    forget: keepTerminalRequest,
+    setup: null,
   });
 }
 
@@ -223,8 +270,15 @@ function useReturnedSandboxStage(
   const teardowns = useStagedSandboxStore((state) => state.teardowns);
   useEffect(() => {
     // The live stores, not this render's: another composer or a pick may
-    // have moved since.
-    if (surfaceKey === null || readStagedSandbox(surfaceKey) !== null) return;
+    // have moved since. Only a pool suggestion gives way to the returned
+    // sandbox.
+    if (surfaceKey === null) return;
+    const existing = readStagedSandbox(surfaceKey);
+    if (
+      existing !== null &&
+      (returned === null || !suggestionIsEditable(existing))
+    )
+      return;
     const staged = useStagedSandboxStore.getState();
     if (returned === null) {
       // A setup draft's sandbox, fresh: its create key is the next send's.

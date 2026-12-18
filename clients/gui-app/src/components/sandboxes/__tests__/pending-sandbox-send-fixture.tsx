@@ -16,6 +16,7 @@ import {
   sandboxSettingsFailed,
   sandboxSettingsReady,
 } from "@traycer/protocol/host/sandbox-settings";
+import { HostRequestAbortedError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { useSyncExternalStore } from "react";
 import { installLegendListTestClock } from "@/components/chat/__tests__/legend-list-test-environment";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
@@ -69,10 +70,7 @@ import type {
   PendingChatMutationInput,
 } from "@/hooks/epic/use-epic-chat-mutations";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
-import type {
-  EpicStreamClientFactory,
-  OpenEpicStoreHandle,
-} from "@/stores/epics/open-epic/store";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import { RunnerHostContext } from "@/providers/runner-host-context";
 import { createFakeRunnerHost } from "../../../../__tests__/create-fake-runner-host";
@@ -145,6 +143,7 @@ import { PaneOpener } from "@/components/epic-canvas/canvas/pane-opener";
 import type { KeybindingRouter } from "@/lib/keybindings/dispatch";
 
 import type { HostOptions } from "@/components/settings/host-scope/use-host-options";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 // The canvas's modules extend dnd-kit's sensors when they load, so the
 // module keeps its real exports and only the hooks are replaced.
@@ -397,6 +396,8 @@ const mocks = vi.hoisted(() => ({
   createChatDeferred: null as Promise<CreateChatResponseV12> | null,
   /** Holds every pending-send create, then answers each with its own chat. */
   createChatGate: null as Promise<void> | null,
+  /** Simulates a `missing-attachment-bytes` re-upload window before redispatch. */
+  createChatMissingAttachmentRetry: null as Promise<void> | null,
   createChatRefusal: null as CreateChatResponseV12["refusal"] | null,
   openTile:
     vi.fn<(intent: unknown, provenance: NestedFocusProvenance) => void>(),
@@ -822,6 +823,30 @@ vi.mock("@/hooks/epic/use-epic-chat-mutations", () => ({
         return Promise.reject(mocks.createChatError);
       }
       if (mocks.createChatDeferred !== null) return mocks.createChatDeferred;
+      if (mocks.createChatMissingAttachmentRetry !== null) {
+        const retryGate = mocks.createChatMissingAttachmentRetry;
+        mocks.createChatMissingAttachmentRetry = null;
+        return retryGate.then(() => {
+          if (issueCurrent?.(client as never) === false) {
+            throw new HostRequestAbortedError({
+              message: "This send is no longer current.",
+              requestId: "client-cancelled",
+              method: "epic.createChat",
+              mayHaveDispatched: false,
+            });
+          }
+          mocks.wire.push("epic.createChat");
+          mocks.createChatCalls.push({
+            clientHostId: client === null ? null : client.hostId,
+            input,
+            issueGuarded: issueCurrent !== null,
+          });
+          return {
+            chatId: input.chatId,
+            initialTurnStarted: true,
+          };
+        });
+      }
       if (mocks.createChatGate !== null)
         return mocks.createChatGate.then(() => ({
           chatId: input.chatId,
@@ -1136,17 +1161,22 @@ vi.mock(
                 null);
           return actual.sandboxSettingsEpisode(row, host, userId);
         };
+        const statusNow = (): "ready" | "unready" | "pending" => {
+          if (mocks.settingsUnsupported) return "ready";
+          if (mocks.settingsStatus === undefined) return "pending";
+          return mocks.settingsReady &&
+            sandboxSettingsReady(mocks.settingsStatus.items)
+            ? "ready"
+            : "unready";
+        };
         return {
           // A failed item keeps the host's settings unready, as the real read does.
           ready:
             mocks.settingsUnsupported ||
             (mocks.settingsReady &&
               sandboxSettingsReady(mocks.settingsStatus?.items ?? [])),
-          readyNow: () =>
-            mocks.settingsUnsupported ||
-            (mocks.settingsReady &&
-              mocks.settingsStatus !== undefined &&
-              sandboxSettingsReady(mocks.settingsStatus.items)),
+          readyNow: () => statusNow() === "ready",
+          statusNow,
           legacyReady: mocks.settingsUnsupported,
           data: mocks.settingsStatus,
           episode: episode(),
@@ -1781,6 +1811,7 @@ beforeEach(() => {
   mocks.createChatError = null;
   mocks.createChatDeferred = null;
   mocks.createChatGate = null;
+  mocks.createChatMissingAttachmentRetry = null;
   mocks.createChatRefusal = null;
   mocks.openTile.mockReset();
   mocks.createSandbox.mockReset();
@@ -2026,15 +2057,6 @@ export async function reloadPendingSandboxStores(): Promise<void> {
   await usePendingSandboxSendStore.persist.rehydrate();
 }
 
-const noopStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
-
 /** The task's real open-epic store, its snapshot loaded or not, holding `chatIds`. */
 export function openTask(
   snapshotLoaded: boolean,
@@ -2044,10 +2066,7 @@ export function openTask(
     openStoreForTest({
       epicId: "epic-1",
       userId: null,
-      factories: {
-        streamClientFactory: noopStreamClientFactory,
-        laneSelection: null,
-      },
+      factories: silentLaneFactories(),
       writeCommand: null,
     }),
   );
