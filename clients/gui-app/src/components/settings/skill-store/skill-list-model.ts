@@ -2,11 +2,14 @@ import type { QueryState } from "@tanstack/react-query";
 import { collapseToSingleLine } from "@/lib/text/format-single-line";
 import {
   builtInIdOf,
+  isListedSkillCustomized,
+  skillModeOf,
   type Author,
   type DeletedSkill,
   type ListedSkill,
   type SkillInUse,
   type SkillList,
+  type SkillMode,
   type SkillOwner,
   type SkillPlace,
   type WaitingChange,
@@ -136,6 +139,16 @@ export interface ListRow {
     readonly id: string;
     readonly customized: boolean;
   } | null;
+  /** Set on a skill imported from a repository source. */
+  readonly source: {
+    readonly label: string;
+    readonly refKind: "branch" | "pinned";
+    readonly ref: string;
+    readonly commitSha: string;
+    readonly customized: boolean;
+  } | null;
+  readonly mode: SkillMode;
+  /** True only when the skill's setting is `Frozen` (the lock icon is never shown for `Follows`). */
   readonly frozen: boolean;
   readonly waiting: readonly WaitingChange[];
   /** Who made the text in use, and when; null for Traycer's text as the app ships it. */
@@ -195,11 +208,13 @@ export function listRows(
     const app = shippedById.get(id);
     if (app === undefined && skill.waiting.length === 0) continue;
     const { name } = skill.builtIn;
+    const mode = skillModeOf(skill);
     rows.push({
       ...asShipped({ id, name }, app?.description ?? "", skill.owner),
       skill,
       places: nonEmpty(skill.builtIn.places) ?? WHOLE_ENVIRONMENT,
-      frozen: skill.frozen,
+      mode,
+      frozen: mode === "frozen",
       waiting: skill.waiting,
       notInUse: notInUse(skill, skills),
       opens: followingOpens(skill, name),
@@ -285,6 +300,8 @@ function rowInUse(
   inUse: SkillInUse,
   skills: readonly ListedSkill[],
 ): ListRow {
+  const mode = skillModeOf(skill);
+  const customized = isListedSkillCustomized(skill);
   return {
     key: skill.skillId,
     skill,
@@ -297,7 +314,18 @@ function rowInUse(
       skill.builtIn === null
         ? null
         : { id: builtInIdOf(skill.builtIn), customized: true },
-    frozen: skill.frozen,
+    source:
+      skill.source === null
+        ? null
+        : {
+            label: skill.source.label,
+            refKind: skill.source.refKind,
+            ref: skill.source.ref,
+            commitSha: skill.source.commitSha,
+            customized,
+          },
+    mode,
+    frozen: mode === "frozen",
     waiting: skill.waiting,
     lastChange: { by: inUse.by, at: inUse.changedAt },
     notInUse: notInUse(skill, skills),
@@ -316,7 +344,7 @@ function notInUse(
   };
 }
 
-/** A built-in as the app ships it: frozen, applying to the whole environment, nothing waiting. */
+/** A built-in as the app ships it: follows Traycer, applying to the whole environment, nothing waiting. */
 function asShipped(
   builtIn: { readonly id: string; readonly name: string },
   description: string,
@@ -331,7 +359,9 @@ function asShipped(
     places: WHOLE_ENVIRONMENT,
     owner,
     builtIn: { id, customized: false },
-    frozen: true,
+    source: null,
+    mode: "follows",
+    frozen: false,
     waiting: [],
     lastChange: null,
     notInUse: null,

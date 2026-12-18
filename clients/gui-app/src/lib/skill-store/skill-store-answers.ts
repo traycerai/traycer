@@ -32,6 +32,22 @@ export type SavedByAgent = z.infer<typeof savedByAgentSchema>;
  * above the agent that did: its chat, null from a server from before it was
  * sent, and its name and saved look, null for a bot this person cannot open.
  */
+export const skillModeSchema = z.enum(["follows", "self-evolving", "frozen"]);
+export type SkillMode = z.infer<typeof skillModeSchema>;
+
+export const skillSourceRefKindSchema = z.enum(["branch", "pinned"]);
+export type SkillSourceRefKind = z.infer<typeof skillSourceRefKindSchema>;
+
+const skillSourceSchema = z.object({
+  label: z.string(),
+  refKind: skillSourceRefKindSchema,
+  ref: z.string(),
+  commitSha: z.string(),
+  subpath: z.string(),
+  settled: z.string(),
+});
+export type SkillSource = z.infer<typeof skillSourceSchema>;
+
 const authorSchema = z.object({
   person: z.string().nullable(),
   bot: z
@@ -43,6 +59,8 @@ const authorSchema = z.object({
     .nullable(),
   /** Traycer's own text; `person` and `bot` are then null. A server that predates built-ins leaves it out. */
   traycer: z.boolean().default(false),
+  /** Repository source (`owner/repo`) on an update recorded from a branch source. */
+  source: z.string().nullable().default(null),
   /**
    * Set when an agent's tool call made it; null for a person's own change,
    * Traycer's text, and anything saved before agents were recorded. A server
@@ -105,6 +123,7 @@ const waitingChangeSchema = z.object({
   changes: z
     .object({ text: z.boolean(), places: z.boolean() })
     .default({ text: true, places: false }),
+  sourceCommitSha: z.string().nullable().default(null),
 });
 export type WaitingChange = z.infer<typeof waitingChangeSchema>;
 
@@ -158,7 +177,9 @@ const listedSkillFields = {
   skillId: z.string(),
   owner: ownerSchema,
   frozen: z.boolean(),
-  /** This person may freeze it and settle what waits on it. Remove and Restore are anyone's; the store decides whether they wait. */
+  mode: skillModeSchema.optional(),
+  customized: z.boolean().optional(),
+  /** This person may change its setting and settle what waits on it. Remove and Restore are anyone's; the store decides whether they wait. */
   reviewer: z.boolean(),
   /** The shared version, the base of every write; null while nothing of the skill is shared. */
   shared: z.string().nullable(),
@@ -168,6 +189,8 @@ const listedSkillFields = {
    * copies were followed leaves it out, which reads as null.
    */
   followsBuiltIn: z.string().nullable().default(null),
+  /** Repository source when imported from GitHub; null for ordinary skills and built-ins. */
+  source: skillSourceSchema.nullable().default(null),
   /**
    * Set when this skill wins for no agent it reaches, a built-in that follows
    * the app included: the listed skill used instead. A server from before it
@@ -298,6 +321,8 @@ const historyVersionSchema = z.object({
    * that predates the field.
    */
   decided: z.enum(["accepted", "declined"]).nullable().default(null),
+  sourceCommitSha: z.string().nullable().default(null),
+  customized: z.boolean().default(false),
 });
 export type SkillHistoryVersion = z.infer<typeof historyVersionSchema>;
 
@@ -363,6 +388,14 @@ export const skillWrittenSchema = z.discriminatedUnion("outcome", [
   z.object({ outcome: z.literal("waiting"), skillId: z.string() }),
   z.object({ outcome: z.literal("frozen"), held: z.array(z.unknown()) }),
   z.object({ outcome: z.literal("unfrozen"), released: z.array(z.unknown()) }),
+  z.object({
+    outcome: z.literal("mode_set"),
+    skillId: z.string(),
+    mode: skillModeSchema,
+    reset: z.boolean().default(false),
+    held: z.array(z.unknown()).default([]),
+    released: z.array(z.unknown()).default([]),
+  }),
   // The first change to a built-in starts by adopting it: the answer names
   // the environment's copy and the version the change builds on.
   z.object({
@@ -451,3 +484,92 @@ export function isNewSkill(skill: ListedSkill): boolean {
     skill.shared === null && skill.inUse === null && skill.builtIn === null
   );
 }
+
+/** The three-value mode of a listed skill, falling back to `frozen` on older servers. */
+export function skillModeOf(skill: ListedSkill): SkillMode {
+  if (skill.mode !== undefined) return skill.mode;
+  if (skill.builtIn !== null && skill.inUse === null && skill.frozen) {
+    return "follows";
+  }
+  return skill.frozen ? "frozen" : "self-evolving";
+}
+
+/** Whether a sourced skill has local text edits relative to its source marker. */
+export function isListedSkillCustomized(skill: ListedSkill): boolean {
+  if (skill.customized !== undefined) return skill.customized;
+  return skill.builtIn !== null && skill.inUse !== null;
+}
+
+/**
+ * The live update source label for a skill that supports `Follows <source>`,
+ * or `null` for ordinary skills and pinned commit/tag imports.
+ */
+export function followableSourceLabel(skill: ListedSkill): string | null {
+  if (skill.builtIn !== null) return "Traycer";
+  if (skill.source !== null && skill.source.refKind === "branch") {
+    return skill.source.label;
+  }
+  return null;
+}
+
+export const skillRepositorySourceSchema = z.object({
+  label: z.string(),
+  owner: z.string(),
+  repo: z.string(),
+  refKind: skillSourceRefKindSchema,
+  ref: z.string(),
+  commitSha: z.string(),
+  subpath: z.string(),
+});
+export type SkillRepositorySource = z.infer<typeof skillRepositorySourceSchema>;
+
+export const scannedRepositorySkillSchema = z.object({
+  name: z.string(),
+  description: z.string(),
+  path: z.string(),
+  alreadyHere: z.boolean(),
+  reserved: z.boolean(),
+});
+export type ScannedRepositorySkill = z.infer<
+  typeof scannedRepositorySkillSchema
+>;
+
+export const skillRepositoryScanAnswerSchema = z.discriminatedUnion("outcome", [
+  z.object({
+    outcome: z.literal("ok"),
+    source: skillRepositorySourceSchema,
+    skills: z.array(scannedRepositorySkillSchema),
+    truncated: z.boolean(),
+  }),
+  z.object({
+    outcome: z.literal("unreadable"),
+    owner: z.string(),
+    repo: z.string(),
+    canConnect: z.boolean(),
+  }),
+  z.object({ outcome: z.literal("unsupported_host") }),
+  z.object({ outcome: z.literal("invalid_input") }),
+  z.object({
+    outcome: z.literal("empty"),
+    source: skillRepositorySourceSchema,
+  }),
+]);
+export type SkillRepositoryScanAnswer = z.infer<
+  typeof skillRepositoryScanAnswerSchema
+>;
+
+export const skillRepositoryImportAnswerSchema = z.object({
+  outcome: z.literal("imported"),
+  skills: z.array(
+    z.object({
+      skillId: z.string(),
+      name: z.string(),
+      version: z.string(),
+      status: z.enum(["live", "waiting"]),
+    }),
+  ),
+  skipped: z.array(z.string()),
+});
+export type SkillRepositoryImportAnswer = z.infer<
+  typeof skillRepositoryImportAnswerSchema
+>;

@@ -3,10 +3,10 @@ import type { EnvironmentBuiltInSkillsReadResponse } from "@traycer/protocol/hos
 import {
   appliesToFailure,
   appliesToWrite,
-  freezeWrite,
-  freezeFailure,
   removeFailure,
   removeWrite,
+  setModeFailure,
+  setModeWrite,
   useSkillStoreWrite,
   useSkillWriteOnItsWay,
   type SkillWriteCaller,
@@ -19,6 +19,7 @@ import {
   skillListSchema,
   type ListedSkill,
   type SkillInUse,
+  type SkillMode,
   type SkillWritten,
 } from "@/lib/skill-store/skill-store-answers";
 import { readSkillStore } from "@/lib/skill-store/skill-store-call";
@@ -29,7 +30,7 @@ import { readSkillStore } from "@/lib/skill-store/skill-store-call";
  * no copy then.
  */
 type Action =
-  | { readonly kind: "freeze" | "unfreeze" }
+  | { readonly kind: "set-mode"; readonly mode: SkillMode }
   | {
       readonly kind: "remove";
       readonly base: string | null;
@@ -128,7 +129,7 @@ export function useBuiltInFollowingAction(input: {
       failure: (action: Action) => {
         if (action.kind === "remove") return removeFailure(input.name);
         if (action.kind === "applies-to") return appliesToFailure(input.name);
-        return freezeFailure(input.name, action.kind === "freeze");
+        return setModeFailure(input.name);
       },
       prepare: (caller, action) => {
         const skill = input.skill;
@@ -171,12 +172,13 @@ export function useBuiltInFollowingAction(input: {
                   ),
           );
         }
-        const frozen = action.kind === "freeze";
-        if (skill !== null && (frozen || skill.waiting.length > 0))
-          return freezeWrite(skill.skillId, frozen);
+        if (skill !== null && (action.mode !== "self-evolving" || skill.waiting.length > 0))
+          return setModeWrite(skill.skillId, action.mode, "Traycer");
         return targetFor(caller, input.reviewer, input.read, null).then(
           (target) =>
-            target === null ? null : freezeWrite(target.skillId, frozen),
+            target === null
+              ? null
+              : setModeWrite(target.skillId, action.mode, "Traycer"),
         );
       },
       otherSkillId: provisionalId,

@@ -28,6 +28,7 @@ export type HistoryEntry = {
   readonly reason: string;
   readonly at: number;
   readonly approvedBy: string | null;
+  readonly customized: boolean;
 };
 
 /**
@@ -123,6 +124,7 @@ function historyEntry(
     at: version.at,
     // The admin who decided, even when their agent carried the decision.
     approvedBy: accepted === null ? null : (version.by.person ?? "Someone"),
+    customized: version.customized,
   };
 }
 

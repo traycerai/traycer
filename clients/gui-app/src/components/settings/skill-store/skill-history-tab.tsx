@@ -4,6 +4,14 @@ import { TeamReadFailed } from "@/components/settings/environment/team-read-fail
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useOpenSkillSaveInChat } from "@/hooks/skill-store/use-open-skill-save-in-chat";
 import { useSkillHistoryQuery } from "@/hooks/skill-store/use-skill-store-reads";
@@ -19,13 +27,17 @@ import {
   HISTORY_DIFF_HEADINGS,
   HISTORY_EVENTS,
   READ_SKILL_FAILED,
+  RESTORE_MOVES_TO_FROZEN_DESCRIPTION,
+  RESTORE_MOVES_TO_FROZEN_TITLE,
   UNAVAILABLE_WHILE_WAITING,
   derivedFromLine,
 } from "./skill-dialog-words";
-import type {
-  ListedSkill,
-  SavedByAgent,
-  SkillOwner,
+import {
+  skillModeOf,
+  type ListedSkill,
+  type SavedByAgent,
+  type SkillMode,
+  type SkillOwner,
 } from "@/lib/skill-store/skill-store-answers";
 import { historyEntries, type HistoryEntry } from "./skill-history-entries";
 import { useComparedChange } from "./skill-version-change";
@@ -59,7 +71,8 @@ export function SkillHistoryTab(props: {
       skillId={skill.skillId}
       owner={skill.owner}
       inUseVersion={skill.inUse?.version ?? skill.shared ?? ""}
-      markerVersion={skill.builtIn?.settled ?? null}
+      markerVersion={skill.builtIn?.settled ?? skill.source?.settled ?? null}
+      skillMode={skillModeOf(skill)}
       openedAt={props.openedAt}
       restore={
         changeable === null
@@ -103,6 +116,7 @@ export function SkillHistory(props: {
   readonly owner: SkillOwner;
   readonly inUseVersion: string;
   readonly markerVersion: string | null;
+  readonly skillMode: SkillMode;
   readonly openedAt: string | null;
   readonly restore: RestoreTarget | null;
 }): ReactNode {
@@ -192,6 +206,12 @@ export function SkillHistory(props: {
             skillId={props.skillId}
             owner={props.owner}
             builtInCopy={props.markerVersion !== null}
+            warnsFollowsToFrozen={
+              props.skillMode === "follows" &&
+              (chosen.customized ||
+                (props.markerVersion !== null &&
+                  chosen.version !== props.markerVersion))
+            }
             entry={chosen}
             restore={chosen.version === currentVersion ? null : props.restore}
           />
@@ -299,6 +319,7 @@ function ChosenEntry(props: {
   readonly skillId: string;
   readonly owner: SkillOwner;
   readonly builtInCopy: boolean;
+  readonly warnsFollowsToFrozen: boolean;
   readonly entry: HistoryEntry;
   readonly restore: RestoreTarget | null;
 }): ReactNode {
@@ -325,6 +346,7 @@ function ChosenEntry(props: {
             version={entry.version}
             available={props.restore.available}
             waiting={props.restore.waiting}
+            warnsFollowsToFrozen={props.warnsFollowsToFrozen}
             onRestored={props.restore.onRestored}
           />
         )
@@ -381,35 +403,78 @@ function RestoreThisVersion(props: {
   readonly version: string;
   readonly available: boolean;
   readonly waiting: boolean;
+  readonly warnsFollowsToFrozen: boolean;
   readonly onRestored: (version: string) => void;
 }): ReactNode {
+  const [confirming, setConfirming] = useState(false);
   const restore = useSkillRestore(props.environmentId, props.skill, (request) =>
     props.onRestored(request.version),
   );
   const writing = useSkillWriteOnItsWay(props.skill.skillId);
   const reason = props.waiting ? UNAVAILABLE_WHILE_WAITING : null;
+  const runRestore = (): void => {
+    if (props.available && !props.waiting) {
+      restore.mutate({ base: props.skill.base, version: props.version });
+    }
+  };
   return (
-    <TooltipWrapper
-      label={reason}
-      side="top"
-      sideOffset={undefined}
-      align="end"
-    >
-      <Button
-        type="button"
-        variant="outline"
-        size="sm"
-        disabled={!props.waiting && (writing || !props.available)}
-        {...unavailableAria(reason)}
-        className="aria-disabled:opacity-50"
-        onClick={() => {
-          if (props.available && !props.waiting)
-            restore.mutate({ base: props.skill.base, version: props.version });
-        }}
+    <>
+      <TooltipWrapper
+        label={reason}
+        side="top"
+        sideOffset={undefined}
+        align="end"
       >
-        {restore.isPending ? <MutedAgentSpinner /> : null}
-        Restore this version
-      </Button>
-    </TooltipWrapper>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          disabled={!props.waiting && (writing || !props.available)}
+          {...unavailableAria(reason)}
+          className="aria-disabled:opacity-50"
+          onClick={() => {
+            if (!props.available || props.waiting) return;
+            if (props.warnsFollowsToFrozen) {
+              setConfirming(true);
+              return;
+            }
+            runRestore();
+          }}
+        >
+          {restore.isPending ? <MutedAgentSpinner /> : null}
+          Restore this version
+        </Button>
+      </TooltipWrapper>
+      <Dialog open={confirming} onOpenChange={setConfirming}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>{RESTORE_MOVES_TO_FROZEN_TITLE}</DialogTitle>
+            <DialogDescription>
+              {RESTORE_MOVES_TO_FROZEN_DESCRIPTION}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={writing}
+              onClick={() => setConfirming(false)}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              disabled={writing || !props.available}
+              onClick={() => {
+                setConfirming(false);
+                runRestore();
+              }}
+            >
+              Restore
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </>
   );
 }

@@ -10,10 +10,12 @@ import {
   useSkillVersionQuery,
 } from "@/hooks/skill-store/use-skill-store-reads";
 import type { HostRpcRegistry } from "@/lib/host";
-import type {
-  ListedSkill,
-  SkillInUse,
-  WaitingChange,
+import {
+  skillModeOf,
+  type ListedSkill,
+  type SkillInUse,
+  type SkillMode,
+  type WaitingChange,
 } from "@/lib/skill-store/skill-store-answers";
 import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
 import {
@@ -87,8 +89,10 @@ export function BuiltInFollowingDialog(
   const canRead = read.data?.outcome === "read";
   const canChange = props.storeStatus === "ready";
   const waitingCount = props.skill?.waiting.length ?? 0;
-  const frozen = props.skill?.frozen ?? true;
-  const freezing = action.isPending && action.variables.kind !== "remove";
+  const mode: SkillMode =
+    props.skill === null ? "follows" : skillModeOf(props.skill);
+  const frozen = mode !== "self-evolving";
+  const settingMode = action.isPending && action.variables.kind === "set-mode";
   return (
     <SkillDialogView
       name={props.name}
@@ -97,10 +101,13 @@ export function BuiltInFollowingDialog(
       }
       removalBase={props.skill?.shared ?? null}
       reviewer={props.reviewer}
-      frozen={frozen}
-      waiting={props.skill?.waiting.at(0)}
+      mode={mode}
+      followSourceLabel="Traycer"
+      customized={false}
+      personal={props.environment.personal}
+      waitingList={props.skill?.waiting ?? []}
       description={props.description}
-      marks={{ builtIn: "as-shipped", derivedFrom: null }}
+      marks={{ builtIn: "as-shipped", source: null, derivedFrom: null }}
       appliesTo={
         <FollowingAppliesTo
           environment={props.environment}
@@ -114,8 +121,8 @@ export function BuiltInFollowingDialog(
         />
       }
       pending={following.writing}
-      freezePending={freezing}
-      canAct={offersActions(props, { canRead, frozen, waitingCount })}
+      modePending={settingMode}
+      canAct={offersActions(props, { canRead, mode, waitingCount })}
       canChange={canChange}
       canRemove={canRead}
       files={
@@ -131,8 +138,8 @@ export function BuiltInFollowingDialog(
       opensOnHistory={props.historyAt !== null}
       onClose={props.onClose}
       onReview={props.onReview}
-      onFreeze={(frozen) =>
-        action.mutate({ kind: frozen ? "freeze" : "unfreeze" })
+      onSetMode={(nextMode) =>
+        action.mutate({ kind: "set-mode", mode: nextMode })
       }
       onRemove={(base, done) =>
         action.mutate({
@@ -145,28 +152,27 @@ export function BuiltInFollowingDialog(
           onFailed: () => done(false),
         })
       }
-      onReset={null}
     />
   );
 }
 
 /**
- * Freeze and Remove are offered while the text can be read or something is
- * left to settle, and never beside a changed copy on some tasks or bots:
- * changing the built-in there happens on the copy's own row.
+ * The setting dropdown and Remove are offered while the text can be read or
+ * something is left to settle, and never beside a changed copy on some tasks
+ * or bots: changing the built-in there happens on the copy's own row.
  */
 function offersActions(
   props: BuiltInFollowingDialogProps,
   state: {
     readonly canRead: boolean;
-    readonly frozen: boolean;
+    readonly mode: SkillMode;
     readonly waitingCount: number;
   },
 ): boolean {
   if (props.overridden || props.storeStatus === "failed") {
     return false;
   }
-  return state.canRead || !state.frozen || state.waitingCount > 0;
+  return state.canRead || state.mode !== "follows" || state.waitingCount > 0;
 }
 
 /**

@@ -1,24 +1,41 @@
 import { create } from "zustand";
 
 /**
- * The skill a person just added by hand, so its row on the Skills page can
- * show where it landed. It clears once the row's tint has faded.
+ * The skill(s) a person just added or imported, so their rows on the Skills
+ * page can show where they landed. Clears once the rows' tint has faded.
  */
 interface JustAddedSkillState {
-  readonly skillId: string | null;
+  readonly skillIds: ReadonlySet<string>;
   readonly mark: (skillId: string) => void;
+  readonly markMany: (skillIds: readonly string[]) => void;
 }
 
 /** The tint holds, then fades over the rest of this. */
 const SHOWN_FOR_MS = 4200;
 
 let clearing: number | undefined;
+const EMPTY: ReadonlySet<string> = new Set();
 
 export const useJustAddedSkillStore = create<JustAddedSkillState>((set) => ({
-  skillId: null,
+  skillIds: EMPTY,
   mark: (skillId) => {
     window.clearTimeout(clearing);
-    set({ skillId });
-    clearing = window.setTimeout(() => set({ skillId: null }), SHOWN_FOR_MS);
+    set({ skillIds: new Set([skillId]) });
+    clearing = window.setTimeout(
+      () => set({ skillIds: EMPTY }),
+      SHOWN_FOR_MS,
+    );
+  },
+  markMany: (skillIds) => {
+    window.clearTimeout(clearing);
+    if (skillIds.length === 0) {
+      set({ skillIds: EMPTY });
+      return;
+    }
+    set({ skillIds: new Set(skillIds) });
+    clearing = window.setTimeout(
+      () => set({ skillIds: EMPTY }),
+      SHOWN_FOR_MS,
+    );
   },
 }));

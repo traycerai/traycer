@@ -5,7 +5,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { ChevronLeft, ChevronRight, XIcon } from "lucide-react";
+import { Bot, ChevronLeft, ChevronRight, XIcon } from "lucide-react";
 import { usePersonalHostScope } from "@/components/settings/host-scope/use-host-scope";
 import { useHostLeases } from "@/hooks/host/use-host-lease";
 import {
@@ -13,12 +13,12 @@ import {
   useStartHostLandingDraft,
 } from "@/hooks/host/use-start-host-landing-draft";
 import { useSelectionAuthorityAttached } from "@/hooks/host/use-selection-authority-attached";
-import { SettingsSegmentedControl } from "@/components/settings/controls/settings-segmented-control";
 import {
   SKILL_ENTRY_FILE,
   parseSkillMarkdown,
 } from "@/components/settings/panels/provider-skill-markdown";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { isMobileApp } from "@/lib/mobile-app";
@@ -40,34 +40,41 @@ import {
 } from "@/hooks/skill-store/use-skill-store-writes";
 import { useCompactRelativeTime } from "@/lib/relative-time";
 import {
+  followableSourceLabel,
+  isListedSkillCustomized,
   isNewSkill,
+  skillModeOf,
   skillName,
   type ListedSkill,
+  type SkillMode,
   type WaitingChange,
 } from "@/lib/skill-store/skill-store-answers";
 import {
   WAITING_FOR_AN_ADMIN,
+  authorIsAgent,
   authorName,
+  isSourceUpdate,
+  sourceUpdatePublisher,
 } from "@/lib/skill-store/skill-store-words";
-import { InfoTip } from "./info-tip";
+import { cn } from "@/lib/utils";
 import {
   ACCEPTING_RESTORES,
   APPLIES_TO,
-  FROZEN,
-  LOCK_TOOLTIP_ADMIN,
-  LOCK_TOOLTIP_MEMBER,
   ONCE_ACCEPTED,
   READ_CHANGE_FAILED,
   REVIEW_DIFF_HEADINGS,
-  SELF_EVOLVING,
+  acceptingMovesToFrozenLine,
   alreadyInUseLine,
   alreadyRemovedLine,
   changeFrom,
+  customizedMark,
+  fromSourceMark,
   otherChangesLine,
   whyLine,
 } from "./skill-dialog-words";
 import { SkillFilesTab } from "./skill-files-tab";
 import { changedSkillFiles } from "./skill-files";
+import { SkillModeSelect } from "./skill-mode-select";
 import { SkillPlaceChip } from "./skill-place-chip";
 import {
   movesOnly,
@@ -113,9 +120,26 @@ export function SkillChangeReviewDialog(props: {
     environmentId: props.environmentId,
     skill: props.skill,
     change: props.change,
+    onStep: props.onStep,
     onDecided: props.onDecided,
     onClose: props.onClose,
   };
+  const publisher = sourceUpdatePublisher(props.change);
+  const competing = props.skill.waiting.length > 1;
+  const customized = isListedSkillCustomized(props.skill);
+  const sourceChip =
+    props.skill.source === null
+      ? null
+      : fromSourceMark(
+          props.skill.source.label,
+          props.skill.source.refKind,
+          props.skill.source.ref,
+          props.skill.source.commitSha,
+        );
+  const customizedChip =
+    customized && (props.skill.source !== null || props.skill.builtIn !== null)
+      ? customizedMark(props.skill.source?.label ?? "Traycer")
+      : null;
   return (
     <Dialog
       open
@@ -142,16 +166,46 @@ export function SkillChangeReviewDialog(props: {
             <DialogTitle className="max-w-full min-w-0 truncate">
               {skillName(props.skill)}
             </DialogTitle>
+            {sourceChip === null ? null : (
+              <TooltipWrapper
+                label={sourceChip.tooltip}
+                side="bottom"
+                sideOffset={undefined}
+                align="center"
+              >
+                <Badge variant="muted" size="xs" tabIndex={0}>
+                  {sourceChip.label}
+                </Badge>
+              </TooltipWrapper>
+            )}
+            {customizedChip === null ? null : (
+              <TooltipWrapper
+                label={customizedChip.tooltip}
+                side="bottom"
+                sideOffset={undefined}
+                align="center"
+              >
+                <Badge variant="muted" size="xs" tabIndex={0}>
+                  {customizedChip.label}
+                </Badge>
+              </TooltipWrapper>
+            )}
             {/* A long title takes this line. The byline wraps under it whole,
                 so the age is not the part that gets cut. */}
             <span className="max-w-full text-muted-foreground wrap-anywhere">
-              {props.change.by.traycer
-                ? "Update from Traycer"
-                : changeFrom(
-                    authorName(props.change.by),
-                    isNewSkill(props.skill),
-                  )}{" "}
-              · {age}
+              {competing ? (
+                `${props.skill.waiting.length} changes waiting`
+              ) : (
+                <>
+                  {publisher !== null
+                    ? `Update from ${publisher}`
+                    : changeFrom(
+                        authorName(props.change.by),
+                        isNewSkill(props.skill),
+                      )}{" "}
+                  · {age}
+                </>
+              )}
             </span>
             {/* Where a change would apply, in its chip's words, so a change
                 for one bot reads apart from one for every agent. A new skill's
@@ -268,22 +322,28 @@ function ChangeReview(props: {
   readonly environmentId: string;
   readonly skill: ListedSkill;
   readonly change: WaitingChange;
+  readonly onStep: (selection: OpenOverList) => void;
   readonly onDecided: () => void;
   readonly onClose: () => void;
 }): ReactNode {
-  const [traycerChanges, setTraycerChanges] = useState(false);
-  const beforeVersion = traycerChanges
-    ? (props.skill.builtIn?.settled ?? null)
-    : props.skill.shared;
+  const [sourceChanges, setSourceChanges] = useState(false);
+  const publisher = sourceUpdatePublisher(props.change);
+  const isSource = publisher !== null;
+  const customized = isListedSkillCustomized(props.skill);
+  const settledMarker =
+    props.skill.builtIn?.settled ?? props.skill.source?.settled ?? null;
+  const showCompareToggle = isSource && customized && settledMarker !== null;
+  const beforeVersion =
+    showCompareToggle && sourceChanges ? settledMarker : props.skill.shared;
   const versions = useComparedChange({
     environmentId: props.environmentId,
     skillId: props.skill.skillId,
     beforeVersion,
     afterVersion: props.change.version,
-    keepPlaces: props.change.by.traycer,
+    keepPlaces: isSource,
     builtInCopy: props.skill.builtIn !== null,
   });
-  const pair = `${beforeVersion ?? ""}:${props.change.version}:${String(traycerChanges)}`;
+  const pair = `${beforeVersion ?? ""}:${props.change.version}:${String(sourceChanges)}`;
   const [drawnPair, setDrawnPair] = useState<string | null>(null);
   const failedRead = versions.kind === "failed";
   const [failedReadSeen, setFailedReadSeen] = useState(false);
@@ -298,13 +358,35 @@ function ChangeReview(props: {
   // A re-read that fails replaces the comparison drawn before it.
   const shown = drawnPair === pair && versions.kind === "read";
   let headings = REVIEW_DIFF_HEADINGS;
-  if (props.change.by.traycer) {
-    headings = traycerChanges
-      ? { before: "Before", after: "Now" }
-      : { before: "Yours", after: "Traycer's" };
+  if (isSource) {
+    if (showCompareToggle && sourceChanges) {
+      headings = { before: "Before", after: "Now" };
+    } else if (customized) {
+      headings = {
+        before: "Yours",
+        after: publisher === "Traycer" ? "Traycer's" : publisher,
+      };
+    } else {
+      headings = { before: "Now", after: publisher };
+    }
+  } else if (props.skill.waiting.length > 1) {
+    headings = { before: "Yours", after: authorName(props.change.by) };
   }
   return (
     <>
+      {props.skill.waiting.length > 1 ? (
+        <CompetingChangeTabs
+          skill={props.skill}
+          activeVersion={props.change.version}
+          onSelect={(version) =>
+            props.onStep({
+              kind: "review",
+              skillId: props.skill.skillId,
+              version,
+            })
+          }
+        />
+      ) : null}
       <div className="flex shrink-0 flex-col gap-1 px-4 pb-3">
         <ChangeSummary
           skill={props.skill}
@@ -313,12 +395,13 @@ function ChangeReview(props: {
         />
       </div>
       <div className="flex min-h-0 flex-1 flex-col px-4 pb-4">
-        {props.change.by.traycer && props.skill.builtIn !== null ? (
-          <TraycerCompare
-            traycerChanges={traycerChanges}
+        {showCompareToggle ? (
+          <SourceCompareToggle
+            publisher={publisher}
+            sourceChanges={sourceChanges}
             onChange={(next) => {
               setDrawnPair(null);
-              setTraycerChanges(next);
+              setSourceChanges(next);
             }}
           />
         ) : null}
@@ -341,7 +424,7 @@ function ChangeReview(props: {
           skill={props.skill}
           change={props.change}
           shown={shown}
-          frozen={null}
+          mode={null}
           onDecided={props.onDecided}
           onClose={props.onClose}
         />
@@ -349,6 +432,57 @@ function ChangeReview(props: {
         <MemberFooter />
       )}
     </>
+  );
+}
+
+function CompetingChangeTabs(props: {
+  readonly skill: ListedSkill;
+  readonly activeVersion: string;
+  readonly onSelect: (version: string) => void;
+}): ReactNode {
+  return (
+    <div
+      role="tablist"
+      aria-label="Competing changes"
+      className="flex shrink-0 flex-wrap items-center gap-1 border-b border-border/60 px-4 pb-2"
+    >
+      {props.skill.waiting.map((item) => (
+        <CompetingChangeTab
+          key={item.version}
+          change={item}
+          active={item.version === props.activeVersion}
+          onSelect={() => props.onSelect(item.version)}
+        />
+      ))}
+    </div>
+  );
+}
+
+function CompetingChangeTab(props: {
+  readonly change: WaitingChange;
+  readonly active: boolean;
+  readonly onSelect: () => void;
+}): ReactNode {
+  const age = useCompactRelativeTime(props.change.at);
+  return (
+    <button
+      type="button"
+      role="tab"
+      aria-selected={props.active}
+      onClick={props.onSelect}
+      className={cn(
+        "inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-ui-xs font-medium transition-colors",
+        props.active
+          ? "bg-foreground/10 text-foreground"
+          : "text-muted-foreground hover:bg-foreground/5 hover:text-foreground",
+      )}
+    >
+      {authorIsAgent(props.change.by) ? (
+        <Bot aria-hidden className="size-3 shrink-0" />
+      ) : null}
+      <span>{authorName(props.change.by)}</span>
+      <span className="text-muted-foreground tabular-nums">· {age}</span>
+    </button>
   );
 }
 
@@ -410,32 +544,49 @@ function ChangeSummary(props: {
   readonly change: WaitingChange;
   readonly compared: VersionChange | null;
 }): ReactNode {
-  const traycerWaiting =
-    !props.change.by.traycer &&
-    props.skill.waiting.some((change) => change.by.traycer);
+  const isSource = isSourceUpdate(props.change);
+  const otherSourceUpdate = isSource
+    ? undefined
+    : props.skill.waiting.find((change) => isSourceUpdate(change));
+  const otherPublisher =
+    otherSourceUpdate === undefined
+      ? null
+      : sourceUpdatePublisher(otherSourceUpdate);
+  const movesFollowsToFrozen =
+    !isSource &&
+    !props.change.gone &&
+    props.change.changes.text &&
+    skillModeOf(props.skill) === "follows";
   return (
     <>
-      {props.change.by.traycer ? null : (
+      {isSource ? null : (
         <p className="max-h-[20dvh] overflow-y-auto wrap-anywhere whitespace-pre-wrap">
           {props.change.reason}
         </p>
       )}
-      {traycerWaiting ? (
+      {otherPublisher !== null ? (
         <p className="text-muted-foreground">
-          Traycer's update is also waiting on this skill. Either choice drops
-          it.
+          {otherPublisher}&apos;s update is also waiting on this skill. Either
+          choice drops it.
+        </p>
+      ) : null}
+      {movesFollowsToFrozen ? (
+        <p className="text-muted-foreground">
+          {acceptingMovesToFrozenLine(props.skill.owner.kind === "user")}
         </p>
       ) : null}
       {/* What a choice does, before the person makes it. Only the reviewer
-          has a choice. Traycer's update waits even on a skill that is not
-          frozen: it is only filed, and in use nowhere until accepted. */}
+          has a choice. Source updates wait even on a skill that is not
+          frozen: they are only filed, and in use nowhere until accepted. */}
       {props.skill.reviewer ? (
         <DecisionNotes
           change={props.change}
-          otherCount={props.skill.waiting.length - 1 - (traycerWaiting ? 1 : 0)}
+          otherCount={
+            props.skill.waiting.length - 1 - (otherPublisher !== null ? 1 : 0)
+          }
           inUseWhereMade={
             !props.skill.frozen &&
-            !props.change.by.traycer &&
+            !isSource &&
             props.compared !== null &&
             !movesOnly(props.compared)
           }
@@ -446,10 +597,11 @@ function ChangeSummary(props: {
   );
 }
 
-/** Traycer's update against this environment's copy, or against the Traycer version that copy last settled. */
-function TraycerCompare(props: {
-  readonly traycerChanges: boolean;
-  readonly onChange: (traycerChanges: boolean) => void;
+/** Source update against this copy, or against the upstream version last settled. */
+function SourceCompareToggle(props: {
+  readonly publisher: string;
+  readonly sourceChanges: boolean;
+  readonly onChange: (sourceChanges: boolean) => void;
 }): ReactNode {
   return (
     <div role="group" aria-label="Compare" className="flex gap-2 pb-2">
@@ -457,9 +609,9 @@ function TraycerCompare(props: {
         type="button"
         variant="ghost"
         size="sm"
-        aria-pressed={!props.traycerChanges}
+        aria-pressed={!props.sourceChanges}
         onClick={() => {
-          if (props.traycerChanges) props.onChange(false);
+          if (props.sourceChanges) props.onChange(false);
         }}
       >
         Against yours
@@ -468,12 +620,12 @@ function TraycerCompare(props: {
         type="button"
         variant="ghost"
         size="sm"
-        aria-pressed={props.traycerChanges}
+        aria-pressed={props.sourceChanges}
         onClick={() => {
-          if (!props.traycerChanges) props.onChange(true);
+          if (!props.sourceChanges) props.onChange(true);
         }}
       >
-        Traycer's changes
+        {props.publisher === "Traycer" ? "Traycer's changes" : "Their changes"}
       </Button>
     </div>
   );
@@ -481,18 +633,19 @@ function TraycerCompare(props: {
 
 /**
  * A new skill is read, not compared: what it says, where it would apply, and
- * the lock it keeps once accepted, Frozen unless the reviewer chooses
- * otherwise. Nobody accepts a skill they have not been shown, so Accept and
+ * the setting it keeps once accepted (`Frozen` unless the reviewer chooses
+ * otherwise). Nobody accepts a skill they have not been shown, so Accept and
  * Decline wait for its files and its `SKILL.md`.
  */
 function NewSkillReview(props: {
   readonly environmentId: string;
   readonly skill: ListedSkill;
   readonly change: WaitingChange;
+  readonly onStep: (selection: OpenOverList) => void;
   readonly onDecided: () => void;
   readonly onClose: () => void;
 }): ReactNode {
-  const [frozen, setFrozen] = useState(true);
+  const [mode, setMode] = useState<SkillMode>("frozen");
   const version = useSkillVersionQuery(
     props.environmentId,
     props.skill.skillId,
@@ -549,22 +702,15 @@ function NewSkillReview(props: {
           )}
           <span className="flex items-center gap-1.5">
             <span className="text-muted-foreground">{ONCE_ACCEPTED}</span>
-            <SettingsSegmentedControl
-              value={frozen ? "frozen" : "self-evolving"}
-              options={[
-                { value: "self-evolving", label: SELF_EVOLVING },
-                { value: "frozen", label: FROZEN },
-              ]}
-              onChange={(next) => setFrozen(next === "frozen")}
+            <SkillModeSelect
+              value={mode}
+              sourceLabel={followableSourceLabel(props.skill)}
+              personal={props.skill.owner.kind === "user"}
+              disabled={false}
+              memberReadOnly={!props.skill.reviewer}
+              pending={false}
               ariaLabel={ONCE_ACCEPTED}
-              disabled={!props.skill.reviewer}
-            />
-            <InfoTip
-              label={
-                props.skill.reviewer ? LOCK_TOOLTIP_ADMIN : LOCK_TOOLTIP_MEMBER
-              }
-              mark="info"
-              side="bottom"
+              onChange={setMode}
             />
           </span>
         </div>
@@ -582,7 +728,7 @@ function NewSkillReview(props: {
           skill={props.skill}
           change={props.change}
           shown={shown}
-          frozen={frozen}
+          mode={mode}
           onDecided={props.onDecided}
           onClose={props.onClose}
         />
@@ -647,8 +793,8 @@ function ReviewerFooter(props: {
   readonly change: WaitingChange;
   /** The change is on screen: compared and drawn, or for a new skill, read. */
   readonly shown: boolean;
-  /** The lock Accept leaves the skill with; null keeps the one it has. */
-  readonly frozen: boolean | null;
+  /** The setting Accept leaves the skill with; null keeps the one it has. */
+  readonly mode: SkillMode | null;
   readonly onDecided: () => void;
   readonly onClose: () => void;
 }): ReactNode {
@@ -664,10 +810,36 @@ function ReviewerFooter(props: {
     });
   };
   const pending = settle.isPending ? settle.variables.choice : null;
+  const publisher = sourceUpdatePublisher(props.change);
+  const customized = isListedSkillCustomized(props.skill);
+  const customizedSourceUpdate = publisher !== null && customized;
+  const competingSource =
+    publisher === null && props.skill.waiting.length > 1
+      ? props.skill.waiting.find((item) => isSourceUpdate(item))
+      : undefined;
+  const mergeTarget =
+    customizedSourceUpdate
+      ? { change: props.change, publisher }
+      : competingSource !== undefined
+        ? {
+            change: competingSource,
+            publisher: sourceUpdatePublisher(competingSource) ?? "Traycer",
+          }
+        : null;
+  const declineLabel = customizedSourceUpdate
+    ? "Keep yours"
+    : props.skill.waiting.length > 1
+      ? "Decline both"
+      : "Decline";
+  const acceptLabel = customizedSourceUpdate
+    ? publisher === "Traycer"
+      ? "Take Traycer's"
+      : "Take theirs"
+    : "Accept";
   return (
     <DialogFooter className="flex-row justify-end">
       <TooltipWrapper
-        label={props.change.by.traycer ? "Keeps yours." : null}
+        label={customizedSourceUpdate ? "Keeps yours." : null}
         side="top"
         sideOffset={undefined}
         align="center"
@@ -679,19 +851,25 @@ function ReviewerFooter(props: {
           onClick={() => choose({ choice: "decline" })}
         >
           {pending === "decline" ? <MutedAgentSpinner /> : null}
-          {props.change.by.traycer ? "Keep yours" : "Decline"}
+          {declineLabel}
         </Button>
       </TooltipWrapper>
-      {props.change.by.traycer ? (
+      {mergeTarget !== null ? (
         <MergeWithAgent
-          request={mergeRequest(props.skill, props.change)}
+          request={mergeRequest(
+            props.skill,
+            mergeTarget.change,
+            mergeTarget.publisher,
+          )}
           disabled={unavailable}
           onClose={props.onClose}
         />
       ) : null}
       <TooltipWrapper
         label={
-          props.change.by.traycer ? "Replaces yours with Traycer's." : null
+          customizedSourceUpdate
+            ? `Replaces yours with ${publisher}'s.`
+            : null
         }
         side="top"
         sideOffset={undefined}
@@ -704,12 +882,12 @@ function ReviewerFooter(props: {
             choose({
               choice: "accept",
               change: props.change,
-              frozen: props.frozen,
+              mode: props.mode,
             })
           }
         >
           {pending === "accept" ? <MutedAgentSpinner /> : null}
-          {props.change.by.traycer ? "Take Traycer's" : "Accept"}
+          {acceptLabel}
         </Button>
       </TooltipWrapper>
     </DialogFooter>
@@ -717,18 +895,20 @@ function ReviewerFooter(props: {
 }
 
 /**
- * The request "Merge with an agent" writes into a new chat for Traycer's
- * update to `skill`: the built-in itself as its owner changed it, or a copy
- * made from it under another name. Uses `change.name` (the shared version's
- * name that Traycer's update is filed over), because the Personal computer and
- * the reviewable list name the skill by its shared version even when this
- * environment holds an unapproved local rename.
+ * The request "Merge with an agent" writes into a new chat for an upstream
+ * update to `skill` (from Traycer or an imported repository source). Uses
+ * `change.name` (the shared version's name that the update is filed over).
  */
-function mergeRequest(skill: ListedSkill, change: WaitingChange): string {
+function mergeRequest(
+  skill: ListedSkill,
+  change: WaitingChange,
+  publisher: string,
+): string {
   const name = change.name;
-  return skill.followsBuiltIn === null
-    ? `Traycer updated ${name}, which we changed. Merge Traycer's update into ours and show me the result before you save it.`
-    : `Traycer updated ${skill.followsBuiltIn}, which ${name} was made from. Merge Traycer's update into ${name} and show me the result before you save it.`;
+  if (publisher === "Traycer" && skill.followsBuiltIn !== null) {
+    return `Traycer updated ${skill.followsBuiltIn}, which ${name} was made from. Merge Traycer's update into ${name} and show me the result before you save it.`;
+  }
+  return `${publisher} updated ${name}, which we changed. Merge ${publisher}'s update into ours and show me the result before you save it.`;
 }
 
 function MergeWithAgent(props: {

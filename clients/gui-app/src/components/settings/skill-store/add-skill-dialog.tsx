@@ -1,7 +1,9 @@
 import { useId, useRef, useState, type ReactNode } from "react";
-import { Folder, Upload } from "lucide-react";
+import { Folder, GitBranch, Upload } from "lucide-react";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import {
   Dialog,
   DialogContent,
@@ -9,10 +11,18 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
 import { useTeamViewingHost } from "@/hooks/environment/team/use-team-viewing-host";
 import { useShippedSkillsQuery } from "@/hooks/skill-store/use-shipped-skills-query";
 import { useSkillListQuery } from "@/hooks/skill-store/use-skill-store-reads";
-import { useSkillAdd } from "@/hooks/skill-store/use-skill-store-writes";
+import {
+  useSkillAdd,
+  useSkillRepositoryImport,
+  useSkillRepositoryScan,
+} from "@/hooks/skill-store/use-skill-store-writes";
+import { resolvePlatformBaseUrl } from "@/lib/auth/platform-base-url";
+import { useOpenLink } from "@/lib/links/open-link";
+import { teamGithubDashboardUrl } from "@/lib/sandboxes/secrets-dashboard";
 import {
   appliesToPick,
   type AppliesTo,
@@ -26,54 +36,134 @@ import {
   type SkillDrop,
   type SkillFolderFile,
 } from "@/lib/skill-store/skill-drop";
-import { skillName } from "@/lib/skill-store/skill-store-answers";
+import {
+  skillName,
+  type ScannedRepositorySkill,
+  type SkillMode,
+  type SkillRepositoryScanAnswer,
+  type SkillRepositorySource,
+} from "@/lib/skill-store/skill-store-answers";
 import type {
   SkillsPick,
   SkillsPickEnvironment,
 } from "@/lib/skill-store/skills-pick";
 import { cn } from "@/lib/utils";
+import { useRunnerHostOrNull } from "@/providers/use-runner-host";
 import { useJustAddedSkillStore } from "@/stores/settings/just-added-skill-store";
 import { AppliesToPopover } from "./applies-to-panel";
 import { NAME_ALREADY_HERE, notASkillLine } from "./skill-dialog-words";
+import { SkillModeSelect } from "./skill-mode-select";
+
+const MAX_IMPORT_SELECTION = 64;
 
 /**
- * Add skill: a skill folder, a .zip or a SKILL.md, dropped or chosen, added
- * to the pick's environment as an ordinary skill of it. Where it applies
- * starts from the pick. Once Add is pressed the dialog stays until the add
- * ends, and closes once the list shows the new skill.
+ * Add skill: either a skill folder, a .zip or a SKILL.md dropped or chosen,
+ * or importing skills from a GitHub repository (`owner/repo`, repo URL,
+ * folder URL, or fixed commit URL).
  */
 export function AddSkillDialog(props: {
   readonly pick: SkillsPick;
+  readonly teamHandle: string | null;
   readonly onClose: () => void;
 }): ReactNode {
   const { environment } = props.pick;
   const [drop, setDrop] = useState<SkillDrop | null>(null);
+  const [repoInput, setRepoInput] = useState("");
+  const [scanResult, setScanResult] =
+    useState<SkillRepositoryScanAnswer | null>(null);
+  const [scanError, setScanError] = useState<string | null>(null);
   // What was given last: a slower read of something given before it is
   // dropped when it ends.
   const latestRead = useRef(0);
   const [appliesTo, setAppliesTo] = useState<AppliesTo>(() =>
     appliesToPick(props.pick),
   );
+  const [repoAppliesTo, setRepoAppliesTo] = useState<AppliesTo>({
+    kind: "environment",
+  });
+  const [selectedNames, setSelectedNames] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const list = useSkillListQuery(environment.environmentId);
+  const newSkillsFrozen = list.data?.newSkillsFrozen ?? true;
+  const reviewer = list.data?.reviewer ?? environment.personal;
+  const [repoMode, setRepoMode] = useState<SkillMode | null>(null);
+
   const mark = useJustAddedSkillStore((state) => state.mark);
+  const markMany = useJustAddedSkillStore((state) => state.markMany);
   const add = useSkillAdd(environment.environmentId);
+  const scan = useSkillRepositoryScan(environment.environmentId);
+  const repoImport = useSkillRepositoryImport(environment.environmentId);
   const names = useEnvironmentSkillNames(environment.environmentId);
+  const runner = useRunnerHostOrNull();
+  const openLink = useOpenLink();
+
+  const busy = add.isPending || repoImport.isPending;
+
   const show = (reading: Promise<SkillDrop>): void => {
     latestRead.current += 1;
     const read = latestRead.current;
     void reading.then((next) => {
-      if (read === latestRead.current) setDrop(next);
+      if (read === latestRead.current) {
+        setScanResult(null);
+        setScanError(null);
+        setDrop(next);
+      }
     });
   };
+
+  const handleFindSkills = (): void => {
+    const trimmed = repoInput.trim();
+    if (trimmed.length === 0 || scan.isPending) return;
+    setScanError(null);
+    scan.mutate(trimmed, {
+      onSuccess: (answer) => {
+        setScanResult(answer);
+        if (answer.outcome === "ok") {
+          const initial = new Set<string>();
+          for (const skill of answer.skills) {
+            if (
+              !skill.alreadyHere &&
+              !skill.reserved &&
+              initial.size < MAX_IMPORT_SELECTION
+            ) {
+              initial.add(skill.name);
+            }
+          }
+          setSelectedNames(initial);
+          setRepoAppliesTo({ kind: "environment" });
+          setRepoMode(newSkillsFrozen ? "frozen" : "self-evolving");
+        }
+      },
+      onError: () => {
+        setScanResult(null);
+        setScanError("Couldn't read this repository. Try again in a moment.");
+      },
+    });
+  };
+
+  const handleConnectGithub = (): void => {
+    const signInUrl = runner?.signInUrl ?? "";
+    const url =
+      !environment.personal && props.teamHandle !== null
+        ? teamGithubDashboardUrl(signInUrl, props.teamHandle)
+        : `${resolvePlatformBaseUrl(signInUrl)}/settings`;
+    void openLink(url, "account", null);
+  };
+
+  const effectiveRepoMode: SkillMode =
+    repoMode ?? (newSkillsFrozen ? "frozen" : "self-evolving");
+
   return (
     <Dialog
       open
       onOpenChange={(open) => {
-        if (!open && !add.isPending) props.onClose();
+        if (!open && !busy) props.onClose();
       }}
     >
       <DialogContent
         layout="banded"
-        showCloseButton={!add.isPending}
+        showCloseButton={!busy}
         aria-describedby={undefined}
         className="sm:max-w-lg"
       >
@@ -114,8 +204,88 @@ export function AddSkillDialog(props: {
               )
             }
           />
+        ) : scanResult?.outcome === "ok" ? (
+          <RepositoryImportForm
+            source={scanResult.source}
+            skills={scanResult.skills}
+            environment={environment}
+            selected={selectedNames}
+            appliesTo={repoAppliesTo}
+            mode={effectiveRepoMode}
+            memberFrozenReadOnly={!reviewer && newSkillsFrozen}
+            pending={repoImport.isPending}
+            onToggle={(name) => {
+              setSelectedNames((current) => {
+                const next = new Set(current);
+                if (next.has(name)) next.delete(name);
+                else if (next.size < MAX_IMPORT_SELECTION) next.add(name);
+                return next;
+              });
+            }}
+            onAppliesTo={setRepoAppliesTo}
+            onMode={setRepoMode}
+            onChangeSource={() => {
+              setScanResult(null);
+              setScanError(null);
+            }}
+            onCancel={props.onClose}
+            onImport={() => {
+              const skillNames = scanResult.skills
+                .filter((skill) => selectedNames.has(skill.name))
+                .map((skill) => skill.name);
+              if (skillNames.length === 0) return;
+              repoImport.mutate(
+                {
+                  source: {
+                    owner: scanResult.source.owner,
+                    repo: scanResult.source.repo,
+                    refKind: scanResult.source.refKind,
+                    ref: scanResult.source.ref,
+                    commitSha: scanResult.source.commitSha,
+                    subpath: scanResult.source.subpath,
+                  },
+                  skillNames,
+                  appliesTo: repoAppliesTo,
+                  mode:
+                    !reviewer && newSkillsFrozen
+                      ? "frozen"
+                      : effectiveRepoMode,
+                },
+                {
+                  onSettled: (result) => {
+                    if (result === undefined) return;
+                    const liveIds = result.skills
+                      .filter((item) => item.status === "live")
+                      .map((item) => item.skillId);
+                    if (liveIds.length > 0) markMany(liveIds);
+                    props.onClose();
+                  },
+                },
+              );
+            }}
+          />
         ) : (
-          <DropArea notASkill={drop?.label ?? null} onRead={show} />
+          <div className="flex flex-col gap-4 px-5 py-4">
+            <DropArea notASkill={drop?.label ?? null} onRead={show} />
+            <div className="flex items-center gap-3 text-ui-xs text-muted-foreground">
+              <div className="h-px flex-1 bg-border/60" />
+              <span>or</span>
+              <div className="h-px flex-1 bg-border/60" />
+            </div>
+            <RepositoryInputSection
+              value={repoInput}
+              scanning={scan.isPending}
+              scanResult={scanResult}
+              scanError={scanError}
+              onChange={(next) => {
+                setRepoInput(next);
+                if (scanResult !== null) setScanResult(null);
+                if (scanError !== null) setScanError(null);
+              }}
+              onSubmit={handleFindSkills}
+              onConnectGithub={handleConnectGithub}
+            />
+          </div>
         )}
       </DialogContent>
     </Dialog>
@@ -153,10 +323,10 @@ function DropArea(props: {
   const folderChooser = useRef<HTMLInputElement>(null);
   const [dragging, setDragging] = useState(false);
   return (
-    <div className="px-5 py-4">
+    <div>
       <div
         className={cn(
-          "flex flex-col items-center gap-3 rounded-lg border border-dashed px-4 py-8 text-center text-muted-foreground transition-colors",
+          "flex flex-col items-center gap-3 rounded-lg border border-dashed px-4 py-7 text-center text-muted-foreground transition-colors",
           dragging && "border-primary bg-primary/10",
           !dragging &&
             (props.notASkill === null ? "border-border" : "border-destructive"),
@@ -239,6 +409,275 @@ function DropArea(props: {
         </div>
       </div>
     </div>
+  );
+}
+
+function RepositoryInputSection(props: {
+  readonly value: string;
+  readonly scanning: boolean;
+  readonly scanResult: SkillRepositoryScanAnswer | null;
+  readonly scanError: string | null;
+  readonly onChange: (value: string) => void;
+  readonly onSubmit: () => void;
+  readonly onConnectGithub: () => void;
+}): ReactNode {
+  const inputId = useId();
+  const hasError =
+    props.scanError !== null ||
+    (props.scanResult !== null && props.scanResult.outcome !== "ok");
+  return (
+    <form
+      className="flex flex-col gap-2"
+      onSubmit={(event) => {
+        event.preventDefault();
+        props.onSubmit();
+      }}
+    >
+      <label htmlFor={inputId} className="text-ui-sm font-medium">
+        From a repository
+      </label>
+      <div className="flex min-w-0 items-center gap-2">
+        <Input
+          id={inputId}
+          type="text"
+          value={props.value}
+          disabled={props.scanning}
+          autoComplete="off"
+          spellCheck={false}
+          aria-invalid={hasError || undefined}
+          placeholder="owner/repo, or a link to a repository or a folder in it"
+          className="min-w-0 flex-1"
+          onChange={(event) => props.onChange(event.target.value)}
+        />
+        <Button
+          type="submit"
+          size="sm"
+          disabled={props.value.trim().length === 0 || props.scanning}
+        >
+          {props.scanning ? <MutedAgentSpinner /> : null}
+          Find skills
+        </Button>
+      </div>
+      {props.scanError === null ? null : (
+        <p role="alert" className="text-ui-xs text-destructive">
+          {props.scanError}
+        </p>
+      )}
+      {props.scanResult?.outcome === "unsupported_host" ? (
+        <p role="alert" className="text-ui-xs text-destructive">
+          Only GitHub repositories are supported right now.
+        </p>
+      ) : null}
+      {props.scanResult?.outcome === "invalid_input" ? (
+        <p role="alert" className="text-ui-xs text-destructive">
+          Enter owner/repo or a GitHub link to a repository or folder.
+        </p>
+      ) : null}
+      {props.scanResult?.outcome === "empty" ? (
+        <p role="alert" className="text-ui-xs text-destructive">
+          No skills found here. A skill folder needs a SKILL.md with a name and
+          a description.
+        </p>
+      ) : null}
+      {props.scanResult?.outcome === "unreadable" ? (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-ui-xs text-destructive"
+        >
+          <span className="min-w-0 flex-1">
+            {props.scanResult.canConnect
+              ? "Traycer can't see this repository. If it is private, connect it."
+              : "Traycer can't see this repository. If it is private, ask an admin to connect it."}
+          </span>
+          {props.scanResult.canConnect ? (
+            <Button
+              type="button"
+              size="sm"
+              className="shrink-0"
+              onClick={props.onConnectGithub}
+            >
+              Connect GitHub
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
+    </form>
+  );
+}
+
+function RepositoryImportForm(props: {
+  readonly source: SkillRepositorySource;
+  readonly skills: readonly ScannedRepositorySkill[];
+  readonly environment: SkillsPickEnvironment;
+  readonly selected: ReadonlySet<string>;
+  readonly appliesTo: AppliesTo;
+  readonly mode: SkillMode;
+  readonly memberFrozenReadOnly: boolean;
+  readonly pending: boolean;
+  readonly onToggle: (name: string) => void;
+  readonly onAppliesTo: (appliesTo: AppliesTo) => void;
+  readonly onMode: (mode: SkillMode) => void;
+  readonly onChangeSource: () => void;
+  readonly onCancel: () => void;
+  readonly onImport: () => void;
+}): ReactNode {
+  const { source } = props;
+  const appliesToLabel = useId();
+  const changesLabel = useId();
+  const [choosing, setChoosing] = useState(false);
+  const shortSha = source.commitSha.slice(0, 7);
+  const refBadge = source.refKind === "pinned" ? shortSha : source.ref;
+  const selectedCount = props.skills.filter((skill) =>
+    props.selected.has(skill.name),
+  ).length;
+  const followSourceLabel =
+    source.refKind === "branch" ? source.label : null;
+  return (
+    <>
+      <div className="flex min-w-0 flex-col gap-4 px-5 py-4">
+        <div className="flex min-w-0 flex-col gap-1.5">
+          <div className="flex min-w-0 items-center gap-2 rounded-md border border-border/60 bg-foreground/3 py-1 ps-2.5 pe-1">
+            <GitBranch
+              aria-hidden
+              className="size-3.5 shrink-0 text-muted-foreground"
+            />
+            <span className="min-w-0 truncate font-mono text-ui-xs">
+              {source.label}
+              {source.subpath.length > 0 ? `/${source.subpath}` : ""}
+            </span>
+            <span className="shrink-0 font-mono text-ui-xs text-muted-foreground">
+              · {refBadge}
+            </span>
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              className="ms-auto shrink-0"
+              disabled={props.pending}
+              onClick={props.onChangeSource}
+            >
+              Change
+            </Button>
+          </div>
+          {source.refKind === "pinned" ? (
+            <p className="text-ui-xs text-muted-foreground">
+              Taken at commit {shortSha}. It will not update.
+            </p>
+          ) : null}
+        </div>
+
+        <div
+          aria-label="Skills found"
+          className="flex max-h-[30dvh] flex-col divide-y divide-border/60 overflow-y-auto rounded-md border border-border/60"
+        >
+          {props.skills.map((skill) => {
+            const disabled =
+              skill.alreadyHere || skill.reserved || props.pending;
+            const checked = !skill.alreadyHere && !skill.reserved && props.selected.has(skill.name);
+            return (
+              <label
+                key={skill.name}
+                className={cn(
+                  "flex items-start gap-2.5 px-3 py-2.5 text-left",
+                  disabled
+                    ? "cursor-default opacity-65"
+                    : "cursor-pointer hover:bg-foreground/3",
+                )}
+              >
+                <Checkbox
+                  checked={checked}
+                  disabled={disabled}
+                  className="mt-0.5 shrink-0"
+                  aria-label={skill.name}
+                  onCheckedChange={() => props.onToggle(skill.name)}
+                />
+                <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                  <span className="flex min-w-0 flex-wrap items-center gap-1.5">
+                    <span className="font-mono text-ui-sm font-medium wrap-anywhere">
+                      {skill.name}
+                    </span>
+                    {skill.alreadyHere ? (
+                      <Badge variant="muted" size="xs">
+                        Already here
+                      </Badge>
+                    ) : skill.reserved ? (
+                      <Badge variant="muted" size="xs">
+                        Reserved name
+                      </Badge>
+                    ) : null}
+                  </span>
+                  <span className="line-clamp-2 text-ui-xs text-muted-foreground wrap-anywhere">
+                    {skill.description}
+                  </span>
+                </span>
+              </label>
+            );
+          })}
+        </div>
+
+        <dl className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-4 gap-y-3">
+          <dt id={appliesToLabel} className="text-muted-foreground">
+            Applies to
+          </dt>
+          <dd className="min-w-0">
+            <AppliesToPopover
+              environment={props.environment}
+              appliesTo={props.appliesTo}
+              appliesNow={null}
+              othersKeepTraycers={false}
+              place={{ labelledBy: appliesToLabel }}
+              trigger={null}
+              open={choosing}
+              onOpenChange={setChoosing}
+              disabled={props.pending}
+              unavailable={null}
+              pending={false}
+              onApply={(next) => {
+                setChoosing(false);
+                props.onAppliesTo(next);
+              }}
+            />
+          </dd>
+          <dt id={changesLabel} className="text-muted-foreground">
+            Changes
+          </dt>
+          <dd className="min-w-0">
+            <SkillModeSelect
+              value={props.memberFrozenReadOnly ? "frozen" : props.mode}
+              sourceLabel={followSourceLabel}
+              personal={props.environment.personal}
+              disabled={props.pending}
+              memberReadOnly={props.memberFrozenReadOnly}
+              pending={false}
+              ariaLabel="Changes"
+              onChange={props.onMode}
+            />
+          </dd>
+        </dl>
+      </div>
+      <DialogFooter>
+        <Button
+          type="button"
+          variant="outline"
+          size="default-touch"
+          disabled={props.pending}
+          onClick={props.onCancel}
+        >
+          Cancel
+        </Button>
+        <Button
+          type="button"
+          size="default-touch"
+          disabled={selectedCount === 0 || props.pending}
+          onClick={props.onImport}
+        >
+          {props.pending ? <MutedAgentSpinner /> : null}
+          {selectedCount === 1
+            ? "Import 1 skill"
+            : `Import ${String(selectedCount)} skills`}
+        </Button>
+      </DialogFooter>
+    </>
   );
 }
 

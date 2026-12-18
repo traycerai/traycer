@@ -21,23 +21,33 @@ export function sayChangedWhileLooking(): void {
 }
 
 /** The frozen lock's tooltip, on a row. */
-export const FROZEN_LOCK_TOOLTIP = "Frozen. Agents' changes wait for approval.";
-
-/** The ⋯ menu's item on a customized built-in, and what it says once done; the version it makes gives it as its reason. */
-export const RESET_TO_TRAYCERS = "Reset to Traycer's";
+export const FROZEN_LOCK_TOOLTIP =
+  "Frozen. Nothing changes until an admin accepts it.";
 
 /** Beside View, where the person is not the reviewer, on a strip line and in a review. */
 export const WAITING_FOR_AN_ADMIN = "Waiting for an admin";
 
+/** Whether a waiting change is an upstream update from Traycer or a repository source. */
+export function isSourceUpdate(change: WaitingChange): boolean {
+  return change.by.traycer || change.by.source !== null;
+}
+
+/** Publisher name for a waiting source update (`"Traycer"` or `"owner/repo"`), or null. */
+export function sourceUpdatePublisher(change: WaitingChange): string | null {
+  if (change.by.traycer) return "Traycer";
+  return change.by.source;
+}
+
 /**
- * Who asked for or made something: Traycer for its own text, else the agent
- * whose call made it (its bot's, for something saved before agents were
- * recorded), or the person. An agent's name does not arrive when the person
- * cannot open its chat, nor a person's when they have no display name or an
- * erased account.
+ * Who asked for or made something: Traycer for its own text, a repository
+ * source (`owner/repo`) for a source update, else the agent whose call made
+ * it (its bot's, for something saved before agents were recorded), or the
+ * person. An agent's name does not arrive when the person cannot open its
+ * chat, nor a person's when they have no display name or an erased account.
  */
 export function authorName(author: Author): string {
   if (author.traycer) return "Traycer";
+  if (author.source !== null) return author.source;
   if (author.agent !== null) return author.agent.name ?? "A bot";
   if (author.bot !== null) return author.bot.name ?? "A bot";
   return author.person ?? "Someone";
@@ -68,7 +78,8 @@ export function authorWhere(author: Author): string | null {
   }
   if (author.bot !== null)
     return author.bot.name === null ? "In a chat you can't open." : null;
-  if (author.traycer || author.person !== null) return null;
+  if (author.traycer || author.source !== null || author.person !== null)
+    return null;
   return "A deleted account.";
 }
 
@@ -108,7 +119,7 @@ export function requestWords(
 }
 
 function requestAction(skill: ListedSkill, change: WaitingChange): string {
-  if (change.by.traycer) return "Update";
+  if (isSourceUpdate(change)) return "Update";
   if (isNewSkill(skill)) return "New skill";
   if (change.gone) return "Removal";
   // Where it applies only when that is all it changes: a change of both, or

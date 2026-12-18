@@ -18,6 +18,7 @@ import {
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useCompactRelativeTime } from "@/lib/relative-time";
 import {
+  isListedSkillCustomized,
   skillName,
   type Author,
   type ListedSkill,
@@ -30,8 +31,10 @@ import {
   authorIsAgent,
   authorName,
   authorWhere,
+  isSourceUpdate,
   reachesWholeEnvironment,
   requestWords,
+  sourceUpdatePublisher,
 } from "@/lib/skill-store/skill-store-words";
 import { skillsPickName, type SkillsPick } from "@/lib/skill-store/skills-pick";
 import { cn } from "@/lib/utils";
@@ -47,6 +50,10 @@ import {
   type SubGroup,
   type WaitingLine,
 } from "./skill-list-model";
+import {
+  customizedMark,
+  fromSourceMark,
+} from "./skill-dialog-words";
 import { SkillPlaceChip } from "./skill-place-chip";
 import { SkillWaitingDot } from "./skill-waiting-dot";
 import type { PickListing, ShippedRead } from "./use-pick-listing";
@@ -366,8 +373,23 @@ function SkillListEntry(props: {
 }): ReactNode {
   const { row } = props;
   const justAdded = useJustAddedSkillStore(
-    (state) => row.skill !== null && state.skillId === row.skill.skillId,
+    (state) => row.skill !== null && state.skillIds.has(row.skill.skillId),
   );
+  const sourceUpdate = row.waiting
+    .map(sourceUpdatePublisher)
+    .find((publisher): publisher is string => publisher !== null);
+  const builtInCustomized = customizedMark("Traycer");
+  const sourceMark =
+    row.source === null
+      ? null
+      : fromSourceMark(
+          row.source.label,
+          row.source.refKind,
+          row.source.ref,
+          row.source.commitSha,
+        );
+  const sourceCustomized =
+    row.source === null ? null : customizedMark(row.source.label);
   return (
     <button
       type="button"
@@ -379,9 +401,7 @@ function SkillListEntry(props: {
     >
       <span className="col-start-1 row-start-1 flex min-w-0 items-center gap-1.5 font-medium">
         {row.waiting.length === 0 ? null : (
-          <SkillWaitingDot
-            fromTraycer={row.waiting.some((change) => change.by.traycer)}
-          />
+          <SkillWaitingDot sourcePublisher={sourceUpdate ?? null} />
         )}
         <span
           className={cn(
@@ -418,8 +438,19 @@ function SkillListEntry(props: {
             <TextChip text="Built-in" tooltip="Shipped with the app." />
             {row.builtIn.customized ? (
               <TextChip
-                text="Customized"
-                tooltip="This environment has its own version. Traycer's updates wait for approval."
+                text={builtInCustomized.label}
+                tooltip={builtInCustomized.tooltip}
+              />
+            ) : null}
+          </>
+        )}
+        {sourceMark === null ? null : (
+          <>
+            <TextChip text={sourceMark.label} tooltip={sourceMark.tooltip} />
+            {row.source?.customized === true && sourceCustomized !== null ? (
+              <TextChip
+                text={sourceCustomized.label}
+                tooltip={sourceCustomized.tooltip}
               />
             ) : null}
           </>
@@ -582,7 +613,8 @@ function authorChatMark(author: Author): ResolvedTaskChatMark | null {
 
 /**
  * The strip of changes waiting on the skills the pick lists, shown only while
- * one waits. Its reviewer reviews a change; anyone else may view it.
+ * one waits. Multiple changes waiting on the same skill collapse into one row
+ * (`2 changes`) so the reviewer sees both together in the review dialog.
  */
 function NeedsApproval(props: {
   readonly lines: readonly WaitingLine[];
@@ -592,6 +624,7 @@ function NeedsApproval(props: {
 }): ReactNode {
   const { lines } = props;
   if (lines.length === 0) return null;
+  const groups = groupWaitingLinesBySkill(lines);
   return (
     <section
       aria-label="Needs approval"
@@ -600,7 +633,7 @@ function NeedsApproval(props: {
       <div className="flex items-center gap-2 px-3 pt-2 pb-1 text-ui-sm font-medium">
         Needs approval
         <UnreadCountBadge
-          count={lines.length}
+          count={groups.length}
           size="sm"
           testId="skills-needs-approval-count"
           corner={null}
@@ -612,19 +645,119 @@ function NeedsApproval(props: {
           side="top"
         />
       </div>
-      {lines.map((line) => (
-        <WaitingLineRow
-          key={`${line.skill.skillId}:${line.change.version}`}
-          skill={line.skill}
-          change={line.change}
-          opens={line.opens}
-          onOpenSkill={() => props.onOpenSkill(line.skill, line.change.version)}
-          onOpenReview={() =>
-            props.onOpenReview(line.skill.skillId, line.change.version)
-          }
-        />
-      ))}
+      {groups.map((group) =>
+        group.length === 1 ? (
+          <WaitingLineRow
+            key={`${group[0].skill.skillId}:${group[0].change.version}`}
+            skill={group[0].skill}
+            change={group[0].change}
+            opens={group[0].opens}
+            onOpenSkill={() =>
+              props.onOpenSkill(group[0].skill, group[0].change.version)
+            }
+            onOpenReview={() =>
+              props.onOpenReview(
+                group[0].skill.skillId,
+                group[0].change.version,
+              )
+            }
+          />
+        ) : (
+          <CompetingWaitingRow
+            key={group[0].skill.skillId}
+            lines={group}
+            onOpenSkill={() =>
+              props.onOpenSkill(group[0].skill, group[0].change.version)
+            }
+            onOpenReview={() =>
+              props.onOpenReview(
+                group[0].skill.skillId,
+                group[0].change.version,
+              )
+            }
+          />
+        ),
+      )}
     </section>
+  );
+}
+
+function groupWaitingLinesBySkill(
+  lines: readonly WaitingLine[],
+): readonly (readonly [WaitingLine, ...WaitingLine[]])[] {
+  const bySkill = new Map<string, [WaitingLine, ...WaitingLine[]]>();
+  for (const line of lines) {
+    const existing = bySkill.get(line.skill.skillId);
+    if (existing !== undefined) existing.push(line);
+    else bySkill.set(line.skill.skillId, [line]);
+  }
+  return [...bySkill.values()];
+}
+
+function CompetingWaitingRow(props: {
+  readonly lines: readonly [WaitingLine, ...WaitingLine[]];
+  readonly onOpenSkill: () => void;
+  readonly onOpenReview: () => void;
+}): ReactNode {
+  const first = props.lines[0];
+  const age = useCompactRelativeTime(first.change.at);
+  const name = skillName(first.skill);
+  const authors = props.lines.map((line) => authorName(line.change.by)).join(", ");
+  const customized = isListedSkillCustomized(first.skill);
+  return (
+    <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 px-3 py-1.5">
+      <span className="flex min-w-0 max-w-full grow basis-full flex-wrap items-baseline gap-x-1.5 gap-y-0.5 @min-[28rem]/approval:basis-0">
+        <Button
+          type="button"
+          variant="plain-link"
+          size="inline"
+          className="max-w-full min-w-0"
+          onClick={
+            first.opens === "skill" ? props.onOpenSkill : props.onOpenReview
+          }
+        >
+          <span className="truncate">{name}</span>
+        </Button>
+        {customized ? (
+          <Badge variant="muted" size="xs" className="shrink-0">
+            Customized
+          </Badge>
+        ) : null}
+        <span className="flex max-w-full min-w-0 items-center overflow-hidden whitespace-nowrap text-muted-foreground">
+          <span className="shrink-0 font-medium text-foreground">
+            {props.lines.length} changes
+          </span>
+          <span className="shrink-0">&nbsp;·&nbsp;</span>
+          <span className="min-w-4 truncate">{authors}</span>
+          <span className="shrink-0 tabular-nums">&nbsp;·&nbsp;{age}</span>
+        </span>
+      </span>
+      {first.skill.reviewer ? (
+        <Button
+          type="button"
+          size="sm"
+          className="shrink-0"
+          onClick={props.onOpenReview}
+        >
+          Review
+        </Button>
+      ) : (
+        <span className="flex max-w-full min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+          <span className="min-w-0 text-ui-xs text-muted-foreground wrap-anywhere">
+            {WAITING_FOR_AN_ADMIN}
+          </span>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="shrink-0"
+            onClick={props.onOpenReview}
+          >
+            View
+          </Button>
+        </span>
+      )}
+    </div>
   );
 }
 
@@ -638,6 +771,8 @@ function WaitingLineRow(props: {
   const age = useCompactRelativeTime(props.change.at);
   const name = skillName(props.skill);
   const words = requestWords(props.skill, props.change);
+  const showCustomized =
+    isSourceUpdate(props.change) && isListedSkillCustomized(props.skill);
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 px-3 py-1.5">
       {/* Below the list rows' breakpoint, Review or View goes under this, so
@@ -654,6 +789,11 @@ function WaitingLineRow(props: {
         >
           <span className="truncate">{name}</span>
         </Button>
+        {showCustomized ? (
+          <Badge variant="muted" size="xs" className="shrink-0">
+            Customized
+          </Badge>
+        ) : null}
         {/* A long skill name takes the line and this drops under it. Who
             asked and the place are one string cut at its end, so the place
             gives way before the name, and what the change does and when
