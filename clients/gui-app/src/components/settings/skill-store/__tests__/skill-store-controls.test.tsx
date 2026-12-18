@@ -4,12 +4,15 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   SkillStoreShell,
+  expectRemoveOffForWaiting,
   historyVersion,
   listedSkill,
   lockOf,
   findListRow,
   mountSkillsPage,
+  openMoreMenu,
   tooltipOf,
+  UNAVAILABLE_WHILE_WAITING,
   unmountSkillsPage,
   waitingChange,
 } from "./skill-store-test-support";
@@ -86,8 +89,6 @@ async function chooseOlderVersion(
   await within(dialog).findByText("This version");
 }
 
-const UNAVAILABLE_WHILE_WAITING =
-  "Unavailable while a change waits for approval.";
 const ADMIN_LOCK_MARK =
   "Self-evolving: agents' changes apply at once. Frozen: they wait for approval.";
 const MEMBER_LOCK_MARK = "Only admins change this.";
@@ -176,7 +177,7 @@ describe("a skill's Self-evolving | Frozen lock follows its reviewer flag alone,
     ).toBeNull();
   });
 
-  it("leaves a reviewer the lock and Review, and draws the menu and Restore this version off, saying why, while a change waits", async () => {
+  it("leaves a reviewer the lock and Review, Remove in the menu off and Restore this version off, each saying why, while a change waits", async () => {
     const shell = shellWithOneSkill({
       reviewer: true,
       frozen: false,
@@ -192,11 +193,9 @@ describe("a skill's Self-evolving | Frozen lock follows its reviewer flag alone,
     ).toBeTruthy();
     expect(within(dialog).getByRole("button", { name: "Review" })).toBeTruthy();
     expect(lockOf(dialog).frozen.hasAttribute("disabled")).toBe(false);
-    const more = within(dialog).getByRole("button", { name: "More" });
-    expect(more.getAttribute("aria-disabled")).toBe("true");
-    expect(await tooltipOf(more)).toBe(UNAVAILABLE_WHILE_WAITING);
-    await user.click(more);
-    expect(screen.queryByRole("menuitem")).toBeNull();
+    expectRemoveOffForWaiting(await openMoreMenu(user, dialog));
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("menu")).toBeNull();
     await chooseOlderVersion(user, dialog);
     const restore = within(dialog).getByRole("button", {
       name: "Restore this version",

@@ -23,6 +23,7 @@ import {
   mountSkillsPageWithHandlers,
   taskRow,
   tooltipOf,
+  UNAVAILABLE_WHILE_WAITING,
   unmountSkillsPage,
   waitingChange,
   type ListedSkill,
@@ -446,9 +447,7 @@ describe("Applies to in an opened skill", () => {
 
     expect(trigger.getAttribute("aria-disabled")).toBe("true");
     expect(trigger.hasAttribute("disabled")).toBe(false);
-    expect(await tooltipOf(trigger)).toBe(
-      "Unavailable while a change waits for approval.",
-    );
+    expect(await tooltipOf(trigger)).toBe(UNAVAILABLE_WHILE_WAITING);
     await user.click(trigger);
     expect(screen.queryByRole("dialog", { name: "Applies to" })).toBeNull();
   });

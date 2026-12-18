@@ -976,6 +976,33 @@ export async function tooltipOf(trigger: HTMLElement): Promise<string> {
   return words;
 }
 
+/** The words a control that a waiting change turned off says for itself. */
+export const UNAVAILABLE_WHILE_WAITING =
+  "Unavailable while a change waits for approval.";
+
+/** The ⋯ menu of an opened skill, opened with its button. */
+export async function openMoreMenu(
+  user: UserEvent,
+  dialog: HTMLElement,
+): Promise<HTMLElement> {
+  await user.click(within(dialog).getByRole("button", { name: "More" }));
+  return screen.findByRole("menu");
+}
+
+/**
+ * Remove in an open ⋯ menu as a waiting change draws it: still named Remove
+ * and still in the menu's path, off, and described by the reason. Returns it.
+ */
+export function expectRemoveOffForWaiting(menu: HTMLElement): HTMLElement {
+  const remove = within(menu).getByRole("menuitem", { name: "Remove" });
+  expect(remove.getAttribute("aria-disabled")).toBe("true");
+  const reasonId = remove.getAttribute("aria-describedby");
+  expect(
+    reasonId === null ? null : document.getElementById(reasonId)?.textContent,
+  ).toBe(UNAVAILABLE_WHILE_WAITING);
+  return remove;
+}
+
 /**
  * Mounts the Skills page as the app has it: the reader of the changes
  * waiting beside it, and the shell serving every environment of the person's.
