@@ -3,6 +3,10 @@ import { tmpdir } from "node:os";
 import { createServer } from "node:net";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+// Loads the doctor's module graph while this file is collected, outside every
+// test's time budget: on a cold machine that first load alone outlasts it.
+// Each test still evaluates its own copy after `vi.resetModules()`.
+import "../engine";
 
 // Doctor's port-conflict path:
 //   - When `readHostPidMetadata()` returns a live host pid but its

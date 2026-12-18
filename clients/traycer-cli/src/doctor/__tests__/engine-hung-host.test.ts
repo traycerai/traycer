@@ -10,6 +10,10 @@ import type {
   HostRequestOptions,
   IHostMessenger,
 } from "../../../../shared/host-transport/host-messenger";
+// Loads the doctor's module graph while this file is collected, outside every
+// test's time budget: on a cold machine that first load alone outlasts it.
+// Each test still evaluates its own copy after `vi.resetModules()`.
+import "../engine";
 
 // The kernel accepts TCP while a host's main thread may be unable to answer
 // RPC. A client timeout alone cannot establish that restarting it is safe.
@@ -45,6 +49,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  vi.useRealTimers();
   for (const socket of sockets.splice(0)) socket.destroy();
   await new Promise<void>((resolve) => {
     server.close(() => resolve());
@@ -275,6 +280,8 @@ describe("runDoctor when an RPC status probe times out", () => {
         version,
       );
       const { runDoctor } = await import("../engine");
+      // The host's "not yet" schedules the next probe on the clock.
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
       const pending = runDoctor({
         environment: "production",
         portConflictDeps: {
@@ -283,6 +290,7 @@ describe("runDoctor when an RPC status probe times out", () => {
         },
       });
       await firstAttempt;
+      await vi.advanceTimersByTimeAsync(500);
       await secondAttempt.promise;
       elapsed.now += elapsedMs;
       failureGate.release();
@@ -525,10 +533,6 @@ async function runDoctorOnFakeClock(
 }
 
 describe("runDoctor when the host answers not yet", () => {
-  afterEach(() => {
-    vi.useRealTimers();
-  });
-
   it("retries the status probe every half second until the host answers", async () => {
     const attempts: number[] = [];
     const firstAttempt = stageWedgedHost(
