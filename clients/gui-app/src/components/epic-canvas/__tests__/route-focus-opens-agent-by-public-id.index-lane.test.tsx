@@ -40,6 +40,7 @@ import {
 import { CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR } from "@traycer/protocol/host/agent/gui/subscribe";
 import {
   AgentFocusRequestEffects,
+  latchedAgentFocusMatch,
   useRouteFocusRequest,
 } from "@/components/epic-canvas/hooks/use-agent-focus-request";
 import { chatProjection } from "@/components/chat/__tests__/agent-reference-chip-support";
@@ -2135,6 +2136,126 @@ describe("a route that names an agent by its public id, on a task read through t
       });
       expect(toastError).toHaveBeenCalledTimes(1);
       expect(holds).toHaveLength(2);
+    });
+
+    it("withdraws a renewed open that placement refused on a pending pin when the lookup drops, holds the landing while the lookup is down even with the answer back, and opens once the lookup returns", async () => {
+      const { task, lane, holds } = await latchedColdRequestBack(false);
+      // In the commit where the renewed open reaches the route, before it
+      // places: the answer stops counting and the lookup drops.
+      whenAnswered.run = () => {
+        lane.setIndexConfirmed(false);
+        resetNegotiatedManifests();
+      };
+      const quiet = async (): Promise<void> => {
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(AGENT_ARTIFACT_RECORD_WAIT_MS / 4);
+        });
+        expect(openTiles()).toEqual([]);
+        expect(botsPaneChatIds() ?? []).toEqual([]);
+        expect(toastError).toHaveBeenCalledTimes(1);
+      };
+
+      act(() => {
+        lane.flush();
+      });
+      await quiet();
+      await quiet();
+
+      // The answer counts again, the lookup is still down: the withdrawn open
+      // is not placed.
+      const before = pinFramesFor(lane);
+      act(() => {
+        lane.setIndexConfirmed(true);
+      });
+      await waitFor(() => {
+        expect(pinFramesFor(lane) - before).toBe(1);
+      });
+      act(() => {
+        lane.flush();
+      });
+      await quiet();
+
+      // Something the route's auto-open effect depends on changes while the
+      // lookup is still down: the task's records arrive as a new list
+      // (`listSettledBots` sets a fresh `recordsState.records`, which the
+      // rerender hands the route as `records`, and through it `landingRecords`).
+      // The effect runs again and must read the held refusal, not the stale open.
+      act(() => {
+        listSettledBots(task, [CHAT_ID]);
+        view?.rerender(routeOn(task, INTENT));
+      });
+      await quiet();
+
+      restoreResolver();
+      act(() => {
+        view?.rerender(routeOn(task, INTENT));
+      });
+      await waitFor(() => {
+        expect(openTiles().map((tile) => tile.id)).toEqual([CHAT_ID]);
+      });
+      expect(toastError).toHaveBeenCalledTimes(1);
+      expect(holds).toHaveLength(2);
+    });
+
+    it("latches pending again when the renewed wait runs out after a withdrawn open, says the refusal once more, and keeps the landing held", async () => {
+      const { task, lane } = await latchedColdRequestBack(false);
+      // Only the answer stops counting; the lookup stays up.
+      whenAnswered.run = () => {
+        lane.setIndexConfirmed(false);
+      };
+      act(() => {
+        lane.flush();
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(AGENT_ARTIFACT_RECORD_WAIT_MS * 2);
+      });
+
+      expect(openTiles()).toEqual([]);
+      expect(botsPaneChatIds() ?? []).toEqual([]);
+      expect(
+        latchedAgentFocusMatch({
+          epicId: EPIC_ID,
+          tabId: TAB_ID,
+          publicId: PUBLIC_ID,
+          focusedAt: 1,
+        }),
+      ).toBe("pending");
+      // Publishing the open forgot the first notice: the renewed refusal says
+      // its reason once.
+      expect(toastError).toHaveBeenCalledTimes(2);
+
+      act(() => {
+        view?.rerender(routeOn(task, INTENT));
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(AGENT_ARTIFACT_RECORD_WAIT_MS / 4);
+      });
+      expect(openTiles()).toEqual([]);
+      expect(botsPaneChatIds() ?? []).toEqual([]);
+      expect(toastError).toHaveBeenCalledTimes(2);
+    });
+
+    it("leaves a renewed open that was placed alone when the lookup drops afterwards", async () => {
+      const { task, lane } = await latchedColdRequestBack(false);
+      act(() => {
+        lane.flush();
+      });
+      await waitFor(() => {
+        expect(openTiles().map((tile) => tile.id)).toEqual([CHAT_ID]);
+      });
+
+      act(() => {
+        resetNegotiatedManifests();
+      });
+      act(() => {
+        view?.rerender(routeOn(task, INTENT));
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(AGENT_ARTIFACT_RECORD_WAIT_MS / 4);
+      });
+
+      expect(openTiles().map((tile) => tile.id)).toEqual([CHAT_ID]);
+      expect(toastError).toHaveBeenCalledTimes(1);
     });
 
     it("keeps the latch when the peer turns out not to state the resolver in the render that sees the renewed pin answered, and opens once the peer states it again", async () => {

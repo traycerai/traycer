@@ -197,12 +197,18 @@ const appliedRequests = new Set<string>();
  * The match each request's wait for its task's index lane latched: `pending`
  * once its one budget ran out with the record unanswered, `collides` once the
  * lane answered a live artifact at the chat id. It stands until the request,
- * renewed by the person's return, decides on its lookup as it can be asked
- * now and on an answered record ({@link publishesUnderLatch}).
+ * renewed by the person's return, refuses on its lookup as it can be asked
+ * now and on an answered record ({@link publishesUnderLatch}); an open the
+ * renewal decides is placed under it.
  */
 const latchedMatches = new Map<string, "pending" | "collides">();
 /** Latched requests the person returned to, whose wait asks again under the latch. */
 const renewedLatches = new Set<string>();
+/**
+ * Renewed latches whose request decided an open: the route reads and places
+ * it on the record as it is then, while the latch keeps the landing held.
+ */
+const renewedOpens = new Set<string>();
 /** The refusal notice each request last said, until it stands otherwise. */
 const saidRefusals = new Map<string, string>();
 /** How many times each request was returned to: each return asks afresh. */
@@ -249,9 +255,10 @@ export function markAgentFocusRequestApplied(
  * The person came back to the request: it decides again, its wait with a new
  * budget. A match its wait latched stands, the landing held, until the
  * request decides on its current lookup and an answered record
- * ({@link publishesUnderLatch}): the latch then goes, and a refusal said on it
- * may be said again. A wait that runs out or meets a live artifact latches
- * again. Called once per return.
+ * ({@link publishesUnderLatch}): a refusal then ends the latch, and a refusal
+ * said on it may be said again; an open is placed with the landing still
+ * held. A wait that runs out or meets a live artifact latches again. Called
+ * once per return.
  */
 export function returnToAgentFocusRequest(
   request: AgentFocusRequestKey | null,
@@ -270,9 +277,12 @@ export function returnToAgentFocusRequest(
  * lookup does meanwhile (no longer asked, unsupported, failed) is neither
  * said again nor left for the landing to read once the latch goes. A wait a
  * return renewed publishes once it decides an open or a refusal and
- * `renewalDecided` holds, and the latch goes in the same step, so the route
- * never reads an older standing in between. A pending standing, the serving
- * line's included, keeps the latch: what it waits on can still turn.
+ * `renewalDecided` holds. A refusal ends the latch in the same step, so the
+ * route never reads an older standing in between. An open keeps it until the
+ * open is placed: the route places it on the record as it is then, and a
+ * decision that stops standing withdraws it, the landing held, while the wait
+ * goes on. A pending standing, the serving line's included, keeps the latch:
+ * what it waits on can still turn.
  */
 function publishesUnderLatch(
   key: string,
@@ -283,8 +293,12 @@ function publishesUnderLatch(
   if (!renewedLatches.has(key)) {
     return standing.kind === "refused" && standing.holdsLanding === true;
   }
-  if (standing.kind === "pending" || !renewalDecided()) return false;
-  endRecordWait(key, null);
+  if (standing.kind === "pending" || !renewalDecided()) {
+    if (renewedOpens.delete(key)) publish(key, REFUSED_WITH_LANDING_HELD);
+    return false;
+  }
+  if (standing.kind === "open") renewedOpens.add(key);
+  else endRecordWait(key, null);
   return true;
 }
 
@@ -297,20 +311,24 @@ function endRecordWait(
   match: "pending" | "collides" | null,
 ): void {
   renewedLatches.delete(key);
+  renewedOpens.delete(key);
   if (match !== null) latchedMatches.set(key, match);
   else if (latchedMatches.delete(key)) saidRefusals.delete(key);
   for (const listener of listeners) listener();
 }
 
 /**
- * The match the request's wait latched, `null` while none is. Read at the
- * moment of each check, so an open answer published before the latch places
- * nothing from then on, whatever the route read before.
+ * The match the request's wait latched, `null` while none is or a renewed
+ * request's open stands. Read at the moment of each check, so an open answer
+ * published before the latch places nothing from then on, whatever the route
+ * read before; a renewed open is placed on the record as it is then.
  */
 export function latchedAgentFocusMatch(
   request: AgentFocusRequestKey | null,
 ): ListedAgentMatch | null {
-  return request === null ? null : (latchedMatches.get(keyOf(request)) ?? null);
+  if (request === null) return null;
+  const key = keyOf(request);
+  return renewedOpens.has(key) ? null : (latchedMatches.get(key) ?? null);
 }
 
 export function agentFocusRefusalNoticeId(
@@ -343,11 +361,14 @@ function useAgentFocusRequest(input: {
  * A request whose wait latched its match refuses and holds the landing until
  * the latch goes ({@link publishesUnderLatch}) or the request changes: a
  * lookup that can no longer be asked, is unsupported or fails must not let
- * the landing open the chat it refused.
+ * the landing open the chat it refused. A renewed request's open is read
+ * while it stands, and the landing waits on it as on any open.
  */
 function routeStandingOf(key: string | null): AgentFocusRequest {
   if (key === null) return NONE;
-  if (latchedMatches.has(key)) return REFUSED_WITH_LANDING_HELD;
+  if (latchedMatches.has(key) && !renewedOpens.has(key)) {
+    return REFUSED_WITH_LANDING_HELD;
+  }
   return published.get(key) ?? ASKING;
 }
 
@@ -1324,6 +1345,7 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
       appliedRequests.delete(key);
       latchedMatches.delete(key);
       renewedLatches.delete(key);
+      renewedOpens.delete(key);
       saidRefusals.delete(key);
       requestReturns.delete(key);
       publish(key, null);
