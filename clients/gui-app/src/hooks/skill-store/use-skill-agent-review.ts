@@ -1,3 +1,4 @@
+import { hostOptionPickerGroup } from "@/components/settings/host-scope/host-option-model";
 import { usePersonalHostScope } from "@/components/settings/host-scope/use-host-scope";
 import { useHostLeases } from "@/hooks/host/use-host-lease";
 import {
@@ -31,7 +32,11 @@ export function useSkillAgentReview(): SkillAgentReviewLauncher {
   const reachable = scope.hosts.filter(
     (entry) =>
       entry.kind === "personal" &&
+      hostOptionPickerGroup(entry, false) === "personal" &&
       entry.connectable &&
+      !entry.settingUp &&
+      (entry.health.state === "online" ||
+        entry.health.state === "reported-reachable") &&
       canStartHostDraft(entry.hostId, authorityAttached, leases, true),
   );
   const host = reachable.find((entry) => entry.isActive) ?? reachable.at(0);
