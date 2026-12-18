@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { OrganizationView } from "@traycer/protocol/host/organization/contracts";
 import {
-  botOrderRequests,
+  botOrderSupport,
   isBotOrderScope,
   mergeBotOrders,
-  servesBotOrders,
+  nextBotOrderRequests,
 } from "@/hooks/organization/organization-bot-orders";
 
 const held: NonNullable<OrganizationView["botOrders"]> = [
@@ -42,67 +42,82 @@ describe("mergeBotOrders", () => {
   });
 });
 
-describe("servesBotOrders", () => {
+describe("botOrderSupport", () => {
   const supported = { major: 1, minor: 2 };
 
-  it("requires all three negotiated methods at version 1.2 or later", () => {
+  it("serves only when all three methods are known at 1.2 or later", () => {
     expect(
-      servesBotOrders({
-        read: supported,
-        refresh: supported,
-        subscribe: supported,
-      }),
-    ).toBe(true);
-    expect(
-      servesBotOrders({
+      botOrderSupport({
         read: supported,
         refresh: supported,
         subscribe: { major: 1, minor: 3 },
       }),
-    ).toBe(true);
-    for (const missing of ["read", "refresh", "subscribe"] as const) {
-      expect(
-        servesBotOrders({
-          read: missing === "read" ? { major: 1, minor: 1 } : supported,
-          refresh: missing === "refresh" ? { major: 1, minor: 1 } : supported,
-          subscribe:
-            missing === "subscribe" ? { major: 1, minor: 1 } : supported,
-        }),
-      ).toBe(false);
+    ).toBe("serves");
+  });
+
+  it("refuses when any method is known to be older or absent", () => {
+    for (const method of ["read", "refresh", "subscribe"] as const) {
+      for (const known of [{ major: 1, minor: 1 }, false] as const) {
+        expect(
+          botOrderSupport({
+            read: method === "read" ? known : supported,
+            refresh: method === "refresh" ? known : supported,
+            subscribe: method === "subscribe" ? known : null,
+          }),
+        ).toBe("refuses");
+      }
     }
     expect(
-      servesBotOrders({
-        read: null,
-        refresh: supported,
-        subscribe: supported,
-      }),
-    ).toBe(false);
-    expect(
-      servesBotOrders({
-        read: false,
-        refresh: supported,
-        subscribe: supported,
-      }),
-    ).toBe(false);
-    expect(
-      servesBotOrders({
+      botOrderSupport({
         read: { major: 2, minor: 2 },
         refresh: supported,
         subscribe: supported,
       }),
-    ).toBe(false);
+    ).toBe("refuses");
+  });
+
+  it("is unknown while a method's version is not known and none refuses", () => {
+    expect(
+      botOrderSupport({ read: supported, refresh: null, subscribe: supported }),
+    ).toBe("unknown");
   });
 });
 
-describe("bot order request helpers", () => {
-  it("chunks task ids into groups of ten and makes no empty request", () => {
-    const ids = Array.from({ length: 25 }, (_, index) => `task-${index}`);
-    expect(botOrderRequests(ids).map((chunk) => chunk.length)).toEqual([
-      10, 10, 5,
-    ]);
-    expect(botOrderRequests([])).toEqual([]);
+describe("nextBotOrderRequests", () => {
+  const ids = (count: number, prefix: string): string[] =>
+    Array.from({ length: count }, (_, index) => `${prefix}-${index}`);
+
+  it("asks for at most ten tasks a request, and makes no empty request", () => {
+    expect(
+      nextBotOrderRequests([], ids(25, "task")).map(
+        (request) => request.length,
+      ),
+    ).toEqual([10, 10, 5]);
+    expect(nextBotOrderRequests([], [])).toEqual([]);
   });
 
+  it("keeps a request whose tasks are all open, and puts a new task in the last request with room", () => {
+    const full = ids(10, "a");
+    const held = [full, ["b-0"]];
+    const next = nextBotOrderRequests(held, [...full, "b-0", "b-1"]);
+    expect(next[0]).toBe(full);
+    expect(next[1]).toEqual(["b-0", "b-1"]);
+  });
+
+  it("changes only the request of a closed task", () => {
+    const first = ids(10, "a");
+    const second = ["b-0", "b-1"];
+    const next = nextBotOrderRequests(
+      [first, second],
+      [...first.slice(1), ...second],
+    );
+    expect(next[0]).toEqual(first.slice(1));
+    expect(next[1]).toBe(second);
+    expect(nextBotOrderRequests([first, second], first)).toEqual([first]);
+  });
+});
+
+describe("isBotOrderScope", () => {
   it("recognizes bot order pending scopes", () => {
     expect(isBotOrderScope("botOrder:task-a")).toBe(true);
     expect(isBotOrderScope("history:task-a")).toBe(false);

@@ -57,9 +57,9 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { organizationKeys } from "@/lib/query-keys/organization-query-keys";
 import { toastFromHostError } from "@/lib/host-error-toast";
 import {
-  botOrderRequests,
   isBotOrderScope,
   mergeBotOrders,
+  nextBotOrderRequests,
   useServesBotOrders,
 } from "./organization-bot-orders";
 
@@ -195,11 +195,11 @@ export function OrganizationProvider({
   const [requests, setRequests] = useState<
     ReadonlyMap<string, readonly string[]>
   >(new Map());
-  const openIds = useEpicCanvasStore(
+  // One holder per open tab, so two tabs of one task are two holders and
+  // the last to close releases it.
+  const openTabIds = useEpicCanvasStore(
     useShallow((s) =>
-      s.openTabOrder.flatMap((id) =>
-        s.tabsById[id] ? [s.tabsById[id].epicId] : [],
-      ),
+      s.openTabOrder.flatMap((id) => (s.tabsById[id] ? [id] : [])),
     ),
   );
   const register = useCallback((id: string, ids: readonly string[]) => {
@@ -240,13 +240,21 @@ export function OrganizationProvider({
       });
   }, []);
   const botOrderTaskKey = [...new Set(botOrderTasks.values())].sort().join(",");
-  const botOrderChunks = useMemo(
-    () =>
-      botOrderRequests(
+  // Carried on from the requests made so far, so opening or closing one task
+  // re-requests only the request it joins or leaves.
+  const [botOrderRequests, setBotOrderRequests] = useState<{
+    readonly taskKey: string;
+    readonly requests: string[][];
+  }>({ taskKey: "", requests: [] });
+  if (botOrderRequests.taskKey !== botOrderTaskKey)
+    setBotOrderRequests({
+      taskKey: botOrderTaskKey,
+      requests: nextBotOrderRequests(
+        botOrderRequests.requests,
         botOrderTaskKey === "" ? [] : botOrderTaskKey.split(","),
       ),
-    [botOrderTaskKey],
-  );
+    });
+  const botOrderChunks = botOrderRequests.requests;
   const query = useHostQuery({
     client,
     method: "organization.read",
@@ -475,10 +483,10 @@ export function OrganizationProvider({
   );
   return (
     <OrganizationContext value={value}>
-      {openIds.map((taskId) => (
+      {openTabIds.map((tabId) => (
         <OrganizationOpenTask
-          key={taskId}
-          taskId={taskId}
+          key={tabId}
+          tabId={tabId}
           registerBotOrder={registerBotOrder}
         />
       ))}
@@ -598,10 +606,24 @@ function OrganizationSubscription(props: {
   // lands. A failed refetch also counts as fetched after mount while `data`
   // stays the cached answer, so success is required too.
   const refreshedAfterMount = refresh.isFetchedAfterMount && refresh.isSuccess;
+  // A Bots-order answer is taken once: a stream reopened before its first
+  // frame must not hand back an order the host has since moved on from.
+  const consumedRefresh = useRef<OrganizationView | null>(null);
   useEffect(() => {
-    if (refresh.data && refreshedAfterMount && lastFrame.current === null)
-      accept(refresh.data, taskIds, botOrderIds);
-  }, [refresh.data, refreshedAfterMount, accept, taskIds, botOrderIds]);
+    if (!refresh.data || !refreshedAfterMount) return;
+    if (botOrders) {
+      if (consumedRefresh.current === refresh.data) return;
+      consumedRefresh.current = refresh.data;
+    }
+    if (lastFrame.current === null) accept(refresh.data, taskIds, botOrderIds);
+  }, [
+    refresh.data,
+    refreshedAfterMount,
+    accept,
+    botOrders,
+    taskIds,
+    botOrderIds,
+  ]);
   useEffect(() => {
     // A new read key can show the existing subscription's latest view.
     const view = lastFrame.current;
@@ -686,20 +708,26 @@ function createLifecycle(): OrganizationLifecycle {
   };
 }
 /**
- * An open task's organization: its labels, and while it is in the cloud its
- * Bots order. A task only on this computer has no order.
+ * An open tab's task's organization: its labels, and while the task is in
+ * the cloud its Bots order. A task only on this computer has no order. A tab
+ * reused for another task releases the one it held and takes the other.
  */
 function OrganizationOpenTask(props: {
-  readonly taskId: string;
+  readonly tabId: string;
   readonly registerBotOrder: (id: string, taskId: string) => () => void;
 }) {
-  const { taskId, registerBotOrder } = props;
+  const { tabId, registerBotOrder } = props;
+  const taskId = useEpicCanvasStore((s) =>
+    s.tabsById[tabId] ? s.tabsById[tabId].epicId : null,
+  );
   const isLocal = useRegisteredEpicLocalHome(taskId);
-  useOrganizationTasks(isLocal ? [] : [taskId]);
+  const cloudTaskId = isLocal ? null : taskId;
+  useOrganizationTasks(cloudTaskId === null ? [] : [cloudTaskId]);
   const id = useId();
   useEffect(
-    () => (isLocal ? undefined : registerBotOrder(id, taskId)),
-    [id, isLocal, registerBotOrder, taskId],
+    () =>
+      cloudTaskId === null ? undefined : registerBotOrder(id, cloudTaskId),
+    [cloudTaskId, id, registerBotOrder],
   );
   return null;
 }

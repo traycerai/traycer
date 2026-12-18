@@ -156,10 +156,12 @@ function selectMentionSlice(state: {
  * keeps their order, so it is not reordered in place.
  */
 function useBotPageEntries(
+  active: boolean,
   epicId: string | null,
   bots: ReadonlyArray<EpicChatMentionEntry>,
 ): ReadonlyArray<EpicChatMentionEntry> | null {
-  const order = useTaskBotOrder(epicId ?? "");
+  // A closed picker reads no order, so an order moving redraws no composer.
+  const order = useTaskBotOrder(active && epicId !== null ? epicId : "");
   return useMemo(
     () =>
       order === null
@@ -221,7 +223,11 @@ export function useMentionItems(params: UseMentionItemsParams): void {
       currentChatId,
     });
   }, [active, handle, currentEpicId, currentChatId]);
-  const botPageEntries = useBotPageEntries(currentEpicId, taskBotEntries.bots);
+  const botPageEntries = useBotPageEntries(
+    active,
+    currentEpicId,
+    taskBotEntries.bots,
+  );
 
   // Plain terminals are the one Task entity that never reaches the Y.Doc - the
   // host's `terminal.list` is their source of truth - so unlike the chat and
