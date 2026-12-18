@@ -1825,19 +1825,22 @@ async function probeHostRpc(
         (err.code === "INCOMPATIBLE" || err.code === "DOWNGRADE_UNSUPPORTED")
       )
         return incompatibleRpcIssue(endpoint, err, environment);
-      const retryable =
+      // No answer came from the host: it could not be reached, or the request
+      // went out and its answer never arrived.
+      const unanswered =
         caught instanceof CliError &&
-        caught.code === CLI_ERROR_CODES.HOST_UNREACHABLE;
+        (caught.code === CLI_ERROR_CODES.HOST_UNREACHABLE ||
+          caught.code === CLI_ERROR_CODES.HOST_REQUEST_OUTCOME_UNKNOWN);
       return {
         code: DOCTOR_ISSUE_CODES.HOST_RPC_UNVERIFIED,
-        severity: retryable ? "error" : "info",
+        severity: unanswered ? "error" : "info",
         title: "Could not verify the connection",
-        message: retryable ? caught.message : MANAGED_ACCOUNT_UNCONFIRMED,
+        message: unanswered ? caught.message : MANAGED_ACCOUNT_UNCONFIRMED,
         fixAction: null,
         terminalCommand: null,
         details: {
           websocketUrl,
-          ...(retryable ? { rpcCode: caught.code } : {}),
+          ...(unanswered ? { rpcCode: caught.code } : {}),
         },
       };
     }
