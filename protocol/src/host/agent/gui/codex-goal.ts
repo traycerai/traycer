@@ -57,9 +57,13 @@ export const codexGoalSchema = lazySchema(() =>
 export type CodexGoal = z.infer<typeof codexGoalSchema>;
 
 /**
- * A person's control over a Codex chat's goal. `set` replaces the objective
- * and makes the goal active; `resume` makes an existing goal active again,
- * which is also how a blocked or limited goal is retried.
+ * A person's control over a Codex chat's goal.
+ * - `set` with no goal on the thread creates it, active. With a goal, it
+ *   changes the objective and keeps the goal's status, so editing a paused,
+ *   blocked or limited goal does not resume it. `tokenBudget: null` keeps the
+ *   budget the goal has.
+ * - `resume` is the only control that makes an existing goal active again,
+ *   and it is how a blocked or limited goal is retried.
  */
 export const chatCodexGoalActionSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
