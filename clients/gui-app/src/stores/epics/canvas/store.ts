@@ -4532,25 +4532,26 @@ export function __resetRetiredChatTileInstancesForTests(): void {
 }
 
 /**
- * `incoming` without any retired instance. One the canvas rule or a refusal
- * retired is taken out as a close takes it; one an own delete retired keeps a
- * pending-create mark another open tile of its id still needs.
+ * `incoming` without any retired instance. One an own delete retired keeps a
+ * pending-create mark another open tile of its id still needs; one the canvas
+ * rule or a refusal retired is taken out as a close takes it. An instance in
+ * both sets is taken out first, as an own delete's.
  */
 function withoutRetiredInstances(incoming: EpicCanvasStore): EpicCanvasStore {
-  const withoutRuled =
-    retiredChatTileInstances.size === 0
+  const withoutOwnDeleted =
+    ownDeleteRetiredChatTileInstances.size === 0
       ? incoming
-      : withoutRetiredMembers(incoming, null, retiredChatTileInstances);
-  return ownDeleteRetiredChatTileInstances.size === 0
-    ? withoutRuled
-    : keepingPendingCreatesOfOpenTiles(
-        withoutRuled,
-        withoutRetiredMembers(
-          withoutRuled,
-          null,
-          ownDeleteRetiredChatTileInstances,
-        ),
-      );
+      : keepingPendingCreatesOfOpenTiles(
+          incoming,
+          withoutRetiredMembers(
+            incoming,
+            null,
+            ownDeleteRetiredChatTileInstances,
+          ),
+        );
+  return retiredChatTileInstances.size === 0
+    ? withoutOwnDeleted
+    : withoutRetiredMembers(withoutOwnDeleted, null, retiredChatTileInstances);
 }
 
 function canvasVisibilityChanged(

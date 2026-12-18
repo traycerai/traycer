@@ -530,6 +530,36 @@ describe("retiring a chat instance that shares its id with an open tile", () => 
     ).toBe(true);
     expect(openChatInstances()).toEqual([LOCAL]);
   });
+
+  it("keeps the pending-create mark when the retired tile was also the last admitted one under an unchecked expectation", () => {
+    useBridge();
+    useEpicCanvasStore
+      .getState()
+      .openTileInTab(TAB, chatTile(B, EXPECTED.ownerUserId));
+    fileB(false);
+    // The same chat id on another host: a separate address, its own tile.
+    useEpicCanvasStore
+      .getState()
+      .openTileInTab(OTHER_TAB, { ...chatTile(LOCAL, null), hostId: "host-2" });
+    useEpicCanvasStore.getState().markArtifactPendingCreate(ADDRESS.chatId);
+    expect(readChatOpenExpectation(ADDRESS)).not.toBeNull();
+    const before = echoSnapshot();
+    applyEpicCanvasDesktopProjection({ ...before, revision: 15 });
+
+    useEpicCanvasStore
+      .getState()
+      .retireChatTileInstances(ADDRESS.epicId, new Set([B]));
+    // The canvas rule saw the last admitted tile go and forfeited the entry.
+    expect(readChatOpenExpectation(ADDRESS)).toBeNull();
+    applyEpicCanvasDesktopProjection({ ...before, revision: 16 });
+
+    expect(
+      useEpicCanvasStore
+        .getState()
+        .pendingCreateArtifactIds.has(ADDRESS.chatId),
+    ).toBe(true);
+    expect(openChatInstances()).toEqual([LOCAL]);
+  });
 });
 
 describe("a refused chat tile retired next to another tile of its id", () => {
