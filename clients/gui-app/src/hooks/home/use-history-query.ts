@@ -48,6 +48,7 @@ import type {
   ListTasksCompleteness,
   ListTasksResponse,
 } from "@traycer/protocol/host/epic/unary-schemas";
+import type { TaskKind } from "@traycer/protocol/host/epic/task-kind";
 import { labelNameKey } from "@traycer/protocol/host/organization/label-name";
 import type { WorktreeHostEntryV12 } from "@traycer/protocol/host/worktree-schemas";
 import type { HistorySearchState } from "@/lib/history-search";
@@ -764,17 +765,36 @@ function filterHistoryItemsLocally(
     chatHostMatchMode: search.chatHostMode,
     ownershipScopes: search.ownershipScopes,
   });
-  const selectedLabelKeys = search.labelNames?.map(labelNameKey) ?? [];
-  if (selectedLabelKeys.length === 0) return filtered;
+  const selectedTaskKinds = Array.from(new Set(search.taskKinds ?? []));
+  const selectedLabelKeys = Array.from(
+    new Set(search.labelNames?.map(labelNameKey) ?? []),
+  );
+  if (selectedTaskKinds.length === 0 && selectedLabelKeys.length === 0) {
+    return filtered;
+  }
 
   return filtered.filter((item) => {
     const itemLabelKeys = new Set(
       item.organization?.labels.map((label) => labelNameKey(label.name)) ?? [],
     );
+    const matches = [
+      ...selectedTaskKinds.map((taskKind) =>
+        itemMatchesTaskKind(item, taskKind),
+      ),
+      ...selectedLabelKeys.map((key) => itemLabelKeys.has(key)),
+    ];
     return search.labelMode === "all"
-      ? selectedLabelKeys.every((key) => itemLabelKeys.has(key))
-      : selectedLabelKeys.some((key) => itemLabelKeys.has(key));
+      ? matches.every(Boolean)
+      : matches.some(Boolean);
   });
+}
+
+function itemMatchesTaskKind(item: HistoryItem, taskKind: TaskKind): boolean {
+  if (item.taskType !== "epic") return false;
+  if (taskKind === "factory") {
+    return item.isLocalHome !== true && item.kind === "factory";
+  }
+  return item.isLocalHome === true || item.kind !== "factory";
 }
 
 /**

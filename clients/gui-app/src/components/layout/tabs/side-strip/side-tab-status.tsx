@@ -12,7 +12,7 @@ import { sideTabAgentsAreFloor } from "./side-tab-live-agents";
 /**
  * The one status a task row's trailing edge shows, the first of these that
  * holds: waiting for a reply or an approval (chip), an unread failure (chip),
- * a pending fork (its glyph), several live agents or a floor (the meter), and
+ * several live agents or a floor (the meter), and
  * then the shared glyph for everything below (running, background, done,
  * terminal failure, generating), which draws nothing for an idle task. The
  * caller leaves an unread reply out of the glyph's indicator: the row's bold
@@ -45,7 +45,7 @@ export function sideTabStatusOf(input: {
   }
   const several =
     agents.turn + agents.background > 1 || sideTabAgentsAreFloor(agents);
-  if (several && !indicator.pendingFork) {
+  if (several) {
     const badge = railBadgeOf(indicator);
     return {
       yieldsToClose: input.meterYields,

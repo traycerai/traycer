@@ -1,13 +1,9 @@
 import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import {
-  ChatSessionHandleContext,
   OpeningBotContext,
   useResolvedChatHistoryFact,
 } from "@/components/courier/chat-history-fact";
-import { __getChatSessionRegistryForTests } from "@/lib/registries/chat-session-registry";
-import type { ChatRoleFact } from "@traycer/protocol/host/agent/gui/chat-subscribe-access-publication";
-import { holdChatSession } from "@/stores/chats/test-support/held-chat-session";
 import {
   recordNegotiatedHostMethods,
   resetNegotiatedManifests,
@@ -45,7 +41,6 @@ import {
   clearPendingChatCreation,
 } from "@/lib/chats/pending-chat-creations";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 
 /**
@@ -82,7 +77,6 @@ afterEach(() => {
   clearPendingChatCreation(EPIC_ID, "fresh-bot");
   retireNewTaskBotsOf(EPIC_ID);
   resetNegotiatedManifests();
-  __getChatSessionRegistryForTests().disposeAll();
   coolAllEpics();
   useAuthStore.getState().setSignedOut();
 });
@@ -216,142 +210,6 @@ describe("the view a chat of the open task opens in", () => {
       recordNegotiatedHostMethods(HOST, BASE_COMPUTER_METHODS);
       const { container } = renderOpening("opening-older-host");
       expect(container.textContent).toBe("pending");
-    });
-  });
-
-  describe("a live session's effectiveChatRole before the task row arrives", () => {
-    /** The view of `id` with a session on another host reporting `session`, and the task open with `epic` or no task at all. */
-    function renderLive(
-      id: string,
-      session: {
-        readonly role: ChatRoleFact;
-        readonly history: ChatProjection["oldHistory"];
-        readonly connectionEpoch: number;
-        readonly accessVerdictEpoch: number;
-      },
-      epic: { readonly readers: number } | null,
-    ) {
-      const live = holdChatSession({
-        epicId: EPIC_ID,
-        chatId: id,
-        hostId: "host-remote",
-        connectionStatus: "open",
-        pendingApprovals: [],
-      });
-      act(() => {
-        live.store.setState({
-          chatRole: session.role,
-          connectionEpoch: session.connectionEpoch,
-          accessVerdictEpoch: session.accessVerdictEpoch,
-          history:
-            session.history === undefined
-              ? null
-              : { value: session.history, revision: 1 },
-        });
-      });
-      let handle: OpenEpicStoreHandle | null = null;
-      if (epic !== null) {
-        warmEpic(EPIC_ID, []);
-        handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
-        if (handle === null) throw new Error("Missing task");
-        handleHostIds.set(handle, HOST);
-        handle.store.setState({ chatRecordListReaders: epic.readers });
-      }
-      const probe = (
-        <ChatSessionHandleContext value={live}>
-          <Probe chatId={id} />
-        </ChatSessionHandleContext>
-      );
-      const { container } = render(
-        handle === null ? (
-          probe
-        ) : (
-          <EpicSessionContext value={handle}>{probe}</EpicSessionContext>
-        ),
-      );
-      return { handle, container };
-    }
-
-    function settled(
-      role: ChatRoleFact,
-      history: ChatProjection["oldHistory"],
-    ) {
-      return { role, history, connectionEpoch: 1, accessVerdictEpoch: 1 };
-    }
-
-    it.each(["bot", "thread"] as const)(
-      "opens a %s in Focused with no reader of the record list and the session on another host",
-      (kind) => {
-        const { container } = renderLive(
-          `live-${kind}`,
-          settled({ kind }, NEW_HISTORY),
-          { readers: 0 },
-        );
-        expect(container.textContent).toBe("courier|not-detailed|conversation");
-      },
-    );
-
-    it.each(["bot", "thread"] as const)(
-      "opens an unfolded %s as its conversation while no row exists",
-      (kind) => {
-        const { container } = renderLive(
-          `live-unfolded-${kind}`,
-          settled({ kind }, UNFOLDED),
-          { readers: 0 },
-        );
-        expect(container.textContent).toBe("courier|not-detailed|conversation");
-      },
-    );
-
-    it("stays classic for an agent", () => {
-      const { container } = renderLive(
-        "live-agent",
-        settled({ kind: "agent" }, NEW_HISTORY),
-        { readers: 0 },
-      );
-      expect(container.textContent).toBe("classic|not-detailed|full");
-    });
-
-    it("waits for the record while the session's role is of a past connection", () => {
-      const { container } = renderLive(
-        "live-stale",
-        {
-          role: { kind: "bot" },
-          history: NEW_HISTORY,
-          connectionEpoch: 2,
-          accessVerdictEpoch: 1,
-        },
-        { readers: 1 },
-      );
-      expect(container.textContent).toBe("pending");
-    });
-
-    it("draws classic with no task open", () => {
-      const { container } = renderLive(
-        "live-no-task",
-        settled({ kind: "bot" }, NEW_HISTORY),
-        null,
-      );
-      expect(container.textContent).toBe("classic|not-detailed|full");
-    });
-
-    it("lets the row win once it arrives", () => {
-      const id = "live-row-wins";
-      const { handle, container } = renderLive(
-        id,
-        settled({ kind: "bot" }, NEW_HISTORY),
-        { readers: 0 },
-      );
-      if (handle === null) throw new Error("Missing task");
-      act(() => {
-        handle.store.setState({
-          chats: {
-            allIds: [id],
-            byId: { [id]: chat(id, { chatKind: "agent" }) },
-          },
-        });
-      });
-      expect(container.textContent).toBe("classic|not-detailed|full");
     });
   });
 

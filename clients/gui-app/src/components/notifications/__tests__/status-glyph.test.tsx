@@ -5,7 +5,6 @@ import {
   APPROVAL_TONE,
   DONE_TONE,
   FAILURE_TONE,
-  FORK_TONE,
   INTERVIEW_TONE,
   NOTIFICATION_STATUS_TONES,
   type IndicatorTone,
@@ -16,7 +15,6 @@ afterEach(() => cleanup());
 const TONE_CASES: ReadonlyArray<readonly [string, IndicatorTone, string]> = [
   ["done", DONE_TONE, "lucide-message-square-check"],
   ["failure", FAILURE_TONE, "lucide-message-square-x"],
-  ["fork", FORK_TONE, "lucide-git-fork"],
   ["interview", INTERVIEW_TONE, "lucide-message-square-question-mark"],
   ["approval", APPROVAL_TONE, "lucide-message-square-warning"],
   ["browser", NOTIFICATION_STATUS_TONES.browser, "lucide-globe-alert"],

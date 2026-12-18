@@ -97,6 +97,20 @@ const TARGETS_QUERY_KEY = queryKeys.hostMethod<
 });
 const VIEWER_ID = "user-a";
 const VIEWER_TARGETS_QUERY_KEY = [...TARGETS_QUERY_KEY, VIEWER_ID] as const;
+const INDICATOR_RESPONSE: HostNotificationsIndicatorStateResponse = {
+  epics: {},
+  chats: {
+    [CHAT_ID]: {
+      pendingApproval: false,
+      pendingInterview: false,
+      pendingFork: false,
+      unreadFailure: false,
+      unreadDone: false,
+      unreadCount: 0,
+    },
+  },
+  complete: true,
+};
 
 interface Harness {
   readonly queryClient: QueryClient;
@@ -122,8 +136,8 @@ afterEach(() => {
   hostClientRef.current = null;
 });
 
-describe("fork lifecycle notification-indicator refresh", () => {
-  it("refreshes a mounted pendingFork false -> true -> false as the fork poll changes", async () => {
+describe("fork lifecycle cache refresh", () => {
+  it("refetches no notification indicators on a fork edge, and still refreshes the publication targets", async () => {
     const harness = createHarness(null);
     const { result } = renderHook(
       () => {
@@ -135,15 +149,27 @@ describe("fork lifecycle notification-indicator refresh", () => {
           chatIds: [CHAT_ID],
           enabled: true,
         });
+        const targets = useChatPublicationTargets({
+          client: requireHostClient(),
+          epicId: EPIC_ID,
+          chatIds: [CHAT_ID],
+          publicationRedirectRevision: "revision-1",
+          publicationRedirectRevisionSupported: true,
+          recordListStore: null,
+          chatIdsAuthoritative: true,
+          chatRecordListFailed: false,
+          enabled: true,
+        });
         return {
           episodeId:
             fork.data === undefined
               ? undefined
               : (fork.data.event?.episodeId ?? null),
-          pendingFork: indicators.isPending
-            ? false
-            : indicators.data.chats[CHAT_ID].pendingFork,
           indicatorsPending: indicators.isPending,
+          redirectedTo:
+            targets.data === undefined
+              ? undefined
+              : (targets.data.redirected[0]?.publicationChatId ?? null),
           refetchFork: fork.refetch,
         };
       },
@@ -153,52 +179,35 @@ describe("fork lifecycle notification-indicator refresh", () => {
     await waitFor(() =>
       expect(result.current).toMatchObject({
         episodeId: null,
-        pendingFork: false,
         indicatorsPending: false,
+        redirectedTo: null,
       }),
     );
-    expect(harness.calls).toEqual([
-      "host.chatFork.get",
-      "host.notifications.indicatorState",
-    ]);
 
-    // No notification feed is mounted or changed in this test. These explicit
-    // reads stand in for the fixed lifecycle poll while keeping wall-clock
-    // timers out of the test; the production query client's 60s stale cache is
-    // otherwise untouched.
     harness.forkEvent.value = sampleForkEvent();
     await act(async () => {
       await result.current.refetchFork();
     });
     await waitFor(() =>
-      expect(result.current).toMatchObject({
-        episodeId: "episode-1",
-        pendingFork: true,
-        indicatorsPending: false,
-      }),
+      expect(result.current.redirectedTo).toBe("chat-1-forked"),
     );
 
-    harness.forkEvent.value = null;
-    await act(async () => {
-      await result.current.refetchFork();
-    });
-    await waitFor(() =>
-      expect(
-        harness.calls.filter((method) => method === "host.chatFork.get"),
-      ).toHaveLength(3),
-    );
-    await waitFor(() =>
-      expect(result.current).toMatchObject({
-        episodeId: null,
-        pendingFork: false,
-        indicatorsPending: false,
+    expect(
+      harness.queryClient.isFetching({
+        predicate: (query) =>
+          JSON.stringify(query.queryKey).includes("indicatorState"),
       }),
-    );
+    ).toBe(0);
     expect(
       harness.calls.filter(
         (method) => method === "host.notifications.indicatorState",
       ),
-    ).toHaveLength(3);
+    ).toHaveLength(1);
+    expect(
+      harness.calls.filter(
+        (method) => method === "epic.listChatPublicationTargets",
+      ),
+    ).toHaveLength(2);
   });
 
   it("ignores a new chat and refreshes the full ID set on a fork edge", async () => {
@@ -617,10 +626,7 @@ function createHarness(initialEvent: ChatForkEvent | null): Harness {
         },
         "host.notifications.indicatorState": () => {
           calls.push("host.notifications.indicatorState");
-          return {
-            ...indicatorResponse(forkEvent.value !== null),
-            copyDelta: null,
-          };
+          return { ...INDICATOR_RESPONSE, copyDelta: null };
         },
         // The redirect the sidebar folds the cloud list on. It is minted BY the
         // fork, so its answer flips exactly across the episode this test drives.
@@ -719,25 +725,6 @@ function cloudSummary(
 function wrapperFor(queryClient: QueryClient) {
   return (props: { readonly children: ReactNode }): ReactNode =>
     createElement(QueryClientProvider, { client: queryClient }, props.children);
-}
-
-function indicatorResponse(
-  pendingFork: boolean,
-): HostNotificationsIndicatorStateResponse {
-  return {
-    epics: {},
-    chats: {
-      [CHAT_ID]: {
-        pendingApproval: false,
-        pendingInterview: false,
-        pendingFork,
-        unreadFailure: false,
-        unreadDone: false,
-        unreadCount: 0,
-      },
-    },
-    complete: true,
-  };
 }
 
 function sampleForkEvent(): ChatForkEvent {

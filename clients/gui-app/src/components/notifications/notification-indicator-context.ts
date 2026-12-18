@@ -349,7 +349,6 @@ export function sameIndicatorState(
     left.unreadFailure === right.unreadFailure &&
     left.unreadNonTerminalFailure === right.unreadNonTerminalFailure &&
     left.unreadTerminalFailure === right.unreadTerminalFailure &&
-    left.pendingFork === right.pendingFork &&
     left.pendingApproval === right.pendingApproval &&
     left.pendingInterview === right.pendingInterview &&
     left.unreadDone === right.unreadDone

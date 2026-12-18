@@ -5946,6 +5946,51 @@ describe("<EpicsListPanel />", () => {
     ).toBeTruthy();
   });
 
+  it("includes Factory in the filter badge count, marks message hits as unfiltered for taskKinds alone, and clears taskKinds on Clear", async () => {
+    seedMessageHits([messageMatch("chat-hit")]);
+    useHistorySearchStore.setState({
+      search: {
+        ...DEFAULT_HISTORY_SEARCH,
+        query: "matching",
+        taskKinds: ["factory"],
+      } satisfies HistorySearchState,
+    });
+
+    renderPanel("page", "/");
+    const filterButton = await screen.findByRole("button", {
+      name: /filter/i,
+    });
+    expect(within(filterButton).getByText("1")).toBeTruthy();
+
+    fireEvent.click(await screen.findByRole("tab", { name: /^Messages/ }));
+    const messageRegion = await screen.findByRole("region", {
+      name: /Message matches/,
+    });
+    expect(
+      within(messageRegion).getByText("Filters apply to tasks only."),
+    ).toBeTruthy();
+
+    act(() => {
+      useHistorySearchStore.setState({
+        search: {
+          ...useHistorySearchStore.getState().search,
+          labelNames: ["Review"],
+        },
+      });
+    });
+    expect(await within(filterButton).findByText("2")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Clear" }));
+    await waitFor(() => {
+      expect(useHistorySearchStore.getState().search).toMatchObject({
+        taskKinds: [],
+        labelNames: [],
+      });
+    });
+    expect(within(filterButton).queryByText("2")).toBeNull();
+    expect(within(filterButton).queryByText("1")).toBeNull();
+  });
+
   it("does not mark message hits as filtered for the query alone", async () => {
     seedMessageHits([messageMatch("chat-hit")]);
     renderPanel("page", "/");
