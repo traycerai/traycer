@@ -1,6 +1,7 @@
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import type { ChatSearchMessageMatch } from "@traycer/protocol/host/chat-search/schemas";
 import { chatSearchMatcher } from "@/components/epic-canvas/sidebar/chat-search-fuzzy";
+import { threadWritten } from "@/components/task-bots/chat-authority";
 import {
   censusOf,
   classifiableChat,
@@ -96,7 +97,8 @@ export interface TaskSearchIndex {
 
 /**
  * Titles are read from what the panel lists: chats that are not archived
- * unless `showArchived`, and teammates' bots and threads.
+ * unless `showArchived`, threads someone has written in, and teammates' bots
+ * and threads.
  */
 export function taskSearchIndex(input: {
   readonly chats: ReadonlyArray<TaskChatRow>;
@@ -249,6 +251,7 @@ function titleCandidates(
     if (chat.archivedAt !== null && !input.showArchived) continue;
     const subject = subjects.get(chat.id);
     if (subject === undefined) continue;
+    if (subject.kind === "thread" && !threadWritten(chat)) continue;
     candidates.set(chat.id, subject);
   }
   for (const bot of input.teammates) {

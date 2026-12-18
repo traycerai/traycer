@@ -1,7 +1,10 @@
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
 import type { ChatKind } from "@traycer/protocol/host/epic/chat-records";
 import type { EpicAgentActivity } from "@/lib/agent-activity";
-import { threadListedUnderBot } from "@/components/task-bots/chat-authority";
+import {
+  threadListedUnderBot,
+  threadWritten,
+} from "@/components/task-bots/chat-authority";
 import {
   botsForPane,
   censusOf,
@@ -39,6 +42,8 @@ export interface TaskChatRow {
   readonly starterUserId: string | null;
   /** See {@link ChatProjection.pendingMove}. */
   readonly pendingMove: boolean;
+  /** See {@link ChatProjection.firstMessageAt}. */
+  readonly firstMessageAt?: number | null | undefined;
 }
 
 /** One chat that goes with a bot, and the host it is on. */
@@ -151,7 +156,8 @@ export interface TaskBotSummary {
   readonly archivedThreadIds: ReadonlyArray<string>;
   /**
    * The hosts of the bot's own chat, its threads and its workers that show
-   * the failure behind `state.failed`. A
+   * the failure behind `state.failed`, read over every thread it counts,
+   * before the threads nobody has written in are left out of `threads`. A
    * surface bound to one host shows Failed only for a failure under that
    * host.
    */
@@ -186,6 +192,7 @@ export function taskChatRowOf(
     userId: chat.userId,
     starterUserId: recordedStarter(starters, chat.userId, chat.hostId, chat.id),
     pendingMove: chat.pendingMove,
+    firstMessageAt: chat.firstMessageAt,
   };
 }
 
@@ -346,6 +353,19 @@ export function summarizeTaskBots(input: {
     });
   }
   return summaries;
+}
+
+/**
+ * `bots` with each bot's threads cut to those someone has written in
+ * (`threadWritten`). Its agents have already counted toward its bot's state.
+ */
+export function writtenThreadsOnly(
+  bots: ReadonlyArray<TaskBotSummary>,
+): ReadonlyArray<TaskBotSummary> {
+  return bots.map((bot) => ({
+    ...bot,
+    threads: bot.threads.filter((thread) => threadWritten(thread.chat)),
+  }));
 }
 
 /** One of a bot's agents, as the Agents tab lists it. */
@@ -556,7 +576,10 @@ export interface ArchivedTaskBot {
   readonly agents: ReadonlyArray<BotGroupMember>;
 }
 
-/** The task's archived bots, most recently archived first. */
+/**
+ * The task's archived bots that were written in, or that have an archived
+ * thread listed under them, most recently archived first.
+ */
 export function archivedTaskBots(input: {
   readonly chats: ReadonlyArray<TaskChatRow>;
   /** `null` for a task whose artifacts are not known. */
@@ -572,6 +595,7 @@ export function archivedTaskBots(input: {
   const archived: { readonly chat: TaskChatRow; readonly at: number }[] = [];
   for (const chat of input.chats) {
     if (chat.archivedAt === null) continue;
+    if (!threadWritten(chat) && !threadsByBot.has(chat.id)) continue;
     // A terminal agent the host is still converting is no bot yet, archived
     // or not; its id stays in the census above, for its children.
     if (chat.pendingMove || roleOf(chat, census) !== "bot") continue;

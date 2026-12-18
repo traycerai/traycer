@@ -546,6 +546,41 @@ describe("a bot's archived threads", () => {
     expect(byId.get("bare-bot")?.threadIds).toEqual([]);
   });
 
+  it("offers an archived bot only if it was written in or has an archived thread listed under it", () => {
+    const archived = archivedTaskBots({
+      chats: [
+        chat("never-bot", {
+          chatKind: "bot",
+          archivedAt: 5,
+          firstMessageAt: null,
+        }),
+        chat("never-bot-with-thread", {
+          chatKind: "bot",
+          archivedAt: 5,
+          firstMessageAt: null,
+        }),
+        thread("its-thread", {
+          threadOf: "never-bot-with-thread",
+          archivedAt: 6,
+        }),
+        chat("written-bot", {
+          chatKind: "bot",
+          archivedAt: 5,
+          firstMessageAt: 3,
+        }),
+        chat("older-host-bot", { chatKind: "bot", archivedAt: 5 }),
+      ],
+      artifactIds: [],
+      uncheckedChatIds: [],
+    });
+
+    expect(archived.map((entry) => entry.chat.id).sort()).toEqual([
+      "never-bot-with-thread",
+      "older-host-bot",
+      "written-bot",
+    ]);
+  });
+
   it("leaves out an agent that states a parent bot and a chat the host is still moving", () => {
     const found = summarizeTaskBots(
       inputOf(

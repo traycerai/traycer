@@ -96,6 +96,21 @@ function warm(): void {
       anchorMessageId: "message-1",
       createdAt: 11,
     }),
+    // Bots lists a thread only once someone has written in it.
+    chatProjection("thread-never-written", {
+      chatKind: "thread",
+      threadOf: "bot-1",
+      userId: ME,
+      firstMessageAt: null,
+      createdAt: 17,
+    }),
+    chatProjection("thread-written", {
+      chatKind: "thread",
+      threadOf: "bot-1",
+      userId: ME,
+      firstMessageAt: 4,
+      createdAt: 18,
+    }),
     // A bot the host is still moving lists nowhere, so its thread has no row.
     chatProjection("bot-moving", {
       chatKind: "bot",
@@ -151,6 +166,8 @@ function warm(): void {
       [chatRecordKey(ME, "host-a", "thread-started-by-other")]: OTHER,
       [chatRecordKey(ME, "host-a", "thread-blank")]: ME,
       [chatRecordKey(ME, "host-a", "thread-anchored")]: ME,
+      [chatRecordKey(ME, "host-a", "thread-never-written")]: ME,
+      [chatRecordKey(ME, "host-a", "thread-written")]: ME,
       [chatRecordKey(ME, "host-a", "thread-of-moving")]: ME,
       [chatRecordKey(ME, "host-a", "thread-self")]: ME,
       [chatRecordKey(ME, "host-a", "thread-loop-a")]: ME,
@@ -460,6 +477,22 @@ describe("revealChatInTaskPanel on the desktop column", () => {
     expect(
       useSidebarNodeRevealStore.getState().requestsByViewTabId[TAB]?.nodeId,
     ).toBe("thread-blank");
+  });
+
+  it("makes no request for a thread nobody has written in, and reveals one that has been written in", () => {
+    revealChatInTaskPanel(handleOf(), TAB, rowOf("thread-never-written"));
+
+    expect(activePanel()).toBe("artifacts");
+    expect(
+      useSidebarNodeRevealStore.getState().requestsByViewTabId[TAB],
+    ).toBeUndefined();
+
+    revealChatInTaskPanel(handleOf(), TAB, rowOf("thread-written"));
+
+    expect(activePanel()).toBe("bots");
+    expect(
+      useSidebarNodeRevealStore.getState().requestsByViewTabId[TAB]?.nodeId,
+    ).toBe("thread-written");
   });
 
   it("makes no request for a thread whose bot the host is still moving", () => {

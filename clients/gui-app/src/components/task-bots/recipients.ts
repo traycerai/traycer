@@ -5,6 +5,7 @@ import {
   taskPanelChatList,
   threadParentId,
 } from "@/components/task-bots/chat-rows";
+import { threadWritten } from "@/components/task-bots/chat-authority";
 import { taskChatOpensPublishedCopy } from "@/lib/bots-in-tasks/open-task-pane";
 import {
   chatPowersIn,
@@ -136,7 +137,7 @@ export function botBehindChat(
     chat = chatRow(state.chats.byId, aboveId);
     if (chat === null) return null;
     const list = taskPanelChatList(state, aboveId);
-    if (list === "bots" || list === "threads") {
+    if (list === "bots" || (list === "threads" && threadWritten(chat))) {
       return aboveId;
     }
   }
