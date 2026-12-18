@@ -7,9 +7,8 @@ import { LocalGrantRpcSocket } from "../../../../shared/host-transport/__tests__
 import type { IWebSocketFactory } from "../../../../shared/host-transport/ws-factory";
 
 // `traycer doctor` on a managed machine (a sandbox) asks the host for
-// `host.status` through the managed door. A request the host never answered
-// may still be carried out, so the report says so and does not pass it off as
-// an unconfirmed account.
+// `host.status` through the managed door. A status check the host never
+// answered is an error to try again, not an unconfirmed account.
 
 const osHome = vi.hoisted(() => ({ current: "" }));
 vi.mock("node:os", async (importOriginal) => {
@@ -22,7 +21,7 @@ const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
 const VERSION = "1.2.0";
 const HOST_ID = "host-1";
 const LATE_ANSWER =
-  "The host is taking longer than expected to answer. The request was sent and may still be carried out; check before sending it again.";
+  "The host is taking longer than expected to answer. Try again in a moment.";
 
 let workHome: string;
 let server: Server;

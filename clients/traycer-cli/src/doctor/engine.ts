@@ -1831,11 +1831,18 @@ async function probeHostRpc(
         caught instanceof CliError &&
         (caught.code === CLI_ERROR_CODES.HOST_UNREACHABLE ||
           caught.code === CLI_ERROR_CODES.HOST_REQUEST_OUTCOME_UNKNOWN);
+      // A status check changes nothing, so a late answer is simply asked for
+      // again; an unreachable host keeps the error's own words.
+      const message = unanswered
+        ? caught.code === CLI_ERROR_CODES.HOST_REQUEST_OUTCOME_UNKNOWN
+          ? "The host is taking longer than expected to answer. Try again in a moment."
+          : caught.message
+        : MANAGED_ACCOUNT_UNCONFIRMED;
       return {
         code: DOCTOR_ISSUE_CODES.HOST_RPC_UNVERIFIED,
         severity: unanswered ? "error" : "info",
         title: "Could not verify the connection",
-        message: unanswered ? caught.message : MANAGED_ACCOUNT_UNCONFIRMED,
+        message,
         fixAction: null,
         terminalCommand: null,
         details: {
