@@ -3041,9 +3041,13 @@ export function createOpenEpicStore(
       finished = true;
       timer.cancel();
       for (const stop of stops.splice(0)) stop();
-      done(
-        commandIds.filter((id) => laneWrites?.carriedProof(id) === "proven"),
-      );
+      const proofs = laneWrites?.carriedProofs() ?? null;
+      done(commandIds.filter((id) => proofs?.get(id) === "proven"));
+    }
+    /** Whether the pins have proven or refuted each write. */
+    function answered(): boolean {
+      const proofs = laneWrites?.carriedProofs() ?? null;
+      return commandIds.every((id) => proofs?.get(id) !== "pending");
     }
     function check(): void {
       const state = storeApi?.getState();
@@ -3054,7 +3058,7 @@ export function createOpenEpicStore(
         state.poolTaskStatus === "replace" ||
         state.accessLost ||
         state.epicDeleted !== null ||
-        commandIds.every((id) => laneWrites?.carriedProof(id) !== "pending")
+        answered()
       ) {
         settle();
       }

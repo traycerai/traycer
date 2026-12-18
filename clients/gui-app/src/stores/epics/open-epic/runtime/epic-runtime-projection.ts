@@ -40,7 +40,10 @@ import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta
 import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
 import type { StreamConnectionStatus } from "@traycer-clients/shared/host-transport/i-stream-session";
 import type { EpicDeletedAttribution } from "@traycer-clients/shared/host-transport/epic-stream-client";
-import type { CommandRecord } from "@traycer-clients/shared/replica-runtime";
+import type {
+  AdoptedCommand,
+  CommandRecord,
+} from "@traycer-clients/shared/replica-runtime";
 import type {
   ArtifactRoomsSlice,
   ChatsSlice,
@@ -60,9 +63,19 @@ import {
 } from "../types";
 
 export interface PoolReplacementWriteEvidence {
-  readonly commandId: string;
+  /** The write as the fence listed it. */
+  readonly command: AdoptedCommand<EpicWriteCommandIntent>;
   readonly dispatch: "not-sent" | "sent-or-possibly-sent";
   readonly baseline: EpicWriteAdoptionProof | null;
+  /**
+   * How the write has ended since the fence, `null` while it is pending. Kept
+   * here once it ends, so it still orders the writes behind it at the swap
+   * after the person dismisses it.
+   */
+  readonly ended: Exclude<
+    CommandRecord<EpicWriteCommandIntent>["state"],
+    "pending"
+  > | null;
 }
 
 export interface SnapshotFetchError {

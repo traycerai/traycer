@@ -16,9 +16,16 @@ import type {
 import type { FakeIndexEntry } from "@traycer-clients/shared/epic-lanes/__testing__/fake-epic-index-lane";
 import {
   ROOT_LEVEL,
+  SORT_BY_NAME,
   entryOf,
+  levelKey,
   markerOf,
 } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
+import {
+  artifactIndexTreeRowAt,
+  layoutArtifactIndexTree,
+  type ArtifactIndexTreeLayout,
+} from "@/stores/epics/artifact-index/artifact-index-tree";
 import { indexPinOf } from "@/stores/epics/artifact-index/artifact-index-store";
 import {
   drawnIndexArtifact,
@@ -50,6 +57,8 @@ interface HoldLog {
   readonly released: Map<string, number>;
   /** Releases of a hold that was already released. */
   extraReleases: number;
+  /** Reads of an artifact's record or pinned row. */
+  reads: number;
 }
 
 function countHolds(port: ArtifactRecordPort): {
@@ -60,11 +69,20 @@ function countHolds(port: ArtifactRecordPort): {
     acquired: new Map(),
     released: new Map(),
     extraReleases: 0,
+    reads: 0,
   };
   return {
     log,
     port: {
       ...port,
+      read: (artifactId) => {
+        log.reads += 1;
+        return port.read(artifactId);
+      },
+      pinnedRow: (artifactId) => {
+        log.reads += 1;
+        return port.pinnedRow(artifactId);
+      },
       hold: (artifactId) => {
         log.acquired.set(artifactId, (log.acquired.get(artifactId) ?? 0) + 1);
         const release = port.hold(artifactId);
@@ -414,13 +432,15 @@ describe("a carried write behind one that committed before it was carried", () =
     rig.overlay.followCommands([command("c2", two, "pending", "sending")]);
     rig.settle();
 
-    expect(rig.overlay.writes().overlay.size).toBe(1);
+    // The confirmed value is drawn as the chain's anchor, ahead of the write.
+    expect(rig.overlay.writes().overlay.size).toBe(2);
+    expect(drawnTitle(rig, "One")).toBe("Two");
 
     rig.lane.upsert([entryOf(ARTIFACT, { title: "Two" })]);
     rig.settle();
     rig.overlay.followCommands([committed(two, "c2")]);
     rig.settle();
-    expect(rig.overlay.writes().overlay.size).toBe(1);
+    expect(drawnTitle(rig, "Two")).toBe("Two");
 
     rig.lane.upsert([entryOf(ARTIFACT, { title: "peer" })]);
     rig.settle();
@@ -437,6 +457,200 @@ describe("a carried write behind one that committed before it was carried", () =
     rig.settle();
 
     expect(rig.overlay.writes().overlay.size).toBe(0);
+  });
+});
+
+/** A carried move of the artifact under `parentId`, from `baselineParent`, whose destination path is that one link. */
+function carriedMove(
+  parentId: string,
+  baselineParent: string | null,
+  linkParent: string | null,
+): LaneWriteIntent {
+  const identity = { kind: "spec", createdAt: 1 } as const;
+  return {
+    ...moveTo(parentId),
+    lane: {
+      pair: "state2Index1",
+      authorityEpoch: "epoch-before",
+      baseline: { identity, value: baselineParent },
+      identity,
+      destinationChain: [
+        { artifactId: parentId, identity, parentId: linkParent },
+      ],
+    },
+  };
+}
+
+describe("the proof of a queue of carried writes", () => {
+  function carriedRenames(rig: Rig, count: number): void {
+    const identity = { kind: "spec", createdAt: 1 } as const;
+    for (let index = 0; index < count; index += 1) {
+      const intent: LaneWriteIntent = {
+        ...renameTo(`t${String(index)}`),
+        lane: {
+          pair: "state2Index1",
+          authorityEpoch: "epoch-before",
+          baseline: { identity, value: "base" },
+          identity,
+          destinationChain: null,
+        },
+      };
+      expect(
+        rig.overlay.adopt(`c${String(index)}`, intent, rig.authority(), []),
+      ).toBe(true);
+    }
+  }
+
+  it("judges each write once, so the reads of one pass grow with the queue and not with its depth", () => {
+    const rig = openRig([entryOf(ARTIFACT, { title: "base" })]);
+    rig.pin(ARTIFACT);
+    carriedRenames(rig, 19);
+    rig.holds.reads = 0;
+
+    const proofs = rig.overlay.carriedProofs();
+
+    expect(proofs.size).toBe(19);
+    expect([...proofs.values()].every((verdict) => verdict === "proven")).toBe(
+      true,
+    );
+    expect(rig.holds.reads).toBeLessThanOrEqual(2 * 19 * 2);
+  });
+
+  describe("a move behind another move of its artifact", () => {
+    function twoMoves(): Rig {
+      const rig = openRig([
+        entryOf(ARTIFACT, {}),
+        entryOf("p", { parentId: "q" }),
+        entryOf("q", {}),
+      ]);
+      for (const id of [ARTIFACT, "p", "q"]) rig.pin(id);
+      // Under `p`, which now shows under `q`: refuted. Under `q`: holds as it was.
+      expect(
+        rig.overlay.adopt(
+          "first",
+          carriedMove("p", null, null),
+          rig.authority(),
+          [],
+        ),
+      ).toBe(true);
+      expect(
+        rig.overlay.adopt(
+          "second",
+          carriedMove("q", null, null),
+          rig.authority(),
+          [],
+        ),
+      ).toBe(true);
+      return rig;
+    }
+
+    it("is refuted with it while the refuted one has not gone out", () => {
+      const rig = twoMoves();
+
+      expect(Object.fromEntries(rig.overlay.carriedProofs())).toEqual({
+        first: "refuted",
+        second: "refuted",
+      });
+    });
+
+    it("keeps its own proof once the refuted one is on the wire", () => {
+      const rig = twoMoves();
+      rig.overlay.followCommands([
+        command("first", carriedMove("p", null, null), "pending", "sending"),
+      ]);
+
+      expect(Object.fromEntries(rig.overlay.carriedProofs())).toEqual({
+        first: "refuted",
+        second: "proven",
+      });
+    });
+  });
+});
+
+describe("the rows drawn with a carried write behind one that committed", () => {
+  const identity = { kind: "spec", createdAt: 1 } as const;
+
+  /** The levels of the root, `p` and `q`, held whole. */
+  function openedLevels(entries: readonly FakeIndexEntry[]): Rig {
+    const rig = openRig(entries);
+    for (const key of [
+      ROOT_LEVEL,
+      levelKey({ kind: "artifact", artifactId: "p" }, SORT_BY_NAME),
+      levelKey({ kind: "artifact", artifactId: "q" }, SORT_BY_NAME),
+    ]) {
+      rig.session.holdLevel(key).setWindow({ start: 0, end: 10 });
+    }
+    rig.settle();
+    return rig;
+  }
+
+  function layoutOf(rig: Rig): ArtifactIndexTreeLayout {
+    return layoutArtifactIndexTree(rig.session.store.getState().levels, {
+      sort: SORT_BY_NAME,
+      expanded: new Set(["p", "q"]),
+      writes: rig.overlay.writes(),
+    });
+  }
+
+  function outline(layout: ArtifactIndexTreeLayout): string[] {
+    const rows: string[] = [];
+    for (let index = 0; index < layout.root.flatSize; index += 1) {
+      const row = artifactIndexTreeRowAt(layout, index);
+      if (row?.kind === "artifact") {
+        rows.push(`${"  ".repeat(row.depth)}${row.row.artifact.id}`);
+      }
+    }
+    return rows;
+  }
+
+  it("draws the move's artifact out of the folder the committed move put it in, and into the folder the carried one names", () => {
+    const rig = openedLevels([
+      entryOf("p", {}),
+      entryOf("q", {}),
+      entryOf(ARTIFACT, { parentId: "p" }),
+    ]);
+    rig.pin(ARTIFACT);
+    const move = carriedMove("q", "old", null);
+    expect(rig.overlay.adopt("c2", move, rig.authority(), ["p"])).toBe(true);
+    rig.overlay.followCommands([command("c2", move, "pending", "sending")]);
+    rig.settle();
+
+    expect(outline(layoutOf(rig))).toEqual(["p", "q", `  ${ARTIFACT}`]);
+    expect(Object.fromEntries(rig.overlay.writes().childDeltas)).toEqual({
+      p: -1,
+      q: 1,
+    });
+  });
+
+  it("draws the rename's row at the carried write's target while it is in flight, and at the pin's own value once it echoes", () => {
+    const rig = openedLevels([entryOf(ARTIFACT, { title: "One" })]);
+    rig.pin(ARTIFACT);
+    const two: LaneWriteIntent = {
+      ...renameTo("Two"),
+      lane: {
+        pair: "state2Index1",
+        authorityEpoch: "epoch-before",
+        baseline: { identity, value: "Old" },
+        identity,
+        destinationChain: null,
+      },
+    };
+    expect(rig.overlay.adopt("c2", two, rig.authority(), ["One"])).toBe(true);
+    rig.overlay.followCommands([command("c2", two, "pending", "sending")]);
+    rig.settle();
+
+    const drawn = (layout: ArtifactIndexTreeLayout): string | null => {
+      const row = artifactIndexTreeRowAt(layout, 0);
+      return row?.kind === "artifact" ? row.row.artifact.title : null;
+    };
+    expect(drawn(layoutOf(rig))).toBe("Two");
+
+    rig.lane.upsert([entryOf(ARTIFACT, { title: "Two" })]);
+    rig.settle();
+    rig.overlay.followCommands([committed(two, "c2")]);
+    rig.settle();
+
+    expect(drawn(layoutOf(rig))).toBe("Two");
   });
 });
 

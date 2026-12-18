@@ -1,4 +1,7 @@
-import type { PoolReplacementWriteDisposition } from "@/stores/epics/open-epic/session-registry";
+import type {
+  PoolReplacementWrite,
+  PoolReplacementWriteDisposition,
+} from "@/stores/epics/open-epic/session-registry";
 import type { PoolReplacementWriteSettlements } from "@/stores/epics/open-epic/store";
 import type { EpicWriteAdoptionCandidate } from "@/stores/epics/open-epic/runtime/epic-write-adoption-prefix";
 import type { EpicWriteAdoptionProof } from "@/stores/epics/open-epic/runtime/epic-write-adoption-baseline";
@@ -18,7 +21,7 @@ import {
   isLaneWriteIntent,
   laneWriteTarget,
   laneWriteTouches,
-  sameLaneIdentity,
+  setsSameLaneField,
   type EpicWriteCommandIntent,
 } from "@/stores/epics/open-epic/runtime/epic-write-command";
 
@@ -112,17 +115,31 @@ function committedSinceFence(
   intent: EpicWriteCommandIntent,
   committed: readonly EpicWriteCommandIntent[],
 ): (string | number | null)[] {
-  const identity = carriedLaneAdmission(intent)?.identity ?? null;
-  if (identity === null) return [];
-  return committed.flatMap((earlier) => {
-    const earlierIdentity = carriedLaneAdmission(earlier)?.identity ?? null;
-    return isLaneWriteIntent(earlier) &&
-      earlier.kind === intent.kind &&
-      earlier.artifactId === intent.artifactId &&
-      earlierIdentity !== null &&
-      sameLaneIdentity(earlierIdentity, identity)
-      ? [laneWriteTarget(earlier)]
-      : [];
+  return committed.flatMap((earlier) =>
+    setsSameLaneField(earlier, intent) ? [laneWriteTarget(earlier)] : [],
+  );
+}
+
+/**
+ * Notes a write the fence listed that ended before the swap, whose waiter
+ * stays with the replaced session: a commit's value for the writes behind
+ * it, any other end as a write that does not follow. Nothing goes out after
+ * the fence, so one not sent then never ran, and of one sent, only a
+ * refusal shows it never ran.
+ */
+function noteEndedBeforeSwap(
+  write: PoolReplacementWrite,
+  committed: EpicWriteCommandIntent[],
+  left: LeftWrite[],
+): void {
+  const { command, dispatch, ended } = write;
+  if (ended === "committed") {
+    committed.push(command.intent);
+    return;
+  }
+  left.push({
+    intent: command.intent,
+    mayStillRun: dispatch === "sent-or-possibly-sent" && ended !== "rejected",
   });
 }
 
@@ -150,13 +167,11 @@ export const adoptPoolReplacementWrites: PoolReplacementWriteDisposition = ({
     string,
     Promise<CommandRecord<EpicWriteCommandIntent>>
   >();
-  for (const { command, dispatch, baseline, ended } of writes) {
+  for (const write of writes) {
+    const { command, dispatch, baseline } = write;
     const { commandId, intent } = command;
-    if (ended !== null) {
-      // Its waiter stays with the replaced session. Only a refusal shows a
-      // request never ran.
-      if (ended === "committed") committed.push(intent);
-      else left.push({ intent, mayStillRun: ended !== "rejected" });
+    if (write.ended !== null) {
+      noteEndedBeforeSwap(write, committed, left);
       continue;
     }
     if (dispatch === "sent-or-possibly-sent") {

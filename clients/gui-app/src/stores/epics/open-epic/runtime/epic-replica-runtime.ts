@@ -156,7 +156,7 @@ import {
   isLaneWriteIntent,
   laneWriteTarget,
   laneWriteTouches,
-  sameLaneIdentity,
+  setsSameLaneField,
   UNCONFIRMED_WRITE_EXPIRY,
   EpicWriteCommandTransportUnavailableError,
   type EpicWriteCommandIntent,
@@ -607,6 +607,13 @@ function readAdoptionRequest(value: unknown): ReceivedAdoption {
     : { phase: null, commands: null, proven: null };
 }
 
+/** A write ended uncommitted, or abandoned, ahead of unsent lane writes. */
+interface FailedWrite {
+  readonly intent: EpicWriteCommandIntent;
+  /** See `laneWriteTouches`. */
+  readonly mayStillRun: boolean;
+}
+
 export function createEpicReplicaRuntime(
   options: EpicReplicaRuntimeOptions,
 ): EpicReplicaRuntime {
@@ -1040,6 +1047,7 @@ export function createEpicReplicaRuntime(
         records.overlay.markUnknownOutcome(command.commandId);
       },
       onResolved: (command) => {
+        const wentOut = !unsentPoolCommands.has(command.commandId);
         records.overlay.finishWriteSend(command.commandId);
         records.overlay.retire(
           command.commandId,
@@ -1052,7 +1060,7 @@ export function createEpicReplicaRuntime(
         adoptedAttempts.delete(command.commandId);
         if (attemptedAdoptedId === command.commandId) attemptedAdoptedId = null;
         releaseSettledAdoptionProofs();
-        noteEnded(command);
+        noteEnded(command, wentOut);
       },
       classifyFailure: classifyEpicWriteCommandFailure,
       send: async (command) => {
@@ -1340,9 +1348,14 @@ export function createEpicReplicaRuntime(
    * writes issued after it. A committed one adds the value it set to the
    * confirmed targets of each of those of the same field, on the same
    * artifact. An uncommitted one fails each of them it touches, and what
-   * fails among the writes carried here is abandoned.
+   * fails among the writes carried here is abandoned. One that `wentOut` and
+   * that the host did not refuse may have run, or may still: a superseded
+   * write, an expired unknown outcome among them.
    */
-  function noteEnded(command: CommandRecord<EpicWriteCommandIntent>): void {
+  function noteEnded(
+    command: CommandRecord<EpicWriteCommandIntent>,
+    wentOut: boolean,
+  ): void {
     const issued = issueOrder.get(command.commandId);
     issueOrder.delete(command.commandId);
     dependencyFailed.delete(command.commandId);
@@ -1352,25 +1365,27 @@ export function createEpicReplicaRuntime(
       confirmTarget(command.intent, later);
       return;
     }
-    abandonCarried(failDependents([command.intent], later, null));
+    abandonCarried(
+      failDependents(
+        [
+          {
+            intent: command.intent,
+            mayStillRun: wentOut && command.state !== "rejected",
+          },
+        ],
+        later,
+        null,
+      ),
+    );
   }
 
   function confirmTarget(
     intent: EpicWriteCommandIntent,
     later: readonly CommandRecord<EpicWriteCommandIntent>[],
   ): void {
-    const identity = laneAdmissionOf(intent)?.identity ?? null;
-    if (!isLaneWriteIntent(intent) || identity === null) return;
     for (const { commandId, intent: next } of later) {
       const proof = writeAdoptionBaselines.get(commandId);
-      const nextIdentity = laneAdmissionOf(next)?.identity ?? null;
-      if (
-        proof?.kind === "lane" &&
-        next.kind === intent.kind &&
-        next.artifactId === intent.artifactId &&
-        nextIdentity !== null &&
-        sameLaneIdentity(nextIdentity, identity)
-      ) {
+      if (proof?.kind === "lane" && setsSameLaneField(intent, next)) {
         writeAdoptionBaselines.set(commandId, {
           kind: "lane",
           confirmedTargets: [
@@ -1389,7 +1404,7 @@ export function createEpicReplicaRuntime(
    * that main did not prove. Each of those fails what is behind it in turn.
    */
   function failDependents(
-    ended: readonly EpicWriteCommandIntent[],
+    ended: readonly FailedWrite[],
     later: readonly CommandRecord<EpicWriteCommandIntent>[],
     proven: ReadonlySet<string> | null,
   ): string[] {
@@ -1399,7 +1414,9 @@ export function createEpicReplicaRuntime(
       const lane = laneAdmissionOf(intent);
       if (lane === null || !isLaneWriteIntent(intent)) continue;
       if (
-        failed.some((earlier) => laneWriteTouches(earlier, intent, lane, false))
+        failed.some((earlier) =>
+          laneWriteTouches(earlier.intent, intent, lane, earlier.mayStillRun),
+        )
       ) {
         dependencyFailed.add(commandId);
       }
@@ -1410,7 +1427,8 @@ export function createEpicReplicaRuntime(
           (proven !== null && !proven.has(commandId)))
       ) {
         abandon.push(commandId);
-        failed.push(intent);
+        // Never sent: it cannot run.
+        failed.push({ intent, mayStillRun: false });
       }
     }
     return abandon;
@@ -1648,10 +1666,40 @@ export function createEpicReplicaRuntime(
 
   function publishWriteCommands(): void {
     const writeCommands = commandQueue.list();
-    recordsSink.publish({ ...recordsSink.read(), writeCommands });
+    const evidence = fencedEnds(writeCommands);
+    // One patch, so main never reads an end the evidence does not hold yet.
+    delivery.batch(() => {
+      recordsSink.publish({ ...recordsSink.read(), writeCommands });
+      if (evidence === null) return;
+      poolReplacementWriteEvidence = evidence;
+      delivery.publish({ poolReplacementWriteEvidence });
+    });
     accounting.settleCommandOverlayBytes(
       jsonByteLength(commandQueue.pending()),
     );
+  }
+
+  /**
+   * The fence's evidence with how each write it listed has ended, as the
+   * queue lists them now. `null` where none ended since it was last noted.
+   */
+  function fencedEnds(
+    writeCommands: readonly CommandRecord<EpicWriteCommandIntent>[],
+  ): readonly PoolReplacementWriteEvidence[] | null {
+    const evidence = poolReplacementWriteEvidence;
+    if (evidence === null) return null;
+    const states = new Map(
+      writeCommands.map(({ commandId, state }) => [commandId, state]),
+    );
+    const noted = evidence.map((entry) => {
+      const state = states.get(entry.command.commandId);
+      return entry.ended !== null || state === undefined || state === "pending"
+        ? entry
+        : { ...entry, ended: state };
+    });
+    return noted.every((entry, index) => entry === evidence[index])
+      ? null
+      : noted;
   }
 
   const unsubscribeCommandQueue = commandQueue.subscribe(publishWriteCommands);
@@ -2149,7 +2197,14 @@ export function createEpicReplicaRuntime(
           const unsent = unsentPoolCommands.has(commandId);
           const proof = writeAdoptionBaselines.get(commandId) ?? null;
           return {
-            commandId,
+            command: {
+              commandId,
+              intent: command.intent,
+              issuedAtMs: command.issuedAtMs,
+              attempts: command.attempts,
+              expectedEntityVersion: command.expectedEntityVersion,
+            },
+            ended: null,
             dispatch: unsent ? "not-sent" : "sent-or-possibly-sent",
             baseline:
               unsent &&

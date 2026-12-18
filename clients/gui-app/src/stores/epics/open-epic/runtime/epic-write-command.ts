@@ -212,10 +212,11 @@ export function carriedLaneAdmission(
  * path, or a deletion that removes any of them.
  *
  * A deletion request names only its root, and the host removes whatever lies
- * under it when the request runs. One that `mayStillRun` therefore touches
- * every lane write, since nothing shows what will be under it then. One that
- * has ended touches what its confirmed cascade held, or, never confirmed,
- * every lane write.
+ * under it when the request runs. One that `mayStillRun` (it went out, and
+ * the host did not refuse it) therefore touches every lane write, since
+ * nothing shows what was or will be under it then. One that cannot run
+ * touches what its confirmed cascade held, or, never confirmed, every lane
+ * write.
  */
 export function laneWriteTouches(
   earlier: EpicWriteCommandIntent,
@@ -244,6 +245,27 @@ export function laneWriteTouches(
     earlier.kind === "reparent-artifact" &&
     later.kind === "reparent-artifact" &&
     named.includes(earlier.artifactId)
+  );
+}
+
+/**
+ * Whether `earlier` sets the field `later` is checked against: a lane write
+ * of the same field of the same artifact, made on the same identity, whether
+ * that identity came from its own baseline or an earlier write's.
+ */
+export function setsSameLaneField(
+  earlier: EpicWriteCommandIntent,
+  later: EpicWriteCommandIntent,
+): earlier is LaneWriteIntent {
+  if (!isLaneWriteIntent(earlier) || !isLaneWriteIntent(later)) return false;
+  const identity = earlier.lane?.identity ?? null;
+  const laterIdentity = later.lane?.identity ?? null;
+  return (
+    earlier.kind === later.kind &&
+    earlier.artifactId === later.artifactId &&
+    identity !== null &&
+    laterIdentity !== null &&
+    sameLaneIdentity(identity, laterIdentity)
   );
 }
 

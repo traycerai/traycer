@@ -6847,10 +6847,10 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       const replacementEvidence =
         originalHandle.store.getState().poolReplacementWriteEvidence;
       const writeEvidence = replacementEvidence?.find(
-        (entry) => entry.commandId === commandId,
+        (entry) => entry.command.commandId === commandId,
       );
       expect(writeEvidence).toMatchObject({
-        commandId,
+        command: { commandId },
         dispatch: expectedDispatch,
       });
       if (expectedDispatch === "not-sent") {
@@ -7026,10 +7026,10 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     const firstSuccessorEvidence =
       firstSuccessor.store.getState().poolReplacementWriteEvidence;
     const firstSuccessorWriteEvidence = firstSuccessorEvidence?.find(
-      (entry) => entry.commandId === fixture.commandId,
+      (entry) => entry.command.commandId === fixture.commandId,
     );
     expect(firstSuccessorWriteEvidence).toMatchObject({
-      commandId: fixture.commandId,
+      command: { commandId: fixture.commandId },
       dispatch: "not-sent",
       baseline: {
         kind: "update-epic-title",

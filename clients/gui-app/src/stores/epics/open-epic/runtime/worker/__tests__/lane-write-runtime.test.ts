@@ -142,6 +142,19 @@ const COMMITTED: WriteCommandOutcome = {
   lane: null,
 };
 
+const HOST_REFUSED: WriteCommandOutcome = {
+  ok: false,
+  failure: {
+    kind: "rejected",
+    resolution: {
+      kind: "rejected",
+      code: "REFUSED",
+      reason: "The host refused it",
+      retryable: false,
+    },
+  },
+};
+
 describe("a lane write in the real runtime", () => {
   describe("admission", () => {
     it.each([
@@ -991,19 +1004,6 @@ describe("a lane write in the real runtime", () => {
         command: { ...carried(intent, proof, binding).command, commandId },
       });
 
-      const HOST_REFUSED: WriteCommandOutcome = {
-        ok: false,
-        failure: {
-          kind: "rejected",
-          resolution: {
-            kind: "rejected",
-            code: "REFUSED",
-            reason: "The host refused it",
-            retryable: false,
-          },
-        },
-      };
-
       async function prepareRows(rig: RecordsWorker, rows: CarriedRow[]) {
         await expect(
           rig.handle.port.call(
@@ -1173,9 +1173,12 @@ describe("a lane write in the real runtime", () => {
 
     describe("what a fenced session exports for an unsent lane write behind a committed one of its field", () => {
       /** The first rename of the artifact commits while an independent write is on the wire; then the session is fenced. */
-      async function fencedBehindACommittedRename(second: unknown) {
+      async function fencedBehindACommittedRename(
+        first: unknown,
+        second: unknown,
+      ) {
         const { rig, held } = await openPoolWithHeld();
-        await enqueue(rig, renameIntent("artifact", "One", EPOCH));
+        await enqueue(rig, first);
         await vi.waitFor(() => {
           expect(held).toHaveLength(1);
         });
@@ -1193,13 +1196,14 @@ describe("a lane write in the real runtime", () => {
         const entry = rig
           .view()
           .poolReplacementWriteEvidence?.find(
-            ({ commandId }) => commandId === behind,
+            ({ command }) => command.commandId === behind,
           );
         return { rig, entry };
       }
 
       it("names the target the committed write set", async () => {
         const { rig, entry } = await fencedBehindACommittedRename(
+          renameIntent("artifact", "One", EPOCH),
           renameIntent("artifact", "Two", EPOCH),
         );
         try {
@@ -1214,21 +1218,40 @@ describe("a lane write in the real runtime", () => {
 
       it("names no target when the write was made on another artifact under that id", async () => {
         const replaced = renameIntent("artifact", "Two", EPOCH);
-        const { rig, entry } = await fencedBehindACommittedRename({
-          ...replaced,
-          lane: {
-            ...replaced.lane,
-            baseline: {
+        const { rig, entry } = await fencedBehindACommittedRename(
+          renameIntent("artifact", "One", EPOCH),
+          {
+            ...replaced,
+            lane: {
+              ...replaced.lane,
+              baseline: {
+                identity: { kind: "spec", createdAt: 2 },
+                value: "Artifact",
+              },
               identity: { kind: "spec", createdAt: 2 },
-              value: "Artifact",
             },
-            identity: { kind: "spec", createdAt: 2 },
           },
-        });
+        );
         try {
           expect(entry).toMatchObject({
             dispatch: "not-sent",
             baseline: { kind: "lane", confirmedTargets: [] },
+          });
+        } finally {
+          rig.handle.dispose();
+        }
+      });
+
+      it("names the target of a committed write whose own baseline was incomplete but whose identity is the same", async () => {
+        const first = renameIntent("artifact", "One", EPOCH);
+        const { rig, entry } = await fencedBehindACommittedRename(
+          { ...first, lane: { ...first.lane, baseline: null } },
+          renameIntent("artifact", "Two", EPOCH),
+        );
+        try {
+          expect(entry).toMatchObject({
+            dispatch: "not-sent",
+            baseline: { kind: "lane", confirmedTargets: ["One"] },
           });
         } finally {
           rig.handle.dispose();

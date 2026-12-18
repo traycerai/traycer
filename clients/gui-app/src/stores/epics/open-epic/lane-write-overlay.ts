@@ -29,8 +29,9 @@
  * A write made from a row at a peer's value for the chain's earlier writes on
  * that artifact drops them, and is judged from its own baseline. A write
  * carried unsent from a replaced pool session draws from the baseline it was
- * made on, under the authority this session bound it to; a pin informs only
- * what is drawn, never whether it may go out. A command
+ * made on, under the authority this session bound it to, and from each value
+ * its proof confirms an earlier write committed, drawn as that write landed;
+ * a pin informs only what is drawn, never whether it may go out. A command
  * the queue refuses, abandons or supersedes drops its own write, and a
  * dropped write never returns.
  */
@@ -114,10 +115,12 @@ interface LaneWrite {
   timer: RuntimeTimer | null;
   readonly release: () => void;
   /**
-   * For a write carried here, its proof's `confirmedTargets`: values its
-   * field may show from writes committed before it, never a peer's.
+   * For a write carried here, its proof's `confirmedTargets`, each as a write
+   * of its field from its baseline that landed: values its field may show
+   * from writes committed before it, never a peer's. Readers draw them just
+   * ahead of it, so a row showing one still draws the write.
    */
-  readonly confirmed: readonly PendingMetadataValue[];
+  readonly anchors: readonly LaneMutation[];
 }
 
 /** A write on its way to the queue, before the queue names it. */
@@ -153,8 +156,8 @@ export interface LaneWriteOverlay {
     authorityEpoch: string,
     confirmed: readonly (string | number | null)[],
   ): boolean;
-  /** See `LaneWriteEvidence.carriedProof`. */
-  carriedProof(commandId: string): CarriedProof;
+  /** See `LaneWriteEvidence.carriedProofs`. */
+  carriedProofs(): ReadonlyMap<string, CarriedProof>;
   /** Follows the queue's records of the writes this overlay holds. */
   followCommands(
     commands: readonly CommandRecord<EpicWriteCommandIntent>[],
@@ -257,6 +260,31 @@ function laneMutation(
             baseline,
             landed: false,
           }
+        : null;
+  }
+}
+
+/**
+ * `mutation`'s write as one that landed at `value`, under `requestId`.
+ * `null` where `value` cannot be the field's.
+ */
+function landedAt(
+  mutation: LaneMutation,
+  requestId: string,
+  value: PendingMetadataValue,
+): LaneMutation | null {
+  switch (mutation.kind) {
+    case "rename":
+      return typeof value === "string"
+        ? { ...mutation, requestId, title: value, landed: true }
+        : null;
+    case "status":
+      return typeof value === "number"
+        ? { ...mutation, requestId, status: value, landed: true }
+        : null;
+    case "reparent":
+      return value === null || typeof value === "string"
+        ? { ...mutation, requestId, parentId: value, landed: true }
         : null;
   }
 }
@@ -472,13 +500,13 @@ export function createLaneWriteOverlay(
       write.mutation !== null &&
       write.identity !== null &&
       sameLaneIdentity(write.identity, baseline.identity)
-        ? [{ commandId, mutation: write.mutation, confirmed: write.confirmed }]
+        ? [{ commandId, mutation: write.mutation, anchors: write.anchors }]
         : [],
     );
     const verdict = judgeValue(
       {
         mutations: drawn.map(({ mutation }) => mutation),
-        confirmed: drawn.flatMap(({ confirmed }) => confirmed),
+        confirmed: drawn.flatMap(({ anchors }) => anchors.map(mutationTarget)),
       },
       mutationKindOf(intent),
       intent.artifactId,
@@ -515,7 +543,9 @@ export function createLaneWriteOverlay(
       write.mutation === null ? [] : [write.mutation],
     );
     if (mutations.length === 0) return replaced;
-    const confirmed = chain.flatMap(([, write]) => write.confirmed);
+    const confirmed = chain.flatMap(([, write]) =>
+      write.anchors.map(mutationTarget),
+    );
     const verdict = judgeValue(
       { mutations, confirmed },
       kind,
@@ -560,7 +590,7 @@ export function createLaneWriteOverlay(
       authorityEpoch,
       identity,
       mutation,
-      confirmed,
+      anchors,
     } of held.values()) {
       if (
         mutation?.kind !== "reparent" ||
@@ -580,7 +610,7 @@ export function createLaneWriteOverlay(
         confirmed: [],
       };
       group.mutations.push(mutation);
-      group.confirmed.push(...confirmed);
+      group.confirmed.push(...anchors.map(mutationTarget));
       moves.set(key, group);
     }
     return [...moves.values()];
@@ -655,6 +685,10 @@ export function createLaneWriteOverlay(
       ) {
         continue;
       }
+      for (const anchor of write.anchors) {
+        overlay.set(anchor.requestId, anchor);
+        identities.set(anchor.requestId, write.identity);
+      }
       overlay.set(commandId, write.mutation);
       identities.set(commandId, write.identity);
       if (write.intent.kind !== "reparent-artifact") continue;
@@ -723,7 +757,7 @@ export function createLaneWriteOverlay(
             unknownOutcome: false,
             timer: null,
             release,
-            confirmed: [],
+            anchors: [],
           });
           sweep();
           republish();
@@ -748,21 +782,32 @@ export function createLaneWriteOverlay(
         return false;
       }
       const release = records.hold(intent.artifactId);
+      const mutation = laneMutation(commandId, intent, lane.baseline.value);
       held.set(commandId, {
         intent,
         authorityEpoch,
         identity: lane.identity,
-        mutation: laneMutation(commandId, intent, lane.baseline.value),
+        mutation,
         unknownOutcome: false,
         timer: null,
         release,
-        confirmed,
+        anchors:
+          mutation === null
+            ? []
+            : confirmed.flatMap((value, index) => {
+                const anchor = landedAt(
+                  mutation,
+                  `${commandId}:confirmed:${index}`,
+                  value,
+                );
+                return anchor === null ? [] : [anchor];
+              }),
       });
       sweep();
       republish();
       return true;
     },
-    carriedProof: (commandId) => evidence.carriedProof(commandId),
+    carriedProofs: () => evidence.carriedProofs(),
     followCommands(commands) {
       evidence.followCommands(commands);
       const byId = new Map(

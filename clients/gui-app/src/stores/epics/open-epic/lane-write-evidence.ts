@@ -50,7 +50,7 @@
  *   keeps the evidence it was made on, in its intent, and executes under the
  *   authority this session bound it to as it was adopted: its hold, marks
  *   and reply sighting use that one. Each of its attempts goes out only once
- *   this session's live pins prove that evidence again (`carriedProof`): its
+ *   this session's live pins prove that evidence again (`carriedProofs`): its
  *   artifact, of the identity it was made on, with the field at a value its
  *   chain anchors, and for a move each link of its path as it was. A listed
  *   row proves nothing for it, and neither does an earlier carried write it
@@ -247,8 +247,11 @@ interface LaneWriteEvidence {
     authorityEpoch: string,
     confirmed: readonly (string | number | null)[],
   ): boolean;
-  /** Whether the carried write's evidence holds on this session's pins now. */
-  carriedProof(commandId: string): CarriedProof;
+  /**
+   * By command, whether each carried write's evidence holds on this
+   * session's pins now. A write not carried here is not listed.
+   */
+  carriedProofs(): ReadonlyMap<string, CarriedProof>;
   /** Releases the pins of writes the queue has settled or no longer lists. */
   followCommands(
     commands: readonly CommandRecord<EpicWriteCommandIntent>[],
@@ -530,6 +533,18 @@ export function createLaneWriteEvidence(
   }
 
   /**
+   * Each carried write's verdict, judged once in queue order, so each write
+   * reads its predecessors' verdicts rather than judging them again.
+   */
+  function carriedProofs(): Map<string, CarriedProof> {
+    const verdicts = new Map<string, CarriedProof>();
+    carried.forEach((write, index) => {
+      verdicts.set(write.commandId, judgeCarried(index, verdicts));
+    });
+    return verdicts;
+  }
+
+  /**
    * Whether the carried write's enqueue evidence holds on this session's
    * live pins now, under the authority it was bound to: its artifact's pin
    * live, of the identity it was made on, with the field at a value its chain
@@ -537,18 +552,21 @@ export function createLaneWriteEvidence(
    * and no earlier carried write it depends on ended uncommitted, or is
    * refuted before it went out, which the worker abandons it with. A listed
    * row proves nothing here, and a pin with no answer yet leaves it pending.
+   * `earlier` holds the verdicts of the writes before it.
    */
-  function carriedProof(commandId: string): CarriedProof {
-    const hold = holds.get(commandId);
-    const index = carried.findIndex((write) => write.commandId === commandId);
-    if (hold?.carried !== true || index < 0) return "refuted";
+  function judgeCarried(
+    index: number,
+    earlier: ReadonlyMap<string, CarriedProof>,
+  ): CarriedProof {
+    const write = carried[index];
+    const hold = holds.get(write.commandId);
     if (
+      hold?.carried !== true ||
       records.authorityEpoch() !== hold.authorityEpoch ||
-      dependsOnFailure(index)
+      dependsOnFailure(index, earlier)
     ) {
       return "refuted";
     }
-    const write = carried[index];
     // Every known refutation counts before a missing answer can keep it
     // pending.
     const own = liveAnswerOf(write.intent.artifactId, write.lane.identity);
@@ -571,9 +589,12 @@ export function createLaneWriteEvidence(
 
   /**
    * Whether a carried write before the one at `index` that it depends on
-   * ended uncommitted, or is refuted while it has not gone out.
+   * ended uncommitted, or is refuted (`verdicts`) while it has not gone out.
    */
-  function dependsOnFailure(index: number): boolean {
+  function dependsOnFailure(
+    index: number,
+    verdicts: ReadonlyMap<string, CarriedProof>,
+  ): boolean {
     const write = carried[index];
     return carried
       .slice(0, index)
@@ -582,7 +603,7 @@ export function createLaneWriteEvidence(
           laneWriteTouches(earlier.intent, write.intent, write.lane, false) &&
           (carriedEnds.get(earlier.commandId) === "failed" ||
             (awaitsSend(earlier.commandId) &&
-              carriedProof(earlier.commandId) === "refuted")),
+              verdicts.get(earlier.commandId) === "refuted")),
       );
   }
 
@@ -982,7 +1003,7 @@ export function createLaneWriteEvidence(
       flush();
       return true;
     },
-    carriedProof,
+    carriedProofs,
     followCommands(commands) {
       commandsById = new Map(
         commands.map((command) => [command.commandId, command]),
@@ -999,7 +1020,7 @@ export function createLaneWriteEvidence(
       if (
         disposed ||
         (hold?.carried === true
-          ? bound === null || carriedProof(commandId) !== "proven"
+          ? bound === null || carriedProofs().get(commandId) !== "proven"
           : !passesLastCheck(intent, lane))
       ) {
         return false;

@@ -84,7 +84,9 @@ async function replace(laneIntent: EpicWriteCommandIntent) {
       const found = state.writeCommands.find(
         (command) => command.commandId === commandId,
       );
-      const proof = evidence.find((entry) => entry.commandId === commandId);
+      const proof = evidence.find(
+        (entry) => entry.command.commandId === commandId,
+      );
       if (found === undefined || proof === undefined) {
         throw new Error("Expected a carried write");
       }
@@ -92,7 +94,7 @@ async function replace(laneIntent: EpicWriteCommandIntent) {
         command: found,
         dispatch: proof.dispatch,
         baseline: proof.baseline,
-        ended: null,
+        ended: proof.ended,
       };
     };
     const lane = {
