@@ -16,15 +16,11 @@ export function mergeIndicatorResponses(
   const answered = responses.filter((response) => response !== undefined);
   if (answered.length === 0) return EMPTY_INDICATOR_STATE;
   return {
-    epics: answered.reduce(
-      (combined, response) =>
-        mergeEntityIndicatorStates(combined, response.epics),
-      EMPTY_INDICATOR_STATE.epics,
+    epics: mergeEntityIndicatorStates(
+      answered.map((response) => response.epics),
     ),
-    chats: answered.reduce(
-      (combined, response) =>
-        mergeEntityIndicatorStates(combined, response.chats),
-      EMPTY_INDICATOR_STATE.chats,
+    chats: mergeEntityIndicatorStates(
+      answered.map((response) => response.chats),
     ),
     complete: combinedCompleteness(responses),
   };
@@ -42,27 +38,31 @@ function combinedCompleteness(
   return null;
 }
 
+/** One record filled across every chunk: a copy per chunk would copy the
+ * chunks before it again each time. */
 function mergeEntityIndicatorStates(
-  left: HostNotificationsIndicatorStateResponse["epics"],
-  right: HostNotificationsIndicatorStateResponse["epics"],
+  chunks: ReadonlyArray<HostNotificationsIndicatorStateResponse["epics"]>,
 ): HostNotificationsIndicatorStateResponse["epics"] {
-  const merged = { ...left };
-  for (const [entityId, state] of Object.entries(right)) {
-    if (!Object.hasOwn(merged, entityId)) {
-      merged[entityId] = state;
-      continue;
+  const merged: HostNotificationsIndicatorStateResponse["epics"] = {};
+  for (const chunk of chunks) {
+    for (const entityId of Object.keys(chunk)) {
+      const state = chunk[entityId];
+      if (!Object.hasOwn(merged, entityId)) {
+        merged[entityId] = state;
+        continue;
+      }
+      const prior = merged[entityId];
+      merged[entityId] = {
+        pendingApproval: prior.pendingApproval || state.pendingApproval,
+        pendingInterview: prior.pendingInterview || state.pendingInterview,
+        pendingFork: prior.pendingFork || state.pendingFork,
+        unreadFailure: prior.unreadFailure || state.unreadFailure,
+        unreadDone: prior.unreadDone || state.unreadDone,
+        // Crossed chunks ask one host about one entity more than once: the
+        // answers count the same rows, so they agree rather than add.
+        unreadCount: sameRowsUnreadCount(prior.unreadCount, state.unreadCount),
+      };
     }
-    const prior = merged[entityId];
-    merged[entityId] = {
-      pendingApproval: prior.pendingApproval || state.pendingApproval,
-      pendingInterview: prior.pendingInterview || state.pendingInterview,
-      pendingFork: prior.pendingFork || state.pendingFork,
-      unreadFailure: prior.unreadFailure || state.unreadFailure,
-      unreadDone: prior.unreadDone || state.unreadDone,
-      // Crossed chunks ask one host about one entity more than once: the
-      // answers count the same rows, so they agree rather than add.
-      unreadCount: sameRowsUnreadCount(prior.unreadCount, state.unreadCount),
-    };
   }
   return merged;
 }
