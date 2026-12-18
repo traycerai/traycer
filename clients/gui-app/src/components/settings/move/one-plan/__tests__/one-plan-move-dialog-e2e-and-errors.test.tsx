@@ -1830,6 +1830,121 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
     });
   });
 
+  describe("an answer that lands after the account changed", () => {
+    function switchAccount(): void {
+      useAuthStore.setState({
+        status: "signed-in",
+        contextMetadata: { userId: "user-next", username: "user-next" },
+      });
+    }
+
+    function localSnapshot(): HostEffectiveSettingsSnapshot {
+      return makeEffectiveSnapshot({
+        hostId: TEST_HOST_ID,
+        hostOs: "macos",
+        bindingKind: "local",
+        environmentId: null,
+        teamId: null,
+        detectedPathVersions: {},
+        declarative: { variables: { VAR_A: "1" } },
+      });
+    }
+
+    it("opens no progress dialog for a lost answer", async () => {
+      const teamA = makeEnvironmentDescriptor({
+        environmentId: TEST_TEAM_A_ENV_ID,
+        ownerId: TEST_TEAM_A_ID,
+        label: "Alpha",
+      });
+      mountE2eDialog({
+        initialSnapshot: localSnapshot(),
+        destSnapshot: makeCloudSnapshot({
+          kind: "team",
+          environmentId: TEST_TEAM_A_ENV_ID,
+          label: "Alpha",
+          teamId: TEST_TEAM_A_ID,
+        }),
+        storedSourceTeamSnapshot: null,
+        environments: [personalDescriptor(1), teamA],
+        registeredOwner: undefined,
+        manifest: fullHostManifest(),
+        acceptanceResponder: () => null,
+        executeResponder: () => {
+          switchAccount();
+          const lostError = new RetryableTransportError({
+            replaySafetyFromKey: false,
+            code: "RPC_ERROR",
+            message: "The relay did not answer.",
+            requestId: "req-lost",
+            method: "environment.move.execute",
+            fatalDetails: null,
+          });
+          markMayHaveReachedHost(lostError);
+          throw lostError;
+        },
+        extraHostHandlers: {},
+      });
+      openFor({
+        hostId: TEST_HOST_ID,
+        from: "local",
+        to: { kind: "team", teamId: TEST_TEAM_A_ID },
+      });
+      await screen.findByTestId("one-plan-move-review-body");
+      fireEvent.click(screen.getByTestId("one-plan-move-confirm"));
+
+      await waitFor(() =>
+        expect(useAuthStore.getState().contextMetadata?.userId).toBe(
+          "user-next",
+        ),
+      );
+      await act(async () => {
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      });
+      expect(useMoveProgressDialogStore.getState().target).toBeNull();
+    });
+
+    it("writes no pick, remembers no Keep local and opens no host page for a completed move", async () => {
+      mountE2eDialog({
+        initialSnapshot: localSnapshot(),
+        destSnapshot: makeCloudSnapshot({ hostCount: 0 }),
+        storedSourceTeamSnapshot: null,
+        environments: [personalDescriptor(0)],
+        registeredOwner: undefined,
+        manifest: fullHostManifest(),
+        acceptanceResponder: () => null,
+        executeResponder: (_attempt, request) => {
+          switchAccount();
+          return {
+            outcome: "completed",
+            newEnvironmentId: request.targetEnvironmentId,
+            newSharingGeneration: 3,
+            profileResults: [],
+          };
+        },
+        extraHostHandlers: {},
+      });
+      openFor({
+        hostId: TEST_HOST_ID,
+        from: "local",
+        to: { kind: "personal" },
+      });
+      await screen.findByTestId("one-plan-move-confirm");
+      fireEvent.click(screen.getByTestId("one-plan-move-confirm"));
+
+      await waitFor(() =>
+        expect(useAuthStore.getState().contextMetadata?.userId).toBe(
+          "user-next",
+        ),
+      );
+      await act(async () => {
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      });
+      expect(useSettingsEnvironmentPickStore.getState().pick).toBeNull();
+      expect(useMoveProgressDialogStore.getState().target).toBeNull();
+      expect(boundary.openedHostTargets).toEqual([]);
+    });
+  });
+
   describe("environment.move.execute conflict reasons", () => {
     it.each(["owed", "not_followed"])(
       "%s follows a commit the cloud made: the review closes, the environment list is read again and the progress dialog opens for the plan",

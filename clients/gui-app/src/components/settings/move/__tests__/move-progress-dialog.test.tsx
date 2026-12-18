@@ -40,16 +40,12 @@ import { MoveProgressDialog } from "@/components/settings/move/move-progress-dia
 import {
   buildEnvironmentClient,
   environmentStatusFixture,
+  environmentStatusPollLanes,
   itemStatusFixture,
   pendingUploadFixture,
 } from "@/lib/environment/__tests__/environment-test-support";
 import type { HostRpcRegistry } from "@/lib/host";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import {
-  ENVIRONMENT_MOVE_RUNNING_POLL_LANE,
-  ENVIRONMENT_STATUS_ERROR_POLL_LANE,
-  ENVIRONMENT_STATUS_STEADY_POLL_LANE,
-} from "@/lib/host-rpc-policy/host-method-policy-table";
 import {
   clearHostDoorState,
   noteHostDoorState,
@@ -498,7 +494,7 @@ async function advanceInSteps(ms: number): Promise<void> {
  * zero-delay timer, which the fake clock runs a millisecond later.
  */
 async function deliverNextStatusRead(): Promise<void> {
-  await advance(ENVIRONMENT_MOVE_RUNNING_POLL_LANE.maxDelayMs);
+  await advance(environmentStatusPollLanes().moveRunning.maxDelayMs);
   await advance(1);
 }
 
@@ -507,7 +503,7 @@ async function deliverNextStatusRead(): Promise<void> {
  * at rest): the steady lane asks every 5 s.
  */
 async function deliverSteadyStatusRead(): Promise<void> {
-  await advance(ENVIRONMENT_STATUS_STEADY_POLL_LANE.initialDelayMs);
+  await advance(environmentStatusPollLanes().steady.initialDelayMs);
   await advance(1);
 }
 
@@ -960,7 +956,7 @@ describe("<MoveProgressDialog />", () => {
         // The same computer's next move opens the dialog again, running.
         harness.feed.answer = movingStatus(0, 3);
         openDialog();
-        await advance(ENVIRONMENT_STATUS_STEADY_POLL_LANE.initialDelayMs);
+        await advance(environmentStatusPollLanes().steady.initialDelayMs);
 
         expect(
           screen.getByTestId("move-progress-dialog-progress"),
@@ -1526,7 +1522,7 @@ describe("<MoveProgressDialog />", () => {
 
       harness.feed.hold = null;
       // A failed read is asked again on the status error lane.
-      await advance(ENVIRONMENT_STATUS_ERROR_POLL_LANE.initialDelayMs);
+      await advance(environmentStatusPollLanes().error.initialDelayMs);
       await settle();
 
       expect(screen.queryByTestId("host-scope-unreachable")).toBeNull();
@@ -1813,7 +1809,7 @@ describe("<MoveProgressDialog />", () => {
       expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
 
       harness.feed.hold = null;
-      await advance(ENVIRONMENT_STATUS_STEADY_POLL_LANE.initialDelayMs);
+      await advance(environmentStatusPollLanes().steady.initialDelayMs);
 
       expect(screen.getByTestId("move-progress-dialog-stopped")).toBeTruthy();
       expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
@@ -1920,14 +1916,20 @@ describe("<MoveProgressDialog />", () => {
       expect(screen.getByText("Old laptop is on Acme")).toBeTruthy();
     });
 
-    it("waits for a computer returning to Local to hold the new generation again", async () => {
-      // After team → Local the host holds the old generation (0 here) until it
-      // enrols again.
-      const harness = mount(
+    it("is done on Local once the computer is on its own planes, whatever generation it reports", async () => {
+      // After team → Local the host forgets the team's generation until it
+      // enrols again, which it may never do with nobody signed in on it.
+      const localAt = (sharingGeneration: number | null) =>
         environmentStatusFixture({
           planes: LOCAL_PLANES,
           setup: { stage: "done", state: "done" },
-          sharingGeneration: 0,
+          sharingGeneration,
+        });
+      const harness = mount(
+        environmentStatusFixture({
+          principal: { kind: "team", teamName: "Acme" },
+          setup: { stage: "applying", state: "running" },
+          sharingGeneration: 4,
         }),
       );
       openOnePlan({
@@ -1939,30 +1941,94 @@ describe("<MoveProgressDialog />", () => {
       });
       await settle();
       expect(screen.queryByTestId("move-progress-dialog-done")).toBeNull();
-      expect(screen.getByText("Moving Old laptop to Local")).toBeTruthy();
 
-      harness.feed.answer = environmentStatusFixture({
-        planes: LOCAL_PLANES,
-        setup: { stage: "done", state: "done" },
-        sharingGeneration: 5,
-      });
+      harness.feed.answer = localAt(null);
       await deliverSteadyStatusRead();
       expect(screen.getByText("Old laptop is on Local")).toBeTruthy();
     });
 
-    it("judges a computer that reports no generation by where its status says it runs", async () => {
-      const harness = mount(teamAt("Other team", null));
+    it("is done on Local after a stale generation too", async () => {
+      mount(
+        environmentStatusFixture({
+          planes: LOCAL_PLANES,
+          setup: { stage: "done", state: "done" },
+          sharingGeneration: 0,
+        }),
+      );
       openOnePlan({
-        planId: "plan-older-host",
+        planId: "plan-team-to-local-stale",
+        movedCount: 2,
+        destinationLabel: "Local",
+        destinationKind: "local",
+        commitGeneration: 5,
+      });
+      await settle();
+      expect(screen.getByText("Old laptop is on Local")).toBeTruthy();
+    });
+
+    it("is never done on a null generation for a Personal or team destination, and is done once the new generation reads", async () => {
+      // After a team return the host holds no generation until a status read
+      // answers again: null is not yet, whatever else the status shows.
+      const harness = mount(
+        environmentStatusFixture({
+          principal: { kind: "personal" },
+          setup: { stage: "done", state: "done" },
+          sharingGeneration: null,
+        }),
+      );
+      openOnePlan({
+        planId: "plan-team-to-personal",
+        movedCount: 2,
+        destinationLabel: "Personal",
+        destinationKind: "personal",
+        commitGeneration: 5,
+      });
+      await settle();
+      expect(screen.queryByTestId("move-progress-dialog-done")).toBeNull();
+
+      harness.feed.answer = environmentStatusFixture({
+        principal: { kind: "personal" },
+        setup: { stage: "done", state: "done" },
+        sharingGeneration: 5,
+      });
+      await deliverSteadyStatusRead();
+      expect(screen.getByText("Old laptop is on Personal")).toBeTruthy();
+    });
+
+    it("is not done on the generation while a step is still owed, or on another kind of environment", async () => {
+      const harness = mount(
+        environmentStatusFixture({
+          principal: { kind: "personal" },
+          setup: { stage: "done", state: "done" },
+          sharingGeneration: 6,
+        }),
+      );
+      openOnePlan({
+        planId: "plan-moved-on",
         movedCount: 2,
         destinationLabel: "Acme",
         destinationKind: "team",
         commitGeneration: 5,
       });
       await settle();
+      // The generation is reached but the computer runs Personal, not a team.
       expect(screen.queryByTestId("move-progress-dialog-done")).toBeNull();
 
-      harness.feed.answer = teamAt("Acme", null);
+      harness.feed.answer = environmentStatusFixture({
+        principal: { kind: "team", teamName: "Acme" },
+        setup: { stage: "done", state: "done" },
+        sharingGeneration: 6,
+        moveDestination: { kind: "personal" },
+      });
+      await deliverSteadyStatusRead();
+      // The status still names a move owed to somewhere.
+      expect(screen.queryByTestId("move-progress-dialog-done")).toBeNull();
+
+      harness.feed.answer = environmentStatusFixture({
+        principal: { kind: "team", teamName: "Acme" },
+        setup: { stage: "done", state: "done" },
+        sharingGeneration: 6,
+      });
       await deliverSteadyStatusRead();
       expect(screen.getByText("Old laptop is on Acme")).toBeTruthy();
     });

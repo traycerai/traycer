@@ -12,7 +12,11 @@ import type {
   EnvironmentStatusResponseV14,
 } from "@traycer/protocol/host/environment-schemas";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
-import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
+import {
+  HOST_METHOD_POLL_TABLE,
+  hostRpcSchedulingPolicy,
+  type ConditionPollLane,
+} from "@/lib/host-rpc-policy/host-method-policy-table";
 
 /**
  * Fixtures shared by the environment suites (grant, stale write, Personal
@@ -143,4 +147,25 @@ export function environmentStatusFixture(
     remoteAccess: "off",
     ...overrides,
   };
+}
+
+/**
+ * The lanes `environment.status` is read on, as the poll table's own policy
+ * answers them: while a move runs, at rest, and after a failed read.
+ */
+export function environmentStatusPollLanes(): {
+  readonly moveRunning: ConditionPollLane;
+  readonly steady: ConditionPollLane;
+  readonly error: ConditionPollLane;
+} {
+  const { poll } = HOST_METHOD_POLL_TABLE["environment.status"];
+  const moveRunning = poll.classify(
+    environmentStatusFixture({
+      setup: { stage: "moving_settings", state: "running" },
+    }),
+  );
+  const steady = poll.classify(environmentStatusFixture({}));
+  if (moveRunning === false || steady === false)
+    throw new Error("environment.status has no poll lane for its answer");
+  return { moveRunning, steady, error: poll.initialErrorLane };
 }

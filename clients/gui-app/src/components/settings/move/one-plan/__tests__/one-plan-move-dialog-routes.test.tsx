@@ -1,4 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import userEvent from "@testing-library/user-event";
 import {
   act,
   cleanup,
@@ -860,7 +861,7 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
     },
   );
 
-  it("opens what the team receives from the keyboard, and closes it with Escape", async () => {
+  it("opens what the team receives by a pointer, Enter or Space, and keeps it closed after Escape, a pointer leaving, and the review opening", async () => {
     const snapshot = makeEffectiveSnapshot({
       hostId: TEST_HOST_ID,
       hostOs: "macos",
@@ -897,18 +898,109 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
     });
 
     const mark = await screen.findByRole("button", { name: "Details" });
-    expect(screen.queryByText(TEAM_TRANSFER_DISCLOSURE[0])).toBeNull();
+    const closed = (): boolean =>
+      TEAM_TRANSFER_DISCLOSURE.every(
+        (line) => screen.queryByText(line) === null,
+      );
+    const macrotask = (): Promise<void> =>
+      act(async () => {
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      });
+    const expectOpen = async (): Promise<void> => {
+      for (const line of TEAM_TRANSFER_DISCLOSURE) {
+        expect(await screen.findByText(line)).toBeTruthy();
+      }
+    };
+    // The modal dialog leaves the body at pointer-events: none in jsdom.
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+
+    // Closed when the review opens, and focus alone does not open it.
+    expect(closed()).toBe(true);
     act(() => {
       mark.focus();
     });
-    for (const line of TEAM_TRANSFER_DISCLOSURE) {
-      expect(await screen.findByText(line)).toBeTruthy();
-    }
-    fireEvent.keyDown(document.activeElement ?? mark, { key: "Escape" });
-    await waitFor(() =>
-      expect(screen.queryByText(TEAM_TRANSFER_DISCLOSURE[0])).toBeNull(),
-    );
+    await macrotask();
+    expect(closed()).toBe(true);
+
+    // Enter and Space open it; Escape closes it, and it stays closed once
+    // Radix has given focus back to the mark.
+    await user.keyboard("{Enter}");
+    await expectOpen();
+    await user.keyboard("{Escape}");
+    await macrotask();
+    await macrotask();
+    expect(closed()).toBe(true);
+    await user.keyboard(" ");
+    await expectOpen();
+    await user.keyboard("{Escape}");
+    await macrotask();
+    expect(closed()).toBe(true);
+
+    // A resting pointer opens it, and leaving closes it for good.
+    await user.hover(mark);
+    await expectOpen();
+    await user.unhover(mark);
+    await macrotask();
+    await macrotask();
+    expect(closed()).toBe(true);
   });
+
+  it.each([
+    {
+      name: "local_to_team",
+      from: "local" as const,
+      bindingKind: "local" as const,
+      environmentId: null,
+    },
+    {
+      name: "personal_to_team",
+      from: "personal" as const,
+      bindingKind: "personal" as const,
+      environmentId: TEST_PERSONAL_ENV_ID,
+    },
+  ])(
+    "lists the running agents of a $name move, asking under an environment a local computer lacks",
+    async (spec) => {
+      const teamA = makeEnvironmentDescriptor({
+        environmentId: TEST_TEAM_A_ENV_ID,
+        ownerId: TEST_TEAM_A_ID,
+        label: "Alpha",
+      });
+      const mounted = mountRoutesDialog({
+        snapshot: makeEffectiveSnapshot({
+          hostId: TEST_HOST_ID,
+          hostOs: "macos",
+          bindingKind: spec.bindingKind,
+          environmentId: spec.environmentId,
+          teamId: null,
+          detectedPathVersions: {},
+          declarative: { variables: { SOURCE_VAR: "source" } },
+        }),
+        destSnapshot: makeCloudSnapshot({
+          kind: "team",
+          environmentId: TEST_TEAM_A_ENV_ID,
+          label: "Alpha",
+          teamId: TEST_TEAM_A_ID,
+        }),
+        storedSourceTeamSnapshot: null,
+        environments: [personalDescriptor(1), teamA],
+        registeredOwner: undefined,
+        online: true,
+        handshook: true,
+        activeTurns: 2,
+      });
+      openFor({
+        hostId: TEST_HOST_ID,
+        from: spec.from,
+        to: { kind: "team", teamId: TEST_TEAM_A_ID },
+      });
+
+      expect(
+        await screen.findByText("2 agents are running and will stop."),
+      ).toBeTruthy();
+      expect(mounted.messengerCalls().length).toBeGreaterThan(0);
+    },
+  );
 
   it("renders online team_to_local with Cleared on departure, ClaimRunningWork, and no offline wipe note", async () => {
     const snapshot = makeEffectiveSnapshot({

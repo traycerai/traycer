@@ -240,6 +240,29 @@ useAuthStore.subscribe((next, previous) => {
 });
 
 /**
+ * An account's stored Keep-local answers go with the account's retirement
+ * (a sign-out or a removal), as every other per-account stored choice does;
+ * an account switch keeps them, for the account to find again.
+ */
+export function forgetKeptLocal(accountId: string): void {
+  useOnePlanMoveStore.setState((state) => {
+    if (!Object.hasOwn(state.keptLocalByAccount, accountId)) return {};
+    const keptLocalByAccount: KeptLocalByAccount = Object.fromEntries(
+      Object.entries(state.keptLocalByAccount).filter(
+        ([id]) => id !== accountId,
+      ),
+    );
+    return {
+      keptLocalByAccount,
+      keptLocalHostIds: hostsForAccount(
+        keptLocalByAccount,
+        signedInUserId(useAuthStore.getState()),
+      ),
+    };
+  });
+}
+
+/**
  * Opens the move dialog, mounted once app-wide (`EnvironmentSheetsHost`):
  * the review of exactly what moving `hostId` to its destination does, or the
  * destination picker first when `to` is null.

@@ -10,7 +10,9 @@ import {
 /**
  * What a team receives with a computer, kept behind a warning mark at the start
  * of the review's "move out later" line. A pointer resting on it, a press or a
- * tap, and keyboard focus each open it; Escape or a press outside closes it.
+ * tap, and Enter or Space each open it; Escape or a press outside closes it.
+ * Focus alone never opens it: Radix gives focus back to the mark when it
+ * closes, and the dialog may focus the mark first.
  */
 export function TeamTransferWarning(): ReactNode {
   const [open, setOpen] = useState(false);
@@ -35,10 +37,6 @@ export function TeamTransferWarning(): ReactNode {
             byHover.current = false;
             setOpen(false);
           }}
-          onFocus={() => {
-            byHover.current = false;
-            setOpen(true);
-          }}
           onClick={(event) => {
             // A press opens it and keeps it open, never toggles it shut.
             event.preventDefault();
@@ -51,6 +49,10 @@ export function TeamTransferWarning(): ReactNode {
       </PopoverTrigger>
       <PopoverContent
         align="start"
+        onOpenAutoFocus={(event) => {
+          // A resting pointer reads it; it must not take the keyboard's place.
+          if (byHover.current) event.preventDefault();
+        }}
         data-testid="one-plan-move-team-warning-content"
       >
         <ul className="list-disc space-y-2 pl-4 text-ui-sm">

@@ -103,6 +103,7 @@ import { useProvidersAwaitLoginForClient } from "@/hooks/providers/use-providers
 import type { HostRpcRegistry } from "@/lib/host";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import { providerDisplayName } from "@/lib/provider-ordering";
+import { signedInUserId, useAuthStore } from "@/stores/auth/auth-store";
 import { openHostPage } from "@/stores/settings/hosts-page-store";
 import { useMoveProgressDialogStore } from "@/stores/settings/move-progress-dialog-store";
 import { useMoveSheetStore } from "@/stores/settings/move-sheet-store";
@@ -505,7 +506,13 @@ function handleConfirmOutcome(input: {
   ) => void;
   /** False once this opening has closed or another dialog has replaced it. */
   readonly openingCurrent: boolean;
+  /**
+   * False once the account that pressed Confirm is no longer the signed-in
+   * one: its answer opens nothing and writes nothing for the next account.
+   */
+  readonly accountCurrent: boolean;
 }): void {
+  if (!input.accountCurrent) return;
   const { outcome } = input;
   switch (outcome.kind) {
     case "stale":
@@ -826,6 +833,7 @@ function PlannedRouteSession(props: {
     const release = confirmSlot.take("confirm");
     if (release === null) return;
     const life = openingLife.current;
+    const pressedBy = signedInUserId(useAuthStore.getState());
     setConfirmError(null);
     const rows = leave.personalProfiles ?? [];
     const states = leave.leaveAccounts.states;
@@ -859,6 +867,7 @@ function PlannedRouteSession(props: {
           onClose,
           onPending,
           openingCurrent: openingLife.current === life,
+          accountCurrent: signedInUserId(useAuthStore.getState()) === pressedBy,
         });
       })
       .catch((error: unknown) => {
@@ -882,7 +891,7 @@ function PlannedRouteSession(props: {
           <RouteExtraContent
             hostId={request.hostId}
             direction={direction}
-            currentEnvironmentId={currentEnvironmentId}
+            currentEnvironmentId={currentEnvironmentId ?? targetTeamEnvId}
             personalProfiles={leave.personalProfiles}
             providers={providers}
             states={leave.leaveAccounts.states}
@@ -922,6 +931,11 @@ function isIntoTeam(direction: MoveDirection): boolean {
 function RouteExtraContent(props: {
   readonly hostId: string;
   readonly direction: MoveDirection;
+  /**
+   * The environment the running-work count is asked under: the one the computer
+   * leaves, else the team it goes to (a Local computer has none; the host
+   * counts the asker's work on the computer whichever environment names it).
+   */
   readonly currentEnvironmentId: string | null;
   readonly personalProfiles: readonly EnvironmentMovePersonalProfile[] | null;
   readonly providers: ProvidersListResponse["providers"];

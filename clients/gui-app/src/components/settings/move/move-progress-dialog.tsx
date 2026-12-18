@@ -249,11 +249,22 @@ interface MoveAway {
 
 /**
  * Whether the computer runs the environment this move goes to, whatever steps
- * are still owed. The commit names the sharing generation it produced, and a
- * computer that reports one has taken the move once it reads that much,
- * whichever destination it is. A computer that reports none (an older host,
- * or one that holds none yet) is judged by what its status shows of where it
- * runs.
+ * are still owed.
+ *
+ * A committed one-plan move names the sharing generation its commit produced
+ * (`commitGeneration`), and only a host that supports one-plan moves runs it.
+ * For a Personal or team destination the computer has taken the move once it
+ * reports that generation and is bound to that kind of environment with no
+ * step owed (`moveDestination`: a generation alone can read Done for a move
+ * that has since moved on). A null generation is never that: such a host
+ * answers null before its first binding answer and, after a team return, until
+ * a status read answers again. A Local destination is judged by the computer
+ * being on its own planes with nothing owed, whatever the generation says: a
+ * computer returned to Local may not have enrolled again, and never will if
+ * nobody is signed in on it.
+ *
+ * A move opened without its commit (the move sheet's) is judged by what the
+ * status shows of where the computer runs.
  */
 function computerOnDestination(
   data: EnvironmentStatusResponseV14,
@@ -261,8 +272,22 @@ function computerOnDestination(
   destinationLabel: string,
   commitGeneration: number | null,
 ): boolean {
-  if (commitGeneration !== null && data.sharingGeneration !== null)
-    return data.sharingGeneration >= commitGeneration;
+  if (commitGeneration === null)
+    return runsDestination(data, destinationKind, destinationLabel);
+  if (data.moveDestination !== null) return false;
+  if (destinationKind === "local") return localRowCohort(data).kind === "local";
+  const reached =
+    data.sharingGeneration !== null &&
+    data.sharingGeneration >= commitGeneration;
+  return reached && data.principal?.kind === destinationKind;
+}
+
+/** Where the status says the computer runs, for a move opened without its commit. */
+function runsDestination(
+  data: EnvironmentStatusResponseV14,
+  destinationKind: "local" | "personal" | "team",
+  destinationLabel: string,
+): boolean {
   switch (destinationKind) {
     case "personal":
       return (

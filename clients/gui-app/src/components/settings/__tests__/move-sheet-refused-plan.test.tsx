@@ -1,4 +1,3 @@
-import { ENVIRONMENT_STATUS_STEADY_POLL_LANE } from "@/lib/host-rpc-policy/host-method-policy-table";
 import {
   emptyHostDirectory,
   type EmptyHostDirectory,
@@ -57,6 +56,7 @@ import {
 import {
   buildEnvironmentClient,
   environmentStatusFixture,
+  environmentStatusPollLanes,
 } from "@/lib/environment/__tests__/environment-test-support";
 import type { HostRpcRegistry } from "@/lib/host";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -524,7 +524,7 @@ async function settle(): Promise<void> {
 /** The next poll of `environment.status` (every 5 s at rest), and its render. */
 async function deliverNextStatusRead(): Promise<void> {
   await advanceLegendListTime(
-    ENVIRONMENT_STATUS_STEADY_POLL_LANE.initialDelayMs,
+    environmentStatusPollLanes().steady.initialDelayMs,
   );
   await advanceLegendListTime(1);
 }

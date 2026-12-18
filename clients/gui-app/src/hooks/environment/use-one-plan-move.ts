@@ -359,8 +359,8 @@ async function executeOnHost(
   acceptanceId: string,
 ): Promise<OnePlanMoveOutcome> {
   const { plan, target } = confirm.reading;
-  if (client === null)
-    return { kind: "lost", commitGeneration: plan.sharingGeneration + 1 };
+  // Nothing was sent: no computer took a move, so none was committed.
+  if (client === null) return { kind: "conflict" };
   try {
     const answer = await client.request("environment.move.execute", {
       planId: plan.planId,
