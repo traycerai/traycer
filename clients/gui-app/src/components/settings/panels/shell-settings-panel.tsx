@@ -68,13 +68,30 @@ import { useEnvironmentPick } from "@/stores/settings/settings-environment-pick-
 import { useRunnerHost } from "@/providers/use-runner-host";
 
 import { useConfigurationSource } from "@/components/settings/environment/configuration-source";
+import {
+  isAllOs,
+  sameConfigurationOs,
+} from "@traycer-clients/shared/environment/configuration-item-os";
 import type { EnvironmentOs } from "@traycer/protocol/host/environment-schemas";
 import type { EnvironmentConfigurationItemWriteResponse } from "@traycer/protocol/host/environment/configuration-contracts";
 import { useBoundedRead } from "@/hooks/environment/team/use-bounded-read";
 import { useConfigurationVariablesQuery } from "@/hooks/environment/team/use-variables-query";
+import { useHostOverridesSummaryReadQuery } from "@/hooks/environment/use-host-overrides-summary-query";
 import { configurationShellValueSchema } from "@/hooks/environment/team/configuration-item-values";
 import type { ConfigurationItem } from "@/hooks/environment/team/use-configuration-items-query";
-import { useCanEditConfiguration } from "@/components/settings/environment/configuration-source";
+import {
+  useCanEditConfiguration,
+  useConfigurationEnvironmentId,
+} from "@/components/settings/environment/configuration-source";
+import { useEnvironmentReachLine } from "@/components/settings/environment/environment-reach-line";
+import {
+  DiffersOnLink,
+  SetForOneHostButton,
+} from "@/components/settings/environment/environment-host-controls";
+import {
+  diffingHostIdsFor,
+  useEnvironmentOverrideHosts,
+} from "@/components/settings/environment/environment-host-controls-model";
 import { VariablesIntroduction } from "@/components/settings/environment/configuration-introduction";
 import { ConfigurationOsPicker } from "@/components/settings/environment/configuration-os-picker";
 import { ConfigurationWriteFeedback } from "@/components/settings/environment/configuration-write-feedback";
@@ -1210,9 +1227,9 @@ function pendingOnAnotherOs(
   os: EnvironmentOs,
   items: readonly ConfigurationItem[] | undefined,
 ): PendingItemWrite | null {
-  if (pending === null || (pending.write.os ?? "any") === os) return null;
+  if (pending === null || sameConfigurationOs(pending.write.os, os)) return null;
   if (
-    os === "any" &&
+    isAllOs(os) &&
     pending.write.kind === "variable" &&
     (pending.accepted !== null ||
       pending.write.original !== null ||
@@ -1223,6 +1240,13 @@ function pendingOnAnotherOs(
 }
 
 function ServiceShellSettingsPanel(): ReactNode {
+  const environmentId = useConfigurationEnvironmentId();
+  const reachLine = useEnvironmentReachLine(null);
+  const overrideHosts = useEnvironmentOverrideHosts();
+  const overrideSummary = useHostOverridesSummaryReadQuery({
+    environmentId,
+    enabled: environmentId !== null,
+  });
   const query = useConfigurationVariablesQuery();
   const read = useBoundedRead(query);
   const items = query.data;
@@ -1234,12 +1258,47 @@ function ServiceShellSettingsPanel(): ReactNode {
   const pendingElsewhere = pendingOnAnotherOs(writes.pending, os, items);
   const shell =
     items?.find(
-      (item) => item.kind === "shell" && item.key === "shell" && item.os === os,
+      (item) =>
+        item.kind === "shell" &&
+        item.key === "shell" &&
+        sameConfigurationOs(item.os, os),
     ) ?? null;
+  const returnTo = {
+    section: "shell" as const,
+    label: "Variables & shells",
+    providerId: null,
+  };
+  const shellDiffingIds = diffingHostIdsFor(overrideSummary.data, {
+    kinds: ["shell"],
+    exactKey: "shell",
+    keyPrefix: null,
+    keys: null,
+    envOs: os,
+  });
   return (
     <SettingsPanelShell
       title="Variables & shells"
-      description={<VariablesIntroduction />}
+      description={reachLine ?? <VariablesIntroduction />}
+      headerAction={
+        <SetForOneHostButton
+          tab="variables"
+          providerId={null}
+          segment={null}
+          focusKey={null}
+          returnTo={returnTo}
+          scope={{
+            kinds: ["variable", "host_variable", "shell"],
+            exactKey: null,
+            keyPrefix: null,
+            keys: null,
+            envOs: null,
+          }}
+          hostFilterLabel="Variables & shell"
+          providerOff={false}
+          providerDisplayName={null}
+          selectedOs={os}
+        />
+      }
       bodyClassName="flex flex-col gap-4 overflow-visible rounded-none border-none bg-transparent"
     >
       <ConfigurationOsPicker value={os} onChange={setOs} />
@@ -1276,7 +1335,29 @@ function ServiceShellSettingsPanel(): ReactNode {
             os={os}
             providerId={null}
             writes={writes}
-            renderDetails={() => null}
+            renderDetails={(item) => {
+              const rowDiffingIds = diffingHostIdsFor(overrideSummary.data, {
+                kinds: ["variable"],
+                exactKey: item.key,
+                keyPrefix: null,
+                keys: null,
+                envOs: item.os,
+              });
+              if (rowDiffingIds.length === 0) return null;
+              return (
+                <DiffersOnLink
+                  hosts={overrideHosts}
+                  diffingHostIds={rowDiffingIds}
+                  tab="variables"
+                  providerId={null}
+                  segment={null}
+                  focusKey={item.key}
+                  returnTo={returnTo}
+                  hostFilterLabel={item.key}
+                  className={undefined}
+                />
+              );
+            }}
           />
           <h2 className="text-ui-sm font-medium">Shell</h2>
           <ServiceShellAdapter
@@ -1285,6 +1366,21 @@ function ServiceShellSettingsPanel(): ReactNode {
             os={os}
             writes={writes}
           />
+          {shellDiffingIds.length > 0 ? (
+            <div>
+              <DiffersOnLink
+                hosts={overrideHosts}
+                diffingHostIds={shellDiffingIds}
+                tab="variables"
+                providerId={null}
+                segment={null}
+                focusKey="shell"
+                returnTo={returnTo}
+                hostFilterLabel="Shell"
+                className={undefined}
+              />
+            </div>
+          ) : null}
         </>
       )}
     </SettingsPanelShell>

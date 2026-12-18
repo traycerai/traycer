@@ -241,8 +241,13 @@ function providerOffHintText(
   name: string,
   namesKey: boolean,
   canEnable: boolean,
+  environmentName: string | null,
 ): string {
-  if (!canEnable) return `${name} is off on this computer.`;
+  if (!canEnable) {
+    return environmentName !== null
+      ? `${name} is off in ${environmentName}.`
+      : `${name} is off on this computer.`;
+  }
   return namesKey
     ? `${name} is off. Turn it on to add a key or change its settings.`
     : `${name} is off. Turn it on to change its settings.`;
@@ -253,11 +258,20 @@ export function ProviderOffHint(props: {
   readonly providerId: ProviderId;
   readonly namesKey: boolean;
   readonly canEnable: boolean;
+  readonly environmentName: string | null;
 }): ReactNode {
   const name = PROVIDER_DISPLAY_NAMES[props.providerId];
   return (
-    <p className="px-0 pb-2 text-ui-xs text-muted-foreground">
-      {providerOffHintText(name, props.namesKey, props.canEnable)}
+    <p
+      className="px-0 pb-2 text-ui-xs text-muted-foreground"
+      data-testid="provider-off-hint"
+    >
+      {providerOffHintText(
+        name,
+        props.namesKey,
+        props.canEnable,
+        props.environmentName,
+      )}
     </p>
   );
 }
@@ -295,6 +309,8 @@ export function ProviderSections(props: {
   readonly offHintNamesKey: boolean;
   /** Whether the person can turn the provider on here. */
   readonly canEnable: boolean;
+  /** Cloud/team environment name for read-only Viewer off hint (`<Provider> is off in <team>.`). */
+  readonly environmentName: string | null;
   readonly renderSection: (tab: ProviderTabKey) => ReactNode;
 }): ReactNode {
   const { providerId, tabs, activeTab, onActiveTabChange } = props;
@@ -334,6 +350,7 @@ export function ProviderSections(props: {
               providerId={providerId}
               namesKey={props.offHintNamesKey}
               canEnable={props.canEnable}
+              environmentName={props.environmentName}
             />
           ) : null}
           {isMobile ? (
@@ -370,6 +387,9 @@ export function ProviderSections(props: {
                     "aria-label": tabLabel(tab),
                   }
                 : {})}
+              data-host-override-inert-body={
+                inertTabs.has(tab) ? "" : undefined
+              }
               className={cn(
                 "-mx-5 mt-0 px-5 pt-4 pb-5 transition-opacity duration-150 md:min-h-0 md:overflow-y-auto",
                 inertTabs.has(tab) && "pointer-events-none opacity-50",

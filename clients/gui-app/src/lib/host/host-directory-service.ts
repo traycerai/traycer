@@ -23,11 +23,13 @@ import {
   type RemoteHostFetchOutcome,
   type RemoteHostFetcher,
 } from "@traycer-clients/shared/host-client/remote-fetcher";
+import { isSandboxFrozenInEffect } from "@traycer-clients/shared/host-client/sandbox-control";
 import type {
   IRunnerHost,
   LocalHostSnapshot,
 } from "@traycer-clients/shared/platform/runner-host";
 import type { Disposable } from "@traycer-clients/shared/platform/uri-callback";
+import type { HostSandboxState } from "@traycer/protocol/host/host-status";
 import { appLogger, describeLogError } from "@/lib/logger";
 import { lastLocalHostIdKey } from "@/lib/persist";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
@@ -1828,6 +1830,24 @@ export class HostDirectoryService implements IHostDirectoryService {
     });
   }
 
+  /**
+   * The destroy answer for one host, written onto the cached remote row in
+   * the same turn the sandbox list records it. A later `refresh()` replaces
+   * the row. No-ops until `start()`, and never invents a sandbox block for a
+   * computer that has none.
+   */
+  noteAnsweredSandboxState(hostId: string, state: HostSandboxState): void {
+    if (!this.isStarted()) return;
+    const next = rewriteAnsweredSandboxEntries(
+      this.remoteEntries,
+      hostId,
+      state,
+    );
+    if (next === this.remoteEntries) return;
+    this.remoteEntries = next;
+    this.emit();
+  }
+
   /** The currently published entries, for synchronous action guards. */
   snapshot(): readonly HostDirectoryEntry[] {
     return this.currentSnapshot().entries;
@@ -1911,6 +1931,43 @@ export class HostDirectoryService implements IHostDirectoryService {
     }
     this.emit();
   }
+}
+
+function rewriteAnsweredSandboxEntries(
+  entries: readonly HostDirectoryEntry[],
+  hostId: string,
+  state: HostSandboxState,
+): readonly HostDirectoryEntry[] {
+  let changed = false;
+  const next = entries.map((entry) => {
+    const rewritten = rewriteAnsweredSandboxEntry(entry, hostId, state);
+    if (rewritten !== entry) changed = true;
+    return rewritten;
+  });
+  return changed ? next : entries;
+}
+
+function rewriteAnsweredSandboxEntry(
+  entry: HostDirectoryEntry,
+  hostId: string,
+  state: HostSandboxState,
+): HostDirectoryEntry {
+  if (
+    !isRemoteHostDirectoryEntry(entry) ||
+    entry.hostId !== hostId ||
+    entry.sandbox === null ||
+    entry.sandbox.state === state
+  ) {
+    return entry;
+  }
+  return {
+    ...entry,
+    sandbox: {
+      ...entry.sandbox,
+      state,
+      frozen: isSandboxFrozenInEffect(state, entry.sandbox.frozen),
+    },
+  };
 }
 
 function loadPersistedLocalHostId(): string | null {

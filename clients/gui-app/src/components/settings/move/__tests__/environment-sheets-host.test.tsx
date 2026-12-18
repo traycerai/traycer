@@ -28,13 +28,16 @@ import {
 } from "@/lib/environment/__tests__/environment-test-support";
 import type { HostRpcRegistry } from "@/lib/host";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { useMoveSheetStore } from "@/stores/settings/move-sheet-store";
+import { useOnePlanMoveStore } from "@/stores/settings/one-plan-move-store";
 import { useRetrospectiveSheetStore } from "@/stores/settings/retrospective-sheet-store";
+import { RunnerHostProvider } from "@/providers/runner-host-provider";
+import { emptyHostDirectory } from "@/lib/host/__tests__/empty-host-directory-fixture";
 import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
 import type { OpenSettingsModalOpts } from "@/stores/tabs/use-system-tab-modal";
 import {
   createFakeEnvironmentCloudAuth,
   createFakeEnvironmentCloudTransport,
+  createFakeRunnerHost,
   jsonEnvironmentAnswer,
 } from "../../../../../__tests__/create-fake-runner-host";
 
@@ -55,15 +58,21 @@ vi.mock("@/components/settings/move/this-computer", () => ({
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostClientForHostId: (): HostClient<HostRpcRegistry> | null =>
     directory.client,
+  useHostDirectoryEntryForHostId: () => null,
 }));
 
 // Personal's id and its holds are the app's own calls to authn on the
 // person's sign-in: the binding's `auth` lists Personal and answers the
 // review, and the cloud reads wait for the signed-in viewer.
 const authnMock = vi.hoisted((): { auth: unknown } => ({ auth: null }));
+const fakeDirectory = {
+  ...emptyHostDirectory(),
+  list: () => Promise.resolve([]),
+  getLocalEntry: () => null,
+};
 vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
-  useHostBinding: () => ({ auth: authnMock.auth }),
+  useHostBinding: () => ({ auth: authnMock.auth, directory: fakeDirectory }),
 }));
 vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
   ...(await importOriginal<
@@ -77,6 +86,29 @@ vi.mock("@/hooks/environment/use-window-host-is-team-computer", () => ({
   useWindowHostOwnership: () => "not-team",
   usePhysicalHostOwnership: () => "not-team",
 }));
+
+vi.mock(
+  "@/components/settings/host-scope/use-host-scope",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@/components/settings/host-scope/use-host-scope")
+      >();
+    const { hostScopeFixture, hostScopeOptionFixture } =
+      await import("@/components/settings/host-scope/host-scope-fixture");
+    return {
+      ...actual,
+      useNamedHostScope: () =>
+        hostScopeFixture({
+          status: "ready",
+          host: hostScopeOptionFixture({
+            hostId: "old",
+            name: "Old laptop",
+          }),
+        }),
+    };
+  },
+);
 
 // The move sheet reads the host runtime this suite does not mount; the target
 // the retrospective sheet hands it is what is asserted.
@@ -160,6 +192,7 @@ function thisComputerAnswering(
       reads.recorded.push(request.event);
       return { outcome: "recorded" };
     },
+    "host.effectiveSettings.read": () => new Promise(() => undefined),
   };
   const { client } = buildEnvironmentClient({ hostId: "old", handlers });
   recordNegotiatedHostManifest("old", {
@@ -175,13 +208,15 @@ function thisComputerAnswering(
 
 function renderHost(): void {
   render(
-    <QueryClientProvider
-      client={
-        new QueryClient({ defaultOptions: { queries: { retry: false } } })
-      }
-    >
-      <EnvironmentSheetsHost />
-    </QueryClientProvider>,
+    <RunnerHostProvider runnerHost={createFakeRunnerHost({})}>
+      <QueryClientProvider
+        client={
+          new QueryClient({ defaultOptions: { queries: { retry: false } } })
+        }
+      >
+        <EnvironmentSheetsHost />
+      </QueryClientProvider>
+    </RunnerHostProvider>,
   );
 }
 
@@ -191,11 +226,20 @@ beforeEach(() => {
     open: false,
     checkedHostIds: new Set(),
   });
-  useMoveSheetStore.setState({ target: null });
+  useOnePlanMoveStore.setState({
+    request: null,
+    keptLocalHostIds: new Set(),
+    keptLocalByAccount: {},
+  });
 });
 
 afterEach(() => {
   cleanup();
+  useOnePlanMoveStore.setState({
+    request: null,
+    keptLocalHostIds: new Set(),
+    keptLocalByAccount: {},
+  });
   authnMock.auth = null;
   useAuthStore.setState({ status: "signed-out", contextMetadata: null });
   setSystemTabModalApi(null);
@@ -321,6 +365,13 @@ describe("<EnvironmentSheetsHost /> inventory links", () => {
 describe("<EnvironmentSheetsHost /> hand-offs from the retrospective sheet", () => {
   function openRetrospective(): void {
     thisComputerAnswering(SHARED, Date.UTC(2026, 9, 15, 12));
+    recordNegotiatedHostManifest("old", {
+      "environment.status": { major: 1, minor: 1 },
+      "environment.review": { major: 1, minor: 2 },
+      "environment.review.record": { major: 1, minor: 0 },
+      "host.effectiveSettings.read": { major: 1, minor: 0 },
+      "environment.move.execute": { major: 1, minor: 0 },
+    });
     renderHost();
     act(() => {
       useRetrospectiveSheetStore
@@ -329,16 +380,19 @@ describe("<EnvironmentSheetsHost /> hand-offs from the retrospective sheet", () 
     });
   }
 
-  it("Move to Personal closes the retrospective sheet and opens the move sheet", async () => {
+  it("Move to Personal closes the retrospective sheet and opens the move dialog", async () => {
     openRetrospective();
 
     fireEvent.click(
       await screen.findByTestId("retrospective-move-to-personal"),
     );
 
-    expect(useMoveSheetStore.getState().target).toEqual({
+    expect(useOnePlanMoveStore.getState().request).toEqual({
       hostId: "old",
-      hostName: "Old laptop",
+      from: "local",
+      to: { kind: "personal" },
+      picked: null,
+      opening: 1,
     });
     await waitFor(() => {
       expect(useRetrospectiveSheetStore.getState().open).toBe(false);

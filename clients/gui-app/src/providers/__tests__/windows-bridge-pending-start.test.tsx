@@ -8,6 +8,7 @@ import {
   publishModalApi,
 } from "@/lib/tab-navigation/__tests__/wide-app-window";
 import { useSettingsSectionStore } from "@/stores/tabs/settings-section-store";
+import { useSettingsOpenIntentStore } from "@/stores/tabs/settings-open-intent-store";
 import {
   useSystemTabModalActions,
   type SystemTabModalActions,
@@ -1942,7 +1943,7 @@ describe("<WindowsBridgeProvider />", () => {
     },
     {
       opener: "the modal actions' openSettings",
-      section: "worktrees",
+      section: "host",
       open: (): void => {
         modalActions.current?.openSettings({
           section: "worktrees",
@@ -1987,9 +1988,16 @@ describe("<WindowsBridgeProvider />", () => {
           settingsOverlay: true,
         });
         expect(useSettingsSectionStore.getState().section).toBe(section);
+        if (section === "host") {
+          expect(useSettingsOpenIntentStore.getState().intent).toMatchObject({
+            section: "host",
+            tab: "worktrees",
+          });
+        }
       } finally {
         clearModalApi();
         useSettingsSectionStore.setState({ section: null });
+        useSettingsOpenIntentStore.setState({ intent: null });
         modalActions.current = null;
         await pending.dispose();
       }

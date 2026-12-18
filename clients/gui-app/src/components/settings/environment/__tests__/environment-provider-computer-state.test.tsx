@@ -1,22 +1,20 @@
 import "./team-provider-profiles-test-support";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
-import {
-  ANTIGRAVITY_NATIVE_LIST_REQUIRED_HOST_VERSION,
-  ANTIGRAVITY_NATIVE_MUTATE_REQUIRED_HOST_VERSION,
-} from "@traycer/protocol/host";
 import type {
   ProviderCliState,
-  ProviderManagedVersions,
   ProvidersListResponse,
 } from "@traycer/protocol/host/provider-schemas";
+import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import type { ConfigurationItem } from "@/hooks/environment/team/use-configuration-items-query";
 import type { ConfigurationSource } from "@/components/settings/environment/configuration-source";
 import { EnvironmentProviderSource } from "@/components/settings/environment/environment-provider-source";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   admitCurrentUserToTeamWindow,
+  configurationItem,
   mountTeamPageThroughBoundary,
   mountVerifiedTeamProvidersPage,
   personalPoolSource,
@@ -35,116 +33,40 @@ import {
 } from "./mcp-skills-test-support";
 import {
   claudeLoginProviderRow,
-  cursorProviderListRow,
   handlers,
   pack,
   profile,
   railPieces,
-  teamProviderProfile,
 } from "./team-providers-test-support";
 
-const PACK_METHODS = {
-  "providers.installPackVersion": { major: 1, minor: 0 },
-  "providers.removePackVersion": { major: 1, minor: 0 },
-  "providers.usePackVersion": { major: 1, minor: 0 },
-  "providers.setPackPolicy": { major: 1, minor: 0 },
-} as const;
-const AUTO_MODE_CATALOG = {
-  "agent.gui.listHarnesses": { major: 10, minor: 0 },
-} as const;
 const LOGIN_METHODS = {
   "providers.startLogin": { major: 1, minor: 5 },
   "providers.awaitLogin": { major: 2, minor: 5 },
 } as const;
 
-function managedVersions(): ProviderManagedVersions {
-  return {
-    autoDownload: true,
-    pinnedVersion: null,
-    updateAvailable: null,
-    sharedWithProviders: [],
-    totalSizeBytes: null,
-    available: [],
-  };
+const LOCAL_SIGN_IN_HOST = {
+  ...reachableHost,
+  hostId: mockLocalHostEntry.hostId,
+};
+
+function providerEnabledItem(
+  harnessId: string,
+  enabled: boolean,
+  revision: number,
+): ConfigurationItem {
+  return configurationItem({
+    kind: "provider_enabled",
+    key: harnessId,
+    value: { enabled },
+    revision,
+  });
 }
 
-const GLOBAL_SKILL_CAPS = {
-  actionScopes: {
-    list: ["global" as const],
-    add: [],
-    create: ["global" as const],
-    import: ["global" as const],
-    remove: ["global" as const],
-    inspect: ["global" as const],
-    edit: ["global" as const],
-    update: ["global" as const],
-  },
-};
-
-const GLOBAL_PLUGIN_CAPS = {
-  addModes: ["cli-source" as const],
-  marketplaceBrowse: false,
-  actionScopes: {
-    list: ["global" as const],
-    add: ["global" as const],
-    remove: ["global" as const],
-    setEnabled: ["global" as const],
-  },
-  traycerSessionToolsNotice: false,
-  openChatsApplyNextMessage: false,
-};
-
-/** Claude as a computer reports it with a pack, and every section on offer. */
 function claudeWithPack(enabled: boolean): ProviderCliState {
   return {
     ...claudeLoginProviderRow(),
     enabled,
-    packId: "claude-pack",
-    managedVersions: managedVersions(),
-    candidates: [
-      {
-        kind: "bundled",
-        path: "/opt/traycer/claude",
-        available: true,
-        version: "1.2.0",
-        versionPending: false,
-      },
-      {
-        kind: "custom",
-        path: "/usr/local/bin/claude",
-        available: true,
-        version: "1.1.0",
-        versionPending: false,
-      },
-    ],
-    nativeCapabilities: {
-      ...providerState("claude-code", null).nativeCapabilities,
-      supportedTabs: ["general", "env", "usage", "mcp", "plugins", "skills"],
-      plugins: GLOBAL_PLUGIN_CAPS,
-      skills: GLOBAL_SKILL_CAPS,
-    },
-  };
-}
-
-function antigravityWithAccount(): ProviderCliState {
-  return {
-    ...providerState("antigravity", null),
-    enabled: true,
-    profiles: [
-      teamProviderProfile({
-        profileId: "ag-prof-1",
-        label: "Work Google",
-        authStatus: "authenticated",
-        personNotice: null,
-        apiKeyConfigured: false,
-      }),
-    ],
-    nativeCapabilities: {
-      ...providerState("antigravity", null).nativeCapabilities,
-      supportedTabs: ["general", "env", "usage", "mcp", "plugins", "skills"],
-      plugins: GLOBAL_PLUGIN_CAPS,
-      skills: GLOBAL_SKILL_CAPS,
-    },
+    packId: "claude",
   };
 }
 
@@ -172,17 +94,23 @@ async function admit(): Promise<void> {
 async function mountEnvironmentWith(
   providers: readonly ProviderCliState[],
   role: TeamPageRole,
-  extraHandlers: Readonly<Record<string, (params: unknown) => unknown>>,
-  listVersion: { readonly major: number; readonly minor: number },
+  options: {
+    readonly extraHandlers?: Readonly<Record<string, (params: unknown) => unknown>>;
+    readonly listVersion?: { readonly major: number; readonly minor: number };
+    readonly extraItems?: readonly ConfigurationItem[];
+  },
 ): Promise<TeamBoundaryPageHarness> {
+  const extraHandlers = options.extraHandlers ?? {};
+  const listVersion = options.listVersion ?? { major: 10, minor: 20 };
+  const extraItems = options.extraItems ?? [];
   const harness = mountTeamPageThroughBoundary(
     role,
     {
-      ...handlers(() => [pack("1.2.0", 3)]),
+      ...handlers(() => [pack("1.2.0", 3), ...extraItems]),
       "environment.host.list": () => ({ hosts: [reachableHost] }),
-      "providers.list": (params: unknown) => ({
+      "providers.list": () => ({
         providers: [...providers],
-        native: nativeListAnswer(params),
+        native: null,
         offersSignIns: true,
       }),
       ...extraHandlers,
@@ -191,10 +119,6 @@ async function mountEnvironmentWith(
   );
   const methods = {
     "providers.list": listVersion,
-    "providers.nativeMutate":
-      ANTIGRAVITY_NATIVE_MUTATE_REQUIRED_HOST_VERSION.version,
-    ...PACK_METHODS,
-    ...AUTO_MODE_CATALOG,
   };
   negotiateMethods(methods);
   negotiateMethodsOn(reachableHost.hostId, methods);
@@ -203,54 +127,12 @@ async function mountEnvironmentWith(
   return harness;
 }
 
-function nativeListAnswer(params: unknown): ProvidersListResponse["native"] {
-  if (typeof params !== "object" || params === null || !("native" in params)) {
-    return null;
-  }
-  const native = params.native;
-  if (typeof native !== "object" || native === null || !("kind" in native)) {
-    return null;
-  }
-  if (native.kind === "skills") {
-    return {
-      ok: true,
-      kind: "skills",
-      skills: [
-        {
-          name: "deploy-checks",
-          description: "Verify release readiness.",
-          path: "/Users/dev/.claude/skills/deploy-checks",
-          source: "provider",
-          origin: "owner/repo",
-        },
-      ],
-    };
-  }
-  if (native.kind === "plugins") {
-    return {
-      ok: true,
-      kind: "plugins",
-      plugins: [
-        {
-          id: "lint-plugin",
-          name: "Lint Plugin",
-          description: "Runs lint checks.",
-          version: "1.0.0",
-          enabled: true,
-          readOnly: false,
-          source: "marketplace",
-        },
-      ],
-    };
-  }
-  return null;
-}
-
 async function mountEnvironment(
   providers: readonly ProviderCliState[],
   role: TeamPageRole,
+  extraItems: readonly ConfigurationItem[],
 ): Promise<TeamBoundaryPageHarness> {
-  return mountEnvironmentWith(providers, role, {}, { major: 10, minor: 20 });
+  return mountEnvironmentWith(providers, role, { extraItems });
 }
 
 function activePane(): HTMLElement {
@@ -266,36 +148,33 @@ async function openTab(name: string): Promise<HTMLElement> {
   return activePane();
 }
 
-describe("an environment's Providers page shows the viewed computer's state", () => {
-  it("offers the environment's pack setting and no version menu from the computer", async () => {
-    await mountEnvironment([claudeWithPack(true)], "editor");
+describe("an environment's Providers page follows cloud items without dialing remote computers", () => {
+  it("offers the environment's static pack setting and no host version menu or N-host dial", async () => {
+    const harness = await mountEnvironment([claudeWithPack(true)], "editor", []);
 
     await openTab("CLI & Args");
 
+    expect(await screen.findByLabelText("claude pinned version")).toBeTruthy();
     expect(
-      await screen.findByLabelText("claude-pack pinned version"),
-    ).toBeTruthy();
-    expect(
-      screen.queryByRole("button", { name: "claude-pack CLI version" }),
+      screen.queryByRole("button", { name: "claude CLI version" }),
     ).toBeNull();
     expect(screen.queryByText("Use version")).toBeNull();
+    expect(harness.paramsOf("providers.list")).toEqual([]);
   });
 
-  describe("when the computer reports the provider off", () => {
-    const COMPUTER_TABS = ["Permissions", "Plugins", "Skills"];
-    const ENVIRONMENT_TABS = ["Profiles & Limits", "Env", "MCP"];
+  describe("when provider_enabled is off in the environment", () => {
+    const INERT_CLAUDE_TABS = ["CLI & Args", "Env", "Permissions"];
 
-    it("reads off on the rail and dims the computer's own sections", async () => {
-      await mountEnvironment(
-        [claudeWithPack(false), { ...cursorProviderListRow(), enabled: false }],
-        "editor",
-      );
+    it("reads off on the rail and dims every tab except Profiles & Limits", async () => {
+      await mountEnvironment([claudeWithPack(true)], "editor", [
+        providerEnabledItem("claude", false, 1),
+      ]);
 
       await screen.findByRole("tab", { name: "CLI & Args" });
       await waitFor(() => {
         expect(railPieces("Claude Code").subtitle).toBe("off");
       });
-      for (const name of COMPUTER_TABS) {
+      for (const name of INERT_CLAUDE_TABS) {
         const pane = await openTab(name);
         expect(pane.hasAttribute("inert"), name).toBe(true);
         expect(
@@ -305,270 +184,88 @@ describe("an environment's Providers page shows the viewed computer's state", ()
           name,
         ).toBeTruthy();
       }
-      for (const name of ENVIRONMENT_TABS) {
-        const pane = await openTab(name);
-        expect(pane.hasAttribute("inert"), name).toBe(false);
-      }
+      const usagePane = await openTab("Profiles & Limits");
+      expect(usagePane.hasAttribute("inert")).toBe(false);
     });
 
-    it("keeps the environment's pack setting live in CLI & Args and dims only the computer's part", async () => {
-      await mountEnvironment([claudeWithPack(false)], "editor");
-
-      const pane = await openTab("CLI & Args");
-      const packField = await screen.findByLabelText(
-        "claude-pack pinned version",
-      );
-
-      expect(pane.hasAttribute("inert")).toBe(false);
-      expect(packField.closest("[inert]")).toBeNull();
-      expect(packField.hasAttribute("disabled")).toBe(false);
-      expect(
-        screen.getByText(
-          "Claude Code is off. Turn it on to change its settings.",
-        ),
-      ).toBeTruthy();
-      const computerPart = pane.querySelector("fieldset");
-      expect(computerPart?.hasAttribute("inert")).toBe(true);
-    });
-
-    it("keeps Account live", async () => {
-      await mountEnvironment(
-        [claudeWithPack(true), { ...cursorProviderListRow(), enabled: false }],
-        "editor",
-      );
+    it("keeps Account inert when Cursor is off in the environment", async () => {
+      await mountEnvironment([claudeWithPack(true)], "editor", [
+        providerEnabledItem("cursor", false, 1),
+      ]);
 
       await userEvent.click(
         await screen.findByRole("button", { name: /^Cursor/ }),
       );
       const pane = await openTab("Account");
 
-      expect(pane.hasAttribute("inert")).toBe(false);
+      expect(pane.hasAttribute("inert")).toBe(true);
     });
 
-    it("leaves nothing inert while the computer reports it on", async () => {
-      await mountEnvironment([claudeWithPack(true)], "editor");
+    it("leaves nothing inert while the provider is enabled and omits Plugins/Skills/MCP tabs", async () => {
+      await mountEnvironment([claudeWithPack(true)], "editor", []);
 
       await screen.findByRole("tab", { name: "CLI & Args" });
-      for (const name of [...COMPUTER_TABS, ...ENVIRONMENT_TABS]) {
+      for (const name of ["Profiles & Limits", ...INERT_CLAUDE_TABS]) {
         const pane = await openTab(name);
         expect(pane.hasAttribute("inert"), name).toBe(false);
       }
+      expect(screen.queryByRole("tab", { name: "Plugins" })).toBeNull();
+      expect(screen.queryByRole("tab", { name: "Skills" })).toBeNull();
+      expect(screen.queryByRole("tab", { name: "MCP" })).toBeNull();
       expect(screen.queryByText(/is off\. Turn it on/)).toBeNull();
       expect(railPieces("Claude Code").subtitle).not.toBe("off");
     });
 
-    it("omits 'Turn it on' from the off hint for a viewer", async () => {
-      await mountEnvironment([claudeWithPack(false)], "viewer");
+    it("omits 'Turn it on' and names the team in the off hint for a viewer", async () => {
+      await mountEnvironment([claudeWithPack(true)], "viewer", [
+        providerEnabledItem("claude", false, 1),
+      ]);
 
-      await openTab("Skills");
-      expect(
-        screen.getByText("Claude Code is off on this computer."),
-      ).toBeTruthy();
+      await openTab("Permissions");
+      expect(screen.getByText("Claude Code is off in Acme.")).toBeTruthy();
       expect(screen.queryByText(/Turn it on/)).toBeNull();
 
       await openTab("CLI & Args");
-      expect(
-        screen.getByText("Claude Code is off on this computer."),
-      ).toBeTruthy();
+      expect(screen.getByText("Claude Code is off in Acme.")).toBeTruthy();
       expect(screen.queryByText(/Turn it on/)).toBeNull();
     });
   });
 
-  describe("viewer inspection and editor authoring on computer sections", () => {
-    const NATIVE_HANDLERS = {
-      "workspace.readFile": () => ({
-        content: "---\nname: deploy-checks\n---\n\n# Deploy\n",
-        truncated: false,
-        error: null,
-      }),
-    };
-
-    it("lets a team viewer open skill details, search plugins, and inspect CLI paths without inert or write controls", async () => {
+  describe("viewer inspection and retired host tabs on cloud Providers pages", () => {
+    it("lets a team viewer inspect static CLI policy and Permissions read-only without write controls or host tabs", async () => {
       await mountEnvironmentWith(
         [claudeWithPack(true)],
         "viewer",
-        NATIVE_HANDLERS,
-        { major: 10, minor: 20 },
+        {},
       );
 
       const cliPane = await openTab("CLI & Args");
       expect(cliPane.hasAttribute("inert")).toBe(false);
-      expect(cliPane.querySelector("fieldset")?.hasAttribute("inert")).toBe(
-        false,
-      );
-      const radios = screen.getAllByRole("radio");
-      expect(radios.length).toBeGreaterThan(0);
-      for (const radio of radios) {
-        expect(radio.hasAttribute("disabled")).toBe(true);
-      }
-      expect(
-        screen.queryByRole("button", { name: /Add custom path/i }),
-      ).toBeNull();
-      expect(
-        screen.queryByRole("button", { name: "Remove custom path" }),
-      ).toBeNull();
-
-      const skillsPane = await openTab("Skills");
-      expect(skillsPane.hasAttribute("inert")).toBe(false);
-      expect(screen.queryByRole("button", { name: /Add skill/ })).toBeNull();
-      const skillSearch = await screen.findByRole("textbox", {
-        name: "Search skills",
+      const managed = await screen.findByTestId("environment-cli-managed");
+      expect(within(managed).getByText("Managed")).toBeTruthy();
+      expect(within(managed).getByText("1.2.0")).toBeTruthy();
+      const updates = screen.getByRole("switch", {
+        name: "Download updates automatically",
       });
-      await userEvent.type(skillSearch, "deploy");
-      await userEvent.click(
-        await screen.findByRole("button", { name: /^Open deploy-checks/ }),
-      );
-      expect(await screen.findByRole("dialog")).toBeTruthy();
-      expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
-      expect(screen.queryByRole("button", { name: "Remove" })).toBeNull();
-      await userEvent.keyboard("{Escape}");
+      expect(updates.hasAttribute("disabled")).toBe(true);
+      expect(updates.getAttribute("aria-checked")).toBe("true");
+      expect(screen.queryByLabelText("claude pinned version")).toBeNull();
+      expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
 
-      const pluginsPane = await openTab("Plugins");
-      expect(pluginsPane.hasAttribute("inert")).toBe(false);
-      expect(await screen.findByText("Lint Plugin")).toBeTruthy();
+      const permissionsPane = await openTab("Permissions");
+      expect(permissionsPane.hasAttribute("inert")).toBe(false);
       expect(
-        screen.queryByRole("button", { name: /Add from source/i }),
-      ).toBeNull();
-      expect(screen.queryByRole("switch", { name: /Lint Plugin/i })).toBeNull();
-      expect(
-        screen.queryByRole("button", { name: /Remove Lint Plugin/i }),
-      ).toBeNull();
-      const pluginSearch = screen.getByRole("textbox", {
-        name: "Search plugins",
-      });
-      await userEvent.type(pluginSearch, "Lint");
-      expect(pluginSearch).toHaveProperty("value", "Lint");
-    });
-
-    it("lets a team editor add skills and describes the selected host's skills", async () => {
-      await mountEnvironmentWith(
-        [claudeWithPack(true)],
-        "editor",
-        NATIVE_HANDLERS,
-        { major: 10, minor: 20 },
-      );
-
-      await openTab("Skills");
-
-      expect(
-        await screen.findByRole("button", { name: /Add skill/ }),
+        screen.getByText(
+          "Uses Traycer's judge and your rules from Permissions.",
+        ),
       ).toBeTruthy();
-      expect(
-        screen.getByText("Applies to every folder on this host."),
-      ).toBeTruthy();
-      expect(screen.queryByText(/on every host running/)).toBeNull();
-    });
-
-    it("passes the viewed computer's Antigravity account context to Plugins and Skills", async () => {
-      const harness = await mountEnvironmentWith(
-        [antigravityWithAccount()],
-        "editor",
-        NATIVE_HANDLERS,
-        ANTIGRAVITY_NATIVE_LIST_REQUIRED_HOST_VERSION.version,
-      );
-
-      await userEvent.click(
-        await screen.findByRole("button", { name: /^Antigravity/ }),
-      );
-      await openTab("Plugins");
-      expect(
-        await screen.findByTestId("antigravity-account-scope-bar"),
-      ).toBeTruthy();
-      expect(await screen.findByText("Lint Plugin")).toBeTruthy();
-
-      await openTab("Skills");
-      expect(
-        await screen.findByTestId("antigravity-account-scope-bar"),
-      ).toBeTruthy();
-      expect(
-        await screen.findByRole("button", { name: /^Open deploy-checks/ }),
-      ).toBeTruthy();
-
-      const nativeKinds = harness
-        .paramsOf("providers.list")
-        .map((params) =>
-          typeof params === "object" && params !== null && "native" in params
-            ? params.native
-            : null,
-        )
-        .filter((native) => native !== null);
-      expect(nativeKinds).toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({
-            providerId: "antigravity",
-            kind: "plugins",
-            account: { kind: "managed", profileId: "ag-prof-1" },
-          }),
-          expect.objectContaining({
-            providerId: "antigravity",
-            kind: "skills",
-            account: { kind: "managed", profileId: "ag-prof-1" },
-          }),
-        ]),
-      );
-    });
-
-    it("labels an ambient Antigravity account with the viewed computer's name", async () => {
-      const ambientAntigravity: ProviderCliState = {
-        ...antigravityWithAccount(),
-        profiles: [
-          {
-            ...teamProviderProfile({
-              profileId: "ambient",
-              label: "Terminal",
-              authStatus: "authenticated",
-              personNotice: null,
-              apiKeyConfigured: false,
-            }),
-            kind: "ambient",
-          },
-        ],
-      };
-      await mountEnvironmentWith(
-        [ambientAntigravity],
-        "editor",
-        NATIVE_HANDLERS,
-        ANTIGRAVITY_NATIVE_LIST_REQUIRED_HOST_VERSION.version,
-      );
-
-      await userEvent.click(
-        await screen.findByRole("button", { name: /^Antigravity/ }),
-      );
-      await openTab("Plugins");
-
-      expect(await screen.findByText("Local sign-in on Mac mini")).toBeTruthy();
-    });
-
-    it("fences plugin mutations from a team page to the edited environment", async () => {
-      const harness = await mountEnvironmentWith(
-        [claudeWithPack(true)],
-        "editor",
-        {
-          ...NATIVE_HANDLERS,
-          "providers.nativeMutate": () => ({
-            result: { ok: true, kind: "plugins", plugins: [] },
-          }),
-        },
-        { major: 10, minor: 20 },
-      );
-
-      await openTab("Plugins");
-      await userEvent.click(
-        await screen.findByRole("switch", { name: "Disable Lint Plugin" }),
-      );
-
-      await waitFor(() => {
-        expect(harness.paramsOf("providers.nativeMutate")).toEqual([
-          expect.objectContaining({
-            providerId: "claude-code",
-            expectedEnvironmentId: "env-a",
-          }),
-        ]);
-      });
+      expect(screen.queryByRole("tab", { name: "Plugins" })).toBeNull();
+      expect(screen.queryByRole("tab", { name: "Skills" })).toBeNull();
+      expect(screen.queryByRole("tab", { name: "MCP" })).toBeNull();
     });
 
     it("opens the target tab for a tab-only deep link to the already selected provider", async () => {
-      await mountEnvironment([claudeWithPack(true)], "editor");
+      await mountEnvironment([claudeWithPack(true)], "editor", []);
 
       await userEvent.click(
         await screen.findByRole("button", { name: /^Claude Code/ }),
@@ -595,12 +292,11 @@ describe("an environment's Providers page shows the viewed computer's state", ()
       });
     });
 
-    it("hides Antigravity's Plugins and Skills tabs when the viewed computer is below v10.16", async () => {
+    it("keeps Antigravity's Plugins and Skills tabs off the cloud environment page", async () => {
       await mountEnvironmentWith(
-        [antigravityWithAccount()],
+        [providerState("antigravity", null)],
         "editor",
-        NATIVE_HANDLERS,
-        { major: 10, minor: 15 },
+        {},
       );
 
       await userEvent.click(
@@ -609,6 +305,7 @@ describe("an environment's Providers page shows the viewed computer's state", ()
       await screen.findByRole("tab", { name: "Profiles" });
       expect(screen.queryByRole("tab", { name: "Plugins" })).toBeNull();
       expect(screen.queryByRole("tab", { name: "Skills" })).toBeNull();
+      expect(screen.queryByRole("tab", { name: "MCP" })).toBeNull();
     });
   });
 });
@@ -637,7 +334,7 @@ async function mountSignIn(
     role,
     {
       ...handlers(() => []),
-      "environment.host.list": () => ({ hosts: [reachableHost] }),
+      "environment.host.list": () => ({ hosts: [LOCAL_SIGN_IN_HOST] }),
       "providers.list": () => ({
         providers: [signedOutLocally()],
         native: null,
@@ -653,7 +350,7 @@ async function mountSignIn(
     ...LOGIN_METHODS,
   };
   negotiateMethods(methods);
-  negotiateMethodsOn(reachableHost.hostId, methods);
+  negotiateMethodsOn(LOCAL_SIGN_IN_HOST.hostId, methods);
   await admit();
   render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
   return harness;
@@ -672,7 +369,7 @@ async function mountReadOnlyPersonal(
     { ...personalPool(), effectiveRole, transportReadOnly: true },
     {
       ...handlers(() => []),
-      "environment.host.list": () => ({ hosts: [reachableHost] }),
+      "environment.host.list": () => ({ hosts: [LOCAL_SIGN_IN_HOST] }),
       "providers.list": () => ({
         providers: [signedOutLocally()],
         native: null,
@@ -683,7 +380,7 @@ async function mountReadOnlyPersonal(
     },
     { "providers.list": { major: 10, minor: 20 }, ...LOGIN_METHODS },
   );
-  negotiateMethodsOn(reachableHost.hostId, {
+  negotiateMethodsOn(LOCAL_SIGN_IN_HOST.hostId, {
     "providers.list": { major: 10, minor: 20 },
     ...LOGIN_METHODS,
   });

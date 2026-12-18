@@ -10,6 +10,7 @@ import {
   type ProviderId,
 } from "@traycer/protocol/host/provider-schemas";
 import type { ProviderReauthReason } from "./use-provider-reauth-gate";
+import { isAllOs } from "@traycer-clients/shared/environment/configuration-item-os";
 import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { HostRpcRegistry } from "@/lib/host";
 import { hostQueryKeys } from "@/lib/query-keys";
@@ -1162,7 +1163,7 @@ function useEnvironmentTokenSave(enabled: boolean): {
       (item) =>
         item.kind === "env_override" &&
         item.key === key &&
-        (item.os === null || item.os === "any"),
+        isAllOs(item.os),
     );
     submitted.set(value);
     put.mutate(

@@ -1,5 +1,17 @@
 import type { ConnectorUsageResponse } from "@traycer/protocol/environment/connector-bindings";
 import { useConnectorUsageQuery } from "@/hooks/bot-connectors/use-connector-usage-query";
+import { useHostOverridesSummaryReadQuery } from "@/hooks/environment/use-host-overrides-summary-query";
+import { useEnvironmentReachLine } from "./environment-reach-line";
+import {
+  DiffersOnLink,
+  SetForOneHostButton,
+} from "./environment-host-controls";
+import {
+  diffingHostIdsForKeySuffix,
+  useEnvironmentOverrideHosts,
+  type EnvironmentOverrideHost,
+} from "./environment-host-controls-model";
+import type { HostOverrideSummaryHostRead } from "@traycer-clients/shared/environment/host-overrides";
 import {
   ConnectorCatalogueList,
   ConnectorCatalogueRow,
@@ -254,11 +266,16 @@ export function EnvironmentMcpServersPage(props: {
   );
 }
 
-function McpPage(props: { readonly children: ReactNode }): ReactNode {
+function McpPage(props: {
+  readonly headerAction?: ReactNode;
+  readonly children: ReactNode;
+}): ReactNode {
+  const reachLine = useEnvironmentReachLine(null);
   return (
     <SettingsPanelShell
       title="Connectors"
-      description={undefined}
+      description={reachLine ?? undefined}
+      headerAction={props.headerAction}
       bodyClassName="overflow-visible rounded-none border-none bg-transparent"
     >
       {props.children}
@@ -353,7 +370,32 @@ function connectorServicesGate(props: {
     );
   }
   return (
-    <McpPage>
+    <McpPage
+      headerAction={
+        <SetForOneHostButton
+          tab="providers"
+          providerId={null}
+          segment="connectors"
+          focusKey={null}
+          returnTo={{
+            section: "mcp-servers",
+            label: "Connectors",
+            providerId: null,
+          }}
+          scope={{
+            kinds: ["mcp_server_toggle", "host_mcp_server"],
+            exactKey: null,
+            keyPrefix: null,
+            keys: null,
+            envOs: null,
+          }}
+          hostFilterLabel="Connectors"
+          providerOff={false}
+          providerDisplayName={null}
+          selectedOs="any"
+        />
+      }
+    >
       <MutedAgentSpinner />
     </McpPage>
   );
@@ -561,10 +603,21 @@ function ListedConnectorRow(props: {
   ) => void;
   readonly onClearCredential: (server: ConfigurationConnectorServer) => void;
   readonly onIssue: (issue: ConfigurationWriteIssue) => void;
+  readonly overrideHosts: readonly EnvironmentOverrideHost[];
+  readonly overrideSummary: readonly HostOverrideSummaryHostRead[] | undefined;
 }): ReactNode {
   const { model } = props;
   const held = model.uncertain || props.actionsHeld;
   const service = model.service;
+  const hasToolsServer = service === undefined || service.tools !== null;
+  const diffingIds = hasToolsServer
+    ? diffingHostIdsForKeySuffix(
+        props.overrideSummary,
+        ["mcp_server_toggle"],
+        `:${props.server.serverId}`,
+      )
+    : [];
+  const displayName = connectorDisplayName(props.server);
   const fence: GuardedConnectorFence | null =
     service === undefined
       ? null
@@ -585,6 +638,25 @@ function ListedConnectorRow(props: {
           connecting={props.connectingServerId === props.server.serverId}
         />
       }
+      differsLink={
+        diffingIds.length > 0 ? (
+          <DiffersOnLink
+            hosts={props.overrideHosts}
+            diffingHostIds={diffingIds}
+            tab="providers"
+            providerId={null}
+            segment="connectors"
+            focusKey={props.server.serverId}
+            returnTo={{
+              section: "mcp-servers",
+              label: "Connectors",
+              providerId: null,
+            }}
+            hostFilterLabel={displayName}
+            className={undefined}
+          />
+        ) : null
+      }
       actions={
         <>
           <ConnectorUsage usage={props.usage} service={model.service} />
@@ -602,7 +674,7 @@ function ListedConnectorRow(props: {
         </>
       }
       server={props.server}
-      displayName={connectorDisplayName(props.server)}
+      displayName={displayName}
       providers={props.providers}
       canEdit={listedCanEdit}
       canToggle={
@@ -793,6 +865,157 @@ function useInstallReturnRefresh(input: {
   }, [catalogueId, environmentId]);
 }
 
+function filterEnvironmentConnectors(
+  allServers: readonly ConfigurationConnectorServer[],
+  serviceRows: RenderedConnectorRows["rows"],
+  environmentId: string | null,
+  search: string,
+) {
+  const needle = search.trim().toLowerCase();
+  const matches = (text: string): boolean =>
+    text.toLowerCase().includes(needle);
+  const servers = allServers.filter(
+    (server) =>
+      matches(server.name) ||
+      matches(
+        serviceRows.find((row) => row.tools?.serverId === server.serverId)
+          ?.events?.installs[0]?.vendorAccountLabel ?? "",
+      ) ||
+      matches(connectorDisplayName(server)) ||
+      (server.url !== null && matches(server.url)),
+  );
+  const available = CONNECTOR_CATALOGUE.filter(
+    (entry) =>
+      matches(entry.name) ||
+      matches(entry.category) ||
+      matches(
+        serviceRows.find((row) => row.catalogueId === entry.id)?.events
+          ?.installs[0]?.vendorAccountLabel ?? "",
+      ),
+  ).filter((entry) => {
+    const service = serviceRows.find((row) => row.catalogueId === entry.id);
+    if (environmentId !== null) {
+      return (
+        service !== undefined &&
+        !allServers.some(
+          (server) => server.serverId === service.tools?.serverId,
+        )
+      );
+    }
+    return !allServers.some((server) =>
+      sameConnectorUrl(server.url, entry.url),
+    );
+  });
+  return { servers, available, matches };
+}
+
+function resolveConnectorUsageEnvironmentId(
+  visit: ConnectorVisit | undefined,
+  servicesSucceeded: boolean,
+  environmentId: string | null,
+): string | null {
+  if (visit !== undefined || !servicesSucceeded) return null;
+  return environmentId;
+}
+
+function isServiceGateClosed(
+  environmentId: string | null,
+  viewAllowed: boolean,
+): boolean {
+  return environmentId !== null && !viewAllowed;
+}
+
+function useHandOverActivation(args: {
+  readonly activationReady: boolean;
+  readonly environmentId: string | null;
+  readonly livePending: {
+    readonly serverId: string;
+    readonly attempt: number;
+    readonly nextStep: ConnectorNextStep | null;
+    readonly origin: EnvironmentCloud | null;
+  } | null;
+  readonly activeAttemptRef: React.RefObject<number>;
+  readonly handOver: (environmentId: string) => Promise<unknown>;
+  readonly queries: QueryClient;
+  readonly refetchConnectorServices: () => Promise<unknown>;
+  readonly resumeAfterTools: (
+    step: ConnectorNextStep,
+    origin: EnvironmentCloud | null,
+    serverId: string | null,
+  ) => void;
+  readonly onClearPending: () => void;
+}): void {
+  const handOverAttemptRef = useRef(0);
+  const {
+    activationReady,
+    environmentId,
+    livePending,
+    activeAttemptRef,
+    handOver,
+    queries,
+    refetchConnectorServices,
+    resumeAfterTools,
+    onClearPending,
+  } = args;
+  useEffect(() => {
+    if (!activationReady || environmentId === null || livePending === null) {
+      return;
+    }
+    if (livePending.origin === null || !livePending.origin.onOriginSignIn()) {
+      return;
+    }
+    const attempt = livePending.attempt;
+    if (handOverAttemptRef.current === attempt) return;
+    handOverAttemptRef.current = attempt;
+    void handOver(environmentId).finally(() => {
+      if (activeAttemptRef.current !== attempt) return;
+      activeAttemptRef.current += 1;
+      onClearPending();
+      void invalidateBotConnectorSettings(queries);
+      void refetchConnectorServices();
+      if (livePending.nextStep !== null) {
+        resumeAfterTools(
+          livePending.nextStep,
+          livePending.origin,
+          livePending.serverId,
+        );
+      }
+    });
+  }, [
+    activationReady,
+    activeAttemptRef,
+    environmentId,
+    handOver,
+    livePending,
+    onClearPending,
+    queries,
+    refetchConnectorServices,
+    resumeAfterTools,
+  ]);
+}
+
+function usePendingAttemptExpiry(
+  pendingAttempt: {
+    readonly attempt: number;
+    readonly expiresAt: number;
+  } | null,
+  activeAttemptRef: React.RefObject<number>,
+  onClear: () => void,
+): void {
+  useEffect(() => {
+    if (pendingAttempt === null) return;
+    const timeout = window.setTimeout(
+      () => {
+        if (activeAttemptRef.current !== pendingAttempt.attempt) return;
+        activeAttemptRef.current += 1;
+        onClear();
+      },
+      Math.max(0, pendingAttempt.expiresAt - Date.now()),
+    );
+    return () => window.clearTimeout(timeout);
+  }, [activeAttemptRef, onClear, pendingAttempt]);
+}
+
 /** A service row's status is the combined read's, so a new sign-in refreshes it once. */
 function useSignedInAttemptRefresh(
   attempt: number | null,
@@ -821,7 +1044,6 @@ function EnvironmentMcpServers({
     origin: EnvironmentCloud | null;
   } | null>(null);
   const activeAttempt = useRef(0);
-  const handOverAttempt = useRef(0);
   const viewAlive = useRef<boolean>(true);
   useLayoutEffect(() => {
     viewAlive.current = true;
@@ -886,9 +1108,18 @@ function EnvironmentMcpServers({
   const mutateDirect = direct.mutate;
   const [awaitingInstall, setAwaitingInstall] = useState<string | null>(null);
   const environmentId = source.kind === "pool" ? source.environmentId : null;
-  const usage = useConnectorUsageQuery(
-    visit === undefined && services.isSuccess ? environmentId : null,
+  const overrideHosts = useEnvironmentOverrideHosts();
+  const overrideSummary = useHostOverridesSummaryReadQuery({
+    environmentId,
+    enabled: visit === undefined && environmentId !== null,
+  });
+  const viewAllowed = serviceViewAllowed();
+  const usageEnvId = resolveConnectorUsageEnvironmentId(
+    visit,
+    services.isSuccess,
+    environmentId,
   );
+  const usage = useConnectorUsageQuery(usageEnvId);
   const startNextStep = useCallback(
     (
       step: ConnectorNextStep,
@@ -1028,22 +1259,12 @@ function EnvironmentMcpServers({
     refetch: refetchConnectorServices,
     onReturned: () => setAwaitingInstall(null),
   });
-  const stopWaiting = (): void => {
+  const stopWaiting = useCallback((): void => {
     activeAttempt.current += 1;
     setPendingAttempt(null);
-  };
-  useEffect(() => {
-    if (pendingAttempt === null) return;
-    const timeout = window.setTimeout(
-      () => {
-        if (activeAttempt.current !== pendingAttempt.attempt) return;
-        activeAttempt.current += 1;
-        setPendingAttempt(null);
-      },
-      Math.max(0, pendingAttempt.expiresAt - Date.now()),
-    );
-    return () => window.clearTimeout(timeout);
-  }, [pendingAttempt]);
+  }, []);
+  const clearPendingAttempt = useCallback(() => setPendingAttempt(null), []);
+  usePendingAttemptExpiry(pendingAttempt, activeAttempt, clearPendingAttempt);
   const pending = pendingServerState(query.data, livePending?.serverId ?? null);
   const listedConnected = pending.connected;
   const connecting = listedConnected ? null : livePending;
@@ -1051,42 +1272,21 @@ function EnvironmentMcpServers({
     listedConnected ? (livePending?.attempt ?? null) : null,
     refetchConnectorServices,
   );
-  const activationReady = pending.activationReady;
-  useEffect(() => {
-    if (!activationReady || environmentId === null || livePending === null)
-      return;
-    if (livePending.origin === null || !livePending.origin.onOriginSignIn())
-      return;
-    const attempt = livePending.attempt;
-    if (handOverAttempt.current === attempt) return;
-    handOverAttempt.current = attempt;
-    void handOver(environmentId).finally(() => {
-      if (activeAttempt.current !== attempt) return;
-      activeAttempt.current += 1;
-      setPendingAttempt(null);
-      void invalidateBotConnectorSettings(queries);
-      void refetchConnectorServices();
-      if (livePending.nextStep !== null) {
-        resumeAfterTools(
-          livePending.nextStep,
-          livePending.origin,
-          livePending.serverId,
-        );
-      }
-    });
-  }, [
-    activationReady,
-    livePending,
+  useHandOverActivation({
+    activationReady: pending.activationReady,
     environmentId,
+    livePending,
+    activeAttemptRef: activeAttempt,
     handOver,
     queries,
-    resumeAfterTools,
     refetchConnectorServices,
-  ]);
+    resumeAfterTools,
+    onClearPending: clearPendingAttempt,
+  });
   if (
     query.isPending ||
     query.isError ||
-    (environmentId !== null && !serviceViewAllowed())
+    isServiceGateClosed(environmentId, viewAllowed)
   ) {
     return connectorServicesGate({
       queryPending: query.isPending,
@@ -1118,40 +1318,12 @@ function EnvironmentMcpServers({
     rows: connectorServiceRows(services),
     read: renderedRead,
   };
-  const matches = (text: string): boolean =>
-    text.toLowerCase().includes(search.trim().toLowerCase());
-  const servers = query.data.filter(
-    (server) =>
-      matches(server.name) ||
-      matches(
-        combined.rows.find((row) => row.tools?.serverId === server.serverId)
-          ?.events?.installs[0]?.vendorAccountLabel ?? "",
-      ) ||
-      matches(connectorDisplayName(server)) ||
-      (server.url !== null && matches(server.url)),
+  const { servers, available, matches } = filterEnvironmentConnectors(
+    query.data,
+    combined.rows,
+    environmentId,
+    search,
   );
-  const available = CONNECTOR_CATALOGUE.filter(
-    (entry) =>
-      matches(entry.name) ||
-      matches(entry.category) ||
-      matches(
-        combined.rows.find((row) => row.catalogueId === entry.id)?.events
-          ?.installs[0]?.vendorAccountLabel ?? "",
-      ),
-  ).filter((entry) => {
-    const service = combined.rows.find((row) => row.catalogueId === entry.id);
-    if (environmentId !== null) {
-      return (
-        service !== undefined &&
-        !query.data.some(
-          (server) => server.serverId === service.tools?.serverId,
-        )
-      );
-    }
-    return !query.data.some((server) =>
-      sameConnectorUrl(server.url, entry.url),
-    );
-  });
   const editCreatedToken = (
     serverId: string,
     origin: EnvironmentCloud,
@@ -1494,7 +1666,32 @@ function EnvironmentMcpServers({
     );
   }
   return (
-    <McpPage>
+    <McpPage
+      headerAction={
+        <SetForOneHostButton
+          tab="providers"
+          providerId={null}
+          segment="connectors"
+          focusKey={null}
+          returnTo={{
+            section: "mcp-servers",
+            label: "Connectors",
+            providerId: null,
+          }}
+          scope={{
+            kinds: ["mcp_server_toggle", "host_mcp_server"],
+            exactKey: null,
+            keyPrefix: null,
+            keys: null,
+            envOs: null,
+          }}
+          hostFilterLabel="Connectors"
+          providerOff={false}
+          providerDisplayName={null}
+          selectedOs="any"
+        />
+      }
+    >
       <section className="flex flex-col gap-3" aria-label="Connectors">
         {connectFeedback}
         <ConfigurationWriteFeedback issue={issue} />
@@ -1543,6 +1740,8 @@ function EnvironmentMcpServers({
                     onPress={pressListedConnector}
                     onClearCredential={clearListedCredential}
                     onIssue={setIssue}
+                    overrideHosts={overrideHosts}
+                    overrideSummary={overrideSummary.data}
                   />
                 ),
               };
@@ -1567,6 +1766,7 @@ function EnvironmentMcpServers({
                     name={entry.name}
                     catalogueId={entry.id}
                     connected={connected}
+                    subtitle={!canEdit && !connected ? "Not connected" : null}
                     service={service}
                     usage={usage}
                     actions={
@@ -1883,6 +2083,7 @@ function switchIssue(
 
 function McpServerRow(props: {
   readonly statusBadge: ReactNode;
+  readonly differsLink?: ReactNode;
   readonly actions: ReactNode;
   readonly server: EnvironmentMcpServer;
   readonly displayName: string;
@@ -1938,6 +2139,7 @@ function McpServerRow(props: {
             </span>
           </span>
         </button>
+        {props.differsLink}
         {props.actions}
         <div className="flex shrink-0 items-center gap-2">
           {props.canEdit ? (

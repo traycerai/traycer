@@ -17,6 +17,7 @@ import type {
 } from "@traycer/protocol/host/simulator/schemas";
 import { UpdateProgressBar } from "@/components/host/update-progress-bar";
 import { HOST_OVERVIEW } from "@/components/settings/panels/host-overview.definitions";
+import { useCanEditConfiguration } from "@/components/settings/environment/configuration-source";
 import { HostOverviewTabSections } from "@/components/settings/panels/host-overview-tabs";
 import { SettingsGroup } from "@/components/settings/settings-group";
 import { SettingsRow } from "@/components/settings/settings-row";
@@ -115,13 +116,19 @@ function SimulatorSettingsRows(props: {
   readonly hostName: string;
 }): ReactNode {
   const { client, hostId } = props;
+  const canEdit = useCanEditConfiguration();
   const config = useSimulatorConfigQuery(client, hostId);
   const status = useSimulatorStatusQuery(client, hostId);
   const statusSupported =
     useHostMethodSupport(hostId, "simulator.status") === true;
   const { mutation } = useSimulatorConfigSetMutation(client, hostId);
   const remove = useSimulatorRemoveToolsMutation(client, hostId);
-  const switches = simulatorSwitch(config, mutation, remove.mutation.isPending);
+  const switches = simulatorSwitch(
+    config,
+    mutation,
+    remove.mutation.isPending,
+    canEdit,
+  );
   const installed = status.data?.installed ?? null;
   const { phase: statusPhase, read: statusRead } = simulatorStatusRead(
     statusSupported,
@@ -186,6 +193,7 @@ function SimulatorSettingsRows(props: {
           hostId={hostId}
           idleMinutes={config.data?.idleMinutes ?? null}
           mutation={mutation}
+          canEdit={canEdit}
         />
       ) : null}
       {statusSupported &&
@@ -212,8 +220,9 @@ function SimulatorInstanceRows(props: {
   readonly hostId: string | null;
   readonly idleMinutes: number | null;
   readonly mutation: GatedSimulatorMutation<"config.simulator.set">["mutation"];
+  readonly canEdit: boolean;
 }): ReactNode {
-  const { client, hostId, idleMinutes, mutation } = props;
+  const { client, hostId, idleMinutes, mutation, canEdit } = props;
   const instancesSupported =
     useHostMethodSupport(hostId, "simulator.instances") === true;
   const idleWritable =
@@ -228,10 +237,11 @@ function SimulatorInstanceRows(props: {
       {idleWritable && idleMinutes !== null ? (
         <SimulatorIdleWindowRow
           idleMinutes={idleMinutes}
-          writing={mutation.isPending}
-          write={(minutes) =>
-            mutation.mutate({ enabled: null, idleMinutes: minutes })
-          }
+          writing={!canEdit || mutation.isPending}
+          write={(minutes) => {
+            if (!canEdit) return;
+            mutation.mutate({ enabled: null, idleMinutes: minutes });
+          }}
         />
       ) : null}
     </>
@@ -253,17 +263,24 @@ function simulatorSwitch(
   >,
   mutation: GatedSimulatorMutation<"config.simulator.set">["mutation"],
   removing: boolean,
+  canEdit: boolean,
 ): SimulatorSwitch {
   return {
     enabled: config.data?.enabled === true,
-    // Unread, unreadable, mid-write or mid-removal: the switch cannot be
-    // flipped. Turning it on while the tools are being removed would race the
-    // removal for the same bytes.
+    // Unread, unreadable, read-only Viewer, mid-write or mid-removal: the
+    // switch cannot be flipped.
     locked:
-      config.isPending || config.isError || mutation.isPending || removing,
+      !canEdit ||
+      config.isPending ||
+      config.isError ||
+      mutation.isPending ||
+      removing,
     unreadable: config.isError,
     writing: mutation.isPending,
-    write: mutation.mutate,
+    write: (next) => {
+      if (!canEdit) return;
+      mutation.mutate(next);
+    },
   };
 }
 

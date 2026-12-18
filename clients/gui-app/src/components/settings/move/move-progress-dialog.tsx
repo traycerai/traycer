@@ -50,8 +50,10 @@ import { useAnsweredSinceMount } from "@/components/settings/move/answered-this-
 import { DONE_CLOSE_DELAY_MS } from "@/components/settings/move/done-close-delay";
 import { useHostQueryEntryHash } from "@/hooks/host/use-host-query";
 import type { HostRpcRegistry } from "@/lib/host";
-import { useMoveProgressDialogStore } from "@/stores/settings/move-progress-dialog-store";
-import type { MoveSheetTarget } from "@/stores/settings/move-sheet-store";
+import {
+  useMoveProgressDialogStore,
+  type MoveProgressDialogTarget,
+} from "@/stores/settings/move-progress-dialog-store";
 
 const MOVE_DONE_REREAD_MS = 500;
 /** No re-read starts later than this after the finish, so none at or after the close. */
@@ -78,7 +80,7 @@ export function MoveProgressDialog(): ReactNode {
     >
       {target === null ? null : (
         <MoveProgressDialogBody
-          key={target.hostId}
+          key={target.planId ?? target.hostId}
           target={target}
           onClose={closeDialog}
         />
@@ -88,10 +90,12 @@ export function MoveProgressDialog(): ReactNode {
 }
 
 function MoveProgressDialogBody(props: {
-  readonly target: MoveSheetTarget;
+  readonly target: MoveProgressDialogTarget;
   readonly onClose: () => void;
 }): ReactNode {
   const { target, onClose } = props;
+  const destinationLabel = target.destinationLabel ?? "Personal";
+  const destinationKind = target.destinationKind ?? "personal";
   const client = useHostClientForHostId(target.hostId);
   const scope = useNamedHostScope(target.hostId);
   const status = useEnvironmentStatusRead(client, target.hostId, true);
@@ -109,7 +113,9 @@ function MoveProgressDialogBody(props: {
   // finish, a stop or a count is read only from an answer since.
   const data = useAnsweredSinceMount(queryClient, statusHash, status.data);
   const state = data === null ? null : hostSettingsCardState(data);
-  const moved = useFinishSeen(state?.kind === "moved");
+  const moved = useFinishSeen(
+    moveFinishedForDestination(state, data, destinationKind, destinationLabel),
+  );
   const finishedAt = useRef<number | null>(null);
   // Opened only after the accept, on a computer that had not moved: `moved`
   // turning true is this move finishing. A close before the timer fires
@@ -123,8 +129,11 @@ function MoveProgressDialogBody(props: {
     };
   }, [moved, onClose]);
   const allApplied =
-    state?.kind === "moved" && data !== null ? completedMoveCount(data) : null;
-  const awaitingCount = moved && allApplied === null;
+    destinationKind === "personal" && state?.kind === "moved" && data !== null
+      ? completedMoveCount(data)
+      : null;
+  const awaitingCount =
+    destinationKind === "personal" && moved && allApplied === null;
   // While the finished view waits on its count, this host's status is asked
   // again, until MOVE_DONE_LAST_REREAD_MS after the finish, and never over a
   // read in flight.
@@ -163,12 +172,13 @@ function MoveProgressDialogBody(props: {
   const pastAccept = useRef(false);
   const kind = state?.kind ?? null;
   useEffect(() => {
+    if (destinationKind !== "personal") return;
     if (kind === "moving" || kind === "move_stopped") {
       pastAccept.current = true;
       return;
     }
     if ((kind === "local" || kind === "other") && pastAccept.current) onClose();
-  }, [kind, onClose]);
+  }, [destinationKind, kind, onClose]);
   const lineProps: OverviewCardLineProps | null =
     client === null || data === null
       ? null
@@ -182,6 +192,8 @@ function MoveProgressDialogBody(props: {
   const refusal = useHostReadRefusal(target.hostId);
   const view = moveDialogView({
     target,
+    destinationLabel,
+    destinationKind,
     state,
     finished: moved,
     allApplied,
@@ -207,9 +219,32 @@ interface MoveAway {
   readonly retry: () => void;
 }
 
+function moveFinishedForDestination(
+  state: HostSettingsCardState | null,
+  data: EnvironmentStatusResponseV13 | null,
+  destinationKind: "local" | "personal" | "team",
+  destinationLabel: string,
+): boolean {
+  if (state === null || data === null) return false;
+  switch (destinationKind) {
+    case "personal":
+      return state.kind === "moved";
+    case "local":
+      return state.kind === "local";
+    case "team":
+      return (
+        data.principal?.kind === "team" &&
+        (destinationLabel === "Team" ||
+          data.principal.teamName === destinationLabel)
+      );
+  }
+}
+
 /** The finished move, then the away notice, the stopped move and, failing all three, the moving view. */
 function moveDialogView(input: {
-  readonly target: MoveSheetTarget;
+  readonly target: MoveProgressDialogTarget;
+  readonly destinationLabel: string;
+  readonly destinationKind: "local" | "personal" | "team";
   readonly state: HostSettingsCardState | null;
   readonly finished: boolean;
   readonly allApplied: number | null;
@@ -218,11 +253,13 @@ function moveDialogView(input: {
   readonly lineProps: OverviewCardLineProps | null;
   readonly onClose: () => void;
 }): ReactNode {
-  const { target, state, away } = input;
+  const { target, destinationLabel, destinationKind, state, away } = input;
   if (input.finished) {
     return (
       <MoveDoneView
         hostName={target.hostName}
+        destinationLabel={destinationLabel}
+        destinationKind={destinationKind}
         allApplied={input.allApplied}
         onDone={input.onClose}
       />
@@ -236,13 +273,20 @@ function moveDialogView(input: {
       <MoveStoppedView
         hostId={target.hostId}
         hostName={target.hostName}
+        destinationLabel={destinationLabel}
         text={moveStoppedText(state.reason, state.left)}
         client={input.client}
         lineProps={input.lineProps}
       />
     );
   }
-  return <MovingView hostName={target.hostName} lineProps={input.lineProps} />;
+  return (
+    <MovingView
+      hostName={target.hostName}
+      destinationLabel={destinationLabel}
+      lineProps={input.lineProps}
+    />
+  );
 }
 
 /**
@@ -305,9 +349,10 @@ function statusReadError(
 /** Also before the status shows the move under way: the accept was taken. */
 function MovingView(props: {
   readonly hostName: string;
+  readonly destinationLabel: string;
   readonly lineProps: OverviewCardLineProps | null;
 }): ReactNode {
-  const title = `Moving ${props.hostName} to Personal`;
+  const title = `Moving ${props.hostName} to ${props.destinationLabel}`;
   return (
     <>
       <DialogHeader>
@@ -370,11 +415,17 @@ function MoveAwayView(props: {
 
 function MoveDoneView(props: {
   readonly hostName: string;
+  readonly destinationLabel: string;
+  readonly destinationKind: "local" | "personal" | "team";
   readonly allApplied: number | null;
   readonly onDone: () => void;
 }): ReactNode {
   const { allApplied } = props;
-  const title = `${props.hostName} is on Personal`;
+  const title = `${props.hostName} is on ${props.destinationLabel}`;
+  const description =
+    props.destinationKind === "local"
+      ? "It uses its own settings from now. This closes by itself."
+      : `It uses ${props.destinationLabel}'s settings from now. This closes by itself.`;
   return (
     <>
       <DialogHeader>
@@ -386,9 +437,7 @@ function MoveDoneView(props: {
         </p>
       )}
       <UpdateProgressBar percent={100} label={title} className={undefined} />
-      <DialogDescription>
-        {"It uses Personal's settings from now. This closes by itself."}
-      </DialogDescription>
+      <DialogDescription>{description}</DialogDescription>
       <DialogFooter>
         <Button
           type="button"
@@ -406,6 +455,7 @@ function MoveDoneView(props: {
 function MoveStoppedView(props: {
   readonly hostId: string;
   readonly hostName: string;
+  readonly destinationLabel: string;
   readonly text: string;
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly lineProps: OverviewCardLineProps | null;
@@ -414,7 +464,7 @@ function MoveStoppedView(props: {
   return (
     <>
       <DialogHeader>
-        <DialogTitle>{`Moving ${props.hostName} to Personal`}</DialogTitle>
+        <DialogTitle>{`Moving ${props.hostName} to ${props.destinationLabel}`}</DialogTitle>
       </DialogHeader>
       <p
         role="status"

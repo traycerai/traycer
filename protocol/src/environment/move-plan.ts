@@ -422,8 +422,11 @@ function normalizeProviderOptions(
     ...(o.claudeArtifacts !== undefined
       ? { claudeArtifacts: o.claudeArtifacts }
       : {}),
-    ...(o.claudeAgentLaunch !== undefined
-      ? { claudeAgentLaunch: o.claudeAgentLaunch }
+    ...(o.claudeAgentLaunchNativeMemory !== undefined
+      ? { claudeAgentLaunchNativeMemory: o.claudeAgentLaunchNativeMemory }
+      : {}),
+    ...(o.claudeAgentLaunchLeanSkills !== undefined
+      ? { claudeAgentLaunchLeanSkills: o.claudeAgentLaunchLeanSkills }
       : {}),
     ...(o.claudeSessionNameTemplate !== undefined
       ? { claudeSessionNameTemplate: o.claudeSessionNameTemplate }
@@ -445,8 +448,16 @@ function formatOptsSummary(o: HostEffectiveProviderOptions): string {
   if (o.nativeMemory !== undefined) p.push(`Memory ${onOff(o.nativeMemory)}`);
   if (o.claudeArtifacts !== undefined)
     p.push(`Artifacts ${onOff(o.claudeArtifacts)}`);
-  if (o.claudeAgentLaunch !== undefined)
-    p.push(`Agent launch ${o.claudeAgentLaunch}`);
+  if (o.claudeAgentLaunchNativeMemory !== undefined) {
+    p.push(
+      `Agent launch · Provider memories ${onOff(o.claudeAgentLaunchNativeMemory)}`,
+    );
+  }
+  if (o.claudeAgentLaunchLeanSkills !== undefined) {
+    p.push(
+      `Agent launch · Shorter skill list ${onOff(o.claudeAgentLaunchLeanSkills)}`,
+    );
+  }
   if (o.claudeSessionNameTemplate !== undefined) {
     p.push(`Session template ${o.claudeSessionNameTemplate}`);
   }

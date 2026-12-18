@@ -13990,7 +13990,8 @@ const HOST_RPC_PROVIDERS_REGISTRY_DEFINITION = {
         // caller's reparse strips it.
         1: {
           contract: providersListModelProvidersV11,
-          upgradeFromPreviousVersion: providersListModelProvidersUpgradeV10ToV11,
+          upgradeFromPreviousVersion:
+            providersListModelProvidersUpgradeV10ToV11,
         },
       },
       downgradePathsFromLatest: {},

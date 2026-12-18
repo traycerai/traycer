@@ -2377,14 +2377,6 @@ function railProviderRow(name: string | RegExp, hidden: boolean): HTMLElement {
 }
 
 vi.mock(
-  "@/components/settings/environment/environment-provider-mcp-tab",
-  () => ({
-    EnvironmentProviderMcpTab: (props: { readonly providerId: string }) => (
-      <div data-testid="environment-mcp-tab">{props.providerId}</div>
-    ),
-  }),
-);
-vi.mock(
   "@/components/settings/environment/configuration-source-boundary",
   () => ({
     ConfigurationSourceBoundary: (props: {
@@ -12699,7 +12691,7 @@ describe("<ProvidersSettingsPanel /> MCP and Skills tabs by pick", () => {
     expect(screen.queryByTestId("environment-mcp-tab")).toBeNull();
   });
 
-  it("draws Personal's servers for the provider inside Personal's boundary, and the computer's own Skills tab, on the Personal pick", () => {
+  it("draws the host's own MCP and Skills tabs rather than retired Personal environment MCP UI", () => {
     useSettingsEnvironmentPickStore.setState({ pick: { kind: "personal" } });
     render(
       <TooltipProvider>
@@ -12708,12 +12700,11 @@ describe("<ProvidersSettingsPanel /> MCP and Skills tabs by pick", () => {
     );
 
     selectTab("MCP");
-    expect(
-      within(screen.getByTestId("boundary-personal")).getByTestId(
-        "environment-mcp-tab",
-      ).textContent,
-    ).toBe("opencode");
-    expect(screen.queryByTestId("provider-mcp-tab")).toBeNull();
+    const hostMcpTab = screen.getByTestId("provider-mcp-tab");
+    expect(within(hostMcpTab).getByText("Add MCP server")).toBeTruthy();
+    expect(within(hostMcpTab).getByText("No MCP servers")).toBeTruthy();
+    expect(screen.queryByTestId("boundary-personal")).toBeNull();
+    expect(screen.queryByTestId("environment-mcp-tab")).toBeNull();
     selectTab("Skills");
     expect(
       screen.getByRole("textbox", { name: "Search skills" }),

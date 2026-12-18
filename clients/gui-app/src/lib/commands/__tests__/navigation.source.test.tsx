@@ -179,16 +179,18 @@ describe("navigationSource", () => {
       "browser-agent-access",
       "agent-definitions",
       "machine-setup",
+      "worktrees",
+      "diagnostics",
     ]) {
       expect(ids, retired).not.toContain(`nav:settings/${retired}`);
     }
   });
 
-  it("lists the Connectors, Skills and Agents pages in the settings sub-page, Skills under Account", () => {
+  it("lists the Connectors, Skills and Agents pages in the settings sub-page under Environment", () => {
     const items = captureSettingsSubpage("/");
     for (const [id, label, badge] of [
       ["mcp-servers", "Connectors", "Environment"],
-      ["skills", "Skills", "Account"],
+      ["skills", "Skills", "Environment"],
       ["agents", "Agents", "Environment"],
     ] as const) {
       const item = items.find((i) => i.id === `nav:settings/${id}`);
@@ -207,6 +209,8 @@ describe("navigationSource", () => {
     expect(badgeOf("shell")).toBe("Environment");
     expect(badgeOf("agents")).toBe("Environment");
     expect(badgeOf("devices")).toBe("Account");
-    expect(badgeOf("worktrees")).toBe("Host");
+    expect(badgeOf("host")).toBe("Environment");
+    expect(badgeOf("worktrees")).toBeUndefined();
+    expect(badgeOf("diagnostics")).toBeUndefined();
   });
 });

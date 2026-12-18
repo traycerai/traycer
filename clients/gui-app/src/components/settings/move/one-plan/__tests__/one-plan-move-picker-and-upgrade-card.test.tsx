@@ -1,0 +1,1290 @@
+import { useEffect, useRef, useState } from "react";
+import {
+  QueryClient,
+  QueryClientProvider,
+  useQueryClient,
+  type QueryKey,
+} from "@tanstack/react-query";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import {
+  recordNegotiatedHostManifest,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import type { MoveDirection } from "@traycer/protocol/environment/move-plan";
+import type {
+  EnvironmentDescriptorV11,
+  EnvironmentMembersResponseV12,
+} from "@traycer/protocol/host/environment/contracts";
+import type { HostEffectiveSettingsSnapshot } from "@traycer/protocol/host/environment/effective-settings-contracts";
+import type { HostListItem } from "@traycer/protocol/host/host-status";
+import {
+  hostScopeFixture,
+  hostScopeOptionFixture,
+} from "@/components/settings/host-scope/host-scope-fixture";
+import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
+import type { HostScope } from "@/components/settings/host-scope/use-host-scope";
+import { LocalUpgradeCard } from "@/components/settings/move/one-plan/local-upgrade-card";
+import { OnePlanMoveDialog } from "@/components/settings/move/one-plan/one-plan-move-dialog";
+import { useLocalUpgradeCardShown } from "@/components/settings/move/one-plan/use-local-upgrade-card-shown";
+import { NO_RECEIPT } from "@/components/settings/panels/__tests__/ownership-receipt-fixture";
+import {
+  HostOverviewSettingsCard,
+  type RailFollowOwner,
+} from "@/components/settings/panels/host-overview-settings-card";
+import { useEnvironmentMembersPages } from "@/hooks/environment/use-environment-members-list";
+import {
+  buildEnvironmentClient,
+  environmentStatusFixture,
+  hostEntryFixture,
+} from "@/lib/environment/__tests__/environment-test-support";
+import type { HostRpcRegistry } from "@/lib/host";
+import { emptyHostDirectory } from "@/lib/host/__tests__/empty-host-directory-fixture";
+import { RunnerHostProvider } from "@/providers/runner-host-provider";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import type { HostPageTarget } from "@/stores/settings/hosts-page-store";
+import {
+  openMoveDialog,
+  useOnePlanMoveStore,
+  type OpenMoveDialogArgs,
+} from "@/stores/settings/one-plan-move-store";
+import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
+import {
+  createFakeEnvironmentCloudAuth,
+  createFakeEnvironmentCloudTransport,
+  createFakeRunnerHost,
+  jsonEnvironmentAnswer,
+} from "../../../../../../__tests__/create-fake-runner-host";
+import {
+  buildServerMovePlanResponse,
+  fullHostManifest,
+  makeCloudSnapshot,
+  makeEffectiveSnapshot,
+  makeEnvironmentDescriptor,
+  makeRegisteredHostItem,
+  personalDescriptor,
+  TEST_ACCEPTANCE_ID,
+  TEST_HOST_ID,
+  TEST_HOST_NAME,
+  TEST_OTHER_HOST_ID,
+  TEST_PERSONAL_ENV_ID,
+  TEST_TEAM_A_ENV_ID,
+  TEST_TEAM_A_ID,
+  TEST_TEAM_B_ENV_ID,
+  TEST_TEAM_B_ID,
+  TEST_USER_ID,
+  TEST_VIEWER_ENV_ID,
+  TEST_VIEWER_TEAM_ID,
+} from "./one-plan-move-test-fixtures";
+
+const boundary = vi.hoisted(
+  (): {
+    client: HostClient<HostRpcRegistry> | null;
+    auth: unknown;
+    localHostId: string | null;
+    registeredHosts: HostListItem[];
+    scope: HostScope | null;
+    openedHostTargets: HostPageTarget[];
+  } => ({
+    client: null,
+    auth: null,
+    localHostId: null,
+    registeredHosts: [],
+    scope: null,
+    openedHostTargets: [],
+  }),
+);
+
+vi.mock("@/lib/host", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/host")>()),
+  useHostBinding: () => ({
+    auth: boundary.auth,
+    hostClient: boundary.client,
+    directory: {
+      ...emptyHostDirectory(),
+      getLocalHostId: () => boundary.localHostId,
+    },
+  }),
+}));
+
+vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
+  useHostClientForHostId: () => boundary.client,
+  useHostDirectoryEntryForHostId: () => ({
+    ...hostEntryFixture(TEST_HOST_ID),
+    label: TEST_HOST_NAME,
+    version: "1.6.0",
+  }),
+}));
+
+vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/chats/use-cloud-chat-queries")
+  >()),
+  useCloudChatViewerId: () => TEST_USER_ID,
+}));
+
+vi.mock("@/hooks/auth/use-registered-hosts-query", () => ({
+  useRegisteredHosts: () => ({
+    data: { hosts: boundary.registeredHosts },
+  }),
+}));
+
+vi.mock(
+  "@/components/settings/host-scope/use-host-scope",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/components/settings/host-scope/use-host-scope")
+    >()),
+    useNamedHostScope: () => boundary.scope ?? hostScopeFixture({}),
+    useHostScopeFor: () => boundary.scope ?? hostScopeFixture({}),
+  }),
+);
+
+vi.mock("@/stores/settings/hosts-page-store", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/stores/settings/hosts-page-store")>();
+  return {
+    ...actual,
+    openHostPage: (target: HostPageTarget) => {
+      boundary.openedHostTargets.push(target);
+      actual.openHostPage(target);
+    },
+  };
+});
+
+vi.mock("@/lib/settings-navigation", () => ({
+  navigateToSettingsSection: vi.fn(),
+}));
+
+interface PersonalAuthnHostRow {
+  readonly hostId: string;
+  readonly hostName: string;
+  readonly hostKind: "personal" | "sandbox";
+  readonly reportedAt: number | null;
+  readonly online: boolean;
+  readonly purgePending: boolean;
+  readonly items: readonly unknown[];
+  readonly hasLocalRow: boolean;
+  readonly enrolledByUserId: string;
+  readonly boundAt: number;
+  readonly hostPlatform: string;
+}
+
+function makePersonalHostRecord(
+  hostId: string,
+  hostName: string,
+): PersonalAuthnHostRow {
+  return {
+    hostId,
+    hostName,
+    hostKind: "personal",
+    reportedAt: 1_700_000_000_000,
+    online: true,
+    purgePending: false,
+    items: [],
+    hasLocalRow: false,
+    enrolledByUserId: TEST_USER_ID,
+    boundAt: 1_700_000_000_000,
+    hostPlatform: "darwin-arm64",
+  };
+}
+
+function makeMemberRecord(
+  userId: string,
+  displayName: string,
+  effectiveRole: EnvironmentMembersResponseV12["members"][number]["effectiveRole"],
+): EnvironmentMembersResponseV12["members"][number] {
+  return {
+    userId,
+    displayName,
+    avatarUrl: null,
+    effectiveRole,
+    linkedPlan: false,
+    inviteState: "accepted",
+    invitedAddress: null,
+    email: `${displayName}@example.com`,
+  };
+}
+
+/** The device record the Keep-local answer is written under, once it is persisted. */
+const KEPT_LOCAL_STORAGE_KEY = "traycer-gui-app:one-plan-kept-local";
+
+/**
+ * Re-read the store from its persisted record. Absent while the answer lives
+ * only in memory, which is the restart defect these tests pin.
+ */
+async function rehydrateOnePlanMove(): Promise<boolean> {
+  const rehydrate = readRehydrate(useOnePlanMoveStore);
+  if (rehydrate === null) return false;
+  await rehydrate();
+  return true;
+}
+
+function readRehydrate(store: object): (() => Promise<void>) | null {
+  if (!Object.hasOwn(store, "persist")) return null;
+  const persist: unknown = Reflect.get(store, "persist");
+  if (typeof persist !== "object" || persist === null) return null;
+  if (!Object.hasOwn(persist, "rehydrate")) return null;
+  const rehydrate: unknown = Reflect.get(persist, "rehydrate");
+  if (typeof rehydrate !== "function") return null;
+  return () => {
+    const pending: unknown = Reflect.apply(rehydrate, persist, []);
+    return pending instanceof Promise ? pending : Promise.resolve();
+  };
+}
+
+function rememberOtherHostLocal(): void {
+  window.localStorage.setItem(
+    KEPT_LOCAL_STORAGE_KEY,
+    JSON.stringify({
+      state: {
+        keptLocalByAccount: { [TEST_USER_ID]: [TEST_OTHER_HOST_ID] },
+      },
+      version: 1,
+    }),
+  );
+}
+
+/** The Overview Environment row, so a restart can show its Move to Personal… button. */
+function LocalEnvironmentRow() {
+  const railFollowRef = useRef<RailFollowOwner | null>(null);
+  const client = boundary.client;
+  if (client === null) return null;
+  return (
+    <HostOverviewSettingsCard
+      client={client}
+      hostId={TEST_HOST_ID}
+      hostName={TEST_HOST_NAME}
+      status={environmentStatusFixture({
+        planes: { records: "local", broker: "local", room: "local" },
+      })}
+      binding={null}
+      owner={null}
+      isLocalMachine
+      receipt={NO_RECEIPT}
+      railFollowRef={railFollowRef}
+    />
+  );
+}
+
+function UpgradeCardHostProbe(props: {
+  readonly hostId: string;
+  readonly hostName: string;
+}) {
+  const shown = useLocalUpgradeCardShown(props.hostId);
+  if (!shown) {
+    return <div data-testid="local-upgrade-hidden" />;
+  }
+  return <LocalUpgradeCard hostId={props.hostId} hostName={props.hostName} />;
+}
+
+function MemberCacheSeeder(props: {
+  readonly onSeed: (
+    pageKey: (envId: string, cursor: string | null) => QueryKey,
+    queryClient: QueryClient,
+  ) => void;
+}) {
+  const queryClient = useQueryClient();
+  const { pageKey } = useEnvironmentMembersPages(null, false);
+  const doneRef = useRef(false);
+  const [ready, setReady] = useState(false);
+
+  useEffect(() => {
+    if (doneRef.current) return;
+    doneRef.current = true;
+    props.onSeed(pageKey, queryClient);
+    setReady(true);
+  }, [pageKey, props, queryClient]);
+
+  if (!ready) return null;
+  return <div data-testid="member-cache-seeded" />;
+}
+
+interface MountedHarness {
+  readonly memberRequests: string[];
+  readonly executeCalls: Array<Record<string, unknown>>;
+  readonly queryClient: QueryClient;
+}
+
+function handlePickerMovePlanRequest(
+  rawBody: unknown,
+  ctx: {
+    readonly planIndex: number;
+    readonly registeredOwner: HostListItem["owner"];
+    readonly environments: readonly EnvironmentDescriptorV11[];
+    readonly personalHostCount: number;
+  },
+) {
+  const body = rawBody as {
+    readonly direction: MoveDirection;
+    readonly sourceSnapshot: HostEffectiveSettingsSnapshot | null;
+    readonly isThisHost: boolean;
+  };
+  const owner = ctx.registeredOwner;
+  const sourceEnv =
+    owner?.kind === "team"
+      ? ctx.environments.find(
+          (env) => env.kind === "team" && env.ownerId === owner.id,
+        )
+      : undefined;
+  const built = buildServerMovePlanResponse({
+    planIndex: ctx.planIndex,
+    hostId: TEST_HOST_ID,
+    hostName: TEST_HOST_NAME,
+    sourceHostOs: "macos",
+    direction: body.direction,
+    sourceEnvironmentId:
+      body.sourceSnapshot?.environmentId ?? sourceEnv?.environmentId ?? null,
+    sourceEnvironmentLabel: sourceEnv?.label ?? null,
+    sourceTeamId:
+      body.sourceSnapshot?.teamId ?? (owner?.kind === "team" ? owner.id : null),
+    sourceSnapshot: body.sourceSnapshot,
+    destSnapshot:
+      body.direction === "personal_to_local"
+        ? null
+        : makeCloudSnapshot({
+            environmentId: TEST_PERSONAL_ENV_ID,
+            hostCount: ctx.personalHostCount,
+          }),
+    storedSourceTeamSnapshot: null,
+    isThisHost: body.isThisHost,
+    sourceOnline: true,
+  });
+  return jsonEnvironmentAnswer(built.response);
+}
+
+function handlePickerAcceptanceRequest(rawBody: unknown) {
+  const body = rawBody as Record<string, unknown>;
+  return {
+    status: 201,
+    text: JSON.stringify({
+      acceptanceId: TEST_ACCEPTANCE_ID,
+      expiresAt: "2026-12-18T00:10:00.000Z",
+      planHash: body.expectedPlanHash,
+      requiresExecutableWrite: false,
+      commit:
+        body.commitNow === true
+          ? {
+              acceptanceId: TEST_ACCEPTANCE_ID,
+              direction: body.direction,
+              environmentId: TEST_PERSONAL_ENV_ID,
+              targetEnvironmentId: null,
+              teamId: null,
+              sharingGeneration: 3,
+              destRevision: null,
+              overrideRevision: "2",
+              credentialHandoff: null,
+              profileMode: body.profileMode ?? null,
+              hostOperations: [],
+            }
+          : null,
+    }),
+  };
+}
+
+function mountPickerAndCardHarness(input: {
+  readonly localHostId: string;
+  readonly probeHostId: string | null;
+  readonly registeredHosts: HostListItem[];
+  readonly registeredOwner: HostListItem["owner"];
+  readonly scopeHosts: HostScopeOption[];
+  readonly initialSnapshot: HostEffectiveSettingsSnapshot;
+  readonly environments: readonly EnvironmentDescriptorV11[];
+  readonly personalHosts: readonly PersonalAuthnHostRow[];
+  readonly seedMembers:
+    | ((
+        pageKey: (envId: string, cursor: string | null) => QueryKey,
+        queryClient: QueryClient,
+      ) => void)
+    | null;
+  readonly isLocalStatus: boolean;
+  readonly showEnvironmentRow?: boolean;
+}): MountedHarness {
+  const memberRequests: string[] = [];
+  const executeCalls: Array<Record<string, unknown>> = [];
+  let planIndex = 0;
+
+  const { client } = buildEnvironmentClient({
+    hostId: TEST_HOST_ID,
+    handlers: {
+      "host.effectiveSettings.read": () => input.initialSnapshot,
+      "environment.status": () =>
+        environmentStatusFixture({
+          principal: input.isLocalStatus ? null : { kind: "personal" },
+          planes: input.isLocalStatus
+            ? { records: "local", broker: "local", room: "local" }
+            : { records: "moved", broker: "moved", room: "moved" },
+        }),
+      "environment.previewLocalFacts": () => ({
+        activeTurns: 0,
+        terminals: 0,
+      }),
+      "environment.move.stopPreview": () => ({
+        managed: [],
+        needsChoice: [],
+        personalProfiles: [],
+      }),
+      "providers.list": () => ({
+        providers: [],
+        native: null,
+        removedProfiles: [],
+      }),
+      "environment.move.execute": (request) => {
+        executeCalls.push(Object.fromEntries(Object.entries(request)));
+        return {
+          outcome: "completed",
+          newEnvironmentId: request.targetEnvironmentId,
+          newSharingGeneration: 3,
+          profileResults: [],
+        };
+      },
+    },
+  });
+
+  const manifest = fullHostManifest();
+  const fakeHost = createFakeRunnerHost({});
+  recordNegotiatedHostManifest(TEST_HOST_ID, manifest);
+
+  const cloud = createFakeEnvironmentCloudTransport({
+    environments: () => input.environments,
+    onRequest: (request) => {
+      const url = new URL(request.url);
+      const pathname = url.pathname;
+      if (
+        request.method === "GET" &&
+        pathname === `/api/v3/environments/${TEST_PERSONAL_ENV_ID}/hosts` &&
+        url.searchParams.has("include")
+      ) {
+        return jsonEnvironmentAnswer({ hosts: [...input.personalHosts] });
+      }
+      if (pathname.includes("/members")) {
+        memberRequests.push(pathname);
+      }
+      if (request.method === "POST" && pathname.endsWith("/move-plan")) {
+        planIndex += 1;
+        return handlePickerMovePlanRequest(request.body, {
+          planIndex,
+          registeredOwner: input.registeredOwner,
+          environments: input.environments,
+          personalHostCount: input.personalHosts.length,
+        });
+      }
+      if (request.method === "POST" && pathname.endsWith("/move-acceptances")) {
+        return handlePickerAcceptanceRequest(request.body);
+      }
+      return null;
+    },
+  });
+
+  boundary.client = client;
+  boundary.localHostId = input.localHostId;
+  boundary.registeredHosts = input.registeredHosts;
+  boundary.scope = hostScopeFixture({
+    status: "ready",
+    hosts: input.scopeHosts,
+    host: input.scopeHosts[0] ?? null,
+  });
+  boundary.auth = createFakeEnvironmentCloudAuth({
+    listEnvironments: () =>
+      Promise.resolve({
+        kind: "ok" as const,
+        list: { environments: [...input.environments] },
+      }),
+    transport: cloud,
+  });
+  const shareableTeams = input.environments
+    .filter((env) => env.kind === "team")
+    .map((env) => ({
+      teamId: env.ownerId,
+      slug: env.providerHandle ?? env.label.toLowerCase(),
+      avatarUrl: null,
+    }));
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: { userId: TEST_USER_ID, username: "oneplan" },
+    shareableTeams,
+  });
+
+  const queryClient = new QueryClient({
+    defaultOptions: {
+      queries: { retry: false, gcTime: Number.POSITIVE_INFINITY },
+      mutations: { retry: false },
+    },
+  });
+
+  render(
+    <RunnerHostProvider runnerHost={fakeHost}>
+      <QueryClientProvider client={queryClient}>
+        {input.seedMembers === null ? null : (
+          <MemberCacheSeeder onSeed={input.seedMembers} />
+        )}
+        {input.probeHostId === null ? null : (
+          <UpgradeCardHostProbe
+            hostId={input.probeHostId}
+            hostName={TEST_HOST_NAME}
+          />
+        )}
+        {input.showEnvironmentRow === true ? <LocalEnvironmentRow /> : null}
+        <OnePlanMoveDialog />
+      </QueryClientProvider>
+    </RunnerHostProvider>,
+  );
+
+  return { memberRequests, executeCalls, queryClient };
+}
+
+function openFor(args: OpenMoveDialogArgs): void {
+  act(() => {
+    openMoveDialog(args);
+  });
+}
+
+beforeEach(() => {
+  useOnePlanMoveStore.setState({
+    request: null,
+    keptLocalHostIds: new Set(),
+    keptLocalByAccount: {},
+  });
+  useSettingsEnvironmentPickStore.setState({ pick: null });
+  boundary.openedHostTargets = [];
+});
+
+afterEach(() => {
+  cleanup();
+  resetNegotiatedManifests();
+  boundary.client = null;
+  boundary.auth = null;
+  boundary.localHostId = null;
+  boundary.registeredHosts = [];
+  boundary.scope = null;
+  useOnePlanMoveStore.setState({
+    request: null,
+    keptLocalHostIds: new Set(),
+    keptLocalByAccount: {},
+  });
+  useSettingsEnvironmentPickStore.setState({ pick: null });
+  useAuthStore.setState({
+    status: "signed-out",
+    contextMetadata: null,
+    shareableTeams: [],
+  });
+});
+
+describe("<MoveDestinationPicker />", () => {
+  it("offers Personal (No hosts yet) and admin/editor teams from Local, omitting Local and viewer teams", async () => {
+    const localHostOption = hostScopeOptionFixture({
+      hostId: TEST_HOST_ID,
+      name: TEST_HOST_NAME,
+    });
+    const localRegistered = makeRegisteredHostItem({
+      hostId: TEST_HOST_ID,
+      displayName: TEST_HOST_NAME,
+      owner: undefined,
+      connectivity: "connectable",
+    });
+
+    mountPickerAndCardHarness({
+      localHostId: TEST_HOST_ID,
+      probeHostId: null,
+      registeredHosts: [localRegistered],
+      registeredOwner: undefined,
+      scopeHosts: [localHostOption],
+      initialSnapshot: makeEffectiveSnapshot({
+        hostId: TEST_HOST_ID,
+        hostOs: "macos",
+        bindingKind: "local",
+        environmentId: null,
+        teamId: null,
+        detectedPathVersions: {},
+        declarative: {},
+      }),
+      environments: [
+        personalDescriptor(0),
+        makeEnvironmentDescriptor({
+          environmentId: TEST_TEAM_A_ENV_ID,
+          ownerId: TEST_TEAM_A_ID,
+          label: "Alpha",
+          effectiveRole: "admin",
+        }),
+        makeEnvironmentDescriptor({
+          environmentId: TEST_TEAM_B_ENV_ID,
+          ownerId: TEST_TEAM_B_ID,
+          label: "Beta",
+          effectiveRole: "editor",
+        }),
+        makeEnvironmentDescriptor({
+          environmentId: TEST_VIEWER_ENV_ID,
+          ownerId: TEST_VIEWER_TEAM_ID,
+          label: "Gamma Viewer",
+          effectiveRole: "viewer",
+        }),
+      ],
+      personalHosts: [],
+      seedMembers: null,
+      isLocalStatus: true,
+    });
+
+    openFor({ hostId: TEST_HOST_ID, from: "local", to: null });
+
+    await screen.findByTestId("move-destination-picker");
+    expect(screen.queryByTestId("move-destination-local")).toBeNull();
+    const personalBtn = await screen.findByTestId("move-destination-personal");
+    await waitFor(() =>
+      expect(personalBtn.textContent).toContain("No hosts yet"),
+    );
+    expect(
+      screen.getByTestId(`move-destination-team:${TEST_TEAM_A_ID}`).textContent,
+    ).toContain("Alpha");
+    expect(
+      screen.getByTestId(`move-destination-team:${TEST_TEAM_B_ID}`).textContent,
+    ).toContain("Beta");
+    expect(
+      screen.queryByTestId(`move-destination-team:${TEST_VIEWER_TEAM_ID}`),
+    ).toBeNull();
+    expect(screen.queryByTestId("move-destination-search")).toBeNull();
+  });
+
+  it("from Team omits current team, shows Local and 3 hosts on Personal, and returns to picker via Back", async () => {
+    const teamHostOption = hostScopeOptionFixture({
+      hostId: TEST_HOST_ID,
+      name: TEST_HOST_NAME,
+    });
+    const teamOwner = {
+      kind: "team" as const,
+      id: TEST_TEAM_A_ID,
+      name: "Alpha",
+    };
+    const teamRegistered = makeRegisteredHostItem({
+      hostId: TEST_HOST_ID,
+      displayName: TEST_HOST_NAME,
+      owner: teamOwner,
+      connectivity: "connectable",
+    });
+
+    mountPickerAndCardHarness({
+      localHostId: TEST_HOST_ID,
+      probeHostId: null,
+      registeredHosts: [teamRegistered],
+      registeredOwner: teamOwner,
+      scopeHosts: [teamHostOption],
+      initialSnapshot: makeEffectiveSnapshot({
+        hostId: TEST_HOST_ID,
+        hostOs: "macos",
+        bindingKind: "team",
+        environmentId: TEST_TEAM_A_ENV_ID,
+        teamId: TEST_TEAM_A_ID,
+        detectedPathVersions: {},
+        declarative: {},
+      }),
+      environments: [
+        personalDescriptor(3),
+        makeEnvironmentDescriptor({
+          environmentId: TEST_TEAM_A_ENV_ID,
+          ownerId: TEST_TEAM_A_ID,
+          label: "Alpha",
+          effectiveRole: "admin",
+        }),
+        makeEnvironmentDescriptor({
+          environmentId: TEST_TEAM_B_ENV_ID,
+          ownerId: TEST_TEAM_B_ID,
+          label: "Beta",
+          effectiveRole: "editor",
+        }),
+      ],
+      personalHosts: [
+        makePersonalHostRecord("p-1", "Studio"),
+        makePersonalHostRecord("p-2", "Linux VM"),
+        makePersonalHostRecord("p-3", "Build Box"),
+      ],
+      seedMembers: null,
+      isLocalStatus: true,
+    });
+
+    openFor({ hostId: TEST_HOST_ID, from: "team", to: null });
+
+    await screen.findByTestId("move-destination-picker");
+    const localBtn = screen.getByTestId("move-destination-local");
+    expect(localBtn.textContent).toContain(`${TEST_HOST_NAME}'s own settings`);
+    const personalBtn = screen.getByTestId("move-destination-personal");
+    await waitFor(() => expect(personalBtn.textContent).toContain("3 hosts"));
+    expect(
+      screen.queryByTestId(`move-destination-team:${TEST_TEAM_A_ID}`),
+    ).toBeNull();
+    expect(
+      screen.getByTestId(`move-destination-team:${TEST_TEAM_B_ID}`),
+    ).toBeTruthy();
+
+    fireEvent.click(personalBtn);
+    await screen.findByTestId("one-plan-move-review-body");
+    fireEvent.click(screen.getByTestId("one-plan-move-back"));
+    await screen.findByTestId("move-destination-picker");
+  });
+
+  it("reads cached member count from QueryClient without issuing any members fetch", async () => {
+    const localHostOption = hostScopeOptionFixture({
+      hostId: TEST_HOST_ID,
+      name: TEST_HOST_NAME,
+    });
+    const localRegistered = makeRegisteredHostItem({
+      hostId: TEST_HOST_ID,
+      displayName: TEST_HOST_NAME,
+      owner: undefined,
+      connectivity: "connectable",
+    });
+
+    const harness = mountPickerAndCardHarness({
+      localHostId: TEST_HOST_ID,
+      probeHostId: null,
+      registeredHosts: [localRegistered],
+      registeredOwner: undefined,
+      scopeHosts: [localHostOption],
+      initialSnapshot: makeEffectiveSnapshot({
+        hostId: TEST_HOST_ID,
+        hostOs: "macos",
+        bindingKind: "local",
+        environmentId: null,
+        teamId: null,
+        detectedPathVersions: {},
+        declarative: {},
+      }),
+      environments: [
+        personalDescriptor(0),
+        makeEnvironmentDescriptor({
+          environmentId: TEST_TEAM_A_ENV_ID,
+          ownerId: TEST_TEAM_A_ID,
+          label: "Alpha",
+          effectiveRole: "admin",
+        }),
+      ],
+      personalHosts: [],
+      seedMembers: (pageKey, queryClient) => {
+        const pageOne: EnvironmentMembersResponseV12 = {
+          members: [
+            makeMemberRecord("u-1", "alice", "admin"),
+            makeMemberRecord("u-2", "bob", "admin"),
+          ],
+          nextCursor: "cursor-2",
+          legacyRoleNoticeSeenAt: null,
+          legacyMembers: [],
+        };
+        const pageTwo: EnvironmentMembersResponseV12 = {
+          members: [makeMemberRecord("u-3", "carol", "editor")],
+          nextCursor: null,
+          legacyRoleNoticeSeenAt: null,
+          legacyMembers: [],
+        };
+        queryClient.setQueryData(pageKey(TEST_TEAM_A_ENV_ID, null), pageOne, {
+          updatedAt: 1_700_000_000_000,
+        });
+        queryClient.setQueryData(
+          pageKey(TEST_TEAM_A_ENV_ID, "cursor-2"),
+          pageTwo,
+          { updatedAt: 1_700_000_000_000 },
+        );
+      },
+      isLocalStatus: true,
+    });
+
+    await screen.findByTestId("member-cache-seeded");
+    openFor({ hostId: TEST_HOST_ID, from: "local", to: null });
+
+    const teamRow = await screen.findByTestId(
+      `move-destination-team:${TEST_TEAM_A_ID}`,
+    );
+    expect(teamRow.textContent).toContain("3 members");
+    // Only the single environment.list viewer-role read fires; no members list fetch runs.
+    expect(harness.memberRequests).toEqual([
+      `/api/v3/environments/${TEST_TEAM_A_ENV_ID}/members`,
+    ]);
+    const memberQueries = harness.queryClient.getQueryCache().findAll({
+      predicate: (query) => query.queryKey.includes("environment.members"),
+    });
+    expect(memberQueries).toHaveLength(2);
+    expect(
+      memberQueries.every(
+        (query) => query.state.dataUpdatedAt === 1_700_000_000_000,
+      ),
+    ).toBe(true);
+  });
+
+  it("shows search input only when more than 8 destinations exist, filters options, and opens review on selection", async () => {
+    const localHostOption = hostScopeOptionFixture({
+      hostId: TEST_HOST_ID,
+      name: TEST_HOST_NAME,
+    });
+    const localRegistered = makeRegisteredHostItem({
+      hostId: TEST_HOST_ID,
+      displayName: TEST_HOST_NAME,
+      owner: undefined,
+      connectivity: "connectable",
+    });
+
+    const teams: EnvironmentDescriptorV11[] = [];
+    for (let i = 1; i <= 7; i += 1) {
+      teams.push(
+        makeEnvironmentDescriptor({
+          environmentId: `env-team-${String(i)}`,
+          ownerId: `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`,
+          label: `Team 0${String(i)}`,
+          effectiveRole: "admin",
+        }),
+      );
+    }
+    const zetaTeamId = "00000000-0000-4000-8000-000000000099";
+    teams.push(
+      makeEnvironmentDescriptor({
+        environmentId: "env-team-zeta",
+        ownerId: zetaTeamId,
+        label: "Zeta Platform",
+        effectiveRole: "editor",
+      }),
+    );
+
+    mountPickerAndCardHarness({
+      localHostId: TEST_HOST_ID,
+      probeHostId: null,
+      registeredHosts: [localRegistered],
+      registeredOwner: undefined,
+      scopeHosts: [localHostOption],
+      initialSnapshot: makeEffectiveSnapshot({
+        hostId: TEST_HOST_ID,
+        hostOs: "macos",
+        bindingKind: "local",
+        environmentId: null,
+        teamId: null,
+        detectedPathVersions: {},
+        declarative: {},
+      }),
+      environments: [personalDescriptor(0), ...teams],
+      personalHosts: [],
+      seedMembers: null,
+      isLocalStatus: true,
+    });
+
+    openFor({ hostId: TEST_HOST_ID, from: "local", to: null });
+
+    const searchInput = await screen.findByTestId("move-destination-search");
+    fireEvent.change(searchInput, { target: { value: "zeta" } });
+
+    expect(
+      screen.getByTestId(`move-destination-team:${zetaTeamId}`).textContent,
+    ).toContain("Zeta Platform");
+    expect(
+      screen.queryByTestId(
+        "move-destination-team:00000000-0000-4000-8000-000000000001",
+      ),
+    ).toBeNull();
+
+    fireEvent.click(screen.getByTestId(`move-destination-team:${zetaTeamId}`));
+    await screen.findByTestId("one-plan-move-confirm");
+    expect(screen.getByTestId("one-plan-move-dialog").textContent).toContain(
+      "Zeta Platform",
+    );
+  });
+});
+
+describe("<LocalUpgradeCard /> and useLocalUpgradeCardShown", () => {
+  it("hides when account has only 1 host", () => {
+    const localOption = hostScopeOptionFixture({
+      hostId: TEST_HOST_ID,
+      name: TEST_HOST_NAME,
+    });
+    const localRegistered = makeRegisteredHostItem({
+      hostId: TEST_HOST_ID,
+      displayName: TEST_HOST_NAME,
+      owner: undefined,
+      connectivity: "connectable",
+    });
+
+    mountPickerAndCardHarness({
+      localHostId: TEST_HOST_ID,
+      probeHostId: TEST_HOST_ID,
+      registeredHosts: [localRegistered],
+      registeredOwner: undefined,
+      scopeHosts: [localOption],
+      initialSnapshot: makeEffectiveSnapshot({
+        hostId: TEST_HOST_ID,
+        hostOs: "macos",
+        bindingKind: "local",
+        environmentId: null,
+        teamId: null,
+        detectedPathVersions: {},
+        declarative: {},
+      }),
+      environments: [personalDescriptor(0)],
+      personalHosts: [],
+      seedMembers: null,
+      isLocalStatus: true,
+    });
+
+    expect(screen.getByTestId("local-upgrade-hidden")).toBeTruthy();
+    expect(screen.queryByTestId("local-upgrade-card")).toBeNull();
+  });
+
+  it("hides when inspecting a remote computer even with multiple hosts in the account", () => {
+    const localOption = hostScopeOptionFixture({
+      hostId: TEST_HOST_ID,
+      name: TEST_HOST_NAME,
+    });
+    const otherOption = hostScopeOptionFixture({
+      hostId: TEST_OTHER_HOST_ID,
+      name: "Remote Box",
+    });
+
+    mountPickerAndCardHarness({
+      localHostId: TEST_HOST_ID,
+      probeHostId: TEST_OTHER_HOST_ID,
+      registeredHosts: [
+        makeRegisteredHostItem({
+          hostId: TEST_HOST_ID,
+          displayName: TEST_HOST_NAME,
+          owner: undefined,
+          connectivity: "connectable",
+        }),
+        makeRegisteredHostItem({
+          hostId: TEST_OTHER_HOST_ID,
+          displayName: "Remote Box",
+          owner: undefined,
+          connectivity: "connectable",
+        }),
+      ],
+      registeredOwner: undefined,
+      scopeHosts: [localOption, otherOption],
+      initialSnapshot: makeEffectiveSnapshot({
+        hostId: TEST_HOST_ID,
+        hostOs: "macos",
+        bindingKind: "local",
+        environmentId: null,
+        teamId: null,
+        detectedPathVersions: {},
+        declarative: {},
+      }),
+      environments: [personalDescriptor(0)],
+      personalHosts: [],
+      seedMembers: null,
+      isLocalStatus: true,
+    });
+
+    expect(screen.getByTestId("local-upgrade-hidden")).toBeTruthy();
+    expect(screen.queryByTestId("local-upgrade-card")).toBeNull();
+  });
+
+  it("shows empty-Personal copy, then shows Personal host preview names when other machines share Personal", async () => {
+    const localOption = hostScopeOptionFixture({
+      hostId: TEST_HOST_ID,
+      name: TEST_HOST_NAME,
+    });
+    const secondRegistered = makeRegisteredHostItem({
+      hostId: TEST_OTHER_HOST_ID,
+      displayName: "Studio",
+      owner: undefined,
+      connectivity: "connectable",
+    });
+    const localRegistered = makeRegisteredHostItem({
+      hostId: TEST_HOST_ID,
+      displayName: TEST_HOST_NAME,
+      owner: undefined,
+      connectivity: "connectable",
+    });
+
+    mountPickerAndCardHarness({
+      localHostId: TEST_HOST_ID,
+      probeHostId: TEST_HOST_ID,
+      registeredHosts: [localRegistered, secondRegistered],
+      registeredOwner: undefined,
+      scopeHosts: [localOption],
+      initialSnapshot: makeEffectiveSnapshot({
+        hostId: TEST_HOST_ID,
+        hostOs: "macos",
+        bindingKind: "local",
+        environmentId: null,
+        teamId: null,
+        detectedPathVersions: {},
+        declarative: {},
+      }),
+      environments: [personalDescriptor(0)],
+      personalHosts: [],
+      seedMembers: null,
+      isLocalStatus: true,
+    });
+
+    const cardEmpty = await screen.findByTestId("local-upgrade-card");
+    await waitFor(() =>
+      expect(cardEmpty.textContent).toContain("No hosts yet"),
+    );
+    expect(cardEmpty.textContent).toContain("One setup for all your computers");
+    expect(cardEmpty.textContent).toContain(
+      "Each computer keeps its own settings today. Personal shares one set between the computers you move.",
+    );
+
+    cleanup();
+    resetNegotiatedManifests();
+    useOnePlanMoveStore.setState({
+      request: null,
+      keptLocalHostIds: new Set(),
+      keptLocalByAccount: {},
+    });
+
+    const thirdRegistered = makeRegisteredHostItem({
+      hostId: "12345678-1234-4123-8123-123456789abc",
+      displayName: "Linux VM",
+      owner: undefined,
+      connectivity: "connectable",
+    });
+
+    mountPickerAndCardHarness({
+      localHostId: TEST_HOST_ID,
+      probeHostId: TEST_HOST_ID,
+      registeredHosts: [localRegistered, secondRegistered, thirdRegistered],
+      registeredOwner: undefined,
+      scopeHosts: [localOption],
+      initialSnapshot: makeEffectiveSnapshot({
+        hostId: TEST_HOST_ID,
+        hostOs: "macos",
+        bindingKind: "local",
+        environmentId: null,
+        teamId: null,
+        detectedPathVersions: {},
+        declarative: {},
+      }),
+      environments: [personalDescriptor(2)],
+      personalHosts: [
+        makePersonalHostRecord(TEST_OTHER_HOST_ID, "Studio"),
+        makePersonalHostRecord(
+          "12345678-1234-4123-8123-123456789abc",
+          "Linux VM",
+        ),
+      ],
+      seedMembers: null,
+      isLocalStatus: true,
+    });
+
+    const cardWithHosts = await screen.findByTestId("local-upgrade-card");
+    await waitFor(() =>
+      expect(cardWithHosts.textContent).toContain(
+        `Studio, Linux VM already share Personal. ${TEST_HOST_NAME} keeps its own settings until you move it.`,
+      ),
+    );
+  });
+
+  it("Move to Personal… opens OnePlanMoveDialog and Keep local dismisses the card permanently", async () => {
+    const localOption = hostScopeOptionFixture({
+      hostId: TEST_HOST_ID,
+      name: TEST_HOST_NAME,
+    });
+
+    mountPickerAndCardHarness({
+      localHostId: TEST_HOST_ID,
+      probeHostId: TEST_HOST_ID,
+      registeredHosts: [
+        makeRegisteredHostItem({
+          hostId: TEST_HOST_ID,
+          displayName: TEST_HOST_NAME,
+          owner: undefined,
+          connectivity: "connectable",
+        }),
+        makeRegisteredHostItem({
+          hostId: TEST_OTHER_HOST_ID,
+          displayName: "Studio",
+          owner: undefined,
+          connectivity: "connectable",
+        }),
+      ],
+      registeredOwner: undefined,
+      scopeHosts: [localOption],
+      initialSnapshot: makeEffectiveSnapshot({
+        hostId: TEST_HOST_ID,
+        hostOs: "macos",
+        bindingKind: "local",
+        environmentId: null,
+        teamId: null,
+        detectedPathVersions: {},
+        declarative: {},
+      }),
+      environments: [personalDescriptor(0)],
+      personalHosts: [],
+      seedMembers: null,
+      isLocalStatus: true,
+    });
+
+    await screen.findByTestId("local-upgrade-card");
+    fireEvent.click(screen.getByTestId("local-upgrade-move"));
+
+    expect(useOnePlanMoveStore.getState().request).toEqual({
+      hostId: TEST_HOST_ID,
+      from: "local",
+      to: { kind: "personal" },
+      picked: null,
+      opening: 1,
+    });
+    await screen.findByTestId("one-plan-move-dialog");
+
+    act(() => {
+      useOnePlanMoveStore.getState().close();
+    });
+
+    fireEvent.click(screen.getByTestId("local-upgrade-keep-local"));
+    expect(
+      useOnePlanMoveStore.getState().keptLocalHostIds.has(TEST_HOST_ID),
+    ).toBe(true);
+    expect(screen.getByTestId("local-upgrade-hidden")).toBeTruthy();
+    expect(screen.queryByTestId("local-upgrade-card")).toBeNull();
+  });
+
+  it("suppresses LocalUpgradeCard after confirming a move back to local", async () => {
+    const localOption = hostScopeOptionFixture({
+      hostId: TEST_HOST_ID,
+      name: TEST_HOST_NAME,
+    });
+
+    mountPickerAndCardHarness({
+      localHostId: TEST_HOST_ID,
+      probeHostId: TEST_HOST_ID,
+      registeredHosts: [
+        makeRegisteredHostItem({
+          hostId: TEST_HOST_ID,
+          displayName: TEST_HOST_NAME,
+          owner: undefined,
+          connectivity: "connectable",
+        }),
+        makeRegisteredHostItem({
+          hostId: TEST_OTHER_HOST_ID,
+          displayName: "Studio",
+          owner: undefined,
+          connectivity: "connectable",
+        }),
+      ],
+      registeredOwner: undefined,
+      scopeHosts: [localOption],
+      initialSnapshot: makeEffectiveSnapshot({
+        hostId: TEST_HOST_ID,
+        hostOs: "macos",
+        bindingKind: "personal",
+        environmentId: TEST_PERSONAL_ENV_ID,
+        teamId: null,
+        detectedPathVersions: {},
+        declarative: {},
+      }),
+      environments: [personalDescriptor(2)],
+      personalHosts: [
+        makePersonalHostRecord(TEST_HOST_ID, TEST_HOST_NAME),
+        makePersonalHostRecord(TEST_OTHER_HOST_ID, "Studio"),
+      ],
+      seedMembers: null,
+      isLocalStatus: false,
+    });
+
+    expect(screen.getByTestId("local-upgrade-card")).toBeTruthy();
+
+    openFor({
+      hostId: TEST_HOST_ID,
+      from: "personal",
+      to: { kind: "local" },
+    });
+
+    const confirmBtn = await screen.findByTestId("one-plan-move-confirm");
+    fireEvent.click(confirmBtn);
+
+    await waitFor(() =>
+      expect(useOnePlanMoveStore.getState().request).toBeNull(),
+    );
+    expect(
+      useOnePlanMoveStore.getState().keptLocalHostIds.has(TEST_HOST_ID),
+    ).toBe(true);
+    expect(screen.getByTestId("local-upgrade-hidden")).toBeTruthy();
+  });
+
+  it("keeps the card hidden and shows Move to Personal… after the store remounts from storage", async () => {
+    mountKeptLocalRow();
+
+    await screen.findByTestId("local-upgrade-card");
+    expect(screen.queryByTestId("host-environment-move-personal")).toBeNull();
+    fireEvent.click(screen.getByTestId("local-upgrade-keep-local"));
+    expect(screen.getByTestId("local-upgrade-hidden")).toBeTruthy();
+    expect(screen.getByTestId("host-environment-move-personal")).toBeTruthy();
+
+    act(() => {
+      useOnePlanMoveStore.setState({ keptLocalHostIds: new Set() });
+    });
+    await rehydrateOnePlanMove();
+
+    await waitFor(() => {
+      expect(screen.getByTestId("local-upgrade-hidden")).toBeTruthy();
+    });
+    expect(screen.queryByTestId("local-upgrade-card")).toBeNull();
+    expect(screen.getByTestId("host-environment-move-personal")).toBeTruthy();
+    expect(
+      useOnePlanMoveStore.getState().keptLocalHostIds.has(TEST_HOST_ID),
+    ).toBe(true);
+  });
+
+  it("a stored answer for another host does not hide this host's card", async () => {
+    mountKeptLocalRow();
+    await screen.findByTestId("local-upgrade-card");
+
+    window.localStorage.removeItem(KEPT_LOCAL_STORAGE_KEY);
+    rememberOtherHostLocal();
+    await rehydrateOnePlanMove();
+
+    await waitFor(() => {
+      expect(
+        useOnePlanMoveStore.getState().keptLocalHostIds.has(TEST_OTHER_HOST_ID),
+      ).toBe(true);
+    });
+    expect(screen.getByTestId("local-upgrade-card")).toBeTruthy();
+    expect(screen.queryByTestId("local-upgrade-hidden")).toBeNull();
+    expect(
+      useOnePlanMoveStore.getState().keptLocalHostIds.has(TEST_HOST_ID),
+    ).toBe(false);
+    expect(screen.queryByTestId("host-environment-move-personal")).toBeNull();
+  });
+});
+
+function mountKeptLocalRow(): void {
+  const localOption = hostScopeOptionFixture({
+    hostId: TEST_HOST_ID,
+    name: TEST_HOST_NAME,
+  });
+  mountPickerAndCardHarness({
+    localHostId: TEST_HOST_ID,
+    probeHostId: TEST_HOST_ID,
+    showEnvironmentRow: true,
+    registeredHosts: [
+      makeRegisteredHostItem({
+        hostId: TEST_HOST_ID,
+        displayName: TEST_HOST_NAME,
+        owner: undefined,
+        connectivity: "connectable",
+      }),
+      makeRegisteredHostItem({
+        hostId: TEST_OTHER_HOST_ID,
+        displayName: "Studio",
+        owner: undefined,
+        connectivity: "connectable",
+      }),
+    ],
+    registeredOwner: undefined,
+    scopeHosts: [localOption],
+    initialSnapshot: makeEffectiveSnapshot({
+      hostId: TEST_HOST_ID,
+      hostOs: "macos",
+      bindingKind: "local",
+      environmentId: null,
+      teamId: null,
+      detectedPathVersions: {},
+      declarative: {},
+    }),
+    environments: [personalDescriptor(0)],
+    personalHosts: [],
+    seedMembers: null,
+    isLocalStatus: true,
+  });
+}

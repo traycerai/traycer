@@ -1,0 +1,161 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { useRef, type ReactNode, type RefObject } from "react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
+import {
+  HOST_OVERVIEW_TABS,
+  hostOverviewTabForIntent,
+  type HostOverviewTab,
+} from "@/components/settings/panels/host-overview.definitions";
+import { HostOverviewTabs } from "@/components/settings/panels/host-overview-tabs";
+import {
+  NO_HOST_OVERVIEW_TAB_BADGES,
+  type HostOverviewTabBodies,
+} from "@/components/settings/panels/host-overview-tab-state";
+import {
+  HostOverviewHeaderActions,
+  HostOverviewNameAction,
+} from "@/components/settings/panels/host-overview-status-card";
+
+function body(
+  tab: HostOverviewTab,
+  omitted: ReadonlySet<HostOverviewTab>,
+): ReactNode {
+  return omitted.has(tab) ? null : <span>{tab}</span>;
+}
+
+function bodies(omitted: readonly HostOverviewTab[]): HostOverviewTabBodies {
+  const omittedSet = new Set<HostOverviewTab>(omitted);
+  return {
+    overview: body("overview", omittedSet),
+    providers: body("providers", omittedSet),
+    variables: body("variables", omittedSet),
+    worktrees: body("worktrees", omittedSet),
+    ports: body("ports", omittedSet),
+    simulators: body("simulators", omittedSet),
+    data: body("data", omittedSet),
+    diagnostics: body("diagnostics", omittedSet),
+  };
+}
+
+function triggerTestIds(): string[] {
+  return [
+    ...document.querySelectorAll("button[data-testid^='host-overview-tab-']"),
+  ].flatMap((node) => {
+    const testId = node.getAttribute("data-testid");
+    return testId === null ? [] : [testId];
+  });
+}
+
+function NameAction(): ReactNode {
+  const buttonRef: RefObject<HTMLButtonElement | null> = useRef(null);
+  return (
+    <HostOverviewNameAction
+      hostName="Studio"
+      pendingWrite={false}
+      locked={false}
+      degrade={null}
+      loaded
+      failed={false}
+      retrying={false}
+      onRetry={() => undefined}
+      onEdit={() => undefined}
+      buttonRef={buttonRef}
+    />
+  );
+}
+
+describe("Host overview tabs and header", () => {
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+  });
+
+  it("shows the eight tabs in order, and six when providers and variables have no body", () => {
+    const onSelectTab = vi.fn();
+    const view = render(
+      <HostOverviewTabs
+        tab="overview"
+        onSelectTab={onSelectTab}
+        isMobile={false}
+        badges={NO_HOST_OVERVIEW_TAB_BADGES}
+        bodies={bodies([])}
+      />,
+    );
+    expect(triggerTestIds()).toEqual(
+      HOST_OVERVIEW_TABS.map((tab) => `host-overview-tab-${tab}`),
+    );
+    expect(hostOverviewTabForIntent("secrets")).toBe("overview");
+    expect(hostOverviewTabForIntent("costs")).toBe("overview");
+    expect(screen.queryByTestId("host-overview-tab-secrets")).toBeNull();
+    expect(screen.queryByTestId("host-overview-tab-costs")).toBeNull();
+
+    view.rerender(
+      <HostOverviewTabs
+        tab="overview"
+        onSelectTab={onSelectTab}
+        isMobile={false}
+        badges={NO_HOST_OVERVIEW_TAB_BADGES}
+        bodies={bodies(["providers", "variables"])}
+      />,
+    );
+    expect(screen.queryByTestId("host-overview-tab-providers")).toBeNull();
+    expect(screen.queryByTestId("host-overview-tab-variables")).toBeNull();
+    expect(triggerTestIds()).toEqual([
+      "host-overview-tab-overview",
+      "host-overview-tab-worktrees",
+      "host-overview-tab-ports",
+      "host-overview-tab-simulators",
+      "host-overview-tab-data",
+      "host-overview-tab-diagnostics",
+    ]);
+  });
+
+  it("keeps Rename, Restart, Doctor, and Copy ID on the header", async () => {
+    render(
+      <>
+        <NameAction />
+        <HostOverviewHeaderActions
+          hostName="Studio"
+          primaryAction={null}
+          restartDegrade={null}
+          doctorDegrade={null}
+          restartPending={false}
+          anyPending={false}
+          onResetName={null}
+          resetNameDegrade={null}
+          onRestart={() => undefined}
+          onOpenDoctor={() => undefined}
+          onCopyHostId={() => undefined}
+        />
+      </>,
+    );
+    const rename = screen.getByTestId("host-overview-edit-name");
+    expect(rename.getAttribute("aria-label")).toBe("Edit name");
+    vi.useFakeTimers();
+    fireEvent.focus(rename);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(500);
+    });
+    expect(screen.getByRole("tooltip").textContent).toBe("Rename Studio");
+    vi.useRealTimers();
+
+    const menu = screen.getByTestId("host-overview-menu");
+    fireEvent.pointerDown(menu);
+    fireEvent.click(menu);
+    expect(screen.getByTestId("host-overview-restart").textContent).toContain(
+      "Restart host",
+    );
+    expect(
+      screen.getByTestId("host-overview-run-doctor").textContent,
+    ).toContain("Run doctor");
+    expect(
+      screen.getByTestId("host-overview-copy-host-id").textContent,
+    ).toContain("Copy host ID");
+  });
+});

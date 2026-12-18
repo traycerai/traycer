@@ -3,7 +3,8 @@
 import { z } from "zod";
 import type {
   EnvironmentHostItemApply,
-  EnvironmentHostListResponseV12,
+  EnvironmentHostListResponseV13,
+  EnvironmentHostRecordV13,
 } from "@traycer/protocol/host/environment/contracts";
 import {
   environmentHistoryResponseSchema,
@@ -21,8 +22,9 @@ import {
   type EnvironmentCloud,
 } from "./environment-cloud";
 
-// The binding fields come only with `include=binding`; an older authn sends none
-// and each reads null.
+// The binding fields come only with `include=binding`, and the version, update
+// policy, sandbox state and override count only with `include=inventory`; an
+// older authn sends none and each is left out.
 const authnHostRowSchema = z.object({
   hostId: z.string().min(1),
   hostName: z.string().nullable(),
@@ -42,6 +44,13 @@ const authnHostRowSchema = z.object({
   enrolledByUserId: z.string().min(1).nullable().optional(),
   boundAt: z.number().int().nullable().optional(),
   hostPlatform: z.string().nullable().optional(),
+  appVersion: z.string().nullable().optional(),
+  desiredVersion: z.string().nullable().optional(),
+  updatePolicy: z.enum(["manual", "auto"]).optional(),
+  updatesExternallyManaged: z.boolean().optional(),
+  sandboxState: z.string().nullable().optional(),
+  overrideCount: z.number().int().nonnegative().optional(),
+  latestAvailableVersion: z.string().nullable().optional(),
 });
 const authnHostsSchema = z.object({ hosts: z.array(authnHostRowSchema) });
 type AuthnHostRow = z.infer<typeof authnHostRowSchema>;
@@ -68,7 +77,7 @@ async function readHostRows(
   const answer = await sendSettings(
     cloud,
     "GET",
-    `${environmentPath(environmentId)}/hosts?include=localRow,binding`,
+    `${environmentPath(environmentId)}/hosts?include=localRow,binding,inventory`,
     null,
   );
   const code = errorBodyCode(answer.body);
@@ -85,7 +94,7 @@ async function readHostRows(
 export async function readConfigurationHostList(
   cloud: EnvironmentCloud,
   environmentId: string,
-): Promise<EnvironmentHostListResponseV12> {
+): Promise<EnvironmentHostListResponseV13> {
   const hosts = await readHostRows(cloud, environmentId);
   return {
     hosts: hosts
@@ -102,6 +111,7 @@ export async function readConfigurationHostList(
           reachable: row.online,
           lastReportedAt: reportedAt,
           hasLocalRow: row.hasLocalRow ?? null,
+          ...inventoryOf(row),
           applied:
             reportedAt === null
               ? []
@@ -123,6 +133,42 @@ export async function readConfigurationHostList(
                 }),
         };
       }),
+  };
+}
+
+/** The `include=inventory` fields authn sent, each left out when it sent none. */
+function inventoryOf(
+  row: AuthnHostRow,
+): Pick<
+  EnvironmentHostRecordV13,
+  | "appVersion"
+  | "desiredVersion"
+  | "updatePolicy"
+  | "updatesExternallyManaged"
+  | "sandboxState"
+  | "overrideCount"
+  | "latestAvailableVersion"
+> {
+  return {
+    ...(row.appVersion === undefined ? {} : { appVersion: row.appVersion }),
+    ...(row.desiredVersion === undefined
+      ? {}
+      : { desiredVersion: row.desiredVersion }),
+    ...(row.updatePolicy === undefined
+      ? {}
+      : { updatePolicy: row.updatePolicy }),
+    ...(row.updatesExternallyManaged === undefined
+      ? {}
+      : { updatesExternallyManaged: row.updatesExternallyManaged }),
+    ...(row.sandboxState === undefined
+      ? {}
+      : { sandboxState: row.sandboxState }),
+    ...(row.overrideCount === undefined
+      ? {}
+      : { overrideCount: row.overrideCount }),
+    ...(row.latestAvailableVersion === undefined
+      ? {}
+      : { latestAvailableVersion: row.latestAvailableVersion }),
   };
 }
 

@@ -1349,4 +1349,106 @@ describe("<MoveProgressDialog />", () => {
     expect(screen.getByTestId("details-dialog").dataset.tab).toBe("export");
     expect(saveMock.saveBlobToDisk).not.toHaveBeenCalled();
   });
+
+  describe("one-plan move destination wording and planId keying", () => {
+    it("renders destination-aware wording for a team move and finishes when the host reports that team", async () => {
+      const harness = mount(movingStatus(0, 0));
+      act(() => {
+        useMoveProgressDialogStore.getState().openDialog({
+          hostId: HOST_ID,
+          hostName: "Old laptop",
+          planId: "plan-team-1",
+          destinationLabel: "Acme",
+          destinationKind: "team",
+        });
+      });
+
+      expect(screen.getByText("Moving Old laptop to Acme")).toBeTruthy();
+      await settle();
+
+      harness.feed.answer = environmentStatusFixture({
+        principal: { kind: "team", teamName: "Acme" },
+        planes: { records: "moved", broker: "moved", room: "moved" },
+        setup: { stage: "done", state: "done" },
+      });
+      await deliverNextStatusRead();
+
+      expect(screen.getByText("Old laptop is on Acme")).toBeTruthy();
+      expect(
+        screen.getByText(
+          "It uses Acme's settings from now. This closes by itself.",
+        ),
+      ).toBeTruthy();
+    });
+
+    it("renders destination-aware wording for a local move and finishes on local status", async () => {
+      const harness = mount(movingStatus(0, 0));
+      act(() => {
+        useMoveProgressDialogStore.getState().openDialog({
+          hostId: HOST_ID,
+          hostName: "Old laptop",
+          planId: "plan-local-1",
+          destinationLabel: "Local",
+          destinationKind: "local",
+        });
+      });
+
+      expect(screen.getByText("Moving Old laptop to Local")).toBeTruthy();
+      await settle();
+
+      harness.feed.answer = localStatus();
+      await deliverNextStatusRead();
+
+      expect(screen.getByText("Old laptop is on Local")).toBeTruthy();
+      expect(
+        screen.getByText(
+          "It uses its own settings from now. This closes by itself.",
+        ),
+      ).toBeTruthy();
+    });
+
+    it("keys the dialog body by planId so a new one-plan lost-outcome handoff resets prior finish state", async () => {
+      const harness = mount(
+        environmentStatusFixture({
+          principal: { kind: "team", teamName: "Acme" },
+          planes: { records: "moved", broker: "moved", room: "moved" },
+          setup: { stage: "done", state: "done" },
+        }),
+      );
+      act(() => {
+        useMoveProgressDialogStore.getState().openDialog({
+          hostId: HOST_ID,
+          hostName: "Old laptop",
+          planId: "plan-1",
+          destinationLabel: "Acme",
+          destinationKind: "team",
+        });
+      });
+      await settle();
+      expect(screen.getByText("Old laptop is on Acme")).toBeTruthy();
+
+      let release = (): void => undefined;
+      harness.feed.answer = movedStatus();
+      harness.feed.hold = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      act(() => {
+        useMoveProgressDialogStore.getState().openDialog({
+          hostId: HOST_ID,
+          hostName: "Old laptop",
+          planId: "plan-2",
+          destinationLabel: "Personal",
+          destinationKind: "personal",
+        });
+      });
+
+      expect(screen.getByText("Moving Old laptop to Personal")).toBeTruthy();
+      expect(screen.queryByText("Old laptop is on Acme")).toBeNull();
+      expect(screen.queryByText("Old laptop is on Personal")).toBeNull();
+
+      release();
+      await settle();
+      expect(screen.getByText("Old laptop is on Personal")).toBeTruthy();
+    });
+  });
 });

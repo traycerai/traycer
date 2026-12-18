@@ -23,7 +23,7 @@ import {
   itemStatusFixture,
 } from "@/lib/environment/__tests__/environment-test-support";
 import type { HostRpcRegistry } from "@/lib/host";
-import { useMoveSheetStore } from "@/stores/settings/move-sheet-store";
+import { useOnePlanMoveStore } from "@/stores/settings/one-plan-move-store";
 import { PERSONAL_PICK } from "@/lib/settings-environment-pages";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
@@ -128,7 +128,11 @@ function renderPage(
 }
 
 beforeEach(() => {
-  useMoveSheetStore.setState({ target: null });
+  useOnePlanMoveStore.setState({
+    request: null,
+    keptLocalHostIds: new Set(),
+    keptLocalByAccount: {},
+  });
   useSettingsHostScopeStore.getState().reset();
   useSettingsEnvironmentPickStore.setState({
     pick: { kind: "local", hostId: HOST_ID, hostName: "Old laptop" },
@@ -141,6 +145,11 @@ afterEach(() => {
   clientMock.current = null;
   pickerModelMock.current = null;
   pickerModelMock.statuses.clear();
+  useOnePlanMoveStore.setState({
+    request: null,
+    keptLocalHostIds: new Set(),
+    keptLocalByAccount: {},
+  });
   useSettingsEnvironmentPickStore.setState({ pick: null });
 });
 
@@ -176,9 +185,12 @@ describe("LocalMovePageOr", () => {
       expect(page.textContent).toContain(afterMove);
       expect(within(page).getAllByRole("button")).toHaveLength(1);
       fireEvent.click(screen.getByTestId("local-move-page-move"));
-      expect(useMoveSheetStore.getState().target).toEqual({
+      expect(useOnePlanMoveStore.getState().request).toEqual({
         hostId: HOST_ID,
-        hostName: "Old laptop",
+        from: "local",
+        to: { kind: "personal" },
+        picked: null,
+        opening: 1,
       });
     },
   );

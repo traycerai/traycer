@@ -1,0 +1,28 @@
+import type { MoveDirection } from "@traycer/protocol/environment/move-plan";
+
+/** The move dialog's plan read (`move-plan`) and its Confirm. */
+export const onePlanMoveKeys = {
+  /** One per dialog opening: every opening reads the plan afresh. */
+  plan: (input: {
+    readonly viewerId: string;
+    readonly hostId: string;
+    readonly direction: MoveDirection;
+    readonly targetTeamId: string | null;
+    readonly source: "live" | "stored";
+    readonly isThisHost: boolean;
+    readonly opening: number;
+  }) =>
+    [
+      "environment",
+      "move",
+      "one-plan",
+      input.viewerId,
+      input.hostId,
+      input.direction,
+      input.targetTeamId,
+      input.source,
+      input.isThisHost,
+      input.opening,
+    ] as const,
+  confirm: () => ["environment.move.onePlan.confirm"] as const,
+};

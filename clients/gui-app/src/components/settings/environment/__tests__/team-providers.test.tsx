@@ -159,9 +159,7 @@ describe("Provider settings for an environment", () => {
     expect(
       await screen.findByRole("combobox", { name: "Provider" }),
     ).toBeTruthy();
-    expect(
-      screen.getByText("Sign-ins, keys and tools for each coding agent."),
-    ).toBeTruthy();
+    expect(screen.getByText("in Acme · no hosts yet")).toBeTruthy();
     const rail = await screen.findByRole("navigation", {
       name: "Providers",
     });
@@ -221,7 +219,7 @@ describe("Provider settings for an environment", () => {
       within(rail).queryByRole("button", { name: "Add provider" }),
     ).toBeNull();
     expect(
-      within(rail).getByRole("button", { name: "Command Code" }),
+      within(rail).getByRole("button", { name: /^Command Code/ }),
     ).toBeTruthy();
     expect(railButton("Claude Code").getAttribute("aria-current")).toBe("true");
 
@@ -233,7 +231,7 @@ describe("Provider settings for an environment", () => {
       within(rail).queryByRole("button", { name: "Add provider" }),
     ).toBeNull();
     expect(
-      within(rail).getByRole("button", { name: "Command Code" }),
+      within(rail).getByRole("button", { name: /^Command Code/ }),
     ).toBeTruthy();
     expect(railButton("Claude Code").getAttribute("aria-current")).toBe("true");
     expect(harness.paramsOf("environment.plans.list").length).toBeGreaterThan(
@@ -345,7 +343,7 @@ describe("Provider settings for an environment", () => {
       within(rail).queryByRole("button", { name: "Add provider" }),
     ).toBeNull();
     expect(
-      within(rail).getByRole("button", { name: "Command Code" }),
+      within(rail).getByRole("button", { name: /^Command Code/ }),
     ).toBeTruthy();
 
     await act(async () => {
@@ -353,7 +351,7 @@ describe("Provider settings for an environment", () => {
       await secrets.promise;
     });
     expect(
-      within(rail).getByRole("button", { name: "Command Code" }),
+      within(rail).getByRole("button", { name: /^Command Code/ }),
     ).toBeTruthy();
     expect(railButton("Claude Code").getAttribute("aria-current")).toBe("true");
   });
@@ -533,7 +531,7 @@ describe("Provider settings for an environment", () => {
       "environment.host.list": () => ({ hosts: [reachableHost] }),
       "providers.list": () => ({
         providers: [
-          { ...providerState("claude-code", null), packId: "claude-pack" },
+          { ...providerState("claude-code", null), packId: "claude" },
         ],
         native: null,
       }),
@@ -556,7 +554,7 @@ describe("Provider settings for an environment", () => {
     await userEvent.click(
       await screen.findByRole("tab", { name: "CLI & Args" }),
     );
-    const field = await screen.findByLabelText("claude-pack pinned version");
+    const field = await screen.findByLabelText("claude pinned version");
     expect(screen.queryByText(/unreported-pack/)).toBeNull();
     expect(
       screen.queryByLabelText("unreported-pack pinned version"),
@@ -568,7 +566,7 @@ describe("Provider settings for an environment", () => {
       {
         environmentId: "env-a",
         kind: "pack_policy",
-        key: "claude-pack",
+        key: "claude",
         os: null,
         value: { pinnedVersion: "1.3.0", autoDownload: true },
         revision: 3,
@@ -588,22 +586,30 @@ describe("Provider settings for an environment", () => {
     await userEvent.click(
       await screen.findByRole("tab", { name: "CLI & Args" }),
     );
-    expect(
-      await screen.findByText("claude-pack: 1.2.0 · Downloads automatically"),
-    ).toBeTruthy();
+    const managed = await screen.findByTestId("environment-cli-managed");
+    expect(within(managed).getByText("Managed")).toBeTruthy();
+    expect(within(managed).getByText("1.2.0")).toBeTruthy();
+    const updates = screen.getByRole("switch", {
+      name: "Download updates automatically",
+    });
+    expect(updates.hasAttribute("disabled")).toBe(true);
+    expect(updates.getAttribute("aria-checked")).toBe("true");
     expect(screen.queryByText(/unreported-pack/)).toBeNull();
-    expect(screen.queryByLabelText("claude-pack pinned version")).toBeNull();
-    const enable = screen.getByRole("switch", { name: "Enabled" });
+    expect(screen.queryByLabelText("claude pinned version")).toBeNull();
+    const enable = screen.getByRole("switch", {
+      name: "Claude Code enabled",
+    });
     expect(enable.hasAttribute("disabled")).toBe(true);
     await userEvent.click(enable);
     expect(viewer.paramsOf("providers.setEnabled")).toEqual([]);
+    expect(viewer.paramsOf("environment.configuration.items.put")).toEqual([]);
     await userEvent.click(screen.getByRole("tab", { name: "Env" }));
     expect(
       await screen.findByText("Variables for the selected provider."),
     ).toBeTruthy();
   });
 
-  it("starts a newly selected provider on Profiles & Limits when the previous provider's CLI & Args tab is gone", async () => {
+  it("starts a newly selected provider on Profiles & Limits when the previous provider's Model Providers tab is gone", async () => {
     apiKeyPageHost.viewerId = "team-test-user";
     const harness = mountVerifiedTeamProvidersPage(
       poolSource("editor"),
@@ -612,10 +618,7 @@ describe("Provider settings for an environment", () => {
         "environment.host.list": () => ({ hosts: [reachableHost] }),
         "providers.list": () => ({
           providers: [
-            {
-              ...providerState("claude-code", null),
-              packId: "claude-pack",
-            },
+            providerState("opencode", null),
             providerState("codex", null),
           ],
           native: null,
@@ -626,11 +629,14 @@ describe("Provider settings for an environment", () => {
     render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
     await userEvent.click(
-      await screen.findByRole("tab", { name: "CLI & Args" }),
+      await screen.findByRole("button", { name: /^OpenCode/ }),
+    );
+    await userEvent.click(
+      await screen.findByRole("tab", { name: "Model Providers" }),
     );
     expect(
       screen
-        .getByRole("tab", { name: "CLI & Args" })
+        .getByRole("tab", { name: "Model Providers" })
         .getAttribute("aria-selected"),
     ).toBe("true");
 
@@ -639,7 +645,7 @@ describe("Provider settings for an environment", () => {
     );
 
     await waitFor(() => {
-      expect(screen.queryByRole("tab", { name: "CLI & Args" })).toBeNull();
+      expect(screen.queryByRole("tab", { name: "Model Providers" })).toBeNull();
     });
     const plans = screen.getByRole("tab", { name: "Profiles & Limits" });
     expect(plans.getAttribute("aria-selected")).toBe("true");
@@ -738,7 +744,10 @@ describe("Provider settings for an environment", () => {
     const railNames = within(rail)
       .getAllByRole("button")
       .filter((button) => button.hasAttribute("data-settings-provider-id"))
-      .map((button) => accessibleName(button));
+      .map((button) => {
+        const title = button.querySelector(":scope > span");
+        return title instanceof HTMLElement ? accessibleName(title) : "";
+      });
     await userEvent.click(trigger);
     const options = (await screen.findAllByRole("option")).map((option) =>
       accessibleName(option),

@@ -9,6 +9,7 @@ import {
   FileText,
   GitBranch,
   HardDrive,
+  LayoutGrid,
   ListChecks,
   Globe,
   Keyboard,
@@ -22,7 +23,6 @@ import {
   PanelBottom,
   PanelsTopLeft,
   QrCode,
-  Server,
   Sparkles,
   Wrench,
   ShieldCheck,
@@ -69,11 +69,10 @@ export type SettingsSectionId =
   | "devices"
   | "link-phone"
   | "delete-account"
-  // Two sections, both labelled "Diagnostics", and the group they sit in is
-  // what distinguishes them — `app-diagnostics` is this window's own logging
-  // and heap, `diagnostics` is the selected host's. The host one keeps the
-  // bare id because ids are a compatibility surface (see below) and it is the
-  // one already in remembered tab paths and `/settings/diagnostics` bookmarks.
+  // `app-diagnostics` is this window's own logging and heap; `diagnostics` was
+  // the selected host's, now a tab of Hosts. The host one keeps the bare id
+  // because ids are a compatibility surface (see below) and it is the one
+  // already in remembered tab paths and `/settings/diagnostics` bookmarks.
   | "app-diagnostics"
   | "diagnostics"
   | "usage"
@@ -101,26 +100,21 @@ export const FALLBACK_SETTINGS_SECTION_ID =
  * What a section BELONGS to — the organising idea of the whole surface.
  *
  * One rule, said beside the map:
- * if it varies by computer it sits under the host picker; if it is a
- * configuration's (Personal's, a team's) it sits under Environment; if it is
- * about your account rather than your settings it sits under Account; the rest
- * is the app itself.
+ * if it is a configuration's (Personal's, a team's, or one computer's own
+ * settings) it sits under Environment, Hosts included; if it is about your
+ * account rather than your settings it sits under Account; the rest is the app
+ * itself.
  *
  * The scopes are groups, not levels. Settings has already spent its nesting
  * budget inside Providers — that panel is a rail plus a per-provider tab bar,
- * so the sidebar itself gets exactly one level. Two groups carry a picker: the
+ * so the sidebar itself gets exactly one level. One group carries a picker: the
  * Environment switcher opens the Environments page naming the configuration its
  * pages show (`environments-page.tsx`; Personal reads through the window's own
- * host, a Local row through that computer, via `usePersonalHostScope`), and the
- * Host picker names the machine its pages show. Account pages read through the
- * window's own host.
+ * host, a Local row through that computer, via `usePersonalHostScope`). Hosts
+ * lists the configuration's machines and picks one inside its own page. Account
+ * pages read through the window's own host.
  */
-export type SettingsSectionGroupId =
-  | "guide"
-  | "app"
-  | "account"
-  | "personal"
-  | "host";
+export type SettingsSectionGroupId = "guide" | "app" | "account" | "personal";
 
 export interface SettingsSectionGroup {
   readonly id: SettingsSectionGroupId;
@@ -129,9 +123,7 @@ export interface SettingsSectionGroup {
 
 /**
  * Getting started leads in its own group, followed by Application, Account
- * and Environment. The host group goes last because it is the only one whose
- * contents are scoped — it carries the picker, and everything beneath the
- * picker belongs to whichever host that picker names.
+ * and Environment.
  */
 export const SETTINGS_SECTION_GROUPS: ReadonlyArray<SettingsSectionGroup> = [
   { id: "guide", label: "Guide" },
@@ -141,7 +133,6 @@ export const SETTINGS_SECTION_GROUPS: ReadonlyArray<SettingsSectionGroup> = [
   // the Environment dropdown's: its picker names the configuration the pages
   // below it show, Personal, a team, or a computer that has not moved.
   { id: "personal", label: "Environment" },
-  { id: "host", label: "Host" },
 ];
 
 export interface SettingsSection {
@@ -262,10 +253,10 @@ export const SETTINGS_SECTIONS: ReadonlyArray<SettingsSection> = [
     icon: PanelBottom,
     group: "app",
   },
-  // Same kind of page as Host → Diagnostics, partitioned by scope, so the
-  // same word and icon. The split exists because this half never varied by
+  // Same kind of page as a host's Diagnostics tab, partitioned by scope, so
+  // the same word and icon. The split exists because this half never varies by
   // host — the app's log verbosity, its log file and its heap describe one
-  // window — so under the picker it was drawn once per host in the account.
+  // window.
   {
     id: "app-diagnostics",
     label: "Diagnostics",
@@ -335,6 +326,16 @@ export const SETTINGS_SECTIONS: ReadonlyArray<SettingsSection> = [
     id: "environments",
     label: "Environments",
     icon: Cloud,
+    group: "personal",
+  },
+  // The configuration's machines, each with its own tabs. The id stays
+  // `host` (ids are a compatibility surface: `/settings/host`,
+  // `/settings/service`, tray commands and remembered tabs open it); a Local
+  // row's sidebar calls it "Host", its one computer.
+  {
+    id: "host",
+    label: "Hosts",
+    icon: LayoutGrid,
     group: "personal",
   },
   {
@@ -461,6 +462,21 @@ export const SETTINGS_SECTIONS: ReadonlyArray<SettingsSection> = [
     icon: Wrench,
     group: "personal",
   },
+  // A host's worktrees and its logs are tabs of Hosts now. Not offered in
+  // navigation (`RETIRED_SETTINGS_SECTION_IDS`); each route opens Hosts on its
+  // tab.
+  {
+    id: "worktrees",
+    label: "Worktrees",
+    icon: GitBranch,
+    group: "personal",
+  },
+  {
+    id: "diagnostics",
+    label: "Diagnostics",
+    icon: Activity,
+    group: "personal",
+  },
   {
     id: "dev-artifact-proof",
     label: "Dev: artifact serving proof",
@@ -472,28 +488,6 @@ export const SETTINGS_SECTIONS: ReadonlyArray<SettingsSection> = [
     label: "Dev: canvas proof",
     icon: Activity,
     group: "app",
-  },
-  // The host group. Everything here is scoped by the picker that heads it.
-  {
-    id: "host",
-    label: "Overview",
-    icon: Server,
-    group: "host",
-  },
-  {
-    id: "worktrees",
-    label: "Worktrees",
-    icon: GitBranch,
-    group: "host",
-  },
-  // Same kind of page as Application → Diagnostics, partitioned by scope, so
-  // the same word and icon. Everything left here answers differently per host,
-  // which is what earns it a place under the picker.
-  {
-    id: "diagnostics",
-    label: "Diagnostics",
-    icon: Activity,
-    group: "host",
   },
 ];
 
@@ -571,12 +565,15 @@ export const DEV_ONLY_SETTINGS_SECTION_IDS: ReadonlySet<SettingsSectionId> =
  * and Browser agent access became the Browser tab of Permissions.
  * Notifications went with notification
  * hooks, the last thing it held; which kinds interrupt is set on Alerts.
+ * Worktrees and a host's Diagnostics are tabs of each host on Hosts.
  */
 const RETIRED_SETTINGS_SECTION_IDS: ReadonlySet<SettingsSectionId> = new Set([
   "machine-setup",
   "agent-definitions",
   "browser-agent-access",
   "notifications",
+  "worktrees",
+  "diagnostics",
 ]);
 
 /**
@@ -594,6 +591,19 @@ export const RETIRED_SECTION_REPLACEMENTS: Readonly<
   "machine-setup": "sandboxes",
   "app-notifications": "alerts",
   notifications: "alerts",
+  worktrees: "host",
+  diagnostics: "host",
+};
+
+/**
+ * The Hosts tab a retired host section's page became: a remembered section or
+ * a link that names one opens Hosts on it.
+ */
+export const RETIRED_SECTION_HOST_TABS: Readonly<
+  Partial<Record<SettingsSectionId, "worktrees" | "diagnostics">>
+> = {
+  worktrees: "worktrees",
+  diagnostics: "diagnostics",
 };
 
 /**
@@ -670,8 +680,3 @@ export function shownSettingsSection(
   if (isSettingsSectionVisible(requested)) return requested;
   return RETIRED_SECTION_REPLACEMENTS[requested] ?? requested;
 }
-
-// No `HOST_SCOPED_SECTION_IDS` / `isHostScopedSection` helper here. Whether a
-// section is host-scoped is already stated by `group: "host"` in the table
-// above, and the sidebar is the only thing that asks. A derived Set plus a
-// predicate over it was a second source for a fact the data already carries.

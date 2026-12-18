@@ -1411,7 +1411,7 @@ describe("the offline notice: gated on unreachable-for-a-reason-other-than-resta
     };
     renderPanel();
 
-    await screen.findByTestId("host-overview-tab-panel-installation");
+    await screen.findByTestId("host-overview-tab-panel-overview");
     expect(screen.queryByTestId("host-overview-offline-notice")).toBeNull();
   });
 
@@ -1983,7 +1983,7 @@ describe("regression: activation debt does not narrate 'restart host to finish' 
     await screen.findByTestId("host-overview-version-picker");
     expect(screen.queryByTestId("host-overview-answer-card")).toBeNull();
     expect(
-      screen.getByTestId("host-overview-tab-panel-updates").textContent,
+      screen.getByTestId("host-overview-tab-panel-overview").textContent,
     ).not.toContain("restart host to finish");
   });
 });
@@ -1999,7 +1999,7 @@ describe("at rest, the notices strip renders nothing at all", () => {
     scopeOverrides.current = scopeFrom("host-a", fixture, {});
     renderPanel();
 
-    await screen.findByTestId("host-overview-tab-panel-installation");
+    await screen.findByTestId("host-overview-tab-panel-overview");
     expect(screen.queryByTestId("host-overview-notices")).toBeNull();
   });
 });
@@ -2095,7 +2095,7 @@ describe("a second computer that still holds the previous account's settings", (
     });
     renderPanelOver(queryClient);
 
-    await screen.findByTestId("host-overview-tab-panel-installation");
+    await screen.findByTestId("host-overview-tab-panel-overview");
     expect(screen.queryByRole("button", { name: "Remove…" })).toBeNull();
     expect(
       screen.queryByText(
@@ -2139,7 +2139,7 @@ describe("a second computer that still holds the previous account's settings", (
     });
     renderPanelOver(queryClient);
 
-    await screen.findByTestId("host-overview-tab-panel-installation");
+    await screen.findByTestId("host-overview-tab-panel-overview");
     expect(screen.queryByRole("button", { name: "Remove…" })).toBeNull();
     expect(
       screen.queryByText(

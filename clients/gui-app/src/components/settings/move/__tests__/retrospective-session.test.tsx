@@ -32,7 +32,7 @@ import { environmentStatusFixture } from "@/lib/environment/__tests__/environmen
 import type { HostRpcRegistry } from "@/lib/host";
 import { onSettingsDate } from "@/lib/settings/settings-date";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { useMoveSheetStore } from "@/stores/settings/move-sheet-store";
+import { useOnePlanMoveStore } from "@/stores/settings/one-plan-move-store";
 import {
   mountTeamPage,
   personalPoolSource,
@@ -67,7 +67,11 @@ afterEach(() => {
   cleanup();
   resetTeamPageHarness();
   resetNegotiatedManifests();
-  useMoveSheetStore.setState({ target: null });
+  useOnePlanMoveStore.setState({
+    request: null,
+    keptLocalHostIds: new Set(),
+    keptLocalByAccount: {},
+  });
   useAuthStore.setState({ status: "signed-out", contextMetadata: null });
   toast.dismiss();
 });
@@ -250,9 +254,12 @@ describe("<RetrospectiveSession /> Stop using Personal", () => {
       fireEvent.click(
         await screen.findByTestId("retrospective-move-to-personal"),
       );
-      expect(useMoveSheetStore.getState().target).toEqual({
+      expect(useOnePlanMoveStore.getState().request).toEqual({
         hostId: mockLocalHostEntry.hostId,
-        hostName: "Old laptop",
+        from: "local",
+        to: { kind: "personal" },
+        picked: null,
+        opening: 1,
       });
     },
   );

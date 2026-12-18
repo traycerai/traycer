@@ -22,10 +22,8 @@ import { useFirstTaskGuideStore } from "@/stores/onboarding/first-task-guide-sto
 import { useThisComputer } from "@/components/settings/move/this-computer";
 import { useThisComputersMove } from "@/components/settings/move/use-this-computers-move";
 import { GETTING_STARTED } from "@/components/settings/panels/getting-started-settings.definitions";
-import {
-  useMoveSheetStore,
-  type MoveSheetTarget,
-} from "@/stores/settings/move-sheet-store";
+import type { MoveSheetTarget } from "@/stores/settings/move-sheet-store";
+import { openMoveDialog } from "@/stores/settings/one-plan-move-store";
 
 export function FirstTaskImportBridge() {
   useEffect(() => {
@@ -155,7 +153,6 @@ function StartToast(props: {
   const answerInvitation = useOnboardingStore(
     (state) => state.answerMoveInvitation,
   );
-  const openMoveSheet = useMoveSheetStore((state) => state.openSheet);
   // Availability, not just completion: a guide this build cannot offer would
   // otherwise leave a nudge that can never be satisfied, pointing at a card
   // that cannot be opened.
@@ -189,7 +186,11 @@ function StartToast(props: {
         onAction={() => {
           if (!identityIsCurrent()) return;
           answer();
-          openMoveSheet({ hostId, hostName });
+          openMoveDialog({
+            hostId,
+            from: "local",
+            to: { kind: "personal" },
+          });
         }}
         onLater={() => {
           if (identityIsCurrent()) answer();
@@ -210,7 +211,7 @@ function StartToast(props: {
         },
       },
     );
-  }, [answerInvitation, dismiss, hostId, hostName, openMoveSheet]);
+  }, [answerInvitation, dismiss, hostId, hostName]);
   useEffect(() => {
     if (completedAt === null || dismissed) return;
     if (remaining === 0) return;

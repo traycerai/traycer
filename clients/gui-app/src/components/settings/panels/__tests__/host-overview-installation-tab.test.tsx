@@ -324,7 +324,7 @@ function stubClipboard(): ClipboardWriteMock {
 type ClipboardWriteMock = Mock<(value: string) => Promise<void>>;
 
 function installationPane(): HTMLElement {
-  return screen.getByTestId("host-overview-tab-panel-installation");
+  return screen.getByTestId("host-overview-tab-panel-overview");
 }
 
 function inlineAbout(): HTMLElement {
@@ -1046,7 +1046,7 @@ describe("Overview ▸ Installation — the command-line tools dot follows the C
     const { queryClient } = mount(management);
     await selectHostOverviewTab("installation");
 
-    const trigger = screen.getByTestId("host-overview-tab-installation");
+    const trigger = screen.getByTestId("host-overview-tab-overview");
     const dot = await within(trigger).findByTestId(
       "host-overview-installation-dot",
     );
@@ -1129,13 +1129,13 @@ describe("Overview ▸ Installation — the command-line tools dot follows the C
       ),
     ).not.toBeNull();
     expect(
-      within(screen.getByTestId("host-overview-tab-installation")).getByTestId(
+      within(screen.getByTestId("host-overview-tab-overview")).getByTestId(
         "host-overview-installation-dot",
       ),
     ).not.toBeNull();
   });
 
-  it("on a phone, rides the Installation option of the section select and its trigger once selected", async () => {
+  it("on a phone, rides the Overview option of the section select and its trigger once selected", async () => {
     window.innerWidth = 500;
     readyLocal();
     armSettingsOpenIntent({
@@ -1156,11 +1156,11 @@ describe("Overview ▸ Installation — the command-line tools dot follows the C
     ).not.toBeNull();
 
     await userEvent.setup().click(select);
-    const option = await screen.findByRole("option", { name: /Installation/ });
+    const option = await screen.findByRole("option", { name: /Overview/ });
     expect(
       within(option).getByTestId("host-overview-installation-dot"),
     ).not.toBeNull();
-    // Only the Installation option carries it.
+    // Only the Overview option carries it. The retired Installation tab is Overview.
     const others = screen
       .getAllByRole("option")
       .filter((candidate) => candidate !== option);

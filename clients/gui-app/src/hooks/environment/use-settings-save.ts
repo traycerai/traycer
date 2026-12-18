@@ -10,6 +10,7 @@ import {
 } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { AuthnItemRow } from "@traycer-clients/shared/environment/authn-environment-schemas";
+import { isAllOs } from "@traycer-clients/shared/environment/configuration-item-os";
 import {
   NEEDS_PERMISSION_MESSAGE,
   type EnvironmentCloud,
@@ -169,8 +170,8 @@ function liveRowAt(
   rows: readonly AuthnItemRow[],
   os: EnvironmentOs | null,
 ): AuthnItemRow | undefined {
-  return os === null
-    ? rows.find((row) => row.os === null || row.os === "any")
+  return isAllOs(os)
+    ? rows.find((row) => isAllOs(row.os))
     : rows.find((row) => row.os === os);
 }
 

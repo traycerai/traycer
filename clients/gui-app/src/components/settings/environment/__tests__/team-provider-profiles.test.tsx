@@ -22,6 +22,7 @@ import {
   mountTeamPageThroughBoundary,
   mountPersonalProvidersThroughBoundary,
   hostIdsOf,
+  registerBorrowableRemoteSession,
   mountVerifiedTeamProvidersPage,
   poolSource,
   configurationItem,
@@ -417,6 +418,7 @@ describe("EnvironmentProviderSource profiles", () => {
       "providers.startLogin": { major: 1, minor: 5 },
       "providers.awaitLogin": { major: 2, minor: 5 },
     });
+    registerBorrowableRemoteSession(hostId);
     useSettingsEnvironmentPickStore.setState({ pick: { kind: "personal" } });
     render(
       <PersonalPageFrame section="providers">

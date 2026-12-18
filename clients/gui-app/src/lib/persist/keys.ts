@@ -352,6 +352,12 @@ export const PERSIST_STORES = [
 
   // ── Static zustand stores (34) ───────────────────────────────────────────
   { camelName: "onboarding", leaf: "onboarding", kind: "static" },
+  // Keep-local answers, per account, on this computer.
+  {
+    camelName: "onePlanKeptLocal",
+    leaf: "one-plan-kept-local",
+    kind: "static",
+  },
   { camelName: "commandPalette", leaf: "command-palette", kind: "static" },
   // Chat drafts keyed by task and chat (`chatDraftKey`).
   {

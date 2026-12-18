@@ -1,3 +1,14 @@
+import { NOISE_SUITE_V1 } from "@traycer/protocol/crypto/noise";
+import type { VersionedRpcRegistry } from "@traycer/protocol/framework/index";
+import type { VersionedStreamRpcRegistry } from "@traycer/protocol/framework/versioned-stream-rpc";
+import {
+  acquireRemoteSession,
+  resetRemoteSessionReadinessListenersForTest,
+  retireAllRemoteSessions,
+  type RemoteSessionIdentity,
+} from "@traycer-clients/shared/host-transport/remote/active-remote-sessions";
+import type { IRemoteSession } from "@traycer-clients/shared/host-transport/remote/remote-session";
+import { keylessSessionPq } from "@traycer-clients/shared/test-fixtures/remote-host-identity";
 import { NO_SERVING_PEER_DECISION } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import {
   QueryClient,
@@ -1847,13 +1858,15 @@ function buildLegacyTeamPage(
       }, []);
       if (!ready) return null;
       return (
-        <QueryClientProvider client={queryClient}>
-          <HostRuntimeContext.Provider value={authBinding}>
-            <ConfigurationSourceContext.Provider value={source}>
-              {props.children}
-            </ConfigurationSourceContext.Provider>
-          </HostRuntimeContext.Provider>
-        </QueryClientProvider>
+        <RunnerHostProvider runnerHost={runnerHost}>
+          <QueryClientProvider client={queryClient}>
+            <HostRuntimeContext.Provider value={authBinding}>
+              <ConfigurationSourceContext.Provider value={source}>
+                {props.children}
+              </ConfigurationSourceContext.Provider>
+            </HostRuntimeContext.Provider>
+          </QueryClientProvider>
+        </RunnerHostProvider>
       );
     },
   };
@@ -2133,6 +2146,67 @@ export function resetTeamPageHarness(): void {
   teamProviderKeyHttpBoundary.status = 200;
   teamProviderKeyHttpBoundary.matchesKey = () => false;
   teamProviderKeyHttpBoundary.calls.length = 0;
+  retireAllRemoteSessions();
+  resetRemoteSessionReadinessListenersForTest();
+}
+
+/** Registers an active borrowable remote session for tests probing live remote hosts. */
+export function registerBorrowableRemoteSession(hostId: string): void {
+  const session: IRemoteSession<
+    VersionedRpcRegistry,
+    VersionedStreamRpcRegistry
+  > = {
+    start: () => undefined,
+    isClosed: () => false,
+    isReady: () => true,
+    noiseSuite: () => NOISE_SUITE_V1,
+    isSilentFor: () => false,
+    sendUnary: () =>
+      Promise.reject(new Error("remote RPC not exercised on mock session")),
+    forceReconnect: () => undefined,
+    redialIfWaiting: () => undefined,
+    subscribe: () => {
+      throw new Error("remote subscribe not exercised on mock session");
+    },
+    subscribeAtVersion: () => {
+      throw new Error("remote subscribe not exercised on mock session");
+    },
+    subscribeWithParamsProvider: () => {
+      throw new Error("remote subscribe not exercised on mock session");
+    },
+    subscribeWithParamsProviderAtVersion: () => {
+      throw new Error("remote subscribe not exercised on mock session");
+    },
+    notifyBearerRotated: () => undefined,
+    notifyCloudVerdictChanged: () => undefined,
+    wake: () => undefined,
+    onClosed: () => () => undefined,
+    subscribeAvailabilityRecovered: () => () => undefined,
+    subscribeReadinessLost: () => () => undefined,
+    isHostAttached: () => true,
+    subscribeHostAttached: () => () => undefined,
+    getMethodSupport: () => "supported",
+    getMethodSchemaVersion: () => ({ major: 1, minor: 0 }),
+    subscribeMethodSupport: () => () => undefined,
+    terminalFatal: () => null,
+    close: () => undefined,
+  };
+  const identity: RemoteSessionIdentity = {
+    ...keylessSessionPq,
+    hostId,
+    userId: TEAM_TEST_VIEWER,
+    hostPublicKey: "11".repeat(32),
+    relayAttachUrl: `wss://relay.test/attach-${hostId}`,
+    authRecovery: "revalidate",
+    authEpoch: "lease-1",
+    openAuth: "session-grant-or-sign-in",
+    localGeneration: "",
+  };
+  acquireRemoteSession(
+    identity,
+    { proactiveWakeEligible: true },
+    () => session,
+  );
 }
 
 export function setTeamPageHostDirectoryAvailability(

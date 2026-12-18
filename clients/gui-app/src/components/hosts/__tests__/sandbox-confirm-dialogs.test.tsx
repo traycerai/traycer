@@ -51,6 +51,12 @@ const mocks = vi.hoisted(() => ({
         },
       ) => void
     >(),
+    mutateAsync:
+      vi.fn<
+        (
+          request: SandboxDestroyBatchRequest,
+        ) => Promise<readonly SandboxBatchResult[]>
+      >(),
     reset: vi.fn(),
   },
 }));
@@ -172,6 +178,7 @@ describe("sandbox confirm dialogs", () => {
     mocks.routeNotification.mockReset();
     mocks.destroyMutate.mockReset();
     mocks.batch.mutate.mockReset();
+    mocks.batch.mutateAsync.mockReset();
   });
   afterEach(() => {
     cleanup();
@@ -1018,7 +1025,7 @@ describe("sandbox confirm dialogs", () => {
     expect(screen.queryByTestId("sandbox-idle-settings-preview")).toBeNull();
   });
 
-  it("keeps the confirmed set in Destroy all idle once the list drops the destroyed rows", () => {
+  it("keeps the confirmed set in Destroy all idle once the list drops the destroyed rows", async () => {
     const targets = [
       sandboxSummaryFixture({
         id: "sbx-a",
@@ -1041,32 +1048,88 @@ describe("sandbox confirm dialogs", () => {
     const dialog = (live: typeof targets) => (
       <SandboxDestroyAllIdleDialog targets={live} open onOpenChange={vi.fn()} />
     );
+    let settle: (results: readonly SandboxBatchResult[]) => void = () =>
+      undefined;
+    mocks.batch.mutateAsync.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          settle = resolve;
+        }),
+    );
     const { rerender } = render(dialog(targets));
     fireEvent.click(screen.getByTestId("confirm-action"));
-    expect(mocks.batch.mutate).toHaveBeenCalledWith(
+    expect(mocks.batch.mutateAsync).toHaveBeenCalledWith(
       expect.objectContaining({ targets: requestTargets }),
-      expect.any(Object),
     );
 
     rerender(dialog([targets[1]]));
     expect(screen.getByRole("heading").textContent).toBe(
       "Destroy 2 idle sandboxes?",
     );
-    const callback = mocks.batch.mutate.mock.calls[0][1];
-    act(() =>
-      callback.onSuccess([
-        { ...requestTargets[0], outcome: { kind: "destroyed" } },
-        { ...requestTargets[1], outcome: { kind: "failed", message: "busy" } },
-      ]),
-    );
+    await act(async () => {
+      settle([
+        {
+          sandboxId: requestTargets[0].sandboxId,
+          name: requestTargets[0].name,
+          outcome: { kind: "destroyed" },
+        },
+        {
+          sandboxId: requestTargets[1].sandboxId,
+          name: requestTargets[1].name,
+          outcome: { kind: "failed", message: "busy" },
+        },
+      ]);
+      await Promise.resolve();
+    });
     rerender(dialog([]));
     expect(screen.getByRole("heading").textContent).toBe(
       "Destroy 2 idle sandboxes?",
     );
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-    expect(mocks.batch.mutate).toHaveBeenLastCalledWith(
+    expect(mocks.batch.mutateAsync).toHaveBeenCalledTimes(2);
+    expect(mocks.batch.mutateAsync).toHaveBeenLastCalledWith(
       expect.objectContaining({ targets: [requestTargets[1]] }),
-      expect.any(Object),
     );
+  });
+
+  it("sends one destroy when confirm is pressed twice before the first settles", async () => {
+    const target = sandboxSummaryFixture({
+      id: "sbx-a",
+      hostId: "host-a",
+      displayName: "box-a",
+      state: "suspended",
+    });
+    let settle: (results: readonly SandboxBatchResult[]) => void = () =>
+      undefined;
+    mocks.batch.mutateAsync.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          settle = resolve;
+        }),
+    );
+    render(
+      <SandboxDestroyAllIdleDialog
+        targets={[target]}
+        open
+        onOpenChange={vi.fn()}
+      />,
+    );
+    const confirm = screen.getByTestId("confirm-action");
+    await act(async () => {
+      fireEvent.click(confirm);
+      fireEvent.click(confirm);
+      await Promise.resolve();
+    });
+    await act(async () => {
+      settle([
+        {
+          sandboxId: target.id,
+          name: target.displayName,
+          outcome: { kind: "destroyed" },
+        },
+      ]);
+      await Promise.resolve();
+    });
+    expect(mocks.batch.mutateAsync).toHaveBeenCalledTimes(1);
   });
 });

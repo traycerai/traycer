@@ -39,10 +39,8 @@ SettingsLayout
         ├── FallbackSettingsPanel
         ├── KeybindingsSettingsPanel
         ├── ShellSettingsPanel
-        ├── WorktreesSettingsPanel
-        ├── HostSettingsPanel
+        ├── HostsPage
         ├── AppDiagnosticsSettingsPanel
-        ├── DiagnosticsSettingsPanel
         └── UsageSettingsPanel
 ```
 
@@ -1014,8 +1012,17 @@ Account; the rest is the app itself.
   routes). Machine setup's per-OS script runs only on a sandbox without the
   newer sandbox setup, which Sandboxes edits. These pages read through the
   window's own host (`usePersonalHostScope()`), never through the picker.
-- **Host** — the sidebar picker scopes Overview, Worktrees and Diagnostics.
-  Its open menu names the configuration when known and offers **Add host**.
+- **Hosts** (section id `host`, route `/settings/host`, `hosts/hosts-page.tsx`)
+  sits in the Environment group, after Environments. The sidebar label is
+  **Hosts**, or **Host** on a Local row. The page is the collection and the
+  detail: a Local row, or a configuration with one host and no still-local
+  computers, opens that host full width; otherwise a virtualized list sits
+  beside the selected host (on a phone, list then detail). Selecting a row
+  does not wake a suspended sandbox and does not dial a host. `worktrees` and
+  `diagnostics` stay in `SETTINGS_SECTIONS` so a remembered path resolves, and
+  both are in `RETIRED_SETTINGS_SECTION_IDS`. `/settings/worktrees` and
+  `/settings/diagnostics` arm `{ section: "host", tab }` and redirect to
+  `/settings/host` (`RETIRED_SECTION_REPLACEMENTS`, `RETIRED_SECTION_HOST_TABS`).
 
 Section ids are a compatibility surface and did not change when Providers,
 Model routing, Variables and shells, Agent selection, Permissions and
@@ -1314,16 +1321,12 @@ the Browser tab alone (`PersonalReadOnlyRegion`): the rest of that page saves no
 item kind. Such a host would save the change to the environment it serves,
 which on a team's computer is the team's.
 
-**Two sections are both called "Diagnostics"**, one per group, and the group
-heading above each is what distinguishes them - the same way the rail already
-distinguishes everything else. Their ids do not collide: the host one keeps
-`diagnostics` (it is the one in existing bookmarks and remembered tab paths)
-and the app one is `app-diagnostics`. The one surface with no group headings is
-the command palette's settings sub-page, which is a flat list, so
-`navigation.source.ts` gives every section row its group label as a
-`statusBadge` rather than badging only the pair that collides - an absence of
-badge would otherwise start meaning something, and the next duplicate label
-would ship looking unambiguous.
+**Application Diagnostics** (`app-diagnostics`) stays its own section. A host's
+logs are the Diagnostics tab of Hosts, not a second sidebar section. The id
+`diagnostics` stays in `SETTINGS_SECTIONS` for bookmarks and remembered paths,
+and that route opens Hosts on the Diagnostics tab. The command palette's
+settings sub-page is a flat list, so `navigation.source.ts` gives every
+section row its group label as a `statusBadge`.
 
 Usage sits in **Account**, not Host (ticket 13). What it reports is the
 ACCOUNT's token and cost spend, with the host as one filter INSIDE the page
@@ -1348,13 +1351,26 @@ made the host a tier (tabs across the content, an accordion of host cards in
 the rail) all pushed the deepest page four levels down. The picker is
 navigation only.
 
-**One place per host verb.** There is no Hosts page. A separate collection page
-looks harmless but is a second lifecycle surface the moment it can change an
-update policy, which is exactly what the old "My Hosts" list did - so adding,
-comparing and updating hosts all resolve to: the picker lists them, the `+`
-footer adds one, and everything else about a host lives on that host's Overview
-(`host-scope/host-registry-updates.tsx` holds the registry half of Updates,
-beside the local controller's own region in the SAME card).
+**One place per host verb.** Hosts (`hosts/hosts-page.tsx`) is that place.
+The list (`HostsListPane`, model in `hosts-page-model.ts`) is computers and
+sandboxes of the picked configuration, plus still-local computers. Search
+hosts is shown only when the list has more than eight rows
+(`SEARCH_FIELD_VISIBLE_ROW_THRESHOLD`). **Differs** and **Still local** narrow
+it. A Differs heading counts only hosts that still differ; while the summary
+has not loaded (`summaryByHostId === null`) the heading does not treat an
+empty map as "no differences". A host whose last difference just cleared stays
+visible for the open visit and is not counted, so the heading can read
+**No differences**. **Update N hosts** writes through `useHostPolicyWriteRoute`
+(`hosts-batch-update.ts`): a `denied` route is left out, the target is
+`latestAvailableVersion`, and one press is one batch. **Remove N offline
+sandboxes** destroys stopped, failed and released sandboxes after a typed-name
+confirm; destroyed, destroying and automation sandboxes are left out, and
+Cancel sends nothing. **Save and next** walks the filtered Differs list
+(Alt+ArrowDown), one write in flight, and stays on a 409 or 403. **Add a host**
+opens the existing add-host dialog. The old "My Hosts" policy list is not a
+second page: per-host lifecycle stays on that host's Overview, and the fleet
+writes live on this list. Each of those writes takes `useWriteSlot` once per
+press.
 
 **Viewing a host.** The Settings rail keeps the icon, host name, status and
 chevron on one line. Its tooltip gives the full name. The menu opens with up
@@ -6369,7 +6385,10 @@ aria-live="polite"` carrying the equivalent text for
     (`envOverrideSet` new → `envOverrideDelete` old) with an inline unique-key +
     `/^[A-Za-z_][A-Za-z0-9_]*$/` guard.
 
-- `Worktrees` Two stacked cards, no section headings: a compact **branch-
+- `Worktrees` is the Worktrees tab of Hosts, not its own sidebar section.
+  `/settings/worktrees` arms the worktrees-tab intent and redirects to
+  `/settings/host`. The tab body is still two stacked cards, no section
+  headings: a compact **branch-
   prefix strip** (client-wide creation default) directly under the page
   header, then the **worktree inventory** (the pre-existing host-scoped
   management list, unchanged) taking all remaining height. Earlier this was
@@ -6749,11 +6768,14 @@ set-state-in-effect` forbids the effect form, and an effect would also
     merged progress to claim. A row nothing in Traycer references says **Not
     used by any Task**. A Task whose title is unknown is muted **Owner
     unresolved** text, not a chip. A named Task is a chip that opens it.
-- `Host` **Overview**: ONE page about one host - the scoped one - and the same
-  page whether that host is on this desk or in a datacenter. The cross-device
-  **My Hosts** list and the separate **This machine** section are both gone; the
-  sidebar switcher is the collection, and every lifecycle verb lives on the
-  Overview of the host it describes.
+- `Hosts` (`hosts/hosts-page.tsx`, section id `host`) is the collection and
+  the detail, the same page whether the selected host is on this desk or in a
+  datacenter. A Local row, or a configuration with one host and no still-local
+  computers, opens that host full width. Otherwise the page is a virtualized
+  list beside the selected host's detail (on a phone, list then detail). The
+  old **My Hosts** policy list and the separate **This machine** section stay
+  gone: lifecycle verbs live on the selected host's Overview, and fleet writes
+  live on the list.
 
   **One pinned host header and tab body** (`host-overview-tabs.tsx`). The page
   title is Overview. On a phone, under that title and before the description,
@@ -6786,35 +6808,40 @@ set-state-in-effect` forbids the effect form, and an effect would also
   The header offers Update now when due. A sandbox also offers Suspend while
   awake, Resume while suspended, Start while stopped, or Repair setup when
   settings did not apply. Other lifecycle and maintenance actions are in More.
-  CLI-floor remedies stay on Updates.
+  CLI-floor remedies stay on Overview.
 
   Exceptions sit below the state: offline, update required, settings failure,
   out of credits with whose credits ran out and the removal date, withdrawal and update progress.
-  The Environment row is omitted when the host is not usable, there is no
-  client, the status read is unsupported or failed, or the binding read is
-  unsupported or failed. When it shows, the label is **Environment** and
-  Details stays beside the description. A team binding is a disabled select
-  whose value is the team name and whose description is "Runs the team's
-  settings." A personal or local host is a select. Its description is "Runs
-  Personal" or "Runs its own settings, not in Personal yet." The options are
-  **Personal** (detail "Runs Personal") and the host's own name with a
-  **Local** badge, tooltip "Settings on this computer only", detail "its own
-  settings, not in Personal yet." Choosing Personal opens the move; choosing
-  the local option opens stop sharing. A move in progress keeps a disabled
-  **Personal**; a stopped move keeps a disabled select of the host's name.
+  The Environment row is a sentence plus a Move button, not a select. On a
+  computer it is `HostEnvironmentSection`: **Move to Personal…** while the
+  host is local, **Move to…** while it is on Personal. Both call
+  `openMoveDialog`. The Move button is hidden on a local host while
+  `useLocalUpgradeCardShown` is true. An offline computer that is not a
+  sandbox shows **Move when online** (disabled), except a team computer,
+  which still offers **Move to…**. A sandbox draws the row with no Move
+  button. Remote access is the sentence under that row ("Reach {host} from
+  your other devices", or the team members sentence), not a switch. There is
+  no Name row; the host header keeps the name.
   Out of credits sits beside a frozen sandbox's lifecycle state. The separate
   Runs line is gone.
 
-  **Installation · Updates · Data · Ports** come first. **Secrets** appears
-  for sandboxes and for connected computers with a confirmed environment.
-  **Costs** appears only for sandboxes. **Mobile simulators** comes last.
-  A sandbox host's Installation opens with a titled **Sandbox** group (size, region
+  The permanent tabs (`HOST_OVERVIEW_TABS`) are Overview, Providers, Variables
+  & shell, Worktrees, Ports, Simulators, Data and Diagnostics. The page opens
+  on Overview (`DEFAULT_HOST_OVERVIEW_TAB`). Providers and Variables are
+  omitted when the host's settings are its own (no environment id), including
+  a Local row, so six tabs show; a host bound to an environment shows all
+  eight. Secrets and Costs are not tabs. A sandbox's secrets and costs, and a
+  connected computer's inventory, render inside Overview. Providers and
+  Variables are filled by T7; until then those tabs are stubs.
+  A sandbox host's Overview opens with a titled **Sandbox** group (size, region
   when known, the other rate — awake rate while resting, storage rate
   otherwise — idle policy including what a suspend keeps, last active,
   and, on a team sandbox, created by, plus the team pod's
   room line). On a sandbox, Secrets keeps grants, readiness and network
   events, and **Manage** opens that environment's Secrets page.
-  Only a registry-confirmed computer starts the additional inventory reads.
+  Overview mounts a computer's inventory on open, so the names read starts
+  with the page rather than on a Secrets tab. Only a registry-confirmed
+  computer starts those reads.
   A sandbox keeps its own panel even while its summary is pending. An unknown
   kind starts no inventory reads. On first visit to Secrets, the signed-in
   viewer's environment host list must also identify the selected host as a
@@ -6849,9 +6876,8 @@ set-state-in-effect` forbids the effect form, and an effect would also
     changes or the page closes; unvisited bodies do not mount.
   - **Every tab, every state.** The tabs that exist for that host render in
     every state - connecting, restarting to finish an update, unreachable,
-    stopped, not installed, update required. Sandboxes keep Secrets and
-    Costs in every state. A computer needs a current environment binding
-    to show Secrets. The header, the strip and
+    stopped, not installed, update required. Secrets and Costs are regions of
+    Overview, not their own tabs. The header, the strip and
     the bar sit outside anything that withholds a body, and each body decides
     what it can show (the per-region `usable` gates it carried before the
     split). While the host connects, Updates shows the version list's loading
@@ -6862,23 +6888,25 @@ set-state-in-effect` forbids the effect form, and an effect would also
     The two page states with NO header and no tabs are unchanged too - a host
     removed from the account while you look at it, and an account with no
     host but Traycer installed (`LocalRecoveryDangerZone`).
-  - **Tab state.** Every host opens on Installation
+  - **Tab state.** Every host opens on Overview
     (`DEFAULT_HOST_OVERVIEW_TAB`). An explicit selection carries across host
-    changes. While the selected tab is unavailable, the page shows Installation.
-    `OpenSettingsModalOpts.tab` opens the named tab (read through
-    `useSettingsOpenIntent("host")`, acknowledged with
+    changes. While the stored tab has no trigger on this host (Providers or
+    Variables on a host with no environment id), the bar shows Overview and
+    does not write that fallback back. `OpenSettingsModalOpts.tab` opens the
+    named tab (read through `useSettingsOpenIntent("host")`, acknowledged with
     `acknowledgeSettingsOpenIntent`, and its `hostId` carried into the
     Settings scope before paint, as Permissions does); a tab this page does
-    not have is ignored, except a RETIRED name, which selects its replacement
-    (`hostOverviewTabForIntent`: `"status"` opens Updates, and `"sandbox"`
-    opens Installation). The four links
+    not have is ignored and the intent is still spent, except a retired name,
+    which selects Overview (`hostOverviewTabForIntent`: `installation`,
+    `updates`, `secrets`, `costs`, `status`, `sandbox` and `access`). The four links
     into `section: "host"` (the resource monitor's and the rate-limit
     popover's Manage hosts, the composer's host section, the chat tile's host
-    update) name `tab: "updates"`, so an Overview already open on another tab
-    comes back to the version and the update answer, on the same host or a
-    new one - a link with no tab arms no intent and would leave the tab where
-    it was. A settings-search landing on a tab's anchor switches to it during
-    render (`hostOverviewTabForAnchor`); a page result moves nothing. Nothing
+    update) name `tab: "updates"`. That name is retired, so the intent opens
+    Overview, where the version and the update answer now live. A link with
+    no tab arms no intent and leaves the tab where it was. A settings-search
+    landing on a tab's anchor switches to it during render
+    (`hostOverviewTabForAnchor`); the old Installation and Updates anchors
+    open Overview, and a page result moves nothing. Nothing
     switches tabs by itself, and nothing inside the page selects a tab: the
     strip is on every tab, and the version list is directly under the version
     card. The selected tab is held by `HostSettingsPanel`
@@ -7951,7 +7979,10 @@ set-state-in-effect` forbids the effect form, and an effect would also
     the Traycer CLI (web, mobile) never got a reduced page and still do not:
     with the console gone, every shell renders the same RPC Overview.
 
-- **Diagnostics is TWO panels**, split 2026-08-14. Both render a **Log detail**
+- **Diagnostics** split in 2026-08-14, and the host half is now the
+  Diagnostics tab of Hosts. `/settings/diagnostics` arms that tab and redirects
+  to `/settings/host`. Application Diagnostics (`app-diagnostics`) stays its
+  own section. Both still render a **Log detail**
   `SettingsGroup` and a **Recent logs** viewer that may use the remaining height
   - a design pass (`settings-related-panels-core-flows` artifact) separated
     capture controls from the evidence viewer and added a reset reminder.
@@ -7990,7 +8021,7 @@ level`, `Host log level` and the host's log tails described the selected host.
   diagnostics are available on the desktop app.", and no placeholder cards. A
   bridge that is present still draws only its own group.
 
-- `Diagnostics` (Host, `diagnostics-settings-panel.tsx`) `CLI log level`,
+- `Diagnostics` (Hosts ▸ Diagnostics, `diagnostics-settings-panel.tsx`) `CLI log level`,
   `Host log level` and that host's own log files, over its
   `config.logLevels.*` / `diagnostics.logs.*` RPCs. Each row arrives as a
   `LogLevelControl` carrying its row definition and with its transport already

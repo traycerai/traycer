@@ -53,7 +53,10 @@ import {
   withOverlayCleared,
   type SystemTabOverlayView,
 } from "@/lib/system-tab-overlay-search";
-import type { SettingsSectionId } from "@/lib/settings-sections";
+import {
+  RETIRED_SECTION_HOST_TABS,
+  type SettingsSectionId,
+} from "@/lib/settings-sections";
 import {
   armHistoryModalScope,
   useHistoryModalScopeStore,
@@ -105,8 +108,20 @@ export function useSystemTabModalActions(): SystemTabModalActions {
   const router = useRouter();
 
   const openSettings = useCallback(
-    (opts: OpenSettingsModalOpts) => {
+    (rawOpts: OpenSettingsModalOpts) => {
       noteSystemModalRequest();
+      const retiredHostTab =
+        rawOpts.section === null
+          ? undefined
+          : RETIRED_SECTION_HOST_TABS[rawOpts.section];
+      const opts: OpenSettingsModalOpts =
+        retiredHostTab === undefined
+          ? rawOpts
+          : {
+              ...rawOpts,
+              section: "host",
+              tab: rawOpts.tab ?? retiredHostTab,
+            };
       // The tab and draft ride a one-shot store rather than either navigation
       // below, because only the phone's is a route: armed first, so the page
       // reads the same intent whichever surface mounts it. A call with

@@ -2,6 +2,8 @@ import { useEffect, useState, type ReactNode } from "react";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
 import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
+import { useEnvironmentReachLine } from "@/components/settings/environment/environment-reach-line";
+import { SetForOneHostButton } from "@/components/settings/environment/environment-host-controls";
 import { SkillsLocalSettingsPanel } from "@/components/settings/panels/providers-settings-panel";
 import { CloudPageFrame } from "@/components/settings/personal/personal-page-frame";
 import { usePersonalEnvironment } from "@/hooks/environment/use-addressed-environment";
@@ -84,8 +86,28 @@ function TeamSkillsSettingsPage(props: {
       />
     );
   }
+  if (
+    stored !== null &&
+    !stored.environment.personal &&
+    stored.environment.environmentId === props.sidebarPick.environmentId
+  ) {
+    return (
+      <PickedSkillsPage
+        key={`${userId ?? ""}:${stored.environment.environmentId}`}
+        pick={stored}
+        syncToStore={false}
+      />
+    );
+  }
   return (
-    <SkillsPageShell actions={undefined}>
+    <SkillsPageShell
+      actions={
+        <div className="flex items-center gap-2">
+          <SkillsPageMenu />
+          <AddSkillButton onAdd={null} />
+        </div>
+      }
+    >
       <CloudPageFrame
         key={props.sidebarPick.environmentId}
         section="skills"
@@ -180,43 +202,87 @@ function PickedSkillsPage(props: {
   const adding = canAdd && addingIn === environmentId;
   if (addingIn !== null && !adding) setAddingIn(null);
   return (
+    <CloudPageFrame
+      key={environmentId}
+      section="skills"
+      pick={environmentPickFor(environment)}
+      target={
+        environment.personal
+          ? { kind: "personal" }
+          : { kind: "team", environmentId }
+      }
+    >
+      <PickedSkillsPageShell
+        pick={props.pick}
+        canAdd={canAdd}
+        adding={adding}
+        onAdd={() => setAddingIn(environmentId)}
+        onCloseAdd={() => setAddingIn(null)}
+      />
+    </CloudPageFrame>
+  );
+}
+
+function PickedSkillsPageShell(props: {
+  readonly pick: SkillsPick;
+  readonly canAdd: boolean;
+  readonly adding: boolean;
+  readonly onAdd: () => void;
+  readonly onCloseAdd: () => void;
+}): ReactNode {
+  const reachLine = useEnvironmentReachLine(null);
+  return (
     <SkillsPageShell
+      description={reachLine}
       actions={
         <div className="flex items-center gap-2">
+          {props.pick.kind === "environment" ? (
+            <SetForOneHostButton
+              tab="providers"
+              providerId={null}
+              segment="skills"
+              focusKey={null}
+              returnTo={{
+                section: "skills",
+                label: "Skills",
+                providerId: null,
+              }}
+              scope={{
+                kinds: ["skill_provider_toggle", "host_skill"],
+                exactKey: null,
+                keyPrefix: null,
+                keys: null,
+                envOs: null,
+              }}
+              hostFilterLabel="Skills"
+              providerOff={false}
+              providerDisplayName={null}
+              selectedOs="any"
+            />
+          ) : null}
           <SkillsPageMenu />
-          <AddSkillButton
-            onAdd={canAdd ? () => setAddingIn(environmentId) : null}
-          />
+          <AddSkillButton onAdd={props.canAdd ? props.onAdd : null} />
         </div>
       }
     >
       <SkillsPicker pick={props.pick} onPick={chooseSkillsPick} />
-      <CloudPageFrame
-        key={environmentId}
-        section="skills"
-        pick={environmentPickFor(environment)}
-        target={
-          environment.personal
-            ? { kind: "personal" }
-            : { kind: "team", environmentId }
-        }
-      >
-        <SkillsForPick pick={props.pick} onPick={chooseSkillsPick} />
-        {adding ? (
-          <AddSkillDialog pick={props.pick} onClose={() => setAddingIn(null)} />
-        ) : null}
-      </CloudPageFrame>
+      <SkillsForPick pick={props.pick} onPick={chooseSkillsPick} />
+      {props.adding ? (
+        <AddSkillDialog pick={props.pick} onClose={props.onCloseAdd} />
+      ) : null}
     </SkillsPageShell>
   );
 }
 
 function SkillsPageShell(props: {
+  readonly description?: string | null;
   readonly actions: ReactNode;
   readonly children: ReactNode;
 }): ReactNode {
   return (
     <SettingsPanelShell
       title="Skills"
+      description={props.description ?? undefined}
       titleInfo={
         <InfoTip
           label="Instructions agents follow for a kind of task."

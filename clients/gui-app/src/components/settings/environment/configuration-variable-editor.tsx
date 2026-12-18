@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from "react";
+import { isAllOs } from "@traycer-clients/shared/environment/configuration-item-os";
 import type { EnvironmentOs } from "@traycer/protocol/host/environment-schemas";
 import { useEnvironmentCloud } from "@/hooks/environment/use-environment-cloud";
 import { configurationTextValueSchema } from "@/hooks/environment/team/configuration-item-values";
@@ -12,7 +13,6 @@ import {
   configurationItemDraft,
   failureInScope,
   pendingWriteInScope,
-  renamedRow,
   sameConfigurationItemAddress,
   textWriteScope,
   type ConfigurationItemWrite,
@@ -46,11 +46,7 @@ function pendingForRow(
   pending: PendingItemWrite | null,
   item: ConfigurationItem,
 ): PendingItemWrite | null {
-  return pending !== null &&
-    sameConfigurationItemAddress(
-      renamedRow(pending.write) ?? pending.write,
-      item,
-    )
+  return pending !== null && sameConfigurationItemAddress(pending.write, item)
     ? pending
     : null;
 }
@@ -59,11 +55,7 @@ function failureForRow(
   failure: ConfigurationItemWriteFailure | null,
   item: ConfigurationItem,
 ): ConfigurationItemWriteFailure | null {
-  return failure !== null &&
-    sameConfigurationItemAddress(
-      renamedRow(failure.write) ?? failure.write,
-      item,
-    )
+  return failure !== null && sameConfigurationItemAddress(failure.write, item)
     ? failure
     : null;
 }
@@ -318,9 +310,7 @@ function serviceRow(
       draft !== null,
     ]),
     osLabel:
-      props.os === "any" && item.os !== null && item.os !== "any"
-        ? OS_LABELS[item.os]
-        : null,
+      isAllOs(props.os) && !isAllOs(item.os) ? OS_LABELS[item.os] : null,
     draft:
       draft === null
         ? null

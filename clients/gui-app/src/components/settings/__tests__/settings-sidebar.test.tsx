@@ -105,6 +105,24 @@ vi.mock(
       state: "ready",
       retry: () => undefined,
     }),
+    // The Hosts row's count reads this. The module mock replaces the whole
+    // module, so a missing export throws and the error boundary replaces
+    // the rail. "loading" draws no count, which is what these cases assert.
+    useHostsRunningConfiguration: () => ({
+      hosts: [],
+      state: "loading",
+      retry: () => undefined,
+    }),
+    useHostsRunningConfigurationRead: () => ({
+      membership: {
+        hosts: [],
+        state: "loading",
+        retry: () => undefined,
+      },
+      listEntryHash: null,
+      refusalIdentity: null,
+      refusalCount: 0,
+    }),
   }),
 );
 vi.mock("@/hooks/environment/use-environment-list-query", () => ({
@@ -325,9 +343,8 @@ describe("<SettingsSidebar /> leader hints", () => {
     ).toBeDefined();
   });
 
-  // Application Diagnostics needs a desktop bridge. The host group's
-  // Diagnostics row is a different section and stays; the two links share
-  // the accessible name, so the row is the app-diagnostics test id.
+  // Application Diagnostics needs a desktop bridge. Host Diagnostics is a tab
+  // of Hosts, not a sidebar row, so the rail has no "Diagnostics" link here.
   it("omits the Application Diagnostics entry in the installed mobile app", async () => {
     setMobileApp(true);
     const router = buildRouter("/settings/general");
@@ -338,10 +355,9 @@ describe("<SettingsSidebar /> leader hints", () => {
     );
 
     expect(await screen.findByRole("link", { name: "General" })).toBeDefined();
-    const diagnostics = screen.getAllByRole("link", { name: "Diagnostics" });
-    expect(diagnostics.map((link) => link.getAttribute("href"))).toEqual([
-      "/settings/diagnostics",
-    ]);
+    expect(screen.queryAllByRole("link", { name: "Diagnostics" })).toHaveLength(
+      0,
+    );
   });
 
   it("renders the Application Diagnostics entry on other builds", async () => {
@@ -357,14 +373,12 @@ describe("<SettingsSidebar /> leader hints", () => {
     const diagnostics = screen.getAllByRole("link", { name: "Diagnostics" });
     expect(diagnostics.map((link) => link.getAttribute("href"))).toEqual([
       "/settings/app-diagnostics",
-      "/settings/diagnostics",
     ]);
   });
 
-  // The machine console is labelled "Overview" now - it sits under the host
-  // switcher, which supplies the machine's name, so repeating "Host" in the
-  // entry would name the container twice. Its `id` and route are unchanged.
-  it("renders the machine Overview entry and not the legacy Service entry", async () => {
+  // Personal's rail calls the page Hosts. The id and route stay `host`.
+  // A Local pick relabels the same row "Host".
+  it("renders the Hosts entry and not the legacy Service entry", async () => {
     const router = buildRouter("/settings/general");
     render(
       <KeybindingProvider router={router}>
@@ -372,11 +386,12 @@ describe("<SettingsSidebar /> leader hints", () => {
       </KeybindingProvider>,
     );
 
-    expect(await screen.findByRole("link", { name: "Overview" })).toBeDefined();
+    expect(await screen.findByRole("link", { name: "Hosts" })).toBeDefined();
     expect(screen.queryByRole("link", { name: "Service" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "Overview" })).toBeNull();
   });
 
-  it("Overview entry links to /settings/host", async () => {
+  it("Hosts entry links to /settings/host", async () => {
     const router = buildRouter("/settings/general");
     render(
       <KeybindingProvider router={router}>
@@ -385,7 +400,7 @@ describe("<SettingsSidebar /> leader hints", () => {
     );
 
     const link = await screen.findByRole<HTMLAnchorElement>("link", {
-      name: "Overview",
+      name: "Hosts",
     });
     expect(link.getAttribute("href")).toBe("/settings/host");
   });
@@ -501,12 +516,10 @@ describe("<SettingsSidebar /> leader hints", () => {
     expect(screen.getByTestId("settings-section-digit-1")).toBeDefined();
   });
 
-  // Guards the `requiresLocalHost` removal: Shell and Diagnostics used to be
-  // dimmed for a remote host (the on-disk config store the local CLI bridge
-  // read could only ever describe THIS computer). `config.*` / `diagnostics.*`
-  // made both sections work for whichever host the picker names, so a remote
-  // pick must render them identically to any other always-available section.
-  it("does not dim the Shell and Diagnostics rows while a remote host is scoped", async () => {
+  // Guards the `requiresLocalHost` removal: Shell used to be dimmed for a
+  // remote host. Host Diagnostics is no longer a sidebar row. A remote pick
+  // must render Shell like any other always-available section.
+  it("does not dim the Shell row while a remote host is scoped", async () => {
     const { hostScopeOptionFixture } =
       await import("@/components/settings/host-scope/host-scope-fixture");
     scopeOverrides.current = {
@@ -525,21 +538,13 @@ describe("<SettingsSidebar /> leader hints", () => {
     );
 
     const shellLink = await screen.findByTestId("settings-sidebar-item-shell");
-    const diagnosticsLink = screen.getByTestId(
-      "settings-sidebar-item-diagnostics",
-    );
-    // Neither active (not the current route) - so an undimmed, inactive row
-    // is exactly the plain `text-foreground/70` class every other section's
-    // inactive row carries, not a dimmed variant of it.
-    for (const link of [shellLink, diagnosticsLink]) {
-      expect(link.className).not.toContain("text-foreground/40");
-      expect(link.className).toContain("text-foreground/70");
-    }
-    // Deliberately NOT `expect(shellLink.className).toBe(diagnosticsLink
-    // .className)`. The two assertions above already pin the property under
-    // test; whole-class-string equality additionally demands the two rows stay
-    // byte-identical forever, so any row-specific class either gains later
-    // would fail this test for a reason it does not care about.
+    expect(
+      screen.queryByTestId("settings-sidebar-item-diagnostics"),
+    ).toBeNull();
+    // Not the current route, so an undimmed inactive row is the plain
+    // `text-foreground/70` class every other inactive row carries.
+    expect(shellLink.className).not.toContain("text-foreground/40");
+    expect(shellLink.className).toContain("text-foreground/70");
   });
 });
 
@@ -754,6 +759,7 @@ const EXPECTED_SECTION_GROUPS: ReadonlyArray<
   ["notifications", "account"],
   ["delete-account", "account"],
   ["environments", "personal"],
+  ["host", "personal"],
   ["providers", "personal"],
   ["mcp-servers", "personal"],
   ["skills", "personal"],
@@ -768,21 +774,23 @@ const EXPECTED_SECTION_GROUPS: ReadonlyArray<
   ["members", "personal"],
   ["agent-definitions", "personal"],
   ["machine-setup", "personal"],
+  ["worktrees", "personal"],
+  ["diagnostics", "personal"],
   // Dev-only proof pages: offered whenever `import.meta.env.DEV` holds, which
   // is every vitest run, and withheld from production builds.
   ["dev-artifact-proof", "app"],
   ["dev-canvas-proof", "app"],
-  ["host", "host"],
-  ["worktrees", "host"],
-  ["diagnostics", "host"],
 ];
 
-/** The rail's rows by label between two group headings, in rail order. */
-function rowsBetween(heading: string, nextHeading: string): string[] {
+/** The rail's rows by label between a group heading and the next (or rail end), in rail order. */
+function rowsBetween(heading: string, nextHeading: string | null): string[] {
   const headings = Array.from(document.querySelectorAll("h2"));
   const from = headings.find((node) => node.textContent === heading);
-  const to = headings.find((node) => node.textContent === nextHeading);
-  if (from === undefined || to === undefined) {
+  const to =
+    nextHeading === null
+      ? null
+      : (headings.find((node) => node.textContent === nextHeading) ?? null);
+  if (from === undefined || (nextHeading !== null && to === null)) {
     throw new Error(`the ${heading} group did not render`);
   }
   return Array.from(
@@ -795,10 +803,14 @@ function rowsBetween(heading: string, nextHeading: string): string[] {
         (from.compareDocumentPosition(row) &
           Node.DOCUMENT_POSITION_FOLLOWING) !==
           0 &&
-        (to.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_PRECEDING) !==
-          0,
+        (to === null ||
+          (to.compareDocumentPosition(row) &
+            Node.DOCUMENT_POSITION_PRECEDING) !==
+            0),
     )
-    .map((row) => row.textContent);
+    .map(
+      (row) => row.querySelector("span.flex-1")?.textContent ?? row.textContent,
+    );
 }
 
 const GROUP_HEADING_BY_ID: Readonly<Record<SettingsSectionGroupId, string>> = {
@@ -806,7 +818,6 @@ const GROUP_HEADING_BY_ID: Readonly<Record<SettingsSectionGroupId, string>> = {
   app: "Application",
   personal: "Environment",
   account: "Account",
-  host: "Hosts",
 };
 
 describe("<SettingsSidebar /> scope groups", () => {
@@ -839,20 +850,18 @@ describe("<SettingsSidebar /> scope groups", () => {
     return aside;
   }
 
-  it("orders the groups Guide, Application, Account, Environment, Hosts", () => {
+  it("orders the groups Guide, Application, Account, Environment", () => {
     expect(SETTINGS_SECTION_GROUPS.map((group) => group.id)).toEqual([
       "guide",
       "app",
       "account",
       "personal",
-      "host",
     ]);
     expect(SETTINGS_SECTION_GROUPS.map((group) => group.label)).toEqual([
       "Guide",
       "Application",
       "Account",
       "Environment",
-      "Host",
     ]);
   });
 
@@ -877,12 +886,7 @@ describe("<SettingsSidebar /> scope groups", () => {
     const headings = Array.from(aside.querySelectorAll("h2")).map(
       (heading) => heading.textContent,
     );
-    expect(headings).toEqual([
-      "Application",
-      "Account",
-      "Environment",
-      "Hosts",
-    ]);
+    expect(headings).toEqual(["Application", "Account", "Environment"]);
   });
 
   it.each([true, false])(
@@ -926,6 +930,8 @@ describe("<SettingsSidebar /> scope groups", () => {
         "browser-agent-access",
         "notifications",
         "members",
+        "worktrees",
+        "diagnostics",
       ]);
       const expected = new Map<string, Array<string>>();
       for (const [id, group] of EXPECTED_SECTION_GROUPS) {
@@ -943,7 +949,7 @@ describe("<SettingsSidebar /> scope groups", () => {
     await renderRail();
 
     expect(rowsBetween("Account", "Environment")).not.toContain("Skills");
-    const environmentRows = rowsBetween("Environment", "Hosts");
+    const environmentRows = rowsBetween("Environment", null);
     expect(environmentRows.indexOf("Skills")).toBe(
       environmentRows.indexOf("Connectors") + 1,
     );
@@ -958,153 +964,23 @@ describe("<SettingsSidebar /> scope groups", () => {
     expect(screen.getByTestId("settings-sidebar-item-alerts")).toBeTruthy();
   });
 
-  it("renders the host picker once, after Account and Environment and before the host rows", async () => {
-    const aside = await renderRail();
+  it("replaces the retired host switcher and Worktrees/Diagnostics items with Hosts at the top of Environment", async () => {
+    await renderRail();
 
-    const pickers = screen.getAllByTestId("settings-host-switcher");
-    expect(pickers).toHaveLength(1);
-    const picker = pickers[0];
-    expect(picker.textContent).toBe("host-a");
+    expect(screen.queryByTestId("settings-host-switcher")).toBeNull();
+    expect(screen.queryByTestId("settings-sidebar-item-worktrees")).toBeNull();
+    expect(
+      screen.queryByTestId("settings-sidebar-item-diagnostics"),
+    ).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Hosts" })).toBeNull();
+
     const follows = (earlier: HTMLElement, later: HTMLElement): boolean =>
       (earlier.compareDocumentPosition(later) &
         Node.DOCUMENT_POSITION_FOLLOWING) !==
       0;
-
-    for (const id of ["providers", "secrets", "devices"]) {
-      expect(
-        follows(screen.getByTestId(`settings-sidebar-item-${id}`), picker),
-        id,
-      ).toBe(true);
-    }
-    for (const id of ["host", "worktrees", "diagnostics"]) {
-      expect(
-        follows(picker, screen.getByTestId(`settings-sidebar-item-${id}`)),
-        id,
-      ).toBe(true);
-    }
-    expect(aside.contains(picker)).toBe(true);
-  });
-
-  it("keeps the Hosts group and introduces the rail picker", async () => {
-    const { hostScopeOptionFixture } =
-      await import("@/components/settings/host-scope/host-scope-fixture");
-    const member = hostScopeOptionFixture({
-      hostId: "host-member",
-      name: "Member computer",
-      isLocalMachine: false,
-      isActive: true,
-    });
-    const outside = hostScopeOptionFixture({
-      hostId: "host-outside",
-      name: "Other environment",
-      isLocalMachine: false,
-      isActive: false,
-    });
-    scopeOverrides.current = {
-      hosts: [member],
-      host: member,
-      hostId: member.hostId,
-    };
-    globalScopeOverrides.current = {
-      hosts: [member, outside],
-      host: member,
-      hostId: member.hostId,
-    };
-    await renderRail();
-
-    expect(screen.getByRole("heading", { name: "Hosts" })).not.toBeNull();
-    fireEvent.click(screen.getByTestId("settings-host-switcher"));
-    expect(
-      screen.getByRole("heading", { name: "Choose a host" }),
-    ).not.toBeNull();
-    expect(screen.queryByText("Look at another host")).toBeNull();
-    expect(
-      screen.getByTestId("settings-host-switcher-option-host-member"),
-    ).not.toBeNull();
-    expect(
-      screen.queryByTestId("settings-host-switcher-option-host-outside"),
-    ).toBeNull();
-  });
-
-  it("indents only the host rows under the picker, never Environment or Account", async () => {
-    await renderRail();
-
-    // The rows' own column is the nearest flex column around them; the host
-    // group's carries the indent that says "these are the picker's contents".
-    const columnOf = (id: string): HTMLElement => {
-      const column = screen
-        .getByTestId(`settings-sidebar-item-${id}`)
-        .closest<HTMLElement>("div.flex-col");
-      if (column === null) throw new Error(`no column around ${id}`);
-      return column;
-    };
-    for (const id of ["host", "worktrees", "diagnostics"]) {
-      expect(columnOf(id).className, id).toContain("ml-4");
-    }
-    for (const id of [
-      "general",
-      "providers",
-      "mcp-servers",
-      "skills",
-      "fallback",
-      "shell",
-      "agents",
-      "secrets",
-      "devices",
-      "usage",
-      "credits",
-      "permissions",
-      "sandboxes",
-    ]) {
-      expect(columnOf(id).className, id).not.toContain("ml-4");
-    }
-    // And the picker is not the container of any Environment or Account row.
-    const picker = screen.getByTestId("settings-host-switcher");
-    for (const id of ["providers", "devices", "credits"]) {
-      expect(
-        picker.contains(screen.getByTestId(`settings-sidebar-item-${id}`)),
-        id,
-      ).toBe(false);
-    }
-  });
-  describe("the Host group heading", () => {
-    async function showHost(activeName: string | null): Promise<void> {
-      const { hostScopeOptionFixture } =
-        await import("@/components/settings/host-scope/host-scope-fixture");
-      const shown = hostScopeOptionFixture({
-        hostId: "host-a",
-        name: "Computer A",
-        isLocalMachine: false,
-      });
-      scopeOverrides.current = {
-        client: null,
-        host: shown,
-        hosts: [shown],
-        isViewingActive: false,
-        activeHost:
-          activeName === null
-            ? null
-            : hostScopeOptionFixture({
-                hostId: "host-b",
-                name: activeName,
-                isLocalMachine: false,
-              }),
-      };
-      await renderRail();
-    }
-
-    it("omits the computer comparison when no computer serves the app", async () => {
-      await showHost(null);
-
-      expect(screen.queryByTestId("settings-host-viewing-note")).toBeNull();
-    });
-
-    it("does not compare the shown host with the app-wide host", async () => {
-      await showHost("Computer B");
-
-      expect(screen.queryByTestId("settings-host-viewing-note")).toBeNull();
-      expect(screen.getByRole("heading", { name: "Hosts" })).not.toBeNull();
-    });
+    const hostItem = screen.getByTestId("settings-sidebar-item-host");
+    const providersItem = screen.getByTestId("settings-sidebar-item-providers");
+    expect(follows(hostItem, providersItem)).toBe(true);
   });
 });
 
@@ -1140,10 +1016,11 @@ describe("<SettingsSidebar /> Environment pick", () => {
 
   /** The Environment group's rows by label, in rail order. */
   function environmentRows(): string[] {
-    return rowsBetween("Environment", "Hosts");
+    return rowsBetween("Environment", null);
   }
 
   const PERSONAL_ROWS = [
+    "Hosts",
     "Providers",
     "Connectors",
     "Skills",
@@ -1157,6 +1034,7 @@ describe("<SettingsSidebar /> Environment pick", () => {
   ];
 
   const LOCAL_ROWS = [
+    "Host",
     "Providers",
     "Connectors",
     "Skills",

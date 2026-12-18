@@ -755,7 +755,7 @@ export function describeSweep(
       (only === null || only.includes(section.id)),
   );
   const groupOf = new Map(SETTINGS_SECTIONS.map((s) => [s.id, s.group]));
-  const scoped = groups.includes("personal") || groups.includes("host");
+  const scoped = groups.includes("personal");
 
   registerSweepHarness(shell);
 
@@ -764,12 +764,7 @@ export function describeSweep(
       if (scenario.kind !== "window" && !scoped) continue;
       for (const section of sections) {
         const group = groupOf.get(section.id);
-        if (
-          scenario.kind !== "window" &&
-          group !== "personal" &&
-          group !== "host"
-        )
-          continue;
+        if (scenario.kind !== "window" && group !== "personal") continue;
         it(`${section.id} with ${scenario.name} sends no computer-only method to Traycer cloud`, async () => {
           applyScenario(scenario);
           expectNullBoundReads(section.id);
@@ -794,15 +789,18 @@ export function describeSweep(
           if (scenario.kind === "window") {
             expect(errorLines(text), readSummary().join("\n")).toEqual([]);
           }
-          // A computer's own section (the Host group) held on an unreachable
-          // computer keeps its place - the gate's notice, the page's own
-          // "can't reach" line or "Connect a computer" - and never draws an
-          // error line.
+          // A Host page on an unreachable computer keeps its place and never
+          // draws an error line. A Local pick keeps the gate notice, the
+          // page's own "can't reach" line, or "Connect a computer". A
+          // Personal pick with more than one computer keeps the Hosts list.
           if (scenario.kind !== "window" && !scenario.reachable) {
-            if (group === "host") {
+            if (section.id === "host") {
               expect(text).not.toMatch(ERROR_LINE);
               const inPlace =
                 view.container.querySelector(IN_PLACE_STATE) !== null ||
+                view.container.querySelector(
+                  '[data-testid="hosts-list-pane"]',
+                ) !== null ||
                 CANT_REACH.test(text) ||
                 screen.queryByRole("button", { name: "Connect a computer" }) !==
                   null;

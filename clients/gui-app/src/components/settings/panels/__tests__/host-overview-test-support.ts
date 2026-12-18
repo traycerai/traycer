@@ -233,15 +233,29 @@ export function ExternalHostRestartTrigger(props: {
  * happened, the same "looks settled, isn't" trap the `⋯` menu helper's own
  * comment warns about for a menu item.
  */
+export type SelectableHostOverviewTab =
+  | HostOverviewTab
+  | "updates"
+  | "installation"
+  | "secrets"
+  | "costs";
+
 export async function selectHostOverviewTab(
-  tab: HostOverviewTab,
+  tab: SelectableHostOverviewTab,
 ): Promise<void> {
-  const trigger = await screen.findByTestId(`host-overview-tab-${tab}`);
+  const resolvedTab: HostOverviewTab =
+    tab === "updates" ||
+    tab === "installation" ||
+    tab === "secrets" ||
+    tab === "costs"
+      ? "overview"
+      : tab;
+  const trigger = await screen.findByTestId(`host-overview-tab-${resolvedTab}`);
   fireEvent.mouseDown(trigger, { button: 0 });
   await waitFor(() => {
-    const pane = screen.getByTestId(`host-overview-tab-panel-${tab}`);
+    const pane = screen.getByTestId(`host-overview-tab-panel-${resolvedTab}`);
     if (pane.getAttribute("data-state") !== "active") {
-      throw new Error(`tab "${tab}" did not become active`);
+      throw new Error(`tab "${resolvedTab}" did not become active`);
     }
   });
 }

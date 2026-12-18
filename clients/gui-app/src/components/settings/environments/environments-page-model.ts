@@ -583,7 +583,6 @@ export function resolveTargetSectionForEnvironmentSwitch(
     (section) => section.id === returnSection,
   );
   if (targetEnv.kind === "local") {
-    if (entry?.group === "host") return returnSection;
     if (
       entry?.group === "personal" &&
       environmentSectionShown(targetEnv, returnSection)
@@ -593,8 +592,7 @@ export function resolveTargetSectionForEnvironmentSwitch(
     return "host";
   }
   if (
-    entry !== undefined &&
-    (entry.group === "personal" || entry.group === "host") &&
+    entry?.group === "personal" &&
     environmentSectionShown(targetEnv, returnSection)
   ) {
     return returnSection;

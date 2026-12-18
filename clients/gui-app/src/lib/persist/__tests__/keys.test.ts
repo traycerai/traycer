@@ -37,6 +37,10 @@ describe("persist key builders — output-preserving against current source", ()
   it("emits the current localStorage key for each static store", () => {
     // Source: src/stores/onboarding/onboarding-store.ts
     expect(persistKey("onboarding")).toBe("traycer-gui-app:onboarding");
+    // Source: src/stores/settings/one-plan-move-store.ts
+    expect(persistKey("one-plan-kept-local")).toBe(
+      "traycer-gui-app:one-plan-kept-local",
+    );
     // Source: src/stores/command-palette/command-palette-store.ts
     expect(persistKey("command-palette")).toBe(
       "traycer-gui-app:command-palette",

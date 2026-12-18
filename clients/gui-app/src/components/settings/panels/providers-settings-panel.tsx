@@ -173,8 +173,6 @@ type ProviderId = ProviderCliState["providerId"];
 import { useConfigurationSource } from "@/components/settings/environment/configuration-source";
 import { EnvironmentProviderSource } from "@/components/settings/environment/environment-provider-source";
 import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
-import { EnvironmentProviderMcpTab } from "@/components/settings/environment/environment-provider-mcp-tab";
-import { ConfigurationSourceBoundary } from "@/components/settings/environment/configuration-source-boundary";
 import { ProvidersDeepLink } from "./providers-deep-link";
 
 type ProviderProfile = ProviderCliState["profiles"][number];
@@ -1718,6 +1716,7 @@ function ProviderDetail({
         inertTabs={detailPaneInert ? tabs.filter((tab) => tab !== "usage") : []}
         offHintNamesKey
         canEnable
+        environmentName={null}
         renderSection={(tab) => (
           <ProviderTabBody
             tab={tab}
@@ -1944,7 +1943,6 @@ function ProviderMcpTabBody(props: {
   readonly accountContext: AntigravityAccountTabContext | null;
 }): ReactNode {
   const { state, accountContext } = props;
-  const personal = useEnvironmentPick().kind === "personal";
   const mcp = state.nativeCapabilities.mcp;
   if (mcp === null) {
     return (
@@ -1954,12 +1952,6 @@ function ProviderMcpTabBody(props: {
       />
     );
   }
-  if (personal)
-    return (
-      <ConfigurationSourceBoundary target={{ kind: "personal" }} section={null}>
-        <EnvironmentProviderMcpTab providerId={state.providerId} />
-      </ConfigurationSourceBoundary>
-    );
   return (
     <ProviderMcpTab
       providerId={state.providerId}

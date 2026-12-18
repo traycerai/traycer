@@ -1,0 +1,580 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  buildHostsListPresentation,
+  buildHostsPageRows,
+  type BuildHostsPageRowsInput,
+  type HostListRowItem,
+  type HostsListPresentation,
+} from "@/components/settings/hosts/hosts-page-model";
+import { HostsListPane } from "@/components/settings/hosts/hosts-list";
+import type { EnvironmentHostRecordV13 } from "@traycer/protocol/host/environment/contracts";
+
+const HOST_COUNT = 283;
+const ROW_ESTIMATE_PX = 36;
+
+function computerRow(
+  hostId: string,
+  name: string,
+  hasDifferences: boolean,
+): HostListRowItem {
+  return {
+    hostId,
+    name,
+    shortId: hostId.slice(0, 4),
+    isDuplicateName: false,
+    displayLabel: name,
+    kind: "computer",
+    isStillLocal: false,
+    isThisMac: false,
+    platformLabel: "macOS",
+    dotTone: "online",
+    isOnline: true,
+    statusWord: null,
+    sandboxState: null,
+    sandboxBucket: null,
+    isAutomationSandbox: false,
+    sandboxSummary: null,
+    currentVersion: "1.0.0",
+    desiredVersion: null,
+    latestAvailableVersion: null,
+    updatesExternallyManaged: false,
+    policyRoute: { kind: "registry" },
+    canUpdate: false,
+    isQueuedForUpdate: false,
+    overrideEntries: [],
+    hasDifferences,
+  };
+}
+
+function manyComputers(count: number): HostListRowItem[] {
+  const hosts: HostListRowItem[] = [];
+  for (let index = 0; index < count; index += 1) {
+    const hostId = `h${String(index).padStart(3, "0")}`;
+    hosts.push(computerRow(hostId, `Computer ${hostId}`, false));
+  }
+  return hosts;
+}
+
+function present(input: {
+  readonly envHosts: readonly HostListRowItem[];
+  readonly stillLocalHosts: readonly HostListRowItem[];
+  readonly query: string;
+  readonly differs: boolean;
+  readonly localOfflineShown: boolean;
+}): HostsListPresentation {
+  return buildHostsListPresentation({
+    envName: "Personal",
+    envHosts: input.envHosts,
+    stillLocalHosts: input.stillLocalHosts,
+    query: input.query,
+    differs: input.differs,
+    hostFilter: null,
+    hostFilterLabel: null,
+    stickHostId: null,
+    summaryByHostId: new Map(),
+    listSegment: "computers",
+    suspendedExpanded: false,
+    offlineShown: 0,
+    localOfflineShown: input.localOfflineShown,
+  });
+}
+
+function renderPane(
+  presentation: HostsListPresentation,
+  extra: {
+    readonly query: string;
+    readonly differs: boolean;
+    readonly reveal: { readonly hostId: string; readonly at: number } | null;
+    readonly onQueryChange: (query: string) => void;
+    readonly onToggleDiffers: () => void;
+    readonly onShowLocalOffline: () => void;
+  },
+): void {
+  render(
+    <HostsListPane
+      presentation={presentation}
+      selectedHostId={null}
+      query={extra.query}
+      differs={extra.differs}
+      listSegment="computers"
+      canEdit
+      reveal={extra.reveal}
+      onQueryChange={extra.onQueryChange}
+      onToggleDiffers={extra.onToggleDiffers}
+      onClearHostFilter={() => undefined}
+      onSelectListSegment={() => undefined}
+      onSelectHost={() => undefined}
+      onExpandSuspended={() => undefined}
+      onShowMoreOffline={() => undefined}
+      onShowLocalOffline={extra.onShowLocalOffline}
+      onOpenRemoveOffline={() => undefined}
+    />,
+  );
+}
+
+function hostButtons(): HTMLButtonElement[] {
+  return [
+    ...document.querySelectorAll<HTMLButtonElement>(
+      "button[data-testid^='hosts-list-row-h']",
+    ),
+  ];
+}
+
+function readScrollTop(parts: readonly unknown[]): number | null {
+  const first = parts[0];
+  if (typeof first === "object" && first !== null && "top" in first) {
+    const top = first.top;
+    return typeof top === "number" ? top : null;
+  }
+  const second = parts[1];
+  return typeof second === "number" ? second : null;
+}
+
+function restoreProperty(
+  target: object,
+  key: string,
+  previous: PropertyDescriptor | undefined,
+): void {
+  if (previous === undefined) {
+    Reflect.deleteProperty(target, key);
+    return;
+  }
+  Object.defineProperty(target, key, previous);
+}
+
+function isScrollPane(element: HTMLElement): boolean {
+  return element.getAttribute("data-testid") === "hosts-virtual-scroll";
+}
+
+function elementExtent(element: HTMLElement, axis: "width" | "height"): number {
+  if (axis === "width") {
+    return 280;
+  }
+  return isScrollPane(element) ? 640 : 36;
+}
+
+function contentHeight(element: HTMLElement): number {
+  const child = element.firstElementChild;
+  if (child instanceof HTMLElement) {
+    const parsed = Number.parseFloat(child.style.height);
+    if (Number.isFinite(parsed) && parsed > 0) {
+      return parsed;
+    }
+  }
+  return 640;
+}
+
+function installScrollExtent(
+  key: "clientHeight" | "scrollHeight",
+): PropertyDescriptor | undefined {
+  const previous = Object.getOwnPropertyDescriptor(HTMLElement.prototype, key);
+  Object.defineProperty(HTMLElement.prototype, key, {
+    configurable: true,
+    get(this: HTMLElement): number {
+      if (!isScrollPane(this)) {
+        return 36;
+      }
+      return key === "clientHeight" ? 640 : contentHeight(this);
+    },
+  });
+  return previous;
+}
+
+function installAxis(
+  key: "offsetWidth" | "offsetHeight",
+  axis: "width" | "height",
+): PropertyDescriptor | undefined {
+  const previous = Object.getOwnPropertyDescriptor(HTMLElement.prototype, key);
+  Object.defineProperty(HTMLElement.prototype, key, {
+    configurable: true,
+    get(this: HTMLElement): number {
+      return elementExtent(this, axis);
+    },
+  });
+  return previous;
+}
+
+function installVirtualLayout(scrollTops: number[]): () => void {
+  const previousRect = Object.getOwnPropertyDescriptor(
+    Element.prototype,
+    "getBoundingClientRect",
+  );
+  const previousScrollTo = Object.getOwnPropertyDescriptor(
+    HTMLElement.prototype,
+    "scrollTo",
+  );
+  const previousWidth = installAxis("offsetWidth", "width");
+  const previousHeight = installAxis("offsetHeight", "height");
+  const previousClientHeight = installScrollExtent("clientHeight");
+  const previousScrollHeight = installScrollExtent("scrollHeight");
+  Object.defineProperty(Element.prototype, "getBoundingClientRect", {
+    configurable: true,
+    writable: true,
+    value(this: Element): DOMRect {
+      const height =
+        this.getAttribute("data-testid") === "hosts-virtual-scroll" ? 640 : 36;
+      return new DOMRect(0, 0, 280, height);
+    },
+  });
+  Object.defineProperty(HTMLElement.prototype, "scrollTo", {
+    configurable: true,
+    writable: true,
+    value(this: HTMLElement, ...parts: readonly unknown[]): void {
+      const top = readScrollTop(parts);
+      if (top === null || this.scrollTop === top) {
+        return;
+      }
+      scrollTops.push(top);
+      this.scrollTop = top;
+      this.dispatchEvent(new Event("scroll"));
+    },
+  });
+  return () => {
+    restoreProperty(Element.prototype, "getBoundingClientRect", previousRect);
+    restoreProperty(HTMLElement.prototype, "scrollTo", previousScrollTo);
+    restoreProperty(HTMLElement.prototype, "offsetWidth", previousWidth);
+    restoreProperty(HTMLElement.prototype, "offsetHeight", previousHeight);
+    restoreProperty(
+      HTMLElement.prototype,
+      "clientHeight",
+      previousClientHeight,
+    );
+    restoreProperty(
+      HTMLElement.prototype,
+      "scrollHeight",
+      previousScrollHeight,
+    );
+  };
+}
+
+let scrollTops: number[] = [];
+let restoreLayout: (() => void) | null = null;
+
+function record(input: {
+  readonly hostId: string;
+  readonly hostLabel: string;
+  readonly overrideCount: number;
+}): EnvironmentHostRecordV13 {
+  return {
+    hostId: input.hostId,
+    hostLabel: input.hostLabel,
+    hostPlatform: "darwin",
+    enrolledByUserId: "user-1",
+    kind: "personal",
+    boundAt: 1,
+    reachable: true,
+    lastReportedAt: 1,
+    applied: [],
+    hasLocalRow: false,
+    overrideCount: input.overrideCount,
+  };
+}
+
+function rowsFromRecords(
+  records: readonly EnvironmentHostRecordV13[],
+  stillLocalRows: BuildHostsPageRowsInput["stillLocalRows"],
+): {
+  readonly envHosts: readonly HostListRowItem[];
+  readonly stillLocalHosts: readonly HostListRowItem[];
+  readonly latestVersion: string | null;
+} {
+  return buildHostsPageRows({
+    isTeamEnvironment: false,
+    envRecords: records,
+    fallbackMembers: [],
+    stillLocalRows,
+    scopeHosts: [],
+    listedSandboxes: [],
+    summaryByHostId: null,
+  });
+}
+
+describe("Hosts list virtualization, search, Differs, and short ids", () => {
+  beforeEach(() => {
+    scrollTops = [];
+    restoreLayout = installVirtualLayout(scrollTops);
+  });
+
+  afterEach(() => {
+    cleanup();
+    restoreLayout?.();
+    restoreLayout = null;
+  });
+
+  it("virtualizes 283 hosts and scrolls the revealed row into the window", () => {
+    const envHosts = manyComputers(HOST_COUNT);
+    const presentation = present({
+      envHosts,
+      stillLocalHosts: [],
+      query: "",
+      differs: false,
+      localOfflineShown: false,
+    });
+    expect(presentation.virtualItems).toHaveLength(HOST_COUNT);
+    const handlers = {
+      query: "",
+      differs: false,
+      reveal: null,
+      onQueryChange: () => undefined,
+      onToggleDiffers: () => undefined,
+      onShowLocalOffline: () => undefined,
+    };
+    const view = render(
+      <HostsListPane
+        presentation={presentation}
+        selectedHostId={null}
+        query=""
+        differs={false}
+        listSegment="computers"
+        canEdit
+        reveal={null}
+        onQueryChange={handlers.onQueryChange}
+        onToggleDiffers={handlers.onToggleDiffers}
+        onClearHostFilter={() => undefined}
+        onSelectListSegment={() => undefined}
+        onSelectHost={() => undefined}
+        onExpandSuspended={() => undefined}
+        onShowMoreOffline={() => undefined}
+        onShowLocalOffline={handlers.onShowLocalOffline}
+        onOpenRemoveOffline={() => undefined}
+      />,
+    );
+    const scroll = screen.getByTestId("hosts-virtual-scroll");
+    const sized = scroll.firstElementChild;
+    expect(sized?.getAttribute("style") ?? "").toContain(
+      `${HOST_COUNT * ROW_ESTIMATE_PX}px`,
+    );
+    const firstPaint = hostButtons();
+    expect(firstPaint.length).toBeGreaterThan(0);
+    expect(firstPaint.length).toBeLessThan(80);
+    expect(
+      firstPaint.some(
+        (button) =>
+          button.getAttribute("data-testid") === "hosts-list-row-h000",
+      ),
+    ).toBe(true);
+    expect(
+      firstPaint.some(
+        (button) =>
+          button.getAttribute("data-testid") === "hosts-list-row-h282",
+      ),
+    ).toBe(false);
+
+    view.rerender(
+      <HostsListPane
+        presentation={presentation}
+        selectedHostId={null}
+        query=""
+        differs={false}
+        listSegment="computers"
+        canEdit
+        reveal={{ hostId: "h282", at: 1 }}
+        onQueryChange={handlers.onQueryChange}
+        onToggleDiffers={handlers.onToggleDiffers}
+        onClearHostFilter={() => undefined}
+        onSelectListSegment={() => undefined}
+        onSelectHost={() => undefined}
+        onExpandSuspended={() => undefined}
+        onShowMoreOffline={() => undefined}
+        onShowLocalOffline={handlers.onShowLocalOffline}
+        onOpenRemoveOffline={() => undefined}
+      />,
+    );
+    expect(scrollTops.some((top) => top >= 200 * ROW_ESTIMATE_PX)).toBe(true);
+    expect(hostButtons().length).toBeLessThan(80);
+    expect(screen.getByTestId("hosts-list-row-h282")).toBeTruthy();
+    expect(screen.queryByTestId("hosts-list-row-h000")).toBeNull();
+  });
+
+  it("hides Search hosts at 8 rows and shows it at 9", () => {
+    const eight = present({
+      envHosts: manyComputers(8),
+      stillLocalHosts: [],
+      query: "",
+      differs: false,
+      localOfflineShown: false,
+    });
+    expect(eight.searchVisible).toBe(false);
+    renderPane(eight, {
+      query: "",
+      differs: false,
+      reveal: null,
+      onQueryChange: () => undefined,
+      onToggleDiffers: () => undefined,
+      onShowLocalOffline: () => undefined,
+    });
+    expect(screen.queryByTestId("hosts-search-input")).toBeNull();
+    cleanup();
+
+    const onQueryChange = vi.fn();
+    const nineHosts = manyComputers(9);
+    const nine = present({
+      envHosts: nineHosts,
+      stillLocalHosts: [],
+      query: "",
+      differs: false,
+      localOfflineShown: false,
+    });
+    expect(nine.searchVisible).toBe(true);
+    renderPane(nine, {
+      query: "",
+      differs: false,
+      reveal: null,
+      onQueryChange,
+      onToggleDiffers: () => undefined,
+      onShowLocalOffline: () => undefined,
+    });
+    fireEvent.change(screen.getByTestId("hosts-search-input"), {
+      target: { value: "Computer h008" },
+    });
+    expect(onQueryChange).toHaveBeenCalledWith("Computer h008");
+  });
+
+  it("filters by name or short id and offers Differs when a host differs", () => {
+    const built = rowsFromRecords(
+      [
+        record({ hostId: "aaaa1111", hostLabel: "Runner", overrideCount: 1 }),
+        record({ hostId: "aaaa2222", hostLabel: "Runner", overrideCount: 0 }),
+        ...manyComputers(7).map((host) =>
+          record({
+            hostId: host.hostId,
+            hostLabel: host.name,
+            overrideCount: 0,
+          }),
+        ),
+      ],
+      [],
+    );
+    const onToggleDiffers = vi.fn();
+    const idle = present({
+      envHosts: built.envHosts,
+      stillLocalHosts: [],
+      query: "",
+      differs: false,
+      localOfflineShown: false,
+    });
+    expect(idle.differsButtonVisible).toBe(true);
+    expect(idle.totalDiffersCount).toBe(1);
+    renderPane(idle, {
+      query: "",
+      differs: false,
+      reveal: null,
+      onQueryChange: () => undefined,
+      onToggleDiffers,
+      onShowLocalOffline: () => undefined,
+    });
+    expect(screen.getByTestId("hosts-differs-count").textContent).toBe("1");
+    fireEvent.click(screen.getByTestId("hosts-differs-toggle"));
+    expect(onToggleDiffers).toHaveBeenCalledTimes(1);
+    cleanup();
+
+    const byShortId = present({
+      envHosts: built.envHosts,
+      stillLocalHosts: [],
+      query: "2222",
+      differs: false,
+      localOfflineShown: false,
+    });
+    expect(byShortId.filteredRows?.map((host) => host.hostId)).toEqual([
+      "aaaa2222",
+    ]);
+    const missed = present({
+      envHosts: built.envHosts,
+      stillLocalHosts: [],
+      query: "zzzz",
+      differs: false,
+      localOfflineShown: false,
+    });
+    expect(missed.virtualItems.map((item) => item.kind)).toEqual(["empty"]);
+  });
+
+  it("keeps a duplicate short id outside the truncating name", () => {
+    const built = rowsFromRecords(
+      [
+        record({ hostId: "aaaa1111", hostLabel: "Runner", overrideCount: 0 }),
+        record({ hostId: "aaaa2222", hostLabel: "Runner", overrideCount: 0 }),
+      ],
+      [],
+    );
+    const runner = built.envHosts.find((host) => host.hostId === "aaaa1111");
+    expect(runner?.isDuplicateName).toBe(true);
+    expect(runner?.shortId).toBe("1111");
+    renderPane(
+      present({
+        envHosts: built.envHosts,
+        stillLocalHosts: [],
+        query: "",
+        differs: false,
+        localOfflineShown: false,
+      }),
+      {
+        query: "",
+        differs: false,
+        reveal: null,
+        onQueryChange: () => undefined,
+        onToggleDiffers: () => undefined,
+        onShowLocalOffline: () => undefined,
+      },
+    );
+    const name = screen.getByTestId("hosts-list-row-name-aaaa1111");
+    const shortId = screen.getByTestId("hosts-list-row-short-id-aaaa1111");
+    expect(name.textContent).toBe("Runner");
+    expect(shortId.textContent).toBe("1111");
+    expect(name.contains(shortId)).toBe(false);
+  });
+
+  it("groups computers that are still local and offers their offline rows", () => {
+    const built = rowsFromRecords(
+      [record({ hostId: "in-env", hostLabel: "Studio", overrideCount: 0 })],
+      [{ hostId: "still-local", name: "Laptop" }],
+    );
+    expect(built.stillLocalHosts.map((host) => host.hostId)).toEqual([
+      "still-local",
+    ]);
+    expect(built.stillLocalHosts[0]?.isOnline).toBe(false);
+    const onShowLocalOffline = vi.fn();
+    const hidden = present({
+      envHosts: built.envHosts,
+      stillLocalHosts: built.stillLocalHosts,
+      query: "",
+      differs: false,
+      localOfflineShown: false,
+    });
+    const heading = hidden.virtualItems.find(
+      (item) => item.kind === "heading" && item.title === "Still local",
+    );
+    expect(heading?.kind === "heading" ? heading.countText : null).toBe("1");
+    expect(
+      hidden.virtualItems.some((item) => item.kind === "more-local-offline"),
+    ).toBe(true);
+    expect(
+      hidden.virtualItems.some(
+        (item) => item.kind === "host" && item.host.hostId === "still-local",
+      ),
+    ).toBe(false);
+    renderPane(hidden, {
+      query: "",
+      differs: false,
+      reveal: null,
+      onQueryChange: () => undefined,
+      onToggleDiffers: () => undefined,
+      onShowLocalOffline,
+    });
+    fireEvent.click(screen.getByTestId("hosts-more-local-offline"));
+    expect(onShowLocalOffline).toHaveBeenCalledTimes(1);
+
+    const shown = present({
+      envHosts: built.envHosts,
+      stillLocalHosts: built.stillLocalHosts,
+      query: "",
+      differs: false,
+      localOfflineShown: true,
+    });
+    expect(
+      shown.virtualItems.some(
+        (item) => item.kind === "host" && item.host.hostId === "still-local",
+      ),
+    ).toBe(true);
+  });
+});

@@ -26,7 +26,10 @@ import {
   HOST_CHANGED_DESCRIPTION,
 } from "@/components/host/host-restart-copy";
 import { DoctorSheet } from "@/components/settings/panels/host-settings-doctor-sheet";
-import { HostIdentityCard } from "@/components/settings/host-scope/host-identity-card";
+import {
+  HostIdentityCard,
+  HostTag,
+} from "@/components/settings/host-scope/host-identity-card";
 import { hostOptionTeamOwner } from "@/components/settings/host-scope/host-option-model";
 import { HostLifecycleModeLine } from "@/components/settings/host-scope/host-lifecycle-mode-line";
 import {
@@ -50,7 +53,11 @@ import {
   HostOverviewHeaderActions,
   HostOverviewNameAction,
 } from "@/components/settings/panels/host-overview-status-card";
-import { HostOverviewTabs } from "@/components/settings/panels/host-overview-tabs";
+import {
+  HostOverviewTabs,
+  HostOverviewTabSections,
+  HostOverrideCountBadge,
+} from "@/components/settings/panels/host-overview-tabs";
 import {
   NO_HOST_OVERVIEW_TAB_BADGES,
   type HostOverviewSelectTab,
@@ -60,16 +67,12 @@ import { PreviousAccountRemoval } from "@/components/host/previous-account";
 import { useHostPreviousAccount } from "@/hooks/host/use-host-previous-account";
 import { HostOverviewUpdateRow } from "@/components/settings/panels/host-overview-update-row";
 import { HostOverviewNotices } from "@/components/settings/panels/host-overview-notices";
-import { HostEnvironmentSection } from "@/components/settings/panels/host-environment-section";
 import {
   describeHostOfflineNotice,
   inFlightUpdateKind,
 } from "@/components/settings/panels/host-overview-status-model";
 import { useHostUpdateCompletion } from "@/hooks/host/use-host-update-completion";
-import {
-  HostOverviewUpdatesTab,
-  type HostOverviewUpdatesTabProps,
-} from "@/components/settings/panels/host-overview-updates-tab";
+import type { HostOverviewUpdatesTabProps } from "@/components/settings/panels/host-overview-updates-tab";
 import {
   HostOverviewPortsCount,
   HostOverviewPortsTab,
@@ -78,11 +81,22 @@ import { useHostPortForwards } from "@/components/settings/panels/host-port-forw
 import { HostOverviewSimulatorsTab } from "@/components/settings/panels/host-overview-simulators-tab";
 import { HostOverviewSimulatorsCount } from "@/components/settings/panels/host-overview-simulator-instances";
 import { HostOverviewDataTab } from "@/components/settings/panels/host-overview-data-tab";
-import { HostOverviewCostsTab } from "@/components/settings/panels/host-overview-costs-tab";
-import { HostOverviewInstallationTab } from "@/components/settings/panels/host-overview-installation-tab";
 import { useOverviewInventoryBinding } from "@/components/settings/panels/use-overview-inventory";
-import { HostOverviewSecretsTab } from "@/components/settings/panels/host-overview-secrets-tab";
 import { LocalPackageManagerUpgradeDot } from "@/components/settings/panels/host-settings-package-manager-upgrade-hint";
+import {
+  useCanEditConfiguration,
+  useConfigurationEnvironmentId,
+  useConfigurationSource,
+} from "@/components/settings/environment/configuration-source";
+import { useConfigurationName } from "@/components/settings/environment/team-pick-label";
+import { useHostOverviewPageContext } from "@/components/settings/hosts/host-overview-page-context";
+import { countOverridesByHostTab } from "@/components/settings/hosts/hosts-page-model";
+import { HostOverviewMainTab } from "@/components/settings/hosts/tabs/host-overview-main-tab";
+import { HostProvidersTab } from "@/components/settings/hosts/tabs/host-providers-tab";
+import { HostVariablesTab } from "@/components/settings/hosts/tabs/host-variables-tab";
+import { HostDiagnosticsTab } from "@/components/settings/panels/diagnostics-settings-panel";
+import { HostWorktreesTab } from "@/components/settings/panels/worktrees-settings-panel";
+import { useHostsPageStore } from "@/stores/settings/hosts-page-store";
 import { useHostOverviewUpdates } from "@/components/settings/panels/host-overview-updates-state";
 import { useDesktopAppUpdates } from "@/hooks/runner/use-desktop-app-updates";
 import { useOverviewOsService } from "@/components/settings/panels/host-overview-os-service";
@@ -253,6 +267,15 @@ export function HostOverviewPanel(props: {
   const { scope } = props;
   const isMobile = useIsMobileViewport();
   const servedByCloud = useServedByCloud();
+  const canEdit = useCanEditConfiguration();
+  const configSource = useConfigurationSource();
+  const configEnvironmentId = useConfigurationEnvironmentId();
+  const configName = useConfigurationName();
+  const pageCtx = useHostOverviewPageContext();
+  const providerId = useHostsPageStore((state) => state.providerId);
+  const segment = useHostsPageStore((state) => state.segment);
+  const focusKey = useHostsPageStore((state) => state.focusKey);
+  const selectProvider = useHostsPageStore((state) => state.selectProvider);
   const host = scope.host;
   // Only the owner or a team Admin or Editor can read a held plan.
   const previousAccount = useHostPreviousAccount(scope.hostId);
@@ -470,9 +493,10 @@ export function HostOverviewPanel(props: {
   // ONE verdict for every update control on this host: for a team's sandbox
   // it is the server's (the rule its stop and destroy use), so the switch,
   // Update now, Install and Apply now are enabled together or not at all.
-  const policyWritable = hostPolicyWritable(
+  const rawPolicyWritable = hostPolicyWritable(
     useHostPolicyWriteRoute(scope.hostId),
   );
+  const policyWritable = canEdit && rawPolicyWritable;
 
   // The status read's HEALTH, carried beside its value to every consumer
   // that DISPATCHES on it: the drain count (`liveBusySessionCount`), the
@@ -1481,7 +1505,11 @@ export function HostOverviewPanel(props: {
     // why the hook lives BELOW the gate chain rather than with the other
     // identity wiring above.
     canEdit:
-      usable && renameDegrade === null && identity !== null && !anyPending,
+      canEdit &&
+      usable &&
+      renameDegrade === null &&
+      identity !== null &&
+      !anyPending,
     onCommit: (next) => submitRename(customNameFromIdentityDraft(next)),
   });
   // Ref-carried so the reopen effect below always calls THIS render's
@@ -1746,12 +1774,12 @@ export function HostOverviewPanel(props: {
       restartDegrade={restartDegrade}
       doctorDegrade={doctorDegrade}
       restartPending={restartDialogOwnDispatch}
-      anyPending={anyPending}
+      anyPending={anyPending || !canEdit}
       // Only offered when there is an override to clear. A host running
       // under its own default name has nothing to reset, and the write
       // would be the no-op `submitRename` already guards.
       onResetName={
-        (identity?.customName ?? null) === null
+        !canEdit || (identity?.customName ?? null) === null
           ? null
           : () => submitRename(null)
       }
@@ -1766,7 +1794,7 @@ export function HostOverviewPanel(props: {
     headerActions = (
       <LocalHostDownActions
         hostName={displayName}
-        settingUp={host.settingUp}
+        settingUp={host.settingUp || !canEdit}
         onOpenDoctor={() => setDoctorOpen(true)}
       />
     );
@@ -2003,22 +2031,56 @@ export function HostOverviewPanel(props: {
       (operationView?.kind === "restarting" ||
         operationView?.kind === "reconnecting" ||
         operationView?.kind === "verifying"));
+  // The installation section already draws the connecting shape while the
+  // scope is connecting or the host is restarting. A second one on the
+  // updates card is the same wait twice. The updates card keeps it only for
+  // a usable host whose own operation is restarting, reconnecting, or verifying.
+  const connecting =
+    scope.status === "connecting" || host.health.state === "restarting";
   let versionFallback: HostOverviewUpdatesTabProps["versionFallback"] = null;
-  if (versionConnecting) {
+  if (!connecting && versionConnecting) {
     versionFallback = { kind: "connecting", hostName: displayName };
-  } else if (!usable) {
+  } else if (!connecting && !usable) {
     versionFallback = { kind: "unreachable", hostName: displayName };
   }
-  const updatesTab = (
-    <HostOverviewUpdatesTab
-      // The update ANSWER — "is there an update, and install it". It needs
-      // the host, so an unreachable, connecting or restarting host has none:
-      // the offline notice and the version list's loading shape speak then.
+  const effectiveEnvironmentId =
+    pageCtx !== null ? pageCtx.environmentId : configEnvironmentId;
+  const isLocalSettingsHost =
+    pageCtx !== null
+      ? pageCtx.isLocalSettingsHost
+      : configEnvironmentId === null;
+  const fallbackEnvironmentName =
+    configSource.kind === "pool" ? configName : displayName;
+  const effectiveEnvironmentName =
+    pageCtx !== null ? pageCtx.environmentName : fallbackEnvironmentName;
+  const isTeamEnvironment =
+    pageCtx !== null
+      ? pageCtx.isTeamEnvironment
+      : configSource.kind === "pool" && configSource.configuration === "team";
+  const overrideEntries = pageCtx?.overrideEntries ?? [];
+  const tabCounts = countOverridesByHostTab(overrideEntries);
+
+  const overviewTab = (
+    <HostOverviewMainTab
+      scope={scope}
+      hostId={host.hostId}
+      hostName={displayName}
+      hostHealthState={host.health.state}
+      usable={usable}
+      connecting={connecting}
+      shownFromRow={props.shownFromRow}
+      hasPageContext={pageCtx !== null}
+      canEdit={canEdit}
+      environmentId={effectiveEnvironmentId}
+      environmentName={effectiveEnvironmentName}
+      isTeamEnvironment={isTeamEnvironment}
+      isLocalSettingsHost={isLocalSettingsHost}
+      overrideEntries={overrideEntries}
+      retryInventory={retryInventory}
       answerCard={
         !usable
           ? null
           : {
-              // Same two-layer rule as the header's version.
               version: view.hostVersion ?? host.version,
               answer: {
                 summary: updates.summary,
@@ -2032,7 +2094,6 @@ export function HostOverviewPanel(props: {
       }
       inFlight={inFlightKind !== null}
       updateRow={desktopAppBridge === null ? machineUpdateRow : null}
-      // An account write: no route needed, so it survives an outage.
       autoUpdate={
         registryItem === null
           ? null
@@ -2042,19 +2103,52 @@ export function HostOverviewPanel(props: {
               writable: policyWritable,
             }
       }
-      // Gated on the ROUTE as well as the capability. Picking a version means
-      // asking the host which ones exist, so an unreachable host gets no
-      // picker at all rather than a checkbox and an invitation to press a
-      // Check now that is not on screen. Withheld too when updates are not
-      // manageable here: the answer card above already says why, in the one
-      // sentence the list would otherwise repeat under it.
       versions={
-        versionFallback === null && updates.degrade === null
+        !connecting && versionFallback === null && updates.degrade === null
           ? updates.picker
           : null
       }
       versionFallback={versionFallback}
+      sandbox={host.sandbox}
+      inventoryBinding={inventoryBinding}
+      about={
+        registryItem === null
+          ? null
+          : { item: registryItem, nowMs: scope.nowMs }
+      }
+      installInfoDegrade={installInfoDegrade}
+      record={
+        managedInstallation(installationQuery.data)?.installRecord ?? null
+      }
+      recordLoading={installationQuery.isPending}
+      recordReadFailed={installationQuery.isError}
+      service={usable ? { ...service, busy: anyPending || !canEdit } : null}
+      showPackageManagerHint={props.hasLocalBridge}
     />
+  );
+  const providersTab = isLocalSettingsHost ? null : (
+    <HostProvidersTab
+      environmentId={effectiveEnvironmentId}
+      hostId={host.hostId}
+      canEdit={canEdit}
+      providerId={providerId}
+      segment={segment}
+      focusKey={focusKey}
+      onSelect={selectProvider}
+    />
+  );
+  const variablesTab = isLocalSettingsHost ? null : (
+    <HostVariablesTab
+      environmentId={effectiveEnvironmentId}
+      hostId={host.hostId}
+      canEdit={canEdit}
+      focusKey={focusKey}
+    />
+  );
+  const worktreesTab = (
+    <HostOverviewTabSections>
+      <HostWorktreesTab scope={scope} />
+    </HostOverviewTabSections>
   );
   const portsTab = (
     <HostOverviewPortsTab
@@ -2078,59 +2172,32 @@ export function HostOverviewPanel(props: {
       client={client}
       hostId={scope.hostId}
       hostName={displayName}
-      connecting={
-        scope.status === "connecting" || host.health.state === "restarting"
-      }
+      connecting={connecting}
       usable={usable}
     />
   );
-  const installationTab = (
-    <HostOverviewInstallationTab
-      usable={usable}
-      hostName={displayName}
-      // The account's record, so it reads with or without a route. Last seen
-      // is the account's stamp, worded on the scope's clock.
-      about={
-        registryItem === null
-          ? null
-          : { item: registryItem, nowMs: scope.nowMs }
-      }
-      installInfoDegrade={installInfoDegrade}
-      record={
-        managedInstallation(installationQuery.data)?.installRecord ?? null
-      }
-      recordLoading={installationQuery.isPending}
-      recordReadFailed={installationQuery.isError}
-      // A host restarting to finish an update waits in the connecting shape,
-      // as Ports does - not the unreachable line, and not stale host groups.
-      connecting={
-        scope.status === "connecting" || host.health.state === "restarting"
-      }
-      // The FULL gate at render time, not the hook-time `corePending`: the
-      // service verbs must also lock during the install-request window, and
-      // `anyPending` only exists after the updates hook the service adapter
-      // feeds - so the override happens here, where both are in hand.
-      service={usable ? { ...service, busy: anyPending } : null}
-      showPackageManagerHint={props.hasLocalBridge}
-      sandbox={host.sandbox}
-      scope={scope}
-    />
+  const diagnosticsTab = (
+    <HostOverviewTabSections>
+      <HostDiagnosticsTab scope={scope} />
+    </HostOverviewTabSections>
   );
-  let secretsTab: ReactNode = null;
-  if (host.sandbox !== null) {
-    secretsTab = (
-      <HostOverviewSecretsTab
-        hostState={host.health.state}
-        sandbox={host.sandbox}
-      />
-    );
-  } else if (inventoryBinding !== null) {
-    secretsTab = <HostOverviewSecretsTab binding={inventoryBinding} />;
-  }
-  const costsTab =
-    host.sandbox === null ? null : (
-      <HostOverviewCostsTab sandbox={host.sandbox} />
-    );
+  const stillLocalHeaderExtra =
+    pageCtx?.isStillLocalViewedFromPersonal === true ? (
+      <>
+        <HostTag label="Local" tone="muted" />
+        {pageCtx.onOpenStillLocalSettings === null ? null : (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            data-testid="host-identity-open-local-settings"
+            onClick={pageCtx.onOpenStillLocalSettings}
+          >
+            {`Open ${displayName}'s settings`}
+          </Button>
+        )}
+      </>
+    ) : null;
 
   return (
     <>
@@ -2149,6 +2216,8 @@ export function HostOverviewPanel(props: {
               }
         }
         displayName={displayName}
+        duplicateShortId={pageCtx?.duplicateShortId ?? null}
+        nameExtra={stillLocalHeaderExtra}
         version={view.hostVersion ?? host.version}
         // What the HOST says about its own work, which is the fact that decides
         // whether Restart is safe to press. `null` until it answers.
@@ -2164,7 +2233,7 @@ export function HostOverviewPanel(props: {
               // trigger during ANY lifecycle write (install, restart, service
               // register/deregister) without claiming an identity write is in
               // flight — only `pendingWrite` swaps the pencil for the spinner.
-              locked={anyPending}
+              locked={anyPending || !canEdit}
               // The WRITE capability gates the rename affordance, not the read.
               // The pencil and "Retry name" both lead to `host.identity.set`,
               // so a host that can be read but not written must degrade them -
@@ -2218,61 +2287,48 @@ export function HostOverviewPanel(props: {
             teamName={hostOptionTeamOwner(host)?.teamName ?? null}
           />
         )}
-        <HostEnvironmentSection
-          scope={scope}
-          hostName={displayName}
-          shownFromRow={props.shownFromRow}
-        />
-        {retryInventory === null ? null : (
-          <div
-            role="status"
-            className="flex flex-wrap items-center gap-2 text-ui-sm"
-          >
-            Couldn’t confirm the settings for this computer.
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={retryInventory}
-            >
-              Retry loading settings
-            </Button>
-          </div>
-        )}
-        {/* The tab bar and the one body showing, pinned under the header.
-            The Ports count and the Installation dot hang on `badges`. */}
+        {/* The tab bar and the one body showing, pinned under the header. */}
         <HostOverviewTabs
           tab={props.tab}
           onSelectTab={props.onSelectTab}
           isMobile={isMobile}
           badges={{
             ...NO_HOST_OVERVIEW_TAB_BADGES,
+            overview: props.hasLocalBridge ? (
+              <LocalPackageManagerUpgradeDot />
+            ) : null,
+            providers: isLocalSettingsHost ? null : (
+              <HostOverrideCountBadge
+                count={tabCounts.providers}
+                testId="host-overview-providers-count"
+              />
+            ),
+            variables: isLocalSettingsHost ? null : (
+              <HostOverrideCountBadge
+                count={tabCounts.variables}
+                testId="host-overview-variables-count"
+              />
+            ),
             ports:
               portForwards.count === null ? null : (
                 <HostOverviewPortsCount count={portForwards.count} />
               ),
-            // Read only on a usable scope, as the tab bodies are: on a host
-            // that cannot be reached there is no client to read it with.
             simulators: usable ? (
               <HostOverviewSimulatorsCount
                 client={client}
                 hostId={host.hostId}
               />
             ) : null,
-            // Same gate and same query as the Command-line tools hint on
-            // the tab, so the dot and the hint come and go together.
-            installation: props.hasLocalBridge ? (
-              <LocalPackageManagerUpgradeDot />
-            ) : null,
           }}
           bodies={{
-            installation: installationTab,
-            updates: updatesTab,
-            data: dataTab,
+            overview: overviewTab,
+            providers: providersTab,
+            variables: variablesTab,
+            worktrees: worktreesTab,
             ports: portsTab,
-            secrets: secretsTab,
-            costs: costsTab,
             simulators: simulatorsTab,
+            data: dataTab,
+            diagnostics: diagnosticsTab,
           }}
         />
       </HostIdentityCard>

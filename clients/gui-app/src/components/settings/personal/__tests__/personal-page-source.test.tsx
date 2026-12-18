@@ -40,17 +40,25 @@ vi.mock("@/hooks/auth/use-registered-hosts-query", () => ({
     isError: physicalOwnership.registry === "error",
   }),
 }));
-vi.mock("@/components/settings/host-scope/use-host-scope", async () => {
-  const { hostScopeFixture } =
-    await import("@/components/settings/host-scope/host-scope-fixture");
-  const useHostScope = () => hostScopeFixture(scopeOverrides.current);
-  return {
-    useHostScope,
-    usePersonalHostScope: useHostScope,
-    usePersonalComputerScope: useHostScope,
-    useHostScopeFor: useHostScope,
-  };
-});
+vi.mock(
+  "@/components/settings/host-scope/use-host-scope",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@/components/settings/host-scope/use-host-scope")
+      >();
+    const { hostScopeFixture } =
+      await import("@/components/settings/host-scope/host-scope-fixture");
+    const useHostScope = () => hostScopeFixture(scopeOverrides.current);
+    return {
+      ...actual,
+      useHostScope,
+      usePersonalHostScope: useHostScope,
+      usePersonalComputerScope: useHostScope,
+      useHostScopeFor: useHostScope,
+    };
+  },
+);
 const windowHost = vi.hoisted(
   (): {
     client: HostClient<HostRpcRegistry> | null;
@@ -189,6 +197,8 @@ import { reachableHost } from "@/components/settings/environment/__tests__/mcp-s
 import { negotiateMethodsOn } from "@/components/settings/environment/__tests__/mcp-skills-test-support";
 import {
   mountPersonalProvidersThroughBoundary,
+  registerBorrowableRemoteSession,
+  resetTeamPageHarness,
   TEAM_TEST_VIEWER,
   teamLoginStartedAnswer,
 } from "@/components/settings/environment/__tests__/team-configuration-test-support";
@@ -242,6 +252,7 @@ const WINDOW_METHODS = [
 
 afterEach(() => {
   cleanup();
+  resetTeamPageHarness();
   resetNegotiatedManifests();
   scopeOverrides.current = {};
   cloudViewerId.current = "user-me";
@@ -570,11 +581,7 @@ describe("PersonalPageFrame's source, one per pick", () => {
         { environmentId: "env-personal" },
       ]);
     });
-    expect(
-      screen.getByText(
-        "Plain values every computer and sandbox running Personal gets, and the shell agents run in.",
-      ),
-    ).toBeTruthy();
+    expect(screen.getByText("in Personal · no hosts yet")).toBeTruthy();
     expectNoHostReads(mounted);
   });
 
@@ -1182,6 +1189,7 @@ describe("PersonalPageFrame's source, one per pick", () => {
       "providers.startLogin": { major: 1, minor: 5 },
       "providers.awaitLogin": { major: 2, minor: 5 },
     });
+    registerBorrowableRemoteSession(hostId);
     useSettingsEnvironmentPickStore.setState({ pick: { kind: "personal" } });
 
     render(

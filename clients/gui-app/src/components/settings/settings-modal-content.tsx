@@ -10,6 +10,7 @@ import { SettingsDensityContext } from "@/providers/settings-density-context";
 import { SettingsSidebar } from "@/components/settings/settings-sidebar";
 import {
   isSettingsSectionVisible,
+  RETIRED_SECTION_HOST_TABS,
   shownSettingsSection,
   type SettingsSectionId,
 } from "@/lib/settings-sections";
@@ -22,7 +23,7 @@ import { OpeningBehaviorPanel } from "@/components/settings/panels/opening-behav
 import { KeybindingsSettingsPanel } from "@/components/settings/panels/keybindings-settings-panel";
 import { ShellSettingsPanel } from "@/components/settings/panels/shell-settings-panel";
 import { WorktreesSettingsPanel } from "@/components/settings/panels/worktrees-settings-panel";
-import { HostSettingsPanel } from "@/components/settings/panels/host-settings-panel";
+import { HostsPage } from "@/components/settings/hosts/hosts-page";
 import { DevicesSessionsPanel } from "@/components/settings/panels/devices-sessions-panel";
 import { LinkPhonePanel } from "@/components/settings/panels/link-phone-panel";
 import { DeleteAccountSettingsPanel } from "@/components/settings/panels/delete-account-settings-panel";
@@ -51,6 +52,7 @@ import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
 import { useApplyRequestedSandboxesConfiguration } from "@/hooks/sandboxes/use-apply-requested-sandboxes-configuration";
 import { useSettingsAnchorReveal } from "@/components/settings/use-settings-anchor-reveal";
 import { SettingsSectionContext } from "@/components/settings/settings-section-context";
+import { SettingsRetiredHostTabContext } from "@/components/settings/panels/host-overview-tab-state";
 import { PersonalPageFrame } from "@/components/settings/personal/personal-page-frame";
 import { useSkillReviewEndsWithSkills } from "@/stores/tabs/settings-open-intent-store";
 import "./settings-search.css";
@@ -139,7 +141,7 @@ const SETTINGS_PANELS = {
   keybindings: KeybindingsSettingsPanel,
   shell: ShellSettingsPanel,
   worktrees: WorktreesSettingsPanel,
-  host: HostSettingsPanel,
+  host: HostsPage,
   devices: DevicesSessionsPanel,
   "link-phone": LinkPhonePanel,
   "delete-account": DeleteAccountSettingsPanel,
@@ -155,6 +157,7 @@ const SETTINGS_PANELS = {
 export function SettingsPanelForSection(props: {
   readonly section: SettingsSectionId;
 }): ReactNode {
+  const retiredHostTab = RETIRED_SECTION_HOST_TABS[props.section] ?? null;
   // Resolved before anything reads it: a tab can remember a retired section's
   // path without its route's redirect ever running.
   const section = shownSettingsSection(props.section);
@@ -169,14 +172,16 @@ export function SettingsPanelForSection(props: {
   );
   return (
     <SettingsSectionContext value={section}>
-      <EnvironmentPickUpkeep />
-      {pendingSandboxRequest ? <ApplySandboxesPageRequest /> : null}
-      {/* Outside the frame: a Local pick's offer page reads no configuration. */}
-      <LocalMovePageOr section={section}>
-        <PersonalPageFrame section={section}>
-          <Panel />
-        </PersonalPageFrame>
-      </LocalMovePageOr>
+      <SettingsRetiredHostTabContext value={retiredHostTab}>
+        <EnvironmentPickUpkeep />
+        {pendingSandboxRequest ? <ApplySandboxesPageRequest /> : null}
+        {/* Outside the frame: a Local pick's offer page reads no configuration. */}
+        <LocalMovePageOr section={section}>
+          <PersonalPageFrame section={section}>
+            <Panel />
+          </PersonalPageFrame>
+        </LocalMovePageOr>
+      </SettingsRetiredHostTabContext>
     </SettingsSectionContext>
   );
 }

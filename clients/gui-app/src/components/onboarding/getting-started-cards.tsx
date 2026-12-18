@@ -9,10 +9,8 @@ import { useOpenLink, type OpenLink } from "@/lib/links/open-link";
 import { cn } from "@/lib/utils";
 import { useRunnerHostOrNull } from "@/providers/use-runner-host";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
-import {
-  useMoveSheetStore,
-  type MoveSheetTarget,
-} from "@/stores/settings/move-sheet-store";
+import type { MoveSheetTarget } from "@/stores/settings/move-sheet-store";
+import { openMoveDialog } from "@/stores/settings/one-plan-move-store";
 import { useThisComputer } from "@/components/settings/move/this-computer";
 import {
   type GettingStartedCardId,
@@ -34,8 +32,7 @@ export function GettingStartedCards(props: {
   const navigate = useNavigate();
   const openLink = useOpenLink();
   const setPick = useSettingsEnvironmentPickStore((state) => state.setPick);
-  const openMoveSheet = useMoveSheetStore((state) => state.openSheet);
-  // The computer the move card offers to move, and the one its sheet is for.
+  // The computer the move card offers to move, and the one its dialog is for.
   const computer = useThisComputer();
   const moveTarget =
     computer.hostId === null
@@ -60,7 +57,6 @@ export function GettingStartedCards(props: {
               navigate,
               openLink,
               setPick,
-              openMoveSheet,
               moveTarget,
               downloadUrl,
               event,
@@ -78,7 +74,6 @@ function openGettingStartedCard(
     readonly navigate: UseNavigateResult<string>;
     readonly openLink: OpenLink;
     readonly setPick: (pick: EnvironmentPick | null) => void;
-    readonly openMoveSheet: (target: MoveSheetTarget) => void;
     /** `null` on a shell with no computer of its own to move. */
     readonly moveTarget: MoveSheetTarget | null;
     readonly downloadUrl: string;
@@ -106,9 +101,15 @@ function openGettingStartedCard(
       navigateToSettingsSection("secrets");
       return;
     case "move":
-      // The sheet is mounted app-wide (`EnvironmentSheetsHost`), so the card
+      // The move dialog is mounted app-wide (`EnvironmentSheetsHost`), so the card
       // works the same from Settings and from Home.
-      if (ctx.moveTarget !== null) ctx.openMoveSheet(ctx.moveTarget);
+      if (ctx.moveTarget !== null) {
+        openMoveDialog({
+          hostId: ctx.moveTarget.hostId,
+          from: "local",
+          to: { kind: "personal" },
+        });
+      }
       return;
     case "install":
       void (async () => {

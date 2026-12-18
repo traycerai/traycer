@@ -35,7 +35,7 @@ import type {
   EnvironmentHistoryRequest,
   EnvironmentHistoryResponse,
 } from "@traycer/protocol/host/environment/configuration-contracts";
-import type { EnvironmentHostListResponseV12 } from "@traycer/protocol/host/environment/contracts";
+import type { EnvironmentHostListResponseV13 } from "@traycer/protocol/host/environment/contracts";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useSaveNotice } from "@/hooks/environment/use-save-notice";
 import type { HostScopedMutationContext } from "@/hooks/host/use-host-scoped-mutation";
@@ -307,7 +307,7 @@ export function beginEnvironmentItemWriteForHost(
 export interface EnvironmentCloudAnswers {
   readonly hostList: (
     environmentId: string,
-  ) => Promise<EnvironmentHostListResponseV12>;
+  ) => Promise<EnvironmentHostListResponseV13>;
   readonly history: (
     request: EnvironmentHistoryRequest,
   ) => Promise<EnvironmentHistoryResponse>;

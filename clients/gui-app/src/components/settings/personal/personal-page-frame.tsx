@@ -188,9 +188,11 @@ export function PersonalPageFrame(props: {
  * Pages Personal reads from the cloud even when the window's host runs it.
  */
 const CLOUD_ONLY_SECTIONS: ReadonlySet<SettingsSectionId> = new Set([
+  "host",
   "providers",
   "fallback",
   "mcp-servers",
+  "shell",
 ]);
 
 /**
@@ -267,9 +269,7 @@ function HostPageFrame(props: {
   const computerPage =
     props.section !== "environments" &&
     SETTINGS_SECTIONS.some(
-      (section) =>
-        section.id === props.section &&
-        (section.group === "personal" || section.group === "host"),
+      (section) => section.id === props.section && section.group === "personal",
     );
   const content = <HostPageContents {...props} />;
   return pick.kind === "local" && computerPage ? (

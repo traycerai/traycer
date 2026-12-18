@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useId, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { toast } from "sonner";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import { KnownHostSessionsList } from "@/components/host/host-restart-sessions";
@@ -42,6 +50,7 @@ import { useSandboxPatch } from "@/hooks/sandboxes/use-sandbox-patch-mutation";
 import { useSandboxSessionReport } from "@/hooks/sandboxes/use-sandbox-session-report";
 import { useSandboxVerb } from "@/hooks/sandboxes/use-sandbox-verb-mutation";
 import { useSandboxOperation } from "@/hooks/sandboxes/use-sandbox-operation";
+import { useWriteSlot } from "@/hooks/use-write-slot";
 import {
   SANDBOX_SESSIONS_CAPTION,
   sandboxDestroySessionsSentence,
@@ -891,14 +900,46 @@ export function SandboxDestroyAllIdleDialog(props: {
 }): ReactNode {
   return props.open ? (
     <SandboxDestroyAllIdleConfirmation
+      mode="idle"
       targets={props.targets}
       onOpenChange={props.onOpenChange}
     />
   ) : null;
 }
 
+/**
+ * Hosts ▸ Sandboxes ▸ `Remove N offline sandboxes…`: reuses every safety rail
+ * of {@link SandboxDestroyAllIdleDialog} (cached session check with zero
+ * sandbox wakes, typed-name confirmation whenever any target has sessions,
+ * account-change fence, and per-target outcomes + Retry), scoped strictly to
+ * offline non-automation sandboxes (`guard: "offline"`).
+ */
+export function SandboxRemoveOfflineDialog(props: {
+  readonly targets: readonly SandboxSummary[];
+  readonly open: boolean;
+  readonly onOpenChange: (open: boolean) => void;
+}): ReactNode {
+  return props.open ? (
+    <SandboxDestroyAllIdleConfirmation
+      mode="offline"
+      targets={props.targets}
+      onOpenChange={props.onOpenChange}
+    />
+  ) : null;
+}
+
+function batchPrimaryLabel(
+  mode: "idle" | "offline",
+  count: number,
+  hasResults: boolean,
+): string {
+  if (hasResults) return "Retry";
+  return mode === "offline" ? `Remove ${count}` : `Destroy ${count}`;
+}
+
 /** The enumerated set and its per-target outcomes stay fixed across retries. */
 function SandboxDestroyAllIdleConfirmation(props: {
+  readonly mode: "idle" | "offline";
   readonly targets: readonly SandboxSummary[];
   readonly onOpenChange: (open: boolean) => void;
 }): ReactNode {
@@ -910,6 +951,13 @@ function SandboxDestroyAllIdleConfirmation(props: {
   );
   const [ready, setReady] = useState<ReadonlySet<string>>(() => new Set());
   const batch = useSandboxDestroyBatch();
+  const write = useWriteSlot<"destroy-batch">();
+  const destroyLife = useRef(0);
+  useLayoutEffect(() => {
+    return () => {
+      destroyLife.current += 1;
+    };
+  }, []);
   const [startedBy] = useState(signedInUserId);
   const viewerUserId = useViewerUserId();
   const count = targets.length;
@@ -940,17 +988,23 @@ function SandboxDestroyAllIdleConfirmation(props: {
     viewerUserId !== startedBy ||
     pendingTargets.length === 0 ||
     pendingTargets.some((target) => !ready.has(target.sandboxId));
+  const noun = count === 1 ? "sandbox" : "sandboxes";
+  const title =
+    props.mode === "offline"
+      ? `Remove ${count} offline ${noun}`
+      : `Destroy ${count} idle ${noun}?`;
+  const primaryLabel = batchPrimaryLabel(props.mode, count, results !== null);
   return (
     <ConfirmDestructiveDialog
       blockedReason={blocked ? "" : null}
       open
       onOpenChange={props.onOpenChange}
-      title={`Destroy ${count} idle ${count === 1 ? "sandbox" : "sandboxes"}?`}
+      title={title}
       description={
         <>
           <span
             data-testid="sandbox-destroy-all-idle-targets"
-            className="flex flex-col"
+            className="flex max-h-60 flex-col overflow-y-auto"
           >
             {targets.map((target) => (
               <span key={target.id}>{target.displayName}</span>
@@ -961,28 +1015,34 @@ function SandboxDestroyAllIdleConfirmation(props: {
         </>
       }
       cascadeSummary={null}
-      actionLabel={results === null ? `Destroy ${count}` : "Retry"}
-      isPending={batch.isPending}
+      actionLabel={primaryLabel}
+      isPending={write.holder !== null}
       onConfirm={() => {
         if (blocked) return;
-        batch.mutate(
-          { targets: pendingTargets, startedBy },
-          {
-            onSuccess: (next) => {
-              setResults((previous) => {
-                const outcomes = new Map(
-                  (previous ?? []).map((result) => [result.sandboxId, result]),
-                );
-                for (const result of next)
-                  outcomes.set(result.sandboxId, result);
-                return targets.flatMap((target) => {
-                  const result = outcomes.get(target.id);
-                  return result === undefined ? [] : [result];
-                });
+        const release = write.take("destroy-batch");
+        if (release === null) return;
+        const life = destroyLife.current;
+        void batch
+          .mutateAsync({
+            targets: pendingTargets,
+            startedBy,
+            ...(props.mode === "offline" ? { guard: "offline" as const } : {}),
+          })
+          .then((next) => {
+            if (destroyLife.current !== life) return;
+            setResults((previous) => {
+              const outcomes = new Map(
+                (previous ?? []).map((result) => [result.sandboxId, result]),
+              );
+              for (const result of next) outcomes.set(result.sandboxId, result);
+              return targets.flatMap((target) => {
+                const result = outcomes.get(target.id);
+                return result === undefined ? [] : [result];
               });
-            },
-          },
-        );
+            });
+          })
+          .catch(() => undefined)
+          .finally(release);
       }}
     >
       {targets.map((target) => (

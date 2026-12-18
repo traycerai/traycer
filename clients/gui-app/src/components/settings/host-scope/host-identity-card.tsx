@@ -31,6 +31,8 @@ import { cn } from "@/lib/utils";
 export function HostIdentityCard(props: {
   readonly host: HostScopeOption;
   readonly displayName: string;
+  readonly duplicateShortId?: string | null | undefined;
+  readonly nameExtra?: ReactNode;
   /**
    * What this host says it is running: the process answer when it has one,
    * otherwise the account's last report. The caller passes
@@ -70,12 +72,22 @@ export function HostIdentityCard(props: {
                   <h2 className="min-w-0 wrap-anywhere font-semibold text-foreground text-title-sm">
                     {props.displayName}
                   </h2>
+                  {props.duplicateShortId === null ||
+                  props.duplicateShortId === undefined ? null : (
+                    <span
+                      data-testid="host-identity-short-id"
+                      className="shrink-0 font-mono text-ui-xs font-medium text-muted-foreground"
+                    >
+                      {props.duplicateShortId}
+                    </span>
+                  )}
                   {props.nameAction}
                 </>
               ) : (
                 props.nameInput
               )}
               <HostTag label={hostOptionKindLabel(host)} tone={undefined} />
+              {props.nameExtra ?? null}
             </div>
             {props.actions}
           </div>

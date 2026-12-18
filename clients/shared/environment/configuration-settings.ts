@@ -48,6 +48,7 @@ import {
   type AuthnItemRow,
   type AuthnMcpServer,
 } from "./authn-environment-schemas";
+import { sameConfigurationOs } from "./configuration-item-os";
 import {
   CLOUD_UNAVAILABLE_MESSAGE,
   EnvironmentCloudError,
@@ -243,7 +244,8 @@ function refusalOf(
   if (answer.response.outcome !== "conflict") return null;
   if (from === null) return "key";
   const row = answer.conflicting;
-  return row === null || (row.key === from.key && row.os === from.os)
+  return row === null ||
+    (row.key === from.key && sameConfigurationOs(row.os, from.os))
     ? "from"
     : "key";
 }

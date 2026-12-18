@@ -86,7 +86,7 @@ export const envOverride = (value: string, revision: number) =>
 export const pack = (pinnedVersion: string | null, revision: number) =>
   configurationItem({
     kind: "pack_policy",
-    key: "claude-pack",
+    key: "claude",
     value: { pinnedVersion, autoDownload: true },
     revision,
   });

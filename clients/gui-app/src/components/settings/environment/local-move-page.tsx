@@ -16,7 +16,7 @@ import { useEnvironmentStatusRead } from "@/hooks/environment/use-environment-re
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import type { SettingsSectionId } from "@/lib/settings-sections";
 import { useEnvironmentPick } from "@/stores/settings/settings-environment-pick-store";
-import { useMoveSheetStore } from "@/stores/settings/move-sheet-store";
+import { openMoveDialog } from "@/stores/settings/one-plan-move-store";
 
 interface LocalMovePageCopy {
   readonly title: string;
@@ -81,7 +81,6 @@ function LocalMovePage(props: {
   readonly hostName: string;
 }): ReactNode {
   const { copy, hostId, hostName } = props;
-  const openMoveSheet = useMoveSheetStore((state) => state.openSheet);
   // The page sits outside the frame, so it reads the picked computer's scope
   // itself: while that computer is away its status is not read again, and
   // the away notice takes the place of the offer. `unreachable` also covers
@@ -118,7 +117,13 @@ function LocalMovePage(props: {
               type="button"
               size="sm"
               data-testid="local-move-page-move"
-              onClick={() => openMoveSheet({ hostId, hostName })}
+              onClick={() =>
+                openMoveDialog({
+                  hostId,
+                  from: "local",
+                  to: { kind: "personal" },
+                })
+              }
             >
               Move to Personal
             </Button>

@@ -1,5 +1,6 @@
 import { useEffect, type ReactNode } from "react";
 import { MoveSheet } from "@/components/settings/move-sheet";
+import { OnePlanMoveDialog } from "@/components/settings/move/one-plan/one-plan-move-dialog";
 import { MoveProgressDialog } from "@/components/settings/move/move-progress-dialog";
 import { HandedGiveEndings } from "@/components/settings/move/handed-give-endings";
 import { StopNotes } from "@/components/settings/move/stop-notes";
@@ -30,6 +31,7 @@ export function EnvironmentSheetsHost(): ReactNode {
     <>
       <RetrospectiveShowOnce />
       <RetrospectiveSheetFromStore />
+      <OnePlanMoveDialog />
       <MoveSheet />
       <MoveProgressDialog />
       <HandedGiveEndings />

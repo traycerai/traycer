@@ -1,15 +1,25 @@
 import { create } from "zustand";
 import type { MoveSheetTarget } from "@/stores/settings/move-sheet-store";
 
+export interface MoveProgressDialogTarget extends MoveSheetTarget {
+  /** Keyed by `planId` for one-plan moves so progress survives restarts and dialog close. */
+  readonly planId?: string;
+  /** Destination name shown in the dialog (defaults to `"Personal"`). */
+  readonly destinationLabel?: string;
+  /** Destination kind for detecting completion (defaults to `"personal"`). */
+  readonly destinationKind?: "local" | "personal" | "team";
+}
+
 /**
  * The move's progress dialog, opened by the move sheet once the computer
- * took the acceptance and mounted once, app-wide (`EnvironmentSheetsHost`).
- * `target` names the computer that is moving; `null` is closed. Closing it
- * does not stop the move.
+ * took the acceptance (or by the one-plan move dialog when execute's answer
+ * is lost) and mounted once, app-wide (`EnvironmentSheetsHost`). `target`
+ * names the computer that is moving; `null` is closed. Closing it does not
+ * stop the move.
  */
 interface MoveProgressDialogState {
-  readonly target: MoveSheetTarget | null;
-  readonly openDialog: (target: MoveSheetTarget) => void;
+  readonly target: MoveProgressDialogTarget | null;
+  readonly openDialog: (target: MoveProgressDialogTarget) => void;
   readonly closeDialog: () => void;
 }
 
