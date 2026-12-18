@@ -152,7 +152,12 @@ export interface BellSkillReviewRows {
  */
 export function useBellSkillReviewRows(): BellSkillReviewRows {
   const requests = useSkillReviewRequests();
-  const seenUpTo = useSkillReviewRequestsStore((state) => state.seenUpTo);
+  const userId = useAuthStore(signedInUserId);
+  const seenUpTo = useSkillReviewRequestsStore((state) =>
+    userId !== null && state.userId === userId
+      ? state.seenUpTo
+      : NO_SEEN_MOMENTS,
+  );
   return useMemo(() => {
     const unread: SkillReviewRow[] = [];
     const read: SkillReviewRow[] = [];

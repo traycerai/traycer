@@ -799,6 +799,7 @@ export function NotificationsPopover(
       };
       const isMarkingRead = skillNews.isReading(
         skillReviewRowEnvironmentId(row),
+        skillReviewRowAt(row),
       );
       return row.kind === "request" ? (
         <SkillReviewItem
@@ -846,7 +847,7 @@ export function NotificationsPopover(
           line={line}
           onOpen={handleOpenSkillChanges}
           onMarkRead={skillNews.markLineRead}
-          isMarkingRead={skillNews.isReading(line.environmentId)}
+          isMarkingRead={skillNews.isReading(line.environmentId, line.at)}
         />
       );
     },
@@ -1527,8 +1528,8 @@ interface SkillNewsInFeed {
   readonly shown: readonly SkillChangeLine[];
   /** Where each shown line, and each read waiting row shown, sorts among Recent activity's rows. */
   readonly times: readonly TimedFeedRow[];
-  /** Whether a read of the environment's seen moment is on its way, from any control. */
-  readonly isReading: (environmentId: string) => boolean;
+  /** Whether a read of the environment's seen moment up to `at` or later is on its way, from any control. */
+  readonly isReading: (environmentId: string, at: number) => boolean;
   /** Whether a line or unread waiting row is left with no read on its way, which Mark all read and Clear would read. */
   readonly anyLeftToRead: boolean;
   readonly isMarkingAllRead: boolean;
@@ -1545,15 +1546,31 @@ interface SkillNewsInFeed {
   readonly clearAll: () => void;
 }
 
-/** The environment a move of the seen moment reads. */
-function seenMoveEnvironmentId(mutation: Mutation): string | null {
+/** Where a move of the seen moment reads, and up to when. */
+function seenMoveOf(mutation: Mutation): SkillSeenMove | null {
   const move = mutation.state.variables;
   return typeof move === "object" &&
     move !== null &&
     "environmentId" in move &&
-    typeof move.environmentId === "string"
-    ? move.environmentId
+    typeof move.environmentId === "string" &&
+    "upTo" in move &&
+    typeof move.upTo === "number"
+    ? { environmentId: move.environmentId, upTo: move.upTo }
     : null;
+}
+
+/** The furthest each environment's moves on their way read up to. */
+function readingUpTo(
+  moves: ReadonlyArray<SkillSeenMove | null>,
+): ReadonlyMap<string, number> {
+  const upTo = new Map<string, number>();
+  for (const move of moves)
+    if (move !== null)
+      upTo.set(
+        move.environmentId,
+        Math.max(upTo.get(move.environmentId) ?? move.upTo, move.upTo),
+      );
+  return upTo;
 }
 
 /** Where a skill row sorts among a section's rows. */
@@ -1571,11 +1588,11 @@ const NO_SKILL_ROWS: readonly SkillReviewRow[] = [];
 function seenMovesLeft(
   lines: readonly SkillChangeLine[],
   rows: readonly SkillReviewRow[],
-  isReading: (environmentId: string) => boolean,
+  isReading: (environmentId: string, at: number) => boolean,
 ): SkillSeenMove[] {
   const upTo = new Map<string, number>();
   const take = (environmentId: string, at: number): void => {
-    if (isReading(environmentId)) return;
+    if (isReading(environmentId, at)) return;
     upTo.set(environmentId, Math.max(upTo.get(environmentId) ?? at, at));
   };
   for (const line of lines) take(line.environmentId, line.at);
@@ -1605,9 +1622,9 @@ function useSkillNewsInFeed(
   const { mutate: markWaitingSeen } = useSkillSeenMutation("bell-waiting");
   const { mutate: markEverySeen } = useSkillSeenMutation("bell-mark-all");
   const { mutate: clearEverySeen } = useSkillSeenMutation("bell-clear");
-  const readingEnvironmentIds = useMutationStateOf(
+  const movesOnTheirWay = useMutationStateOf(
     { mutationKey: skillStoreMutationKeys.seenBy(userId), status: "pending" },
-    seenMoveEnvironmentId,
+    seenMoveOf,
   );
   const isMarkingAllRead =
     useIsMutatingOf({
@@ -1625,8 +1642,11 @@ function useSkillNewsInFeed(
   const readRowsShown =
     collaboration && !unreadOnly ? rows.read : NO_SKILL_ROWS;
   return useMemo(() => {
-    const isReading = (environmentId: string): boolean =>
-      readingEnvironmentIds.includes(environmentId);
+    // A move covers what it reads up to, not the whole environment: under the
+    // one seen moment it reads every older line or row there, never a newer one.
+    const reading = readingUpTo(movesOnTheirWay);
+    const isReading = (environmentId: string, at: number): boolean =>
+      (reading.get(environmentId) ?? Number.NEGATIVE_INFINITY) >= at;
     const movesLeft = seenMovesLeft(lines, rows.unread, isReading);
     return {
       shown,
@@ -1663,7 +1683,7 @@ function useSkillNewsInFeed(
     markEverySeen,
     markLineSeen,
     markWaitingSeen,
-    readingEnvironmentIds,
+    movesOnTheirWay,
     readRowsShown,
     rows.unread,
     shown,

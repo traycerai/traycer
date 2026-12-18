@@ -116,6 +116,8 @@ function ReviewRow(props: {
   // keyboard focus out of the row. The row holds it instead, so Up and Down
   // still step on from here, and the row's removal hands it to the heading.
   const onMarkRead = (): void => {
+    // A row fading out has already gone from the bell's rows: nothing to read.
+    if (leaving) return;
     if (row.current?.contains(document.activeElement) === true)
       row.current.focus({ preventScroll: true });
     props.onMarkRead();
