@@ -150,7 +150,7 @@ export function parseStateOpenParams(
 export const STREAM_PROXY_UNKNOWN_METHOD_CODE = "PROXY_METHOD_NOT_CARRIED";
 
 /**
- * The close an open carrying an export's identity guard produces when the
+ * The close a guarded body open produces when the
  * stream transport cannot pin a schema version. Terminal, so the caller skips
  * the read rather than open it unguarded; its own code for the same reason as
  * {@link STREAM_PROXY_UNKNOWN_METHOD_CODE}.

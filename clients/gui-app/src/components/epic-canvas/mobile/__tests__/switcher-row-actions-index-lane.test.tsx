@@ -319,14 +319,12 @@ describe("a switcher artifact row on the index lane", () => {
         id: ROW,
         parentId: null,
         title: "Spec row",
-        identityGuard: "guard-row",
         authorityEpoch: PLAN_EPOCH,
       }),
       entryFrame({
         id: "s-child",
         parentId: ROW,
         title: "Child",
-        identityGuard: "guard-child",
         authorityEpoch: PLAN_EPOCH,
       }),
       endFrame({ entries: 2, skipped: 0, authorityEpoch: PLAN_EPOCH }),
@@ -352,15 +350,18 @@ describe("a switcher artifact row on the index lane", () => {
       },
     });
     expect(
-      exportStream?.bodies.map((body) => [
-        body.artifactId,
-        body.identityGuard,
-        body.version.minor,
+      exportStream?.bodies.map((body) => [body.request, body.version.minor]),
+    ).toEqual(
+      [ROW, "s-child"].map((artifactId) => [
+        {
+          epicId: EPIC_ID,
+          artifactId,
+          authorityEpoch: PLAN_EPOCH,
+          identityGuard: null,
+        },
+        7,
       ]),
-    ).toEqual([
-      [ROW, "guard-row", 7],
-      ["s-child", "guard-child", 7],
-    ]);
+    );
     expect(mutations.exports).toEqual([]);
   });
 

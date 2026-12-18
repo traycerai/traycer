@@ -90,7 +90,7 @@ function isCarriedMethod(method: string): method is EpicWorkerStreamMethod {
 }
 
 /**
- * The export identity guard an open carries, or `null`. A guarded open is made
+ * The identity guard a body open carries, or `null`. A guarded open is made
  * only pinned at `artifact.subscribe@1.7`, so a peer below it is refused before
  * any subscribe rather than handed the open projected through its own schema,
  * which drops the guard. A stream's guard is fixed when it opens.

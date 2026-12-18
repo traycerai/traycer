@@ -61,8 +61,8 @@ export const EPIC_INDEX_MAX_SEARCH_QUERY_LENGTH = 200;
 /**
  * The longest opaque value a serving computer mints for the app to hand back
  * unchanged, in UTF-16 code units: a search cursor, a subtree token, an
- * export's identity guard. Each is the server's own encoding; this bounds
- * what the app stores and echoes.
+ * body subscription's identity guard. Each is the server's own encoding;
+ * this bounds what the app stores and echoes.
  */
 export const EPIC_INDEX_MAX_OPAQUE_VALUE_LENGTH = 512;
 

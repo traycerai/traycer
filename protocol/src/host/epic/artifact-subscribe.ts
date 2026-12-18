@@ -713,9 +713,7 @@ export const artifactSubscribeV16 = defineStreamRpcContract({
 
 // ─── `artifact.subscribe@1.7` - the identity guard ─────────────────────────
 //
-// An export reads each body at its own read, under the identity guard its
-// plan carries (`index-export.ts`), so a target deleted or replaced since the
-// plan is skipped rather than swapped for another artifact at the same id.
+// A guarded read binds the open to one incarnation of the artifact.
 // `@1.7` carries the guard on the open and adds the code that refuses it.
 //
 // @1.0-@1.6 stay installed and FROZEN: a peer below `@1.7` neither reads the

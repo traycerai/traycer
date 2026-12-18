@@ -1,9 +1,9 @@
 /**
  * The Artifacts header's Export on a task read through the index lane: the
  * real left-panel section against the fake index lane and a fake stream
- * client that serves the checked export. The export is offered only for a
+ * client that serves the export plan. The export is offered only for a
  * selection of two Markdown artifacts, asks the serving computer for one
- * frozen plan, reads each body under the guard the plan named, and saves one
+ * frozen plan, reads the current bodies by planned id, and saves one
  * ZIP of what it read.
  */
 import {
@@ -125,7 +125,6 @@ function entry(id: string, parentId: string | null): PlanFrame {
     id,
     parentId,
     title: `Spec ${id}`,
-    identityGuard: `guard-${id}`,
     authorityEpoch: PLAN_EPOCH,
   });
 }
@@ -247,12 +246,14 @@ describe("the Artifacts header's Export on the index lane", () => {
       selection: { positions: [], include: ["a-1", "a-3"], exclude: [] },
       includeNested: false,
     });
-    expect(
-      stream.bodies.map((body) => [body.artifactId, body.identityGuard]),
-    ).toEqual([
-      ["a-1", "guard-a-1"],
-      ["a-3", "guard-a-3"],
-    ]);
+    expect(stream.bodies.map((body) => body.request)).toEqual(
+      ["a-1", "a-3"].map((artifactId) => ({
+        epicId: EPIC_ID,
+        artifactId,
+        authorityEpoch: PLAN_EPOCH,
+        identityGuard: null,
+      })),
+    );
     expect(rig.questions.requests("canExportSelection")).toHaveLength(0);
   });
 
@@ -414,18 +415,106 @@ describe("the Artifacts header's Export on the index lane", () => {
     expect(stream.opened).toEqual([]);
   });
 
-  it("offers nothing on a computer that cannot export or read guarded bodies", async () => {
+  it("offers no export when the negotiated body minor could serve the old room", async () => {
+    await openSelection();
+    await select("a-1", "a-2");
+    await waitFor(() => expect(isDisabled(exportButton())).toBe(false));
+    act(() => {
+      stream.setSchemaVersion("artifact.subscribe", { major: 1, minor: 1 });
+    });
+
+    fireEvent.keyDown(exportButton(), { key: "Enter" });
+
+    expect(isDisabled(exportButton())).toBe(true);
+    expect(
+      screen.queryByTestId("epic-sidebar-export-selected-markdown"),
+    ).toBeNull();
+    expect(stream.opened).toEqual([]);
+  });
+
+  it("waits for export and body support, then reads at the older negotiated body minor", async () => {
     stream.setSupport("epic.index.exportSelection", "unsupported");
-    stream.servePlan([]);
+    stream.servePlan([
+      entry("a-1", null),
+      entry("a-2", null),
+      endFrame({ entries: 2, skipped: 0, authorityEpoch: PLAN_EPOCH }),
+    ]);
     await openSelection();
     await select("a-1", "a-2");
 
     await waitFor(() => expect(isDisabled(exportButton())).toBe(true));
+    stream.setSchemaVersion("artifact.subscribe", null);
     stream.setSupport("epic.index.exportSelection", "supported");
-    await waitFor(() => expect(isDisabled(exportButton())).toBe(false));
-    stream.setSchemaVersion("artifact.subscribe", { major: 1, minor: 6 });
     await waitFor(() => expect(isDisabled(exportButton())).toBe(true));
     expect(stream.opened).toEqual([]);
+
+    stream.setSchemaVersion("artifact.subscribe", { major: 1, minor: 6 });
+    await chooseExport("markdown");
+
+    expect(await savedArchive()).toEqual({
+      "Spec a-1.md": "Body of a-1",
+      "Spec a-2.md": "Body of a-2",
+    });
+    expect(stream.bodies.map((body) => body.request)).toEqual(
+      ["a-1", "a-2"].map((artifactId) => ({
+        epicId: EPIC_ID,
+        artifactId,
+        authorityEpoch: PLAN_EPOCH,
+      })),
+    );
+    expect(stream.bodies.map((body) => body.version.minor)).toEqual([6, 6]);
+  });
+
+  it("writes the current same-id body after reopening while keeping the plan's title and parent", async () => {
+    stream.servePlan([
+      entry("a-1", null),
+      entry("a-2", "a-1"),
+      endFrame({ entries: 2, skipped: 0, authorityEpoch: PLAN_EPOCH }),
+    ]);
+    stream.serveBodies((body) => {
+      if (body.artifactId === "a-2" && body.attempt === 0) {
+        body.emitUnavailable("bodyMoved", true);
+        return;
+      }
+      body.emitDoc(
+        body.artifactId === "a-2" ? "Replacement body" : "Parent body",
+      );
+    });
+    await openSelection();
+    await select("a-1", "a-2");
+
+    await chooseExport("markdown");
+
+    expect(await savedArchive()).toEqual({
+      "Spec a-1/Spec a-1.md": "Parent body",
+      "Spec a-1/Spec a-2.md": "Replacement body",
+    });
+    expect(stream.plans).toHaveLength(1);
+    expect(stream.bodies.map((body) => body.request)).toEqual(
+      ["a-1", "a-2", "a-2"].map((artifactId) => ({
+        epicId: EPIC_ID,
+        artifactId,
+        authorityEpoch: PLAN_EPOCH,
+        identityGuard: null,
+      })),
+    );
+  });
+
+  it("does not save a bulk archive when the plan has only one entry", async () => {
+    stream.servePlan([
+      entry("a-1", null),
+      endFrame({ entries: 1, skipped: 0, authorityEpoch: PLAN_EPOCH }),
+    ]);
+    await openSelection();
+    await select("a-1", "a-2");
+
+    await chooseExport("markdown");
+
+    await waitFor(() =>
+      expect(toasts.messages).toContain("Failed to export artifacts"),
+    );
+    expect(stream.bodies).toHaveLength(1);
+    expect(saves.blobs).toHaveLength(0);
   });
 
   it("writes the readable bodies, names the ones it skipped, and keeps a child whose parent was unreadable", async () => {
@@ -436,7 +525,7 @@ describe("the Artifacts header's Export on the index lane", () => {
     ]);
     stream.serveBodies((body) => {
       if (body.artifactId === "a-1") {
-        body.emitUnavailable("identityChanged", true);
+        body.emitUnavailable("artifactNotFound", true);
         return;
       }
       body.emitDoc(`Body of ${body.artifactId}`);
@@ -481,6 +570,36 @@ describe("the Artifacts header's Export on the index lane", () => {
     await waitFor(() => expect(toasts.messages).not.toHaveLength(0));
     expect(saves.blobs).toHaveLength(0);
     expect(stream.plans[0].closed).toBe(true);
+  });
+
+  it("saves nothing when the next body negotiates below the floor and reports stale authority", async () => {
+    stream.servePlan([
+      entry("a-1", null),
+      entry("a-2", null),
+      endFrame({ entries: 2, skipped: 0, authorityEpoch: PLAN_EPOCH }),
+    ]);
+    stream.serveBodies((body) => {
+      if (body.artifactId === "a-1") {
+        stream.setBodyNegotiatedVersion({ major: 1, minor: 1 });
+        body.emitDoc("First body");
+        return;
+      }
+      body.emitUnavailable("staleAuthorityEpoch", true);
+    });
+    await openSelection();
+    await select("a-1", "a-2");
+
+    await chooseExport("markdown");
+
+    await waitFor(() =>
+      expect(toasts.messages).toContain("Failed to export artifacts"),
+    );
+    expect(stream.bodies.map((body) => body.version.minor)).toEqual([7, 1]);
+    expect(stream.stream.getMethodSchemaVersion("artifact.subscribe")).toEqual({
+      major: 1,
+      minor: 7,
+    });
+    expect(saves.blobs).toHaveLength(0);
   });
 
   it("takes no second export while one is running", async () => {
