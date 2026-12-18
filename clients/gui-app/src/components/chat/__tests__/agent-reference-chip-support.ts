@@ -329,6 +329,7 @@ export function listedRefRow(row: {
     chatId: row.chatId,
     ownerUserId: row.ownerUserId,
     originHostId: HOST_ID,
+    ownerEpoch: 0,
     title: row.title,
     publicId: row.publicId,
     pendingMove: false,
@@ -373,5 +374,7 @@ export function streamedChatRecord(
     visibility: "private",
     origin: "own",
     pendingMove: false,
+    publicId: null,
+    ownerEpoch: 0,
   };
 }

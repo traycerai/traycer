@@ -178,13 +178,13 @@ describe("epic.create@1.2 peer strip", () => {
 describe("epic.create registry line", () => {
   const line = hostRpcRegistry["epic.create"][1];
 
-  it("advertises 1.6 on the optional channel of a connection manifest", () => {
+  it("advertises 1.7 on the optional channel of a connection manifest", () => {
     const { optionalManifest } = splitConnectionManifest(
       hostRpcRegistry,
       RELEASED_FLOOR_METHOD_NAMES,
       SERVES_EVERY_INSTALLED_MAJOR,
     );
-    expect(optionalManifest["epic.create"]).toEqual({ major: 1, minor: 6 });
+    expect(optionalManifest["epic.create"]).toEqual({ major: 1, minor: 7 });
   });
 
   it("minor 3 is the epicCreateV13 contract, upgrading from the previous minor", () => {

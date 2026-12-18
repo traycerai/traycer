@@ -1,5 +1,8 @@
 import type {
+  ChatAccessVerdict,
+  ChatPublicationFact,
   ChatQueueState,
+  ChatRoleFact,
   ChatSubscribeClientFrame,
   PendingFallback,
   PendingReturn,
@@ -31,6 +34,9 @@ export interface ChatSessionTestState {
   readonly queue?: ChatQueueState;
   readonly pendingFallback: PendingFallback | undefined;
   readonly pendingReturn: PendingReturn | undefined;
+  readonly chatRole?: ChatRoleFact;
+  readonly accessVerdict?: ChatAccessVerdict;
+  readonly publication?: ChatPublicationFact;
 }
 
 export interface ChatSessionTestTurnState {
@@ -61,6 +67,7 @@ export function createLegacyChatSessionHarness(
         },
         sameTurnSteeringProtocolSupported: () => true,
         draftBlobBridgeSupported: () => false,
+        accessPublicationProtocolSupported: () => true,
         requestTranscriptRange: () => undefined,
         requestResnapshot: () => undefined,
         heldRecordsLine: () => null,
@@ -114,8 +121,13 @@ export function emitLegacySnapshot(
       access: {
         role: "owner",
         ownerUserId: identity.userId,
-        canAct: true,
+        canAct:
+          state.accessVerdict === undefined ||
+          state.accessVerdict.kind === "allowed",
       },
+      chatRole: state.chatRole ?? { kind: "bot" },
+      accessVerdict: state.accessVerdict ?? { kind: "allowed" },
+      publication: state.publication ?? { kind: "published" },
       queue: state.queue ?? { status: "idle", items: [] },
       runStatus: "idle",
       activeTurn: null,

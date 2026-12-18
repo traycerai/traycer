@@ -175,6 +175,8 @@ const OWNER_ACCESS_PROPS: ChatLowerAccessState = {
   canAct: true,
   readOnlyNotice: null,
   messageInput: true,
+  accessPending: false,
+  onRetryAccess: undefined,
 };
 
 const OWN_QUESTION = inputRequest(

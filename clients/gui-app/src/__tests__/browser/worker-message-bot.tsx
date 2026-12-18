@@ -335,6 +335,8 @@ function surfaceProps(): ChatLowerInteractionSurfacesProps {
           canAct: false,
           readOnlyNotice: null,
           messageInput: true,
+          accessPending: false,
+          onRetryAccess: undefined,
         }
       : {
           isViewer: false,
@@ -343,6 +345,8 @@ function surfaceProps(): ChatLowerInteractionSurfacesProps {
           canAct: true,
           readOnlyNotice: null,
           messageInput: false,
+          accessPending: false,
+          onRetryAccess: undefined,
         },
     turn: {
       activeTurnStatus: RUNNING ? "running" : null,

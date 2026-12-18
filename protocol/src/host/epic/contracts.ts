@@ -2,6 +2,7 @@ import {
   createChatResponseSchemaV17,
   createChatResponseSchemaV18,
   createEpicResponseSchemaV16,
+  createEpicResponseSchemaV17,
   createChatRequestSchemaV14,
   createChatRequestSchemaV15,
   createChatRequestSchemaV16,
@@ -172,7 +173,10 @@ import {
   setCloudChatVisibilityRequestSchema,
   setCloudChatVisibilityResponseSchema,
 } from "@traycer/protocol/host/epic/cloud-chat";
-import { listCloudChatsResponseV13Schema } from "@traycer/protocol/host/epic/cloud-chat-kind";
+import {
+  listCloudChatsResponseV13Schema,
+  resolveCloudChatHeadResponseV13Schema,
+} from "@traycer/protocol/host/epic/cloud-chat-kind";
 import {
   listChatPublicationTargetsRequestSchema,
   listChatPublicationTargetsResponseSchema,
@@ -192,6 +196,7 @@ import {
   listChatRecordsResponseV110Schema,
   listChatRecordsResponseV111Schema,
   listChatRecordsResponseV112Schema,
+  listChatRecordsResponseV113Schema,
   getChatRunSettingsRequestSchema,
   getChatRunSettingsBatchRequestSchema,
 } from "@traycer/protocol/host/epic/chat-records";
@@ -1436,6 +1441,24 @@ export const epicResolveCloudChatHeadV12 = defineRpcContract({
   responseSchema: resolveCloudChatHeadResponseSchema,
 });
 
+// Carries `chatKind`, `threadOf` and `oldHistory` on the resolved summary so a
+// published copy tile opened directly has the same stated facts as a list row.
+export const epicResolveCloudChatHeadV13 = defineRpcContract({
+  method: "epic.resolveCloudChatHead",
+  schemaVersion: { major: 1, minor: 3 } as const,
+  requestSchema: resolveCloudChatHeadRequestSchema,
+  responseSchema: resolveCloudChatHeadResponseV13Schema,
+});
+
+export const epicResolveCloudChatHeadUpgradeV12ToV13 = defineUpgradePath<
+  typeof epicResolveCloudChatHeadV12,
+  typeof epicResolveCloudChatHeadV13
+>({
+  from: epicResolveCloudChatHeadV12.schemaVersion,
+  to: epicResolveCloudChatHeadV13.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
 // The title a reference to a chat is drawn with, read by task and chat id.
 // Its own optional method: a peer without it answers `E_HOST_UNSUPPORTED` and
 // the reference keeps the text it was written with.
@@ -1641,6 +1664,36 @@ export const epicListChatRecordsUpgradeV111ToV112 = defineUpgradePath<
   to: epicListChatRecordsV112.schemaVersion,
   upgradeRequest: (request) => request,
   upgradeResponse: (response) => response,
+});
+
+// `@1.13` adds `ownerEpoch`, each row's transfer watermark. Request unchanged
+// from `@1.3`; the added key is required on the wire and a `@1.12` peer's
+// schema strips it.
+export const epicListChatRecordsV113 = defineRpcContract({
+  method: "epic.listChatRecords",
+  schemaVersion: { major: 1, minor: 13 } as const,
+  requestSchema: listChatRecordsRequestV13Schema,
+  responseSchema: listChatRecordsResponseV113Schema,
+});
+
+/**
+ * A `@1.12` host's rows state no watermark, so each upgrades with `null`: the
+ * pre-T7 host's answer, which a client records nothing from.
+ */
+export const epicListChatRecordsUpgradeV112ToV113 = defineUpgradePath<
+  typeof epicListChatRecordsV112,
+  typeof epicListChatRecordsV113
+>({
+  from: epicListChatRecordsV112.schemaVersion,
+  to: epicListChatRecordsV113.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) =>
+    response.kind === "snapshot"
+      ? {
+          ...response,
+          chats: response.chats.map((chat) => ({ ...chat, ownerEpoch: null })),
+        }
+      : response,
 });
 
 // Sets one chat's appearance (`chat-appearance.ts`). Optional and off the
@@ -2053,6 +2106,21 @@ export const epicCreateUpgradeV15ToV16 = defineUpgradePath<
 >({
   from: epicCreateV15.schemaVersion,
   to: epicCreateV16.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+export const epicCreateV17 = defineRpcContract({
+  method: "epic.create",
+  schemaVersion: { major: 1, minor: 7 } as const,
+  requestSchema: createEpicRequestSchemaV15,
+  responseSchema: createEpicResponseSchemaV17,
+});
+export const epicCreateUpgradeV16ToV17 = defineUpgradePath<
+  typeof epicCreateV16,
+  typeof epicCreateV17
+>({
+  from: epicCreateV16.schemaVersion,
+  to: epicCreateV17.schemaVersion,
   upgradeRequest: (request) => request,
   upgradeResponse: (response) => response,
 });

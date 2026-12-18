@@ -54,7 +54,7 @@ describe("inMyThreads", () => {
   it("reads the thread's chat the same way", () => {
     const thread: TaskThreadSummary = {
       chat: taskChatRowOf(chatProjection("thread-1", { userId: "owner-a" }), {
-        [chatRecordKey("owner-a", "thread-1")]: ME,
+        [chatRecordKey("owner-a", "host-a", "thread-1")]: ME,
       }),
       botId: "bot-1",
       working: false,
@@ -68,19 +68,26 @@ describe("inMyThreads", () => {
 
 describe("a chat's starter from the task's records", () => {
   const starters = {
-    [chatRecordKey("owner-a", "chat-1")]: ME,
-    [chatRecordKey("owner-b", "chat-1")]: OTHER,
+    [chatRecordKey("owner-a", "host-a", "chat-1")]: ME,
+    [chatRecordKey("owner-b", "host-a", "chat-1")]: OTHER,
   };
 
   it("keeps one chat id under two owners apart", () => {
-    expect(recordedStarter(starters, "owner-a", "chat-1")).toBe(ME);
-    expect(recordedStarter(starters, "owner-b", "chat-1")).toBe(OTHER);
+    expect(recordedStarter(starters, "owner-a", "host-a", "chat-1")).toBe(ME);
+    expect(recordedStarter(starters, "owner-b", "host-a", "chat-1")).toBe(
+      OTHER,
+    );
   });
 
-  it("is null for an owner with no record, and for no owner", () => {
-    expect(recordedStarter(starters, "owner-c", "chat-1")).toBeNull();
-    expect(recordedStarter(starters, null, "chat-1")).toBeNull();
-    expect(recordedStarter(starters, "", "chat-1")).toBeNull();
+  it("is null for an owner with no record, for no owner, or when originHostId is null, empty, or another host", () => {
+    expect(recordedStarter(starters, "owner-c", "host-a", "chat-1")).toBeNull();
+    expect(recordedStarter(starters, null, "host-a", "chat-1")).toBeNull();
+    expect(recordedStarter(starters, "", "host-a", "chat-1")).toBeNull();
+    expect(recordedStarter(starters, "owner-a", null, "chat-1")).toBeNull();
+    expect(recordedStarter(starters, "owner-a", "", "chat-1")).toBeNull();
+    expect(
+      recordedStarter(starters, "owner-a", "host-other", "chat-1"),
+    ).toBeNull();
   });
 
   it("is what the row of each owner's chat carries", () => {
@@ -90,5 +97,11 @@ describe("a chat's starter from the task's records", () => {
     expect(rowOf("owner-a").starterUserId).toBe(ME);
     expect(rowOf("owner-b").starterUserId).toBe(OTHER);
     expect(rowOf("owner-c").starterUserId).toBeNull();
+    expect(
+      taskChatRowOf(
+        chatProjection("chat-1", { userId: "owner-a", hostId: "host-other" }),
+        starters,
+      ).starterUserId,
+    ).toBeNull();
   });
 });

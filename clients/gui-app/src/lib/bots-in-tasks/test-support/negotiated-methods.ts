@@ -80,7 +80,6 @@ export const BASE_COMPUTER_METHODS: readonly string[] = [
   "chat.feedbackDraft.preview",
   "chat.locateRow",
   "chat.mcpApp.callTool",
-  "chat.mcpApp.describeTool",
   "chat.mcpApp.readResource",
   "chat.mcpApp.updateModelContext",
   "chat.prestartRuntime",
@@ -135,12 +134,10 @@ export const BASE_COMPUTER_METHODS: readonly string[] = [
   "environment.configuration.skills.setPolicy",
   "environment.configuration.skills.setProviders",
   "environment.configuration.skills.upload",
-  "environment.host.bind",
   "environment.host.list",
   "environment.host.read",
   "environment.list",
   "environment.localOverrides",
-  "environment.move.outcome",
   "environment.move.plan",
   "environment.move.stage",
   "environment.move.start",
@@ -319,7 +316,6 @@ export const BASE_COMPUTER_METHODS: readonly string[] = [
   "providers.awaitModelProviderAuth",
   "providers.beginApiKeyChange",
   "providers.cancelLogin",
-  "providers.cancelMcpAuth",
   "providers.cancelModelProviderAuth",
   "providers.claudeAgentLaunch.get",
   "providers.claudeAgentLaunch.set",
@@ -481,7 +477,6 @@ export const BRANCH_COMPUTER_METHODS: readonly string[] = [
   "chat.feedbackDraft.preview",
   "chat.locateRow",
   "chat.mcpApp.callTool",
-  "chat.mcpApp.describeTool",
   "chat.mcpApp.readResource",
   "chat.mcpApp.updateModelContext",
   "chat.prestartRuntime",
@@ -537,12 +532,10 @@ export const BRANCH_COMPUTER_METHODS: readonly string[] = [
   "environment.configuration.skills.setPolicy",
   "environment.configuration.skills.setProviders",
   "environment.configuration.skills.upload",
-  "environment.host.bind",
   "environment.host.list",
   "environment.host.read",
   "environment.list",
   "environment.localOverrides",
-  "environment.move.outcome",
   "environment.move.plan",
   "environment.move.stage",
   "environment.move.start",
@@ -726,7 +719,6 @@ export const BRANCH_COMPUTER_METHODS: readonly string[] = [
   "providers.awaitModelProviderAuth",
   "providers.beginApiKeyChange",
   "providers.cancelLogin",
-  "providers.cancelMcpAuth",
   "providers.cancelModelProviderAuth",
   "providers.claudeAgentLaunch.get",
   "providers.claudeAgentLaunch.set",
@@ -844,7 +836,8 @@ export const BRANCH_COMPUTER_METHODS: readonly string[] = [
 
 /**
  * `methods` as a negotiated manifest, for a test that reads a call's version:
- * every call at 1.0 but those `versions` names.
+ * every call at 1.0 (except this branch's `epic.listChatRecords@1.13` on
+ * `BRANCH_COMPUTER_METHODS`) unless `versions` names it.
  */
 export function manifestOf(
   methods: readonly string[],
@@ -852,10 +845,18 @@ export function manifestOf(
     Record<string, { readonly major: number; readonly minor: number }>
   >,
 ): ConnectionManifest {
+  const branchDefaults: Readonly<
+    Record<string, { readonly major: number; readonly minor: number }>
+  > =
+    methods === BRANCH_COMPUTER_METHODS
+      ? { "epic.listChatRecords": { major: 1, minor: 13 } }
+      : {};
+  const versionOf = (method: string) => {
+    if (Object.hasOwn(versions, method)) return versions[method];
+    if (Object.hasOwn(branchDefaults, method)) return branchDefaults[method];
+    return { major: 1, minor: 0 };
+  };
   return Object.fromEntries(
-    methods.map((method) => [
-      method,
-      versions[method] ?? { major: 1, minor: 0 },
-    ]),
+    methods.map((method) => [method, versionOf(method)]),
   );
 }

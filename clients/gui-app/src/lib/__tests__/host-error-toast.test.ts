@@ -38,6 +38,10 @@ import {
 } from "@/stores/host/drawn-door-cover-store";
 import { HostRuntimeTestProvider } from "@/lib/host/__tests__/host-runtime-test-provider";
 import {
+  classifyRecoverableForkFailure,
+  isRecoverableLatestForkRefusal,
+} from "@/lib/chats/recoverable-fork-refusal";
+import {
   batchRefusalAdvice,
   isSilentHostError,
   toastFromHostError,
@@ -2044,6 +2048,7 @@ describe("profile refusals by code", () => {
 
   afterEach(() => {
     useDesktopDialogStore.setState({ reportIssueAvailable: false });
+    vi.mocked(toast).mockClear();
     vi.mocked(toast.error).mockClear();
   });
 
@@ -2084,5 +2089,103 @@ describe("profile refusals by code", () => {
         expect(toast.error).toHaveBeenCalledWith(sentence);
       },
     );
+  });
+
+  describe("history-pending and history-unavailable fork refusals", () => {
+    it("shows E_CHAT_HISTORY_PENDING as a retryable non-error notice and never classifies it as recoverable-without-history", () => {
+      const pendingError = makeError(
+        "E_CHAT_HISTORY_PENDING",
+        "Cannot fork chat 'c-1' (history-pending): its history fact is still settling.",
+      );
+      expect(classifyRecoverableForkFailure(pendingError)).toBeNull();
+      expect(
+        isRecoverableLatestForkRefusal(pendingError, {
+          epicId: "epic-1",
+          parentId: null,
+          chatId: "chat-fork-1",
+          hostId: "host-1",
+          title: "Clone",
+          forkSource: {
+            sourceChatId: "c-1",
+            boundary: "latest",
+            sourceOwnerUserId: null,
+          },
+        }),
+      ).toBe(false);
+
+      toastFromHostErrorWithDetail(pendingError, FALLBACK);
+
+      expect(toast).toHaveBeenCalledWith(
+        "This conversation's earlier history is still loading — try again in a moment.",
+      );
+      expect(toast.error).not.toHaveBeenCalled();
+    });
+
+    it("shows E_CHAT_KIND_UNSTATED as a retryable non-error notice and never classifies it as recoverable-without-history", () => {
+      const kindUnstatedError = makeError(
+        "E_CHAT_KIND_UNSTATED",
+        "Cannot fork chat 'c-1' (kind-unstated): its chat kind has not been determined yet.",
+      );
+      expect(classifyRecoverableForkFailure(kindUnstatedError)).toBeNull();
+      expect(
+        isRecoverableLatestForkRefusal(kindUnstatedError, {
+          epicId: "epic-1",
+          parentId: null,
+          chatId: "chat-fork-1",
+          hostId: "host-1",
+          title: "Clone",
+          forkSource: {
+            sourceChatId: "c-1",
+            boundary: "latest",
+            sourceOwnerUserId: null,
+          },
+        }),
+      ).toBe(false);
+
+      toastFromHostErrorWithDetail(kindUnstatedError, FALLBACK);
+      expect(toast).toHaveBeenCalledTimes(1);
+      expect(toast).toHaveBeenCalledWith(
+        "This conversation is still being checked — try again in a moment.",
+      );
+      expect(toast.error).not.toHaveBeenCalled();
+
+      vi.mocked(toast).mockClear();
+      toastFromHostError(kindUnstatedError, FALLBACK);
+      expect(toast).toHaveBeenCalledTimes(1);
+      expect(toast).toHaveBeenCalledWith(
+        "This conversation is still being checked — try again in a moment.",
+      );
+      expect(toast.error).not.toHaveBeenCalled();
+    });
+
+    it("shows E_CHAT_HISTORY_UNAVAILABLE as a reportable terminal error and never classifies it as recoverable-without-history", () => {
+      const unavailableError = makeError(
+        "E_CHAT_HISTORY_UNAVAILABLE",
+        "Cannot fork chat 'c-1' (history-unavailable): its history provenance could not be verified.",
+      );
+      expect(classifyRecoverableForkFailure(unavailableError)).toBeNull();
+      expect(
+        isRecoverableLatestForkRefusal(unavailableError, {
+          epicId: "epic-1",
+          parentId: null,
+          chatId: "chat-fork-1",
+          hostId: "host-1",
+          title: "Clone",
+          forkSource: {
+            sourceChatId: "c-1",
+            boundary: "latest",
+            sourceOwnerUserId: null,
+          },
+        }),
+      ).toBe(false);
+
+      toastFromHostErrorWithDetail(unavailableError, FALLBACK);
+
+      const [message, options] = vi.mocked(toast.error).mock.calls[0] ?? [];
+      expect(message).toBe(
+        "This conversation's earlier history couldn't be verified, so it can't be forked or cloned.",
+      );
+      expect(options?.cancel).toMatchObject({ label: "Report issue" });
+    });
   });
 });

@@ -115,6 +115,46 @@ export function uncheckedReportContext(
   });
 }
 
+/** Notice when a chat's committed local kind disagrees with the cloud kind. */
+export function conflictChatNotice(chatKind: ChatTitleKind): string {
+  const noun = chatNoun(chatKind);
+  return `This ${noun} is read-only because this computer and your account disagree on what kind of chat it is. Report it so we can fix it.`;
+}
+
+/** Report context for a local/cloud chat kind conflict. */
+export function conflictReportContext(
+  chatKind: ChatTitleKind,
+): ReportIssueContext {
+  return createReportIssueContext({
+    title: `Conflicting ${chatNoun(chatKind)} record`,
+    message: conflictChatNotice(chatKind),
+    code: "chat-access:kind-conflict",
+    source: "chat-access",
+  });
+}
+
+/** Notice when write access could not be confirmed yet (retryable). */
+export function unconfirmedAccessNotice(chatKind: ChatTitleKind): string {
+  return `We couldn't confirm write access to this ${chatNoun(chatKind)}. Try again in a moment.`;
+}
+
+/** Notice when access details could not be loaded (retryable + reportable). */
+export function unavailableAccessNotice(chatKind: ChatTitleKind): string {
+  return `We couldn't load access details for this ${chatNoun(chatKind)}. It's read-only for now.`;
+}
+
+/** Report context when chat access details could not be loaded. */
+export function unavailableAccessReportContext(
+  chatKind: ChatTitleKind,
+): ReportIssueContext {
+  return createReportIssueContext({
+    title: `Couldn't load ${chatNoun(chatKind)} access`,
+    message: unavailableAccessNotice(chatKind),
+    code: "chat-access:unavailable",
+    source: "chat-access",
+  });
+}
+
 /** Readable, taking no person's message: `unchecked` or `updating`. */
 export function isReadOnlyChatPowers(
   powers: ChatPowers,

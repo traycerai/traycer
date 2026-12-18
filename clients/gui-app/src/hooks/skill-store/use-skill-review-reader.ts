@@ -24,7 +24,7 @@ import {
   PERSONAL_CONFIGURATION_ID,
   type ConfigurationId,
 } from "@/lib/settings-environment-pages";
-import { changedWithoutApprovalLine } from "@/lib/skill-store/skill-activity";
+import { changedWithoutApproval } from "@/lib/skill-store/skill-activity";
 import { signedInUserId, useAuthStore } from "@/stores/auth/auth-store";
 import {
   useSkillChangeLinesStore,
@@ -276,11 +276,11 @@ function changeLines(
   activities: ReadonlyArray<SkillActivityAnswer>,
 ): readonly SkillChangeLine[] {
   return configurations.flatMap((configuration, index) => {
-    const text = changedWithoutApprovalLine(
+    const line = changedWithoutApproval(
       activities[index]?.skills ?? [],
       configuration.environmentName,
     );
-    return text === null ? [] : [{ ...configuration, text }];
+    return line === null ? [] : [{ ...configuration, ...line }];
   });
 }
 

@@ -584,6 +584,9 @@ describe("useEpicCreateChatForHostClient", () => {
       parentChatId: null,
       title: "",
       ownerUserId: "user-at-submit",
+      fromFork: false,
+      thread: undefined,
+      harnessId: undefined,
     });
   });
 

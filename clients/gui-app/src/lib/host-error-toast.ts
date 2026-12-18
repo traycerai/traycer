@@ -384,6 +384,14 @@ export function toastFromHostError(
     transportNoticeToast(error, fallback);
     return;
   }
+  if (error.code === "E_CHAT_KIND_UNSTATED") {
+    toast(CHAT_KIND_UNSTATED_FORK_MESSAGE);
+    return;
+  }
+  if (error.code === "E_CHAT_HISTORY_PENDING") {
+    toast(CHAT_HISTORY_PENDING_FORK_MESSAGE);
+    return;
+  }
   if (toastedProfileRefusal(error)) return;
   // Failed installs and hub failures carry diagnostic text and stay
   // reportable. Only the actionable states carry guidance for the person.
@@ -681,6 +689,14 @@ export function toastFromHostErrorWithDetail(
     transportNoticeToast(error, fallback);
     return;
   }
+  if (error.code === "E_CHAT_KIND_UNSTATED") {
+    toast(CHAT_KIND_UNSTATED_FORK_MESSAGE);
+    return;
+  }
+  if (error.code === "E_CHAT_HISTORY_PENDING") {
+    toast(CHAT_HISTORY_PENDING_FORK_MESSAGE);
+    return;
+  }
   if (toastedProfileRefusal(error)) return;
   const message = hostErrorToastMessageWithDetail(error, fallback);
   emitHostFatalErrorNotification(error, message);
@@ -968,6 +984,13 @@ function codeKeyedMessage(error: HostRpcError, fallback: string): string {
   return hostErrorToastForSimpleCode(error.code) ?? fallback;
 }
 
+const CHAT_KIND_UNSTATED_FORK_MESSAGE =
+  "This conversation is still being checked — try again in a moment.";
+const CHAT_HISTORY_PENDING_FORK_MESSAGE =
+  "This conversation's earlier history is still loading — try again in a moment.";
+const CHAT_HISTORY_UNAVAILABLE_FORK_MESSAGE =
+  "This conversation's earlier history couldn't be verified, so it can't be forked or cloned.";
+
 function hostErrorToastForSimpleCode(
   code: HostRpcError["code"],
 ): string | null {
@@ -979,6 +1002,15 @@ function hostErrorToastForSimpleCode(
   }
   if (code === "E_HOST_STORAGE_FULL") {
     return "The host computer is out of disk space. Free some space on it, then try again.";
+  }
+  if (code === "E_CHAT_KIND_UNSTATED") {
+    return CHAT_KIND_UNSTATED_FORK_MESSAGE;
+  }
+  if (code === "E_CHAT_HISTORY_PENDING") {
+    return CHAT_HISTORY_PENDING_FORK_MESSAGE;
+  }
+  if (code === "E_CHAT_HISTORY_UNAVAILABLE") {
+    return CHAT_HISTORY_UNAVAILABLE_FORK_MESSAGE;
   }
   return null;
 }

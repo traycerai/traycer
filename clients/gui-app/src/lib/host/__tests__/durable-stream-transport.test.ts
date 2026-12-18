@@ -1,4 +1,12 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { QueryObserver } from "@tanstack/react-query";
+import { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import { hostRpcRegistry } from "@/lib/host";
+import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
+import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
+import { createAppQueryClient } from "@/lib/query-client";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import type { StreamAuthRevalidator } from "@traycer-clients/shared/auth/bearer-revalidator";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
@@ -286,5 +294,93 @@ describe("openDurableStreamTransport", () => {
     expect(reconnectAll).toHaveBeenCalledTimes(2);
 
     transport.close();
+  });
+
+  describe("recovery reported by two tabs on one host", () => {
+    const WINDOW_MS = 10_000;
+
+    afterEach(() => {
+      vi.clearAllTimers();
+      vi.useRealTimers();
+    });
+
+    it("sweeps the host once, once more at the window's end, never a third time, and still sweeps a later recovery", async () => {
+      vi.useFakeTimers();
+      mocks.subscribeStreamWakeReconnect.mockReturnValue(() => undefined);
+      const queryClient = createAppQueryClient();
+      const hostClient = new HostClient({
+        registry: hostRpcRegistry,
+        invalidator: createHostQueryInvalidator(queryClient),
+        findHostById: (hostId) =>
+          hostId === mockLocalHostEntry.hostId ? mockLocalHostEntry : null,
+        messenger: new MockHostMessenger({
+          registry: hostRpcRegistry,
+          handlers: {},
+          requestId: () => "req-1",
+        }),
+      });
+      let fetches = 0;
+      // A settled, active host read: only a reconnect sweep re-asks it.
+      const stopObserving = new QueryObserver(queryClient, {
+        queryKey: hostQueryKeys.methodScope(
+          mockLocalHostEntry.hostId,
+          "epic.listChatRecords",
+        ),
+        queryFn: () => {
+          fetches += 1;
+          return fetches;
+        },
+        staleTime: Infinity,
+        retry: false,
+      }).subscribe(() => undefined);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fetches).toBe(1);
+
+      // `buildParams` programs the socket builder, so each tab is built and
+      // opened before the next.
+      const openTab = () => {
+        const built = buildParams(() => undefined);
+        const transport = openDurableStreamTransport({
+          ...built.params,
+          notifyRecoveredForNamedHost: (kind) => {
+            hostClient.notifyHostAvailabilityRecovered(
+              mockLocalHostEntry.hostId,
+              kind,
+            );
+          },
+        });
+        return { fire: built.fireAvailabilityRecovered, transport };
+      };
+      const first = openTab();
+      const second = openTab();
+
+      first.fire("reconnect");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fetches).toBe(2);
+
+      // The second tab reports twice inside the window. A timer of its own
+      // would deliver the second report again at 10.9s, after the host's
+      // trailing sweep, and owe a further sweep at 20s.
+      await vi.advanceTimersByTimeAsync(900);
+      second.fire("reconnect");
+      await vi.advanceTimersByTimeAsync(100);
+      second.fire("reconnect");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fetches).toBe(2);
+
+      await vi.advanceTimersByTimeAsync(WINDOW_MS - 1_000);
+      expect(fetches).toBe(3);
+      await vi.advanceTimersByTimeAsync(WINDOW_MS * 2);
+      expect(fetches).toBe(3);
+
+      second.fire("reconnect");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fetches).toBe(4);
+
+      stopObserving();
+      first.transport.close();
+      second.transport.close();
+      queryClient.clear();
+    });
   });
 });

@@ -121,6 +121,8 @@ function props(
       canAct,
       readOnlyNotice: null,
       messageInput: true,
+      accessPending: false,
+      onRetryAccess: undefined,
     },
     turn: {
       activeTurnStatus: null,
@@ -467,6 +469,8 @@ describe("subagent view lower surface", () => {
           canAct: false,
           readOnlyNotice: null,
           messageInput: true,
+          accessPending: false,
+          onRetryAccess: undefined,
         }}
       />,
     );

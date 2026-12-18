@@ -50,7 +50,12 @@ export function useEpicAgentOpenRef(
   const ownerSandboxOpensLive = useOwnerSandboxOpensLive(projectedOwnerHostId);
   const ownerIsUnreachable =
     ownerReachability.status === "unreachable" && !ownerSandboxOpensLive;
-  const recordHead = useEpicChatRecordHead(epicId, ownerUserId, nodeId);
+  const recordHead = useEpicChatRecordHead(
+    epicId,
+    ownerUserId,
+    projectedOwnerHostId,
+    nodeId,
+  );
   const ownerPoolState = useChatOwnerPoolState(
     ownerUserId !== null && recordHead !== null ? projectedOwnerHostId : null,
   );

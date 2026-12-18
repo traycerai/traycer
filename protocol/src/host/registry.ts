@@ -4,9 +4,12 @@ import {
   CHAT_SUBSCRIBE_REPLY_NEXT_STEPS_MINOR,
   CHAT_SUBSCRIBE_SKILL_CHANGE_MINOR,
   CHAT_SUBSCRIBE_TRIGGER_PROPOSAL_MINOR,
+  CHAT_SUBSCRIBE_HISTORY_FACT_MINOR,
 } from "./agent/gui/chat-subscribe-connector-minors";
 import { CHAT_SUBSCRIBE_HELD_RECORDS_MINOR } from "./agent/gui/chat-subscribe-held-records";
+import { CHAT_SUBSCRIBE_ACCESS_PUBLICATION_MINOR } from "./agent/gui/chat-subscribe-access-publication";
 import { epicSetTaskKindV10 } from "./epic/task-kind";
+import { epicCreateIntentSubscribeV10 } from "./epic/create-intent-subscribe";
 import { hostAccountSettingsRefreshV10 } from "@traycer/protocol/host/account-settings/contracts";
 import {
   hostPreviousAccountReadV10,
@@ -17,7 +20,9 @@ import {
   epicCreateUpgradeV13ToV14,
   epicCreateV15,
   epicCreateV16,
+  epicCreateV17,
   epicCreateUpgradeV15ToV16,
+  epicCreateUpgradeV16ToV17,
   epicCreateUpgradeV14ToV15,
   epicCreateChatV14,
   epicCreateChatUpgradeV13ToV14,
@@ -56,6 +61,8 @@ import {
   chatSubscribeV160,
   chatSubscribeV161,
   chatSubscribeV162,
+  chatSubscribeV163,
+  chatSubscribeV164,
 } from "./agent/gui/subscribe";
 import type { RequiredHostMethodVersion } from "../host-transport/remote/rpc-types";
 import { chatPrestartRuntimeV10 } from "./agent/gui/prestart-runtime";
@@ -861,7 +868,6 @@ import { epicListFileArtifactVersionsV10 } from "@traycer/protocol/host/epic/fil
 import { epicReadArtifactObjectV10 } from "@traycer/protocol/host/epic/artifact-objects";
 import {
   chatMcpAppCallToolV10,
-  chatMcpAppDescribeToolV10,
   chatMcpAppReadResourceV10,
   chatMcpAppUpdateModelContextV10,
 } from "@traycer/protocol/host/chat/mcp-app";
@@ -938,6 +944,8 @@ import {
   epicListChatRecordsV111,
   epicListChatRecordsUpgradeV111ToV112,
   epicListChatRecordsV112,
+  epicListChatRecordsUpgradeV112ToV113,
+  epicListChatRecordsV113,
   epicSetChatAppearanceV10,
   epicSetChatDescriptionV10,
   epicReadThreadStartsV10,
@@ -962,6 +970,8 @@ import {
   epicReadCloudChatPartV10,
   epicReadCloudChatPayloadV10,
   epicResolveCloudChatHeadV12,
+  epicResolveCloudChatHeadV13,
+  epicResolveCloudChatHeadUpgradeV12ToV13,
   epicGetChatTitleV10,
   epicListTasksV111,
   epicMentionArtifactsV10,
@@ -1375,9 +1385,6 @@ import {
 } from "@traycer/protocol/host/sandbox-setup";
 import {
   environmentBindingReadV10,
-  environmentHostBindV10,
-  environmentHostBindV11,
-  environmentHostBindUpgradeV10ToV11,
   environmentHostListUpgradeV10ToV11,
   environmentHostListUpgradeV11ToV12,
   environmentHostListV10,
@@ -1446,6 +1453,7 @@ import {
   hostChatRecordsSubscribeV19,
   hostChatRecordsSubscribeV110,
   hostChatRecordsSubscribeV111,
+  hostChatRecordsSubscribeV112,
 } from "@traycer/protocol/host/epic/chat-records";
 import {
   editorOpenPathsUpgradeV10ToV11,
@@ -1589,8 +1597,6 @@ import {
   providersCancelLoginRequestSchemaV11,
   providersCancelLoginRequestSchemaV12,
   providersCancelLoginResponseSchema,
-  providersCancelMcpAuthRequestSchema,
-  providersCancelMcpAuthResponseSchema,
   providersMcpAuthRequestSchema,
   providersMcpAuthResponseSchema,
   providersNativeMutateRequestSchema,
@@ -5553,8 +5559,7 @@ export const providersCancelLoginV10 = defineRpcContract({
 // v1.1 adds `profileId`, mirroring `providers.startLogin@1.1` - cancel the
 // same profile-scoped login child that was started. Shipped as a minor (not
 // an in-place edit to v1.0): `profileId` defaults to `null`, so a v1.0.0
-// host still negotiates and old clients are unaffected. MCP cancel does NOT
-// ride this carrier - see `providers.cancelMcpAuth@1.0` below.
+// host still negotiates and old clients are unaffected.
 export const providersCancelLoginV11 = defineRpcContract({
   method: "providers.cancelLogin",
   schemaVersion: { major: 1, minor: 1 } as const,
@@ -5595,18 +5600,9 @@ export const providersCancelLoginUpgradeV11ToV12 = defineUpgradePath<
 });
 
 /**
- * Native MCP/plugins/skills surface: four brand-new v1.0 methods, none of them
- * on `RELEASED_FLOOR_METHOD_NAMES`, all registered below with
- * `degrade: { kind: "unsupported" }`.
- *
- * These payloads originally folded onto the released `providers.startLogin@1.1`
- * / `awaitLogin@2.1` / `cancelLogin@1.1` / `setEnabled@2.1` carriers, because a
- * new method NAME used to be handshake-fatal against a released peer. The
- * optional-capability channel removed that constraint, and folding was the
- * worse trade: it grew four already-released wire shapes (and demoted
- * `setEnabled`'s required `enabled` to optional), which the compat gate
- * correctly rejects as breaking against every `cli-v1.1.7+` / `host-v1.1.7+`
- * peer. Released lines are frozen; new capability belongs on new methods.
+ * Native MCP/plugins/skills actions use dedicated optional methods. Adding
+ * these payloads to the released login and enablement methods would change
+ * frozen wire shapes.
  *
  * Missing-peer behavior: a host that predates this surface reports
  * `nativeCapabilities: null` for every provider (the `providers.list` response
@@ -5628,14 +5624,6 @@ export const providersAwaitMcpAuthV10 = defineRpcContract({
   schemaVersion: { major: 1, minor: 0 } as const,
   requestSchema: providersAwaitMcpAuthRequestSchema,
   responseSchema: providersAwaitMcpAuthResponseSchema,
-});
-
-/** Cancels an in-flight MCP auth. */
-export const providersCancelMcpAuthV10 = defineRpcContract({
-  method: "providers.cancelMcpAuth",
-  schemaVersion: { major: 1, minor: 0 } as const,
-  requestSchema: providersCancelMcpAuthRequestSchema,
-  responseSchema: providersCancelMcpAuthResponseSchema,
 });
 
 /** MCP/plugins/skills mutations. */
@@ -9565,7 +9553,7 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
   "epic.create": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 6,
+      latestMinor: 7,
       versions: {
         0: {
           contract: epicCreateV10,
@@ -9609,6 +9597,13 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
           upgradeFromPreviousVersion: epicCreateUpgradeV15ToV16,
           // The host throws on a mismatched opening below this minor.
           responseGrowthProjectionGated: true,
+        },
+        // `@1.7` adds the optional `intent` key; a `< 1.7` peer strips it, and
+        // the host throws on uncommitted pre-chat intents below 1.7 instead of
+        // returning a stripped `{ roomInfo: null }`.
+        7: {
+          contract: epicCreateV17,
+          upgradeFromPreviousVersion: epicCreateUpgradeV16ToV17,
         },
       },
       downgradePathsFromLatest: {},
@@ -10237,23 +10232,6 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
         0: {
           contract: environmentBindingReadV10,
           upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "environment.host.bind": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 1,
-      versions: {
-        0: {
-          contract: environmentHostBindV10,
-          upgradeFromPreviousVersion: null,
-        },
-        1: {
-          contract: environmentHostBindV11,
-          upgradeFromPreviousVersion: environmentHostBindUpgradeV10ToV11,
         },
       },
       downgradePathsFromLatest: {},
@@ -11066,11 +11044,15 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   },
   "epic.resolveCloudChatHead": {
     1: {
-      latestMinor: 2,
+      latestMinor: 3,
       versions: {
         2: {
           contract: epicResolveCloudChatHeadV12,
           upgradeFromPreviousVersion: null,
+        },
+        3: {
+          contract: epicResolveCloudChatHeadV13,
+          upgradeFromPreviousVersion: epicResolveCloudChatHeadUpgradeV12ToV13,
         },
       },
       downgradePathsFromLatest: {},
@@ -11224,10 +11206,12 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   // @1.10 says on each row what the chat is as a bot (appearance, thread
   // origin, its kind), optional added keys; a @1.9 peer's rows upgrade
   // unchanged. @1.11 adds the bot's description and @1.12 the external
-  // conversation of a thread, each an optional added key.
+  // conversation of a thread, each an optional added key. @1.13 adds each
+  // row's transfer watermark; a @1.12 peer's rows upgrade with `null`, which
+  // the app records nothing from.
   "epic.listChatRecords": {
     1: {
-      latestMinor: 12,
+      latestMinor: 13,
       versions: {
         7: {
           contract: epicListChatRecordsV17,
@@ -11256,6 +11240,11 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
           contract: epicListChatRecordsV112,
           upgradeFromPreviousVersion: epicListChatRecordsUpgradeV111ToV112,
           // No `responseGrowthProjectionGated`: zod strips the optional external conversation for a 1.11 peer.
+        },
+        13: {
+          contract: epicListChatRecordsV113,
+          upgradeFromPreviousVersion: epicListChatRecordsUpgradeV112ToV113,
+          // No `responseGrowthProjectionGated`: zod strips the watermark for a 1.12 peer.
         },
       },
       downgradePathsFromLatest: {},
@@ -11443,19 +11432,6 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   // own MCP connection behind the host's gate. Optional and off the released
   // floor: an old host answers `E_HOST_UNSUPPORTED` and the app row renders
   // read-only from its stored result.
-  "chat.mcpApp.describeTool": {
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: chatMcpAppDescribeToolV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-    degrade: { kind: "unsupported" },
-  },
   "chat.mcpApp.callTool": {
     1: {
       latestMinor: 0,
@@ -13627,19 +13603,6 @@ const HOST_RPC_PROVIDERS_REGISTRY_DEFINITION = {
       versions: {
         0: {
           contract: providersAwaitMcpAuthV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "providers.cancelMcpAuth": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: providersCancelMcpAuthV10,
           upgradeFromPreviousVersion: null,
         },
       },
@@ -16972,10 +16935,12 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
   // @1.7: the chat row states its `publicId`. @1.9 adds the bot facts to the
   // chat row, optional keys a @1.8 subscriber's schema strips. @1.10 adds the
   // bot's description and @1.11 the external conversation of a thread, each an
-  // optional key an older subscriber's schema strips.
+  // optional key an older subscriber's schema strips. @1.12 states each row's
+  // transfer watermark and has every `remove` name the whole chat identity it
+  // ends, with the `moved` reason.
   "host.chatRecords.subscribe": {
     1: {
-      latestMinor: 11,
+      latestMinor: 12,
       versions: {
         6: {
           contract: hostChatRecordsSubscribeV16,
@@ -16987,6 +16952,7 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
         9: { contract: hostChatRecordsSubscribeV19 },
         10: { contract: hostChatRecordsSubscribeV110 },
         11: { contract: hostChatRecordsSubscribeV111 },
+        12: { contract: hostChatRecordsSubscribeV112 },
       },
     },
   },
@@ -17156,6 +17122,16 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
       },
     },
   },
+  "epic.create.subscribe": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: epicCreateIntentSubscribeV10,
+        },
+      },
+    },
+  },
   "speech.dictate": {
     1: {
       latestMinor: 0,
@@ -17254,7 +17230,7 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
   ...HOST_STREAM_RPC_REGISTRY_OTHER_DEFINITION,
   "chat.subscribe": {
     1: {
-      latestMinor: CHAT_SUBSCRIBE_TRIGGER_PROPOSAL_MINOR,
+      latestMinor: CHAT_SUBSCRIBE_HISTORY_FACT_MINOR,
       versions: {
         0: {
           contract: chatSubscribeV10,
@@ -17527,6 +17503,14 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
         },
         [CHAT_SUBSCRIBE_TRIGGER_PROPOSAL_MINOR]: {
           contract: chatSubscribeV162,
+        },
+        // @1.63: per-subscriber `chatRole`, `accessVerdict` and `publication`, and `accessPublicationChanged` (stripped/dropped below).
+        [CHAT_SUBSCRIBE_ACCESS_PUBLICATION_MINOR]: {
+          contract: chatSubscribeV163,
+        },
+        // @1.64: revisioned live `history` fact, `chatHistoryChanged` and `retryHistoryBackfill`.
+        [CHAT_SUBSCRIBE_HISTORY_FACT_MINOR]: {
+          contract: chatSubscribeV164,
         },
       },
     },

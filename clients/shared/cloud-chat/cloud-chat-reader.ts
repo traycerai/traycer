@@ -14,10 +14,12 @@ import {
 import type { AssembledChat } from "@traycer/protocol/persistence/chat-sync/assembly";
 import type {
   CloudChatIdentity,
-  CloudChatSummary,
   ReadCloudChatPartResponse,
-  ResolveCloudChatHeadResponse,
 } from "@traycer/protocol/host/epic/cloud-chat";
+import type {
+  CloudChatSummaryV13,
+  ResolveCloudChatHeadResponseV13,
+} from "@traycer/protocol/host/epic/cloud-chat-kind";
 import {
   decodeBase64,
   utf8Bytes,
@@ -86,7 +88,7 @@ import type { ChatPartCache } from "@traycer-clients/shared/cloud-chat/part-cach
 export interface CloudChatReadPort {
   resolveHead(
     identity: CloudChatIdentity,
-  ): Promise<ResolveCloudChatHeadResponse>;
+  ): Promise<ResolveCloudChatHeadResponseV13>;
   readPart(request: {
     readonly identity: CloudChatIdentity;
     readonly sha256: string;
@@ -163,7 +165,7 @@ export type CloudChatRead = {
    * `missing` outcome) - there is no summary to carry. Every other outcome,
    * refusals included, has the row's summary.
    */
-  readonly chat: CloudChatSummary | null;
+  readonly chat: CloudChatSummaryV13 | null;
   readonly outcome: CloudChatReadOutcome;
 };
 
@@ -506,7 +508,7 @@ function stageBytes(
 }
 
 function corruptRead(
-  chat: CloudChatSummary,
+  chat: CloudChatSummaryV13,
   reason: "head-digest-mismatch" | "part-missing",
   diagnostic: string,
 ): CloudChatRead {

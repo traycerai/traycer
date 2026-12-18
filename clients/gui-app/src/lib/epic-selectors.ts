@@ -73,7 +73,6 @@ import {
 import { useEpicAgentActivity } from "@/stores/agent-activity-store";
 import { useEpicStore, useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
-import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
 import { useTerminalDisplayTitle } from "@/hooks/terminal/use-terminal-display-title";
 import { useCloudChatList } from "@/hooks/chats/use-cloud-chat-queries";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
@@ -1800,7 +1799,10 @@ function titleSourceVerdict(
 function useNamesakeRecorded(chatId: string): (ownerUserId: string) => boolean {
   const refs = useMaybeEpicStore((s) => s.chatRecordRefs.byKey, null);
   return (ownerUserId) =>
-    refs !== null && Object.hasOwn(refs, chatRecordKey(ownerUserId, chatId));
+    refs !== null &&
+    Object.values(refs).some(
+      (ref) => ref.chatId === chatId && ref.ownerUserId === ownerUserId,
+    );
 }
 
 /** The owner of the projection row a chat's live title is read from. */
@@ -2739,7 +2741,9 @@ export function useChatById(id: string | null): ChatProjection | null {
 }
 
 /**
- * WHY a chat's record was retracted from this session, or `null` if it was not.
+ * WHY a chat's record was retracted from this session on `hostId`, the host a
+ * tab binds the chat on, or `null` if it was not. A chat removed from one host
+ * can live on on another: a tab bound there reads `null`.
  *
  * The record table can only say a row is GONE. This says which of the two
  * honest things an open tab may claim about that: `deleted` (the chat is gone
@@ -2749,19 +2753,47 @@ export function useChatById(id: string | null): ChatProjection | null {
  * `host.chatRecords.subscribe`, and the tab keeps the pre-existing
  * reachability-derived end states.
  *
- * A single per-id scalar, so a retraction of one chat re-renders only the tab
- * rendering that chat.
+ * A single per-chat scalar, so a retraction of one chat re-renders only the
+ * tab rendering that chat.
  */
 export function useEpicChatRetraction(
   chatId: string | null,
+  hostId: string,
+  ownerUserId: string | null,
 ): ChatRecordRemovalReason | null {
   return useMaybeEpicStore((s) => {
     if (chatId === null) return null;
-    if (Object.hasOwn(s.chatRetractions, chatId)) {
-      return s.chatRetractions[chatId];
+    if (!Object.hasOwn(s.chatRetractions, chatId)) return null;
+    const byHost = s.chatRetractions[chatId];
+    if (!Object.hasOwn(byHost, hostId)) return null;
+    const byOwner = byHost[hostId];
+    if (ownerUserId !== null) {
+      return Object.hasOwn(byOwner, ownerUserId) ? byOwner[ownerUserId] : null;
     }
-    return null;
+    if (Object.hasOwn(s.chats.byId, chatId)) {
+      const live = s.chats.byId[chatId];
+      if (live.hostId === hostId && live.userId !== null) {
+        return Object.hasOwn(byOwner, live.userId)
+          ? byOwner[live.userId]
+          : null;
+      }
+    }
+    const reasons = Object.values(byOwner);
+    if (reasons.length === 0) return null;
+    const first = reasons[0];
+    return reasons.every((reason) => reason === first) ? first : null;
   }, null);
+}
+
+/**
+ * Whether a chat's record was retracted from this session on any host, for a
+ * surface that names the chat by its id alone.
+ */
+export function useEpicChatRetractedOnAnyHost(chatId: string): boolean {
+  return useMaybeEpicStore(
+    (s) => Object.hasOwn(s.chatRetractions, chatId),
+    false,
+  );
 }
 
 /**

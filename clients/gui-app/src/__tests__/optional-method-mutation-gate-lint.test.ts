@@ -207,6 +207,7 @@ const FORMER_FLOOR_METHODS_WITH_CALL_SITES = [
   "providers.list",
   "providers.removeCustomPath",
   "providers.setEnabled",
+  "providers.setSelection",
   "providers.setEnvOverride",
   "snapshots.clearLocalSnapshots",
   "speech.ensureModel",

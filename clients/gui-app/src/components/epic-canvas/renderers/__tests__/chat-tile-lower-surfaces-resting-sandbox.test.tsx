@@ -105,7 +105,8 @@ function render(ui: ReactElement) {
 }
 
 function props(
-  access: ChatLowerAccessState,
+  access: Omit<ChatLowerAccessState, "accessPending" | "onRetryAccess"> &
+    Partial<Pick<ChatLowerAccessState, "accessPending" | "onRetryAccess">>,
   editingItem: OpenChatQueuedPromptItem | null,
 ): ChatLowerInteractionSurfacesProps {
   const interview = interviewState({});
@@ -115,7 +116,11 @@ function props(
     chatId: "chat-1",
     hostId: "host-1",
     runtime: { snapshotLoaded: true },
-    access,
+    access: {
+      accessPending: false,
+      onRetryAccess: undefined,
+      ...access,
+    },
     turn: {
       activeTurnStatus: null,
       steerCapable: false,

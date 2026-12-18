@@ -50,7 +50,7 @@ import {
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { AUTHENTICATED_USER_FIXTURE_ID } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
-import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
+import type { CompatibleChatRecordSummary } from "@traycer/protocol/host/epic/chat-records";
 import type {
   EpicArtifactRef,
   EpicTerminalRef,
@@ -303,8 +303,8 @@ async function addChat(
 
 /** A REGISTRY chat row, bound to `HOST_ID` unless overridden. */
 function chatRecord(
-  overrides: Partial<ChatRecordSummaryV17>,
-): ChatRecordSummaryV17 {
+  overrides: Partial<CompatibleChatRecordSummary>,
+): CompatibleChatRecordSummary {
   return {
     chatId: "chat-1",
     ownerUserId: "user-a",
@@ -323,6 +323,7 @@ function chatRecord(
     docResident: false,
     evicted: false,
     pendingMove: false,
+    ownerEpoch: 0,
     ...overrides,
   };
 }

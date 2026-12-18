@@ -10,10 +10,7 @@ import {
 } from "./agent-reference-chip-harness";
 import { act, render, screen, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
-import type {
-  ChatRecordSummaryV17,
-  CompatibleChatRecordSummary,
-} from "@traycer/protocol/host/epic/chat-records";
+import type { CompatibleChatRecordSummary } from "@traycer/protocol/host/epic/chat-records";
 import {
   HOST_ID,
   OWNER_KEY,
@@ -36,7 +33,10 @@ const OTHER_PUBLIC = "7a6b5c4d-1111-4222-8333-ccccddddeeee";
  * The viewer's chat as the task projects it. Its parent is not in the task,
  * so the task marks it as nothing and a chip wears the harness.
  */
-function projectedRow(chatId: string, owner: string): ChatRecordSummaryV17 {
+function projectedRow(
+  chatId: string,
+  owner: string,
+): CompatibleChatRecordSummary {
   return {
     ...chatListRow(chatId, "Projected", 1),
     ownerUserId: owner,

@@ -20,9 +20,9 @@ import {
   AGENT_NOTICE,
   SET_ASIDE_NOTICE,
   NAMED,
+  emitHostVerdict,
   waitForOpenConversation,
   publishKindlessRecord,
-  publishRecord,
   setResult,
 } from "./chat-tile-migration-reason-harness";
 
@@ -35,26 +35,50 @@ beforeEach(() => {
 });
 afterEach(cleanUpQueueEditTileTest);
 
+describe("access verdicts reflected on composer and interview card", () => {
+  it("keeps an agent chat closed while bot stays open", async () => {
+    renderChatTile();
+    await waitForOpenConversation();
+
+    emitHostVerdict({ kind: "agent" }, { kind: "refused", code: "agent" });
+
+    expect(screen.getByText(AGENT_NOTICE)).not.toBeNull();
+    expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
+
+    emitHostVerdict({ kind: "bot" }, { kind: "allowed" });
+
+    expect(screen.queryByText(AGENT_NOTICE)).toBeNull();
+    expect(screen.getByRole("button", { name: "Send" })).not.toBeNull();
+  });
+});
 describe("a pending question drawn in full", () => {
   afterEach(() => {
     setCourierDetailedView(CHAT_ARTIFACT.id, false);
   });
 
   it.each([
-    ["being updated", null, { kindlessAreUpdating: true }, UPDATING_NOTICE],
-    ["whose stated kind is agent", "agent", {}, AGENT_NOTICE],
-  ] as const)(
+    [
+      "being updated",
+      { kind: "historical", historical: { state: "updating" } } as const,
+      "updating" as const,
+      UPDATING_NOTICE,
+    ],
+    [
+      "whose stated kind is agent",
+      { kind: "agent" } as const,
+      "agent" as const,
+      AGENT_NOTICE,
+    ],
+  ])(
     "a chat %s says why above the card, and the card's Answer and Skip are closed",
-    async (_what, chatKind, result, notice) => {
+    async (_what, chatRole, code, notice) => {
       setCourierDetailedView(CHAT_ARTIFACT.id, true);
       // A question waits on the person only while its turn runs.
       hostState.turnRunning = true;
       renderChatTile();
       await screen.findByText("Host chat content");
-      publishRecord(chatKind);
-      setResult(result);
-
       emitPendingQuestion("Which path should we take?");
+      emitHostVerdict(chatRole, { kind: "refused", code });
 
       const card = await screen.findByTestId("interview-card");
       expect(screen.getByText(notice)).not.toBeNull();
@@ -80,12 +104,13 @@ describe("a pending question drawn in full", () => {
     hostState.turnRunning = true;
     renderChatTile();
     await screen.findByText("Host chat content");
-    publishRecord(null);
-    setResult({ kindlessAreUpdating: true });
+    emitHostVerdict(
+      { kind: "historical", historical: { state: "updating" } },
+      { kind: "refused", code: "updating" },
+    );
     expect(screen.getByText(UPDATING_NOTICE)).not.toBeNull();
 
-    publishRecord("bot");
-    setResult({});
+    emitHostVerdict({ kind: "bot" }, { kind: "allowed" });
     await waitFor(() => {
       expect(screen.queryByText(UPDATING_NOTICE)).toBeNull();
     });
@@ -123,6 +148,7 @@ describe("a chat set aside", () => {
           sendAction: () => undefined,
           sameTurnSteeringProtocolSupported: () => true,
           queuedWorktreeIntentProtocolSupported: () => true,
+          accessPublicationProtocolSupported: () => true,
           draftBlobBridgeSupported: () => true,
           requestTranscriptRange: () => undefined,
           requestResnapshot: () => undefined,

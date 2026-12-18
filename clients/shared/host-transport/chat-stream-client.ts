@@ -10,6 +10,11 @@ import {
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { ChatLoadRangeRequest } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
 import { chatSubscribeSupportsHeldRecords } from "@traycer/protocol/host/agent/gui/chat-subscribe-held-records";
+import { CHAT_SUBSCRIBE_HISTORY_FACT_MINOR } from "@traycer/protocol/host/agent/gui/chat-subscribe-connector-minors";
+import {
+  chatSubscribeSupportsAccessPublication,
+  type ChatSubscribeAccessPublicationChangedServerFrame,
+} from "@traycer/protocol/host/agent/gui/chat-subscribe-access-publication";
 import {
   CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR,
   type ChatOpenExpectation,
@@ -217,6 +222,19 @@ export interface ChatStreamCallbacks {
     frame: Extract<
       ChatSubscribeServerFrame,
       { readonly kind: "personWriteChanged" }
+    >,
+  ) => void;
+  readonly onAccessPublicationChanged: (
+    frame: ChatSubscribeAccessPublicationChangedServerFrame,
+  ) => void;
+  /**
+   * The chat's revisioned history fact moved (`chat.subscribe@1.64`). A host
+   * below `1.64` never sends it, and its snapshot omits `history`.
+   */
+  readonly onChatHistoryChanged: (
+    frame: Extract<
+      ChatSubscribeServerFrame,
+      { readonly kind: "chatHistoryChanged" }
     >,
   ) => void;
   /**
@@ -607,6 +625,17 @@ export class ChatStreamClient {
       : null;
   }
 
+  /**
+   * Whether THIS session's negotiated line states `chatRole`, `accessVerdict`
+   * and `publication` (`chat.subscribe@1.63`), or `null` while the handshake has
+   * not yet reported a negotiated version.
+   */
+  accessPublicationProtocolSupported(): boolean | null {
+    const version = this.session.getNegotiatedSchemaVersion();
+    if (version === null) return null;
+    return chatSubscribeSupportsAccessPublication(version);
+  }
+
   /** Whether THIS session's host can materialize hash-only draft images at send. */
   draftBlobBridgeSupported(): boolean {
     const version = this.session.getNegotiatedSchemaVersion();
@@ -674,6 +703,20 @@ export class ChatStreamClient {
       version !== null &&
       version.major === 1 &&
       version.minor >= CHAT_SUBSCRIBE_REMOTE_SHELLS_MINOR
+    );
+  }
+
+  /**
+   * Whether THIS session's negotiated line carries revisioned live history
+   * facts, `chatHistoryChanged`, and `retryHistoryBackfill`
+   * (`chat.subscribe@1.64`).
+   */
+  historyFactProtocolSupported(): boolean {
+    const version = this.session.getNegotiatedSchemaVersion();
+    return (
+      version !== null &&
+      version.major === 1 &&
+      version.minor >= CHAT_SUBSCRIBE_HISTORY_FACT_MINOR
     );
   }
 
@@ -911,6 +954,14 @@ export class ChatStreamClient {
       }
       case "personWriteChanged": {
         this.callbacks.onPersonWriteChanged(frame);
+        return;
+      }
+      case "accessPublicationChanged": {
+        this.callbacks.onAccessPublicationChanged(frame);
+        return;
+      }
+      case "chatHistoryChanged": {
+        this.callbacks.onChatHistoryChanged(frame);
         return;
       }
       case "pong": {
@@ -1181,6 +1232,14 @@ export class ChatStreamClient {
       }
       case "personWriteChanged": {
         this.callbacks.onPersonWriteChanged(frame);
+        return;
+      }
+      case "accessPublicationChanged": {
+        this.callbacks.onAccessPublicationChanged(frame);
+        return;
+      }
+      case "chatHistoryChanged": {
+        this.callbacks.onChatHistoryChanged(frame);
         return;
       }
       case "pong": {

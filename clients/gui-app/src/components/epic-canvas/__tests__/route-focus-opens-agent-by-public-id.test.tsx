@@ -58,7 +58,7 @@ import {
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
 import { newEmptyEpicSession } from "@/stores/epics/open-epic/test-support/empty-epic-session";
-import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
+import type { CompatibleChatRecordSummary } from "@traycer/protocol/host/epic/chat-records";
 import { resetNestedFocusNavigationIntentsForTests } from "@/lib/nested-focus-navigation-intent";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
@@ -410,7 +410,7 @@ function Route(props: { readonly intent: EpicRouteFocusIntent }): ReactNode {
 }
 
 /** The record of the chat the host is converting from a terminal agent. */
-function convertingRecord(): ChatRecordSummaryV17 {
+function convertingRecord(): CompatibleChatRecordSummary {
   return {
     chatId: CHAT_ID,
     ownerUserId: "owner-key-1",
@@ -429,6 +429,7 @@ function convertingRecord(): ChatRecordSummaryV17 {
     docResident: false,
     evicted: false,
     pendingMove: true,
+    ownerEpoch: 0,
   };
 }
 

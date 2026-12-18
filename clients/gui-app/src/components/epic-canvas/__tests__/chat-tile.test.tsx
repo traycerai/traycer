@@ -1446,15 +1446,21 @@ import type {
   Message,
 } from "@traycer/protocol/persistence/epic/schemas";
 import type {
+  ChatAccessVerdict,
   ChatActiveTurn,
   ChatApprovalState,
   ChatPendingInterviewState,
+  ChatPublicationFact,
   ChatQueuedItem,
+  ChatRoleFact,
   ChatRunSettings,
   ChatRunStatus,
   ChatSubscribeClientFrame,
 } from "@traycer/protocol/host/agent/gui/subscribe";
-import { unconfirmedSendActionIdsOf } from "@/stores/chats/chat-session-store";
+import {
+  effectiveChatAccessVerdict,
+  unconfirmedSendActionIdsOf,
+} from "@/stores/chats/chat-session-store";
 import type { ManagedCommand } from "@traycer/protocol/host/managed-command/unary-schemas";
 import type {
   WorktreeBinding,
@@ -1465,8 +1471,8 @@ import type { ChatMessageDeliveryV142 } from "@traycer/protocol/host/agent/gui/m
 import type { UserMessageSender } from "@traycer/protocol/persistence/epic/senders";
 import type {
   ChatKind,
-  ChatRecordSummaryV17,
-  ChatRecordSummaryV110,
+  ChatRecordSummaryV18,
+  CompatibleChatRecordSummary,
 } from "@traycer/protocol/host/epic/chat-records";
 import {
   readStagedWorktreeIntent,
@@ -1878,39 +1884,52 @@ function createChatHarness(): ChatHarness {
       readonly messages: ReadonlyArray<Message>;
     } | null,
   ): void => {
-    __setChatStreamClientFactoryForTests((_epicId, _chatId, nextCallbacks) => {
-      callbacks = nextCallbacks;
-      callbacksByStream.push(nextCallbacks);
-      streamCreations += 1;
-      if (snapshot !== null) {
-        setTimeout(() => {
-          nextCallbacks.onConnectionStatus("open", null, null, null);
-          emitChatSnapshotWithMessages({
-            callbacks: nextCallbacks,
-            access: snapshot.access,
-            queueItems: snapshot.queueItems,
-            settings: snapshot.settings,
-            events: snapshot.events,
-            messages: snapshot.messages,
-            activeTurn: null,
-          });
-        }, 0);
-      }
-      const client: ChatStreamClientHandle = {
-        sendAction: (frame) => {
-          sent.push(frame);
-        },
-        sameTurnSteeringProtocolSupported: () => true,
-        draftBlobBridgeSupported: () => true,
-        requestTranscriptRange: () => undefined,
-        requestResnapshot: () => {
-          resnapshotRequests += 1;
-        },
-        heldRecordsLine: () => null,
-        close: () => undefined,
-      };
-      return client;
-    });
+    __setChatStreamClientFactoryForTests(
+      (_epicId, _chatId, nextCallbacks, servingHostId) => {
+        callbacks = nextCallbacks;
+        callbacksByStream.push(nextCallbacks);
+        streamCreations += 1;
+        if (snapshot !== null) {
+          const isPoolStream = servingHostId === POOL_HOST_ID;
+          setTimeout(() => {
+            nextCallbacks.onConnectionStatus("open", null, null, null);
+            emitChatSnapshotWithMessages({
+              callbacks: nextCallbacks,
+              access: isPoolStream ? "viewer" : snapshot.access,
+              queueItems: snapshot.queueItems,
+              settings: snapshot.settings,
+              events: snapshot.events,
+              messages: snapshot.messages,
+              activeTurn: null,
+              ...(isPoolStream
+                ? {
+                    canAct: false,
+                    accessVerdict: {
+                      kind: "refused",
+                      code: "read-only-pool",
+                    },
+                  }
+                : {}),
+            });
+          }, 0);
+        }
+        const client: ChatStreamClientHandle = {
+          sendAction: (frame) => {
+            sent.push(frame);
+          },
+          sameTurnSteeringProtocolSupported: () => true,
+          draftBlobBridgeSupported: () => true,
+          accessPublicationProtocolSupported: () => true,
+          requestTranscriptRange: () => undefined,
+          requestResnapshot: () => {
+            resnapshotRequests += 1;
+          },
+          heldRecordsLine: () => null,
+          close: () => undefined,
+        };
+        return client;
+      },
+    );
   };
   const installWithEvents = (
     access: "owner" | "viewer",
@@ -2014,7 +2033,11 @@ function emitChatSnapshotWithMessages(input: {
   readonly worktreeBinding?: WorktreeBinding | null;
   /** Whether the person may act; by default, only an owner may. */
   readonly canAct?: boolean;
+  readonly chatRole?: ChatRoleFact;
+  readonly accessVerdict?: ChatAccessVerdict;
+  readonly publication?: ChatPublicationFact;
 }): void {
+  const effectiveCanAct = input.canAct ?? input.access === "owner";
   input.callbacks.onSnapshot({
     kind: "snapshot",
     hasBinaryPayload: false,
@@ -2041,8 +2064,15 @@ function emitChatSnapshotWithMessages(input: {
       access: {
         role: input.access,
         ownerUserId: input.accessOwnerUserId ?? "owner-1",
-        canAct: input.canAct ?? input.access === "owner",
+        canAct: effectiveCanAct,
       },
+      chatRole: input.chatRole ?? { kind: "bot" },
+      accessVerdict:
+        input.accessVerdict ??
+        (effectiveCanAct
+          ? { kind: "allowed" }
+          : { kind: "refused", code: "not-owner" }),
+      publication: input.publication ?? { kind: "published" },
       queue: { status: "idle", items: [...input.queueItems] },
       runStatus: runStatusForActiveTurn(input.activeTurn),
       activeTurn: input.activeTurn,
@@ -2199,7 +2229,9 @@ async function renderChatTileWithAccountACollaborator(): Promise<QueryClient> {
   return queryClient;
 }
 
-function chatStarterRecord(starterUserId: string | null): ChatRecordSummaryV17 {
+function chatStarterRecord(
+  starterUserId: string | null,
+): ChatRecordSummaryV18 & { readonly ownerEpoch: 0 } {
   return {
     chatId: CHAT_ARTIFACT.id,
     ownerUserId: "owner-1",
@@ -2218,6 +2250,8 @@ function chatStarterRecord(starterUserId: string | null): ChatRecordSummaryV17 {
     docResident: false,
     evicted: false,
     pendingMove: false,
+    publicId: null,
+    ownerEpoch: 0,
     head: null,
     ...(starterUserId === null ? {} : { starterUserId }),
   };
@@ -2278,6 +2312,9 @@ function poolWindowedSnapshot(
         readonly messageText?: string;
         readonly canAct?: boolean;
         readonly additionalMessages?: ReadonlyArray<OpenMessage>;
+        readonly chatRole?: ChatRoleFact;
+        readonly accessVerdict?: ChatAccessVerdict;
+        readonly publication?: ChatPublicationFact;
       }
     | undefined,
 ): Parameters<ChatStreamCallbacks["onWindowedSnapshot"]>[0] {
@@ -2290,6 +2327,9 @@ function poolWindowedSnapshot(
     messageText = "Windowed pool message",
     canAct = false,
     additionalMessages = [],
+    chatRole = { kind: "bot" },
+    accessVerdict,
+    publication = { kind: "published" },
   } = input ?? {};
   const resolvedMessageId =
     messageId ??
@@ -2321,6 +2361,13 @@ function poolWindowedSnapshot(
         pinnedUserProviderHandle: null,
       },
       access: { role: "owner", ownerUserId, canAct },
+      chatRole,
+      accessVerdict:
+        accessVerdict ??
+        (canAct
+          ? { kind: "allowed" }
+          : { kind: "refused", code: "read-only-pool" }),
+      publication,
       queue: { status: "idle", items: [] },
       runStatus: "idle",
       activeTurn: null,
@@ -7749,6 +7796,7 @@ describe("<ChatTile />", () => {
         chatId: CHAT_ARTIFACT.id,
         ownerUserId: owner,
         originHostId: HOST_ID,
+        ownerEpoch: 0,
         title: label,
         publicId: startsWithNoPublicId ? null : publicId,
         pendingMove: false,
@@ -10383,22 +10431,17 @@ describe("<ChatTile />", () => {
     };
     publishChatStarter(null);
     act(() => {
-      epic.store.setState({
-        chatMigration: {
-          generation: "generation-1",
-          seq: 1,
-          result: {
-            runId: 1,
-            quiet: false,
-            outcome: "updating",
-            reason: null,
-            kindlessAreUpdating: true,
-            chatCreateReadiness: "ready",
-            uncheckedChatIds: [],
-            setAsideChatIds: [],
-            counts: { labelled: 0, unchecked: 0, setAside: 0, waiting: 1 },
-          },
-          lastFinished: null,
+      chatHarness.callbacks().onAccessPublicationChanged({
+        kind: "accessPublicationChanged",
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ARTIFACT.id,
+        chatRole: { kind: "historical", historical: { state: "updating" } },
+        accessVerdict: { kind: "refused", code: "updating" },
+        publication: {
+          kind: "owed",
+          reason: "unlabelled-in-cloud",
+          disposition: "retryable",
         },
       });
     });
@@ -10569,10 +10612,9 @@ describe("<ChatTile />", () => {
         "No sandbox is running this agent",
       );
       expect(document.body.textContent).not.toContain("is offline");
-      const offered =
-        role === "owner"
-          ? ["View usage for box-made", "Actions for box-made"]
-          : ["View usage for box-made"];
+      // While the sandbox rests its stream stays reconnecting with a pending
+      // access verdict, so sandbox lifecycle menus fail closed to usage-only.
+      const offered = ["View usage for box-made"];
       await expandDockSandboxes();
       await waitFor(() => {
         for (const surface of ["sandbox-created-card", "chat-sandboxes-row"]) {
@@ -10755,6 +10797,20 @@ describe("<ChatTile />", () => {
     ).toBeDefined();
     fireEvent.keyDown(document, { key: "Escape" });
     await listAnswers(listed);
+    await waitFor(() => expectOffered(suspendFailed));
+
+    // An acting owner on a refused(agent) chat keeps sandbox lifecycle menus.
+    act(() => {
+      chatHarness.callbacks().onAccessPublicationChanged({
+        kind: "accessPublicationChanged",
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ARTIFACT.id,
+        chatRole: { kind: "agent" },
+        accessVerdict: { kind: "refused", code: "agent" },
+        publication: { kind: "published" },
+      });
+    });
     await waitFor(() => expectOffered(suspendFailed));
 
     // The confirmation open and the failure showing, the access turns viewer.
@@ -11030,7 +11086,8 @@ describe("<ChatTile />", () => {
       ),
     );
     await waitFor(() => {
-      expect(screen.getByRole("button", { name: "Send" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Clone" })).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
     });
     const epic = __getOpenEpicRegistryForTests().get(EPIC_ID);
     if (epic === null) throw new Error("expected the task session");
@@ -12635,8 +12692,7 @@ describe("<ChatTile />", () => {
     const BOT_ID = "bot-of-chat-1";
 
     /** A chat record as the store takes it, with the kind it may state. */
-    type KindedRecord = ChatRecordSummaryV17 &
-      Pick<ChatRecordSummaryV110, "chatKind">;
+    type KindedRecord = CompatibleChatRecordSummary;
 
     /** The tile's chat as a child of a bot, with `chatKind` as stated. */
     function publishRows(chatKind: ChatKind | null, revision: number): void {
@@ -12656,6 +12712,20 @@ describe("<ChatTile />", () => {
       if (handle === null) throw new Error("expected live epic handle");
       act(() => {
         handle.store.getState().applyChatRecords([bot, child], null);
+      });
+    }
+
+    function publishAgentVerdict(): void {
+      act(() => {
+        chatHarness.callbacks().onAccessPublicationChanged({
+          kind: "accessPublicationChanged",
+          hasBinaryPayload: false,
+          epicId: EPIC_ID,
+          chatId: CHAT_ARTIFACT.id,
+          chatRole: { kind: "agent" },
+          accessVerdict: { kind: "refused", code: "agent" },
+          publication: { kind: "published" },
+        });
       });
     }
 
@@ -12694,6 +12764,7 @@ describe("<ChatTile />", () => {
       const tile = screen.getByTestId("chat-tile");
 
       publishRows("agent", 3);
+      publishAgentVerdict();
 
       await waitFor(() => {
         expect(screen.getByText(AGENT_NOTICE)).not.toBeNull();
@@ -12727,6 +12798,8 @@ describe("<ChatTile />", () => {
           emitChatSnapshotWithMessages({
             callbacks: chatHarness.callbacks(),
             access: "owner",
+            chatRole: { kind: "agent" },
+            accessVerdict: { kind: "refused", code: "agent" },
             queueItems: [],
             settings: SESSION_SETTINGS,
             messages: [
@@ -12774,6 +12847,7 @@ describe("<ChatTile />", () => {
       expect(await screen.findByTestId("teardown-commit-dialog")).toBeTruthy();
 
       publishRows("agent", 3);
+      publishAgentVerdict();
       const toastsBefore = toastTexts().length;
       fireEvent.click(screen.getByTestId("teardown-commit-immediate"));
 
@@ -12907,6 +12981,7 @@ describe("<ChatTile />", () => {
       expect(chatHarness.sent.at(-1)).toBe(first);
 
       publishRows("agent", 3);
+      publishAgentVerdict();
       const toastsBefore = toastTexts().length;
       fireEvent.click(screen.getByTestId("steer-settings-conflict-confirm"));
 
@@ -12923,6 +12998,7 @@ describe("<ChatTile />", () => {
       expect(getButtonByAriaLabel("Send edit")).not.toBeNull();
 
       publishRows("agent", 3);
+      publishAgentVerdict();
 
       await waitFor(() => {
         expect(queryButtonByAriaLabel("Send edit")).toBeNull();
@@ -13099,9 +13175,14 @@ describe("<ChatTile />", () => {
     });
 
     it("disables the buttons for someone who is not a viewer but cannot act, and a press sends nothing", async () => {
-      await loadedAs({ access: "owner", canAct: false });
+      await loadedAs({ access: "owner", canAct: true });
       request(approvalState("approval-a", "tool"));
       request(approvalState("approval-b", "tool"));
+      act(() => {
+        chatHarness
+          .callbacks()
+          .onConnectionStatus("reconnecting", null, null, null);
+      });
 
       const buttons = [
         screen.getByRole("button", { name: /Approve all/ }),
@@ -14824,7 +14905,9 @@ describe("<ChatTile />", () => {
     if (ownerChatHandle === null) {
       throw new Error("expected the owner-served chat handle");
     }
-    expect(ownerChatHandle.readOnlyPool !== true).toBe(true);
+    expect(
+      effectiveChatAccessVerdict(ownerChatHandle.store.getState()),
+    ).toEqual({ kind: "allowed" });
     expect(ownerChatHandle.store.getState().access?.canAct).toBe(true);
 
     const controller = getEpicSessionController();
@@ -14878,7 +14961,11 @@ describe("<ChatTile />", () => {
             handle.servingHostId === POOL_HOST_ID,
         );
       expect(poolChatHandle).toBeDefined();
-      expect(poolChatHandle?.readOnlyPool).toBe(true);
+      expect(
+        poolChatHandle === undefined
+          ? null
+          : effectiveChatAccessVerdict(poolChatHandle.store.getState()),
+      ).toEqual({ kind: "refused", code: "read-only-pool" });
       expect(poolChatHandle?.store.getState().snapshotLoaded).toBe(true);
     });
     const currentChatTile = chatTileSurfaceQueries.getByTestId("chat-tile");
@@ -14922,7 +15009,9 @@ describe("<ChatTile />", () => {
     if (ownerlessChatHandle === null) {
       throw new Error("expected the ownerless computer chat handle");
     }
-    expect(ownerlessChatHandle.readOnlyPool).not.toBe(true);
+    expect(
+      effectiveChatAccessVerdict(ownerlessChatHandle.store.getState()),
+    ).toEqual({ kind: "allowed" });
     expect(screen.getByText("Host chat content")).not.toBeNull();
     const tileSurface = screen
       .getByTestId("chat-tile")
@@ -15473,6 +15562,42 @@ describe("<ChatTile />", () => {
     expect(screen.getByText("Read-only viewer.")).not.toBeNull();
     expect(screen.getByRole("button", { name: "Clone" })).not.toBeNull();
     expect(chatHarness.sent).toHaveLength(0);
+  });
+
+  it("derives owner controls and off-open viewer flags from accessVerdict rather than stale snapshot.access", async () => {
+    renderChatTile();
+    await waitForChatTileLoaded();
+
+    act(() => {
+      emitChatSnapshotWithMessages({
+        callbacks: chatHarness.callbacks(),
+        access: "viewer",
+        canAct: false,
+        accessVerdict: { kind: "allowed" },
+        queueItems: [],
+        settings: null,
+        messages: [hostUserMessage(), streamingInterviewAssistantMessage()],
+        activeTurn: null,
+        pendingInterviews: [{ blockId: "question-1", requestedAt: 3 }],
+      });
+    });
+
+    expect(
+      await screen.findByText("Which path should we take?"),
+    ).not.toBeNull();
+    const choice = screen.getByRole("button", { name: "Option A" });
+    if (!(choice instanceof HTMLButtonElement)) {
+      throw new Error("expected the question's choice");
+    }
+    expect(choice.disabled).toBe(false);
+    expect(screen.queryByText("Read-only viewer.")).toBeNull();
+
+    act(() => {
+      chatHarness
+        .callbacks()
+        .onConnectionStatus("reconnecting", null, null, null);
+    });
+    expect(screen.queryByText("Read-only viewer.")).toBeNull();
   });
 
   it("renders queued messages with compact row actions", async () => {
@@ -18698,6 +18823,7 @@ describe("<ChatTile />", () => {
                 chatId: chat.id,
                 ownerUserId: "namesake-owner",
                 originHostId: HOST_ID,
+                ownerEpoch: 0,
                 title: input.liveTitle,
                 publicId: null,
                 pendingMove: false,

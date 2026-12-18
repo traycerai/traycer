@@ -37,8 +37,6 @@ import {
   providersMcpAuthResponseSchema,
   providersAwaitMcpAuthRequestSchema,
   providersAwaitMcpAuthResponseSchema,
-  providersCancelMcpAuthRequestSchema,
-  providersCancelMcpAuthResponseSchema,
   providersNativeMutateRequestSchema,
   providersNativeMutateResponseSchema,
   providersSetEnabledRequestSchemaV20,
@@ -73,7 +71,6 @@ import {
 } from "@traycer/protocol/host/registry";
 import {
   nativeAuthActionSchema,
-  nativeAuthCancelContextSchema,
   nativeAuthPollContextSchema,
   nativeAuthResultSchema,
   nativeListQuerySchema,
@@ -785,18 +782,6 @@ describe("carrier envelopes (object-preserving, no unions)", () => {
         .result.kind,
     ).toBe("pending");
     expect(
-      providersCancelMcpAuthRequestSchema.parse({
-        providerId: "droid",
-        context: { scope: "global", workspaceRoot: null, serverName: "linear" },
-      }).context.serverName,
-    ).toBe("linear");
-    const cancelled = providersCancelMcpAuthResponseSchema.parse({
-      cancelled: true,
-      result: { kind: "done" },
-    });
-    expect(cancelled.cancelled).toBe(true);
-    expect(cancelled.result.kind).toBe("done");
-    expect(
       providersNativeMutateRequestSchema.parse({
         providerId: "claude-code",
         executableWriteGrant: null,
@@ -828,10 +813,6 @@ describe("carrier envelopes (object-preserving, no unions)", () => {
     expect(providersAwaitMcpAuthResponseSchema.safeParse({}).success).toBe(
       false,
     );
-    expect(
-      providersCancelMcpAuthResponseSchema.safeParse({ cancelled: true })
-        .success,
-    ).toBe(false);
     expect(providersNativeMutateResponseSchema.safeParse({}).success).toBe(
       false,
     );
@@ -883,12 +864,6 @@ describe("carrier envelopes (object-preserving, no unions)", () => {
           serverName: "linear",
         }).success,
       ).toBe(false);
-      expect(
-        nativeAuthCancelContextSchema.safeParse({
-          ...combo,
-          serverName: "linear",
-        }).success,
-      ).toBe(false);
     }
 
     expect(
@@ -925,12 +900,6 @@ describe("carrier envelopes (object-preserving, no unions)", () => {
     expect(
       nativeAuthPollContextSchema.safeParse({
         ...validProject,
-        serverName: "linear",
-      }).success,
-    ).toBe(true);
-    expect(
-      nativeAuthCancelContextSchema.safeParse({
-        ...validGlobal,
         serverName: "linear",
       }).success,
     ).toBe(true);
@@ -1240,7 +1209,6 @@ describe("registry method-name fold", () => {
     const nativeMethods = [
       "providers.mcpAuth",
       "providers.awaitMcpAuth",
-      "providers.cancelMcpAuth",
       "providers.nativeMutate",
     ] as const;
     for (const method of nativeMethods) {

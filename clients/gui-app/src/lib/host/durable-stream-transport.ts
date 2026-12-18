@@ -8,10 +8,6 @@ import type { StreamAuthRevalidator } from "@traycer-clients/shared/auth/bearer-
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import { buildHostStreamClient } from "@/hooks/host/use-host-stream-client-for";
 import { subscribeStreamWakeReconnect } from "@/lib/host/stream-wake-reconnect";
-import {
-  AVAILABILITY_RECOVERY_COOLDOWN_MS,
-  wireAvailabilityRecovery,
-} from "@/lib/host/availability-recovery";
 import { appLogger } from "@/lib/logger";
 import {
   authorizesCloudCapability,
@@ -106,15 +102,8 @@ export function openDurableStreamTransport(
      */
     readonly subscribeCloudVerdictChange: (onChange: () => void) => () => void;
     /**
-     * Called (cooldown-coalesced by this module) when this transport's own
-     * heartbeat evidences ITS host recovering - a session re-open after a drop,
-     * or a pong after a stall-length gap - with the kind of that edge. The
-     * factory routes it to `HostClient.notifyHostAvailabilityRecovered(hostId,
-     * kind)` so that host's stranded unary queries refetch. This must live
-     * here, not on the app-wide stream: tabs bind a `hostId` for life, so a
-     * tab can heartbeat a host that is not the effective one, and only its own
-     * transport ever observes that host's recovery. No host argument, because
-     * the host is fixed at open time - see {@link NamedHostRecoveryTarget}.
+     * Forward each recovery to HostClient for the host bound at open.
+     * It coalesces reports from every stream connected to that host.
      */
     readonly notifyRecoveredForNamedHost: (
       kind: AvailabilityRecoveryKind,
@@ -173,14 +162,9 @@ export function openDurableStreamTransport(
       }),
     );
     disposers.push(
-      wireAvailabilityRecovery({
-        wsStreamClient,
-        target: {
-          notifyRecoveredForNamedHost: params.notifyRecoveredForNamedHost,
-        },
-        cooldownMs: AVAILABILITY_RECOVERY_COOLDOWN_MS,
-        now: () => Date.now(),
-      }),
+      wsStreamClient.subscribeAvailabilityRecovered(
+        params.notifyRecoveredForNamedHost,
+      ),
     );
   } catch (cause) {
     appLogger.error("[stream] durable transport wiring failed", {}, cause);

@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import { isRpcErrorCode } from "@traycer/protocol/framework/index";
 import {
   environmentMoveAcceptV10,
-  environmentMoveOutcomeV10,
   environmentMovePlanV12,
   environmentMovePlanV20,
   environmentMoveStageV10,
@@ -146,12 +145,8 @@ describe("dormant move call contracts", () => {
       started,
     );
 
-    const outcomeRequest = { attemptId: "unknown" };
-    expect(
-      environmentMoveOutcomeV10.requestSchema.parse(outcomeRequest),
-    ).toEqual(outcomeRequest);
     const notFound = { state: "not_found", attemptId: "unknown" };
-    expect(environmentMoveOutcomeV10.responseSchema.parse(notFound)).toEqual(
+    expect(environmentMoveStartV10.responseSchema.parse(notFound)).toEqual(
       notFound,
     );
 
@@ -348,12 +343,6 @@ describe("dormant move call contracts", () => {
     ).toThrow();
   });
 
-  it("refuses an empty outcome id", () => {
-    expect(() =>
-      environmentMoveOutcomeV10.requestSchema.parse({ attemptId: "" }),
-    ).toThrow();
-  });
-
   it("bounds stays choices and stage key choices, including the empty list", () => {
     const choice = (length: number) => ({
       key: "k".repeat(length),
@@ -435,12 +424,9 @@ describe("dormant move call contracts", () => {
       expect(environmentMoveStartV10.responseSchema.parse(answer)).toEqual(
         answer,
       );
-      expect(environmentMoveOutcomeV10.responseSchema.parse(answer)).toEqual(
-        answer,
-      );
     }
     expect(() =>
-      environmentMoveOutcomeV10.responseSchema.parse({
+      environmentMoveStartV10.responseSchema.parse({
         state: "retry",
         attemptId: UUID,
         acceptanceId: UUID,
