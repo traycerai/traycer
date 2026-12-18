@@ -1618,6 +1618,12 @@ describe("the bell's waiting rows, read by the person's seen moment", () => {
       await waitingRowIn("Recent activity", ENVIRONMENT_ROW);
       await waitingRowIn("Recent activity", REQUEST_ROW);
       expect(waitingRows("Needs attention", REQUEST_ROW)).toEqual([]);
+      // Rows read into Recent leave nothing for the control to read.
+      await waitFor(() => {
+        const control = screen.getByTestId(button);
+        expect(control.hasAttribute("disabled")).toBe(true);
+        expect(control.getAttribute("aria-busy")).toBe("false");
+      });
     });
   });
 
@@ -1750,11 +1756,18 @@ describe("the bell's waiting rows, read by the person's seen moment", () => {
   });
 
   describe("a read on its way in an environment with an older and a newer item", () => {
-    /** The team's line counts a change older than both its requests. */
+    /**
+     * The team's line counts a change older than both its requests. Personal
+     * has nothing waiting, so only the team's newer row can leave Mark all read
+     * enabled.
+     */
     function worldWithAnOlderLine(): WaitingWorld {
       const world = waitingWorld();
       world.counted.set(ENVIRONMENT_ID, [
         { skillId: "checks", at: world.at(40) },
+      ]);
+      world.shell.skillsIn.set(PERSONAL_ENVIRONMENT_ID, [
+        skillOn(PERSONAL_OWNER, "journal", [WHOLE_ENVIRONMENT]),
       ]);
       return world;
     }

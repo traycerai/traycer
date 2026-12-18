@@ -2685,14 +2685,23 @@ describe("NotificationsPopover feed controls (T05)", () => {
         renderPopover();
 
         await screen.findByTestId("notification-entry");
-        expect(waitingRowIds()).not.toContain(READ_ID);
+        // The unread row stays in Needs attention, and nothing else is drawn.
+        const attention = sectionLabelled(
+          await screen.findByText("Needs attention"),
+        );
+        expect(
+          feedRowOf(within(attention).getByTestId("skill-review-item")).dataset
+            .notificationId,
+        ).toBe(UNREAD_ID);
+        expect(waitingRowIds()).toEqual([UNREAD_ID]);
 
         act(() => {
           turnOff();
         });
 
-        await waitFor(() => expect(waitingRowIds()).toContain(READ_ID));
-        expect(waitingRowIds()).toContain(UNREAD_ID);
+        await waitFor(() =>
+          expect(waitingRowIds()).toEqual([UNREAD_ID, READ_ID]),
+        );
       },
     );
   });
