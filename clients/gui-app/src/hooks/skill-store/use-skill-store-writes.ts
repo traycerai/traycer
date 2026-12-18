@@ -36,8 +36,11 @@ import type { DroppedSkill } from "@/lib/skill-store/skill-drop";
 import {
   isNewSkill,
   skillName,
+  skillSourceOf,
   type ListedSkill,
   type SkillInUse,
+  type SkillMode,
+  type SkillSource,
   type SkillWritten,
   type WaitingChange,
 } from "@/lib/skill-store/skill-store-answers";
@@ -47,8 +50,8 @@ import {
   type SkillStoreWriteAnswer,
 } from "@/lib/skill-store/skill-store-call";
 import {
-  RESET_TO_TRAYCERS,
   sayChangedWhileLooking,
+  skillModeLabel,
 } from "@/lib/skill-store/skill-store-words";
 import {
   changeSkillListsLocally,
@@ -106,8 +109,7 @@ export function useSkillStoreWrite<TVariables>(
     ) => SkillWrite | null | Promise<SkillWrite | null>;
     readonly otherSkillId: string | null;
     readonly onWritten:
-      | ((variables: TVariables, answer: SkillWritten) => void)
-      | null;
+      ((variables: TVariables, answer: SkillWritten) => void) | null;
     readonly onFailed?: (variables: TVariables) => void;
   },
 ): UseMutationResult<SkillWriteResult, Error, TVariables> {
@@ -251,69 +253,78 @@ function changedNotice(
         return `${done}. Sent for approval.`;
       case "waiting":
         return "Sent for approval";
-      case "frozen":
-      case "unfrozen":
+      case "mode_set":
       case "adopted":
         return null;
     }
   };
 }
 
-/** Frozen on (`true`) or off. Offered to the skill's reviewer, also while a change waits. */
-export function useSkillFreeze(
+/** Sets a skill's three-value mode. Offered to the skill's reviewer, also while a change waits. */
+export function useSkillSetMode(
   environmentId: string,
   skill: ListedSkill,
-): UseMutationResult<SkillWriteResult, Error, boolean> {
+  onWritten: ((mode: SkillMode, answer: SkillWritten) => void) | null,
+): UseMutationResult<SkillWriteResult, Error, SkillMode> {
   const name = skillName(skill);
+  const source = skillSourceOf(skill);
   return useSkillStoreWrite(
     environmentId,
     skill.skillId,
-    skillStoreMutationKeys.write(skill.skillId, "freeze"),
+    skillStoreMutationKeys.write(skill.skillId, "set-mode"),
     {
-      failure: (frozen: boolean) => freezeFailure(name, frozen),
-      prepare: (_caller, frozen: boolean) => freezeWrite(skill.skillId, frozen),
+      failure: () => setModeFailure(name),
+      prepare: (_caller, mode: SkillMode) =>
+        setModeWrite(skill.skillId, mode, source),
       otherSkillId: null,
-      onWritten: null,
+      onWritten,
     },
   );
 }
 
-export function freezeWrite(skillId: string, frozen: boolean): SkillWrite {
+export function setModeWrite(
+  skillId: string,
+  mode: SkillMode,
+  source: SkillSource | null,
+): SkillWrite {
+  const label = skillModeLabel(mode, source);
   return {
     operation: {
-      kind: "freeze",
+      kind: "set_mode",
       skillId,
-      frozen,
-      reason: frozen ? "Frozen" : "Unfrozen",
+      mode,
+      reason: mode === "follows" ? `Switched to ${label}` : `Set to ${label}`,
     },
-    notice: frozen ? frozenNotice : unfrozenNotice,
+    notice: (answer) => modeSetNotice(answer, mode, source),
   };
 }
 
-export function freezeFailure(name: string, frozen: boolean): string {
-  return frozen ? `Couldn't freeze ${name}.` : `Couldn't unfreeze ${name}.`;
+export function setModeFailure(name: string): string {
+  return `Couldn't update ${name}.`;
 }
 
 export function removeFailure(name: string): string {
   return `Couldn't remove ${name}.`;
 }
 
-/** A freeze takes out of use each change that was in use where it was made. */
-function frozenNotice(answer: SkillWritten): string | null {
-  if (answer.outcome !== "frozen") return null;
+function modeSetNotice(
+  answer: SkillWritten,
+  mode: SkillMode,
+  source: SkillSource | null,
+): string | null {
+  if (answer.outcome !== "mode_set") return null;
+  const label = skillModeLabel(mode, source);
+  if (mode === "self_evolving") {
+    const released = answer.released.length;
+    if (released === 0) return `Set to ${label}.`;
+    if (released === 1)
+      return `Set to ${label}. The waiting change is now in use.`;
+    return `Set to ${label}. ${String(released)} waiting changes are now in use.`;
+  }
   const held = answer.held.length;
-  if (held === 0) return "Frozen";
-  if (held === 1) return "Frozen. A change that was in use now waits.";
-  return `Frozen. ${String(held)} changes that were in use now wait.`;
-}
-
-/** An unfreeze puts each waiting change into use where it was made. */
-function unfrozenNotice(answer: SkillWritten): string | null {
-  if (answer.outcome !== "unfrozen") return null;
-  const released = answer.released.length;
-  if (released === 0) return "Unfrozen";
-  if (released === 1) return "Unfrozen. The waiting change is now in use.";
-  return `Unfrozen. ${String(released)} waiting changes are now in use.`;
+  if (held === 0) return `Set to ${label}.`;
+  if (held === 1) return `Set to ${label}. A change that was in use now waits.`;
+  return `Set to ${label}. ${String(held)} changes that were in use now wait.`;
 }
 
 /**
@@ -327,7 +338,7 @@ export interface ChangeableSkill {
 }
 
 /**
- * The skill as Remove, Reset, Applies to and Restore this version take it, or
+ * The skill as Remove, Applies to and Restore this version take it, or
  * null where there is no version for them to build on. A change waiting on
  * the skill also stops them; the caller asks that of the skill, and says so.
  */
@@ -412,39 +423,6 @@ export function useSkillRestore(
       }),
       otherSkillId: null,
       onWritten,
-    },
-  );
-}
-
-/**
- * Reset a customized built-in to Traycer's text: a restore of the version it
- * last settled against, offered only to its reviewer, so it is never held for
- * approval.
- */
-export function useSkillReset(
-  environmentId: string,
-  skill: ChangeableSkill,
-  onWritten: () => void,
-): UseMutationResult<SkillWriteResult, Error, string> {
-  return useSkillStoreWrite(
-    environmentId,
-    skill.skillId,
-    skillStoreMutationKeys.write(skill.skillId, "restore"),
-    {
-      failure: () => `Couldn't reset ${skill.name}.`,
-      prepare: (_caller, traycersVersion: string) => ({
-        operation: {
-          kind: "restore",
-          skillId: skill.skillId,
-          base: skill.base,
-          version: traycersVersion,
-          reason: RESET_TO_TRAYCERS,
-        },
-        notice: (answer) =>
-          answer.outcome === "live" ? RESET_TO_TRAYCERS : null,
-      }),
-      otherSkillId: null,
-      onWritten: () => onWritten(),
     },
   );
 }
@@ -564,8 +542,7 @@ function liveOrSentNotice(
       case "live_here":
       case "waiting":
         return "Sent for approval";
-      case "frozen":
-      case "unfrozen":
+      case "mode_set":
       case "adopted":
         return null;
     }
