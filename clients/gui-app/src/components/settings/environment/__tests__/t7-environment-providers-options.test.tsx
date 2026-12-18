@@ -762,10 +762,10 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
     });
 
     render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
-    await waitFor(() => {
-      expect(railButton("Claude Code")).toBeTruthy();
-    });
-    await userEvent.click(railButton("Claude Code"));
+    const rail = await screen.findByRole("navigation", { name: "Providers" });
+    await userEvent.click(
+      await within(rail).findByRole("button", { name: /^Claude Code/ }),
+    );
     await userEvent.click(screen.getByRole("tab", { name: "CLI & Args" }));
     const managed = await screen.findByTestId("environment-cli-managed");
     await userEvent.click(

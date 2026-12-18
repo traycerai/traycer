@@ -264,7 +264,7 @@ function ManagedVersionMenu(props: {
           <ProviderRowDetails
             kind="pack_policy"
             itemKey={props.packId}
-            title={`${props.packId} CLI`}
+            title={`${props.providerName} CLI`}
           />
           {data === null || hostId === null ? null : (
             <VersionMenuTrigger
