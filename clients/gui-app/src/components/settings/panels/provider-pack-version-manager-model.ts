@@ -167,6 +167,24 @@ export function versionUseEligibility(
   return { allowed: true };
 }
 
+/**
+ * Use on an environment page selects the environment's pin and writes nothing
+ * to the viewed computer, so the computer's own `current` plays no part: its
+ * running version may be pinned like any other. The host applies a pin only
+ * to a version it already holds (it rolls the pin back otherwise and never
+ * downloads), so a version that is not installed here is not offered.
+ */
+export function environmentPinUseEligibility(
+  version: ProviderPackVersion,
+  selected: boolean,
+): VersionUseEligibility {
+  if (selected) return { allowed: false, reason: "Already selected" };
+  if (version.installState.status !== "installed") {
+    return { allowed: false, reason: "Not on this computer" };
+  }
+  return versionUseEligibility({ ...version, current: false });
+}
+
 export type VersionDeleteEligibility =
   | { readonly allowed: true }
   | { readonly allowed: false; readonly reason: string };

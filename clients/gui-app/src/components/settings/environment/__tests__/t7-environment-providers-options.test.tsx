@@ -566,19 +566,32 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
     expect(
       within(menu).queryByRole("switch", { name: "Auto-download updates" }),
     ).toBeNull();
+    // The computer's own running version keeps its mark; the environment's
+    // pin carries the selected mark.
+    const runningRow = within(menu).getByTestId(
+      "provider-pack-version-row-9.0.0",
+    );
     expect(
-      within(within(menu).getByTestId("provider-pack-version-row-1.2.0")).getByTestId(
-        "version-row-chip-current",
-      ).textContent,
+      within(runningRow).getByTestId("version-row-chip-current").textContent,
     ).toBe("Current");
+    expect(within(runningRow).queryByTestId("version-row-chip-selected")).toBeNull();
+    const pinnedRow = within(menu).getByTestId(
+      "provider-pack-version-row-1.2.0",
+    );
     expect(
-      within(within(menu).getByTestId("provider-pack-version-row-9.0.0")).queryByTestId(
-        "version-row-chip-current",
-      ),
-    ).toBeNull();
+      within(pinnedRow).getByTestId("version-row-chip-selected").textContent,
+    ).toBe("Selected");
+    expect(within(pinnedRow).queryByTestId("version-row-chip-current")).toBeNull();
     expect(
       within(menu).getByTestId("provider-pack-pinned-banner").textContent,
     ).toContain("1.2.0");
+    // Nothing in the menu writes to the viewed computer.
+    expect(
+      within(menu).queryByRole("button", { name: /^(Download|Retry|Delete) / }),
+    ).toBeNull();
+    expect(
+      within(menu).queryByRole("button", { name: "Check for updates" }),
+    ).toBeNull();
 
     await userEvent.keyboard("{Escape}");
     await userEvent.click(updatesSwitch);

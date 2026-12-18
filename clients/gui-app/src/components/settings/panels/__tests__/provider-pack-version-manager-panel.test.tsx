@@ -362,6 +362,7 @@ function renderPanel(options: {
 }): void {
   render(
     <ProviderPackVersionManagerPanel
+      environmentPin={null}
       refusedVersions={[]}
       runningMacos={null}
       hostId={options.hostId}
@@ -1013,6 +1014,7 @@ describe("<ProviderPackVersionManagerPanel /> install-state surfaces", () => {
     ];
     const view = render(
       <ProviderPackVersionManagerPanel
+        environmentPin={null}
         refusedVersions={[]}
         runningMacos={null}
         hostId="host-1"
@@ -1029,6 +1031,7 @@ describe("<ProviderPackVersionManagerPanel /> install-state surfaces", () => {
 
     view.rerender(
       <ProviderPackVersionManagerPanel
+        environmentPin={null}
         refusedVersions={[]}
         runningMacos={null}
         hostId="host-2"
@@ -1266,6 +1269,7 @@ describe("<ProviderPackVersionManagerPanel /> install-state surfaces", () => {
 
       const { rerender } = render(
         <ProviderPackVersionManagerPanel
+          environmentPin={null}
           refusedVersions={[]}
           runningMacos={null}
           hostId="host-1"
@@ -1279,6 +1283,7 @@ describe("<ProviderPackVersionManagerPanel /> install-state surfaces", () => {
 
       rerender(
         <ProviderPackVersionManagerPanel
+          environmentPin={null}
           refusedVersions={[]}
           runningMacos={null}
           hostId={next.hostId}
@@ -1312,6 +1317,7 @@ describe("<ProviderPackVersionManagerPanel /> install-state surfaces", () => {
 
     const { rerender } = render(
       <ProviderPackVersionManagerPanel
+        environmentPin={null}
         refusedVersions={[]}
         runningMacos={null}
         hostId="host-1"
@@ -1327,6 +1333,7 @@ describe("<ProviderPackVersionManagerPanel /> install-state surfaces", () => {
     mocks.checkIsPending = true;
     rerender(
       <ProviderPackVersionManagerPanel
+        environmentPin={null}
         refusedVersions={[]}
         runningMacos={null}
         hostId="host-1"
@@ -1369,6 +1376,7 @@ describe("<ProviderPackVersionManagerPanel /> install-state surfaces", () => {
 
     const { rerender } = render(
       <ProviderPackVersionManagerPanel
+        environmentPin={null}
         refusedVersions={[]}
         runningMacos={null}
         hostId="host-1"
@@ -1382,6 +1390,7 @@ describe("<ProviderPackVersionManagerPanel /> install-state surfaces", () => {
     mocks.checkIsPending = true;
     rerender(
       <ProviderPackVersionManagerPanel
+        environmentPin={null}
         refusedVersions={[]}
         runningMacos={null}
         hostId="host-1"
@@ -1729,6 +1738,7 @@ describe("<ProviderPackVersionManagerPanel /> macOS-ineligible versions", () => 
   ): void {
     render(
       <ProviderPackVersionManagerPanel
+        environmentPin={null}
         hostId="host-1"
         packId="antigravity"
         packDisplayName="Antigravity CLI"
@@ -1825,6 +1835,7 @@ describe("<ProviderPackVersionManagerPanel /> macOS-ineligible versions", () => 
   }): ReactElement {
     return (
       <ProviderPackVersionManagerPanel
+        environmentPin={null}
         hostId={args.hostId}
         packId="antigravity"
         packDisplayName="Antigravity CLI"
@@ -1964,6 +1975,7 @@ describe("<ProviderPackVersionManagerPanel /> macOS-ineligible versions", () => 
     ): void {
       render(
         <ProviderPackVersionManagerPanel
+          environmentPin={null}
           hostId="host-1"
           packId="antigravity"
           packDisplayName="Antigravity CLI"
@@ -2052,6 +2064,7 @@ describe("<ProviderPackVersionManagerPanel /> macOS-ineligible versions", () => 
           }}
         >
           <ProviderPackVersionManagerPanel
+            environmentPin={null}
             hostId="host-a"
             packId="claude"
             packDisplayName="claude CLI"

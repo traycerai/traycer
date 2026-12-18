@@ -195,6 +195,7 @@ import { ShellSettingsPanel } from "@/components/settings/panels/shell-settings-
 import { ProvidersSettingsPanel } from "@/components/settings/panels/providers-settings-panel";
 import {
   mountPersonalProvidersThroughBoundary,
+  registerBorrowableRemoteSession,
   resetTeamPageHarness,
   TEAM_TEST_VIEWER,
   teamLoginStartedAnswer,
@@ -366,10 +367,12 @@ function mountPage(options: {
     | EnvironmentStatusResponseV13
     | Promise<EnvironmentStatusResponseV13>;
   readonly extraHandlers?: Partial<MockHandlerMap<HostRpcRegistry>>;
+  /** Variables & shells reads the cloud on Personal; pass a section that keeps the window host's pages. */
+  readonly section?: SettingsSectionId;
 }): Mounted {
   return mountSection({
     ...options,
-    section: "shell",
+    section: options.section ?? "shell",
     page: <ShellSettingsPanel />,
   });
 }
@@ -1120,6 +1123,7 @@ describe("PersonalPageFrame's source, one per pick", () => {
 
   it("keeps the host's pages for Personal when the window's host runs Personal", async () => {
     const mounted = mountPage({
+      section: "agents",
       pick: { kind: "personal" },
       methods: WINDOW_METHODS,
       status: () =>
@@ -1151,6 +1155,7 @@ describe("PersonalPageFrame's source, one per pick", () => {
         },
       ),
     );
+    registerBorrowableRemoteSession("host-b");
     useSettingsEnvironmentPickStore.setState({ pick: { kind: "personal" } });
 
     render(
@@ -1179,6 +1184,7 @@ describe("PersonalPageFrame's source, one per pick", () => {
     let answer: (status: EnvironmentStatusResponseV13) => void = () =>
       undefined;
     const mounted = mountPage({
+      section: "agents",
       pick: { kind: "personal" },
       methods: WINDOW_METHODS,
       status: () =>
@@ -1209,6 +1215,7 @@ describe("PersonalPageFrame's source, one per pick", () => {
 
   it("shows the spinner and reads nothing before the window's host has handshaked", () => {
     const mounted = mountPage({
+      section: "agents",
       pick: { kind: "personal" },
       methods: null,
       status: () => environmentStatusFixture({}),

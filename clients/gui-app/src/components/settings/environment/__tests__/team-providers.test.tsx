@@ -606,7 +606,16 @@ describe("Provider settings for an environment", () => {
         updateAvailable: null,
         sharedWithProviders: [],
         totalSizeBytes: null,
-        available: [],
+        available: [
+          {
+            version: "3.0.0",
+            sizeBytes: 1,
+            certification: "eligible" as const,
+            recommended: false,
+            current: false,
+            installState: { status: "installed" as const },
+          },
+        ],
       },
       nativeCapabilities: {
         ...providerState("claude-code", null).nativeCapabilities,
@@ -704,12 +713,17 @@ describe("Provider settings for an environment", () => {
     await userEvent.click(
       await screen.findByRole("button", { name: "claude-pack CLI version" }),
     );
-    expect(
-      await screen.findByTestId("provider-pack-version-manager"),
-    ).toBeTruthy();
+    const viewerMenu = await screen.findByTestId("provider-pack-version-manager");
     expect(
       screen.queryByRole("switch", { name: "Auto-download updates" }),
     ).toBeNull();
+    const viewerUse = within(viewerMenu).getByRole("button", {
+      name: "Use 3.0.0",
+    });
+    expect(viewerUse.hasAttribute("disabled")).toBe(true);
+    await userEvent.click(viewerUse);
+    expect(viewer.paramsOf("environment.configuration.items.put")).toEqual([]);
+    expect(viewer.paramsOf("providers.usePackVersion")).toEqual([]);
     await userEvent.keyboard("{Escape}");
     const enable = screen.getByRole("switch", {
       name: "Claude Code enabled",

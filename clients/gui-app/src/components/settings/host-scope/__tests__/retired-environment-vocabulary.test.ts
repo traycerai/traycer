@@ -197,6 +197,16 @@ const ALLOWED_COPY: ReadonlyArray<VocabularyAllowance> = [
     file: "components/settings/panels/provider-skill-source-badge.ts",
     texts: ["Local"],
   },
+  // Approved Environments UX prototype copy: the host Skills segment and the
+  // model-provider source column name a source that lives on the computer.
+  {
+    file: "components/settings/hosts/tabs/providers/host-skills-segment.tsx",
+    texts: ["Local"],
+  },
+  {
+    file: "components/settings/environment/cloud-model-providers-section.tsx",
+    texts: ["Local"],
+  },
   {
     file: "components/settings/skill-store/built-in-following-dialog.tsx",
     texts: ["Frozen"],

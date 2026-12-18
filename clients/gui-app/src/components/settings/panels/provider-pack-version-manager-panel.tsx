@@ -56,6 +56,7 @@ import {
   versionShowsDeleteAction,
   versionShowsInstallFetchAction,
   versionTroubleLine,
+  environmentPinUseEligibility,
   versionUseEligibility,
   type PackDiscoveryCheckNotice,
   type VersionDeleteEligibility,
@@ -103,12 +104,14 @@ export type ProviderPackVersionManagerPanelProps = {
   readonly refusedVersions: readonly ProviderMacosRequirement["refusedVersions"][number][];
   readonly runningMacos: string | null;
   /**
-   * Set on an environment page. The menu then selects this pin, writes it
-   * through `onSelectVersion`, and hides its auto-download switch. Omitted
-   * on a computer's own CLI page, which keeps the host write and the footer
-   * switch.
+   * Set on an environment page, null on a computer's own CLI page. The menu
+   * is then the environment's control: it marks this pin as selected, writes
+   * it through `onSelectVersion`, and carries nothing that writes to the
+   * viewed computer (no Download, Delete, Check for updates or
+   * auto-download switch). Each row's `current` stays that computer's own
+   * running version.
    */
-  readonly environmentPin?: EnvironmentPackPinSelection;
+  readonly environmentPin: EnvironmentPackPinSelection | null;
 };
 
 /** The environment item's pin, written by the page that owns that item. */
@@ -380,7 +383,10 @@ function ProviderPackVersionManagerPanelInner(
   const sharedLine = formatSharedWithProvidersLine(
     managedVersions.sharedWithProviders,
   );
-  const updateAvailable = managedVersions.updateAvailable;
+  const updateAvailable = updateAvailableHere(
+    managedVersions,
+    props.environmentPin,
+  );
   const bannerDownload =
     updateAvailable === null
       ? null
@@ -525,7 +531,7 @@ function ProviderPackVersionManagerPanelInner(
     (version: string) => {
       if (!canEdit) return;
       clearNotice();
-      if (props.environmentPin !== undefined) {
+      if (props.environmentPin !== null) {
         props.environmentPin.onSelectVersion(version);
         return;
       }
@@ -570,7 +576,7 @@ function ProviderPackVersionManagerPanelInner(
   const onClearPin = useCallback(() => {
     if (!canEdit) return;
     clearNotice();
-    if (props.environmentPin !== undefined) {
+    if (props.environmentPin !== null) {
       props.environmentPin.onSelectVersion(null);
       return;
     }
@@ -662,18 +668,9 @@ function ProviderPackVersionManagerPanelInner(
   if (unavailable !== null) return unavailable;
 
   const environmentPin = props.environmentPin;
-  const rows = managedVersions.available
-    .map((row) =>
-      environmentPin === undefined
-        ? row
-        : {
-            ...row,
-            current:
-              environmentPin.pinnedVersion !== null &&
-              row.version === environmentPin.pinnedVersion,
-          },
-    )
-    .sort((a, b) => comparePackVersionsDescending(a.version, b.version));
+  const rows = [...managedVersions.available].sort((a, b) =>
+    comparePackVersionsDescending(a.version, b.version),
+  );
 
   // `check.isPending` is deliberately NOT a member. Every other action here
   // mutates the pack, so one in flight is a reason to hold the rest; a check
@@ -687,7 +684,7 @@ function ProviderPackVersionManagerPanelInner(
     remove.isPending ||
     useVersion.isPending ||
     setPolicy.isPending ||
-    (environmentPin !== undefined && environmentPin.pending);
+    environmentWritePending(environmentPin);
   const actionsDisabled = !canEdit || anyPending;
 
   // Both scoped to the identity that DISPATCHED the check, so a request still
@@ -724,9 +721,7 @@ function ProviderPackVersionManagerPanelInner(
       <VersionManagerBanners
         sharedLine={sharedLine}
         pinnedVersion={
-          environmentPin === undefined
-            ? managedVersions.pinnedVersion
-            : environmentPin.pinnedVersion
+          bannerPinnedVersion(managedVersions, environmentPin)
         }
         pinNotice={pinNoticeWithin(pinNotice, panelToken)}
         clearPinPending={
@@ -780,6 +775,7 @@ function ProviderPackVersionManagerPanelInner(
                 ? rowNotice
                 : null
             }
+            environmentPin={environmentPin}
             deleteArmed={armedVersion === row.version}
             downloadPending={
               pendingVersion === row.version && install.isPending
@@ -808,7 +804,7 @@ function ProviderPackVersionManagerPanelInner(
         checkPending={checkPendingHere}
         checkDisabled={actionsDisabled || checkPendingHere}
         checkNotice={visibleCheckNotice}
-        showAutoDownload={environmentPin === undefined}
+        onEnvironmentPage={environmentPin !== null}
         onToggleAutoDownload={onToggleAutoDownload}
         onCheckForUpdates={onCheckForUpdates}
       />
@@ -957,12 +953,13 @@ function VersionManagerFooter(props: {
   readonly checkDisabled: boolean;
   readonly checkNotice: PackDiscoveryCheckNotice | null;
   /** False on an environment page, where Updates is the only auto-download control. */
-  readonly showAutoDownload: boolean;
+  readonly onEnvironmentPage: boolean;
   readonly onToggleAutoDownload: (next: boolean) => void;
   readonly onCheckForUpdates: () => void;
 }): JSX.Element {
-  const showControls = props.showAutoDownload || props.canCheckForUpdates;
-  if (!showControls && props.checkNotice === null) {
+  const showAutoDownload = !props.onEnvironmentPage;
+  const canCheck = props.canCheckForUpdates && showAutoDownload;
+  if (!showAutoDownload && props.checkNotice === null) {
     return <VersionManagerCheckLiveStatus notice={null} />;
   }
   return (
@@ -977,7 +974,7 @@ function VersionManagerFooter(props: {
         clustering below is unchanged whenever both do fit.
       */}
       <div className="flex w-full flex-wrap items-center gap-x-3 gap-y-2">
-        {props.canCheckForUpdates ? (
+        {canCheck ? (
           <Button
             type="button"
             size="sm"
@@ -990,11 +987,11 @@ function VersionManagerFooter(props: {
             Check for updates
           </Button>
         ) : null}
-        {props.showAutoDownload ? (
+        {showAutoDownload ? (
           <label
             className={cn(
               "flex cursor-pointer items-center gap-2",
-              props.canCheckForUpdates
+              canCheck
                 ? "ml-auto shrink-0"
                 : "w-full justify-between",
             )}
@@ -1143,10 +1140,49 @@ function macosVersionRefusalMessage(
       });
 }
 
+function rowUseEligibility(
+  row: ProviderPackVersion,
+  macosRefusal: string | null,
+  environmentPin: EnvironmentPackPinSelection | null,
+): VersionUseEligibility {
+  if (macosRefusal !== null) return { allowed: false, reason: macosRefusal };
+  if (environmentPin === null) return versionUseEligibility(row);
+  return environmentPinUseEligibility(
+    row,
+    environmentPin.pinnedVersion === row.version,
+  );
+}
+
+/** An environment page offers no download, so it shows no update banner. */
+function updateAvailableHere(
+  managedVersions: ProviderManagedVersions,
+  environmentPin: EnvironmentPackPinSelection | null,
+): ProviderManagedVersions["updateAvailable"] {
+  return environmentPin === null ? managedVersions.updateAvailable : null;
+}
+
+function environmentWritePending(
+  environmentPin: EnvironmentPackPinSelection | null,
+): boolean {
+  return environmentPin !== null && environmentPin.pending;
+}
+
+/** The pin the banner names: the environment's on an environment page, else the computer's. */
+function bannerPinnedVersion(
+  managedVersions: ProviderManagedVersions,
+  environmentPin: EnvironmentPackPinSelection | null,
+): string | null {
+  return environmentPin === null
+    ? managedVersions.pinnedVersion
+    : environmentPin.pinnedVersion;
+}
+
 type VersionRowProps = {
   readonly row: ProviderPackVersion;
   readonly macosRefusal: string | null;
   readonly notice: RowNotice | null;
+  /** Set on an environment page: the row selects a pin and writes nothing to the computer. */
+  readonly environmentPin: EnvironmentPackPinSelection | null;
   readonly deleteArmed: boolean;
   readonly downloadPending: boolean;
   readonly usePending: boolean;
@@ -1193,6 +1229,7 @@ function VersionRow(props: VersionRowProps): JSX.Element {
     row,
     macosRefusal,
     notice,
+    environmentPin,
     deleteArmed,
     downloadPending,
     usePending,
@@ -1204,21 +1241,21 @@ function VersionRow(props: VersionRowProps): JSX.Element {
     onDelete,
   } = props;
 
+  const selected =
+    environmentPin !== null && environmentPin.pinnedVersion === row.version;
   const download = downloadEligibilityWithMacosRefusal(
     versionDownloadEligibility(row),
     macosRefusal,
   );
-  const useElig: VersionUseEligibility =
-    macosRefusal === null
-      ? versionUseEligibility(row)
-      : { allowed: false, reason: macosRefusal };
+  const useElig = rowUseEligibility(row, macosRefusal, environmentPin);
   const del = versionDeleteEligibility(row);
   const chip = versionRowChip(row);
   const trouble = macosRefusal ?? versionTroubleLine(row);
   const greyed =
     macosRefusal !== null || isBlockingCertification(row.certification);
 
-  const showFetch = versionShowsInstallFetchAction(row);
+  const showFetch =
+    environmentPin === null && versionShowsInstallFetchAction(row);
   const fetchLabel = versionInstallFetchLabel(row);
 
   return (
@@ -1238,12 +1275,22 @@ function VersionRow(props: VersionRowProps): JSX.Element {
           {row.version}
         </span>
         {chip === null ? null : <VersionChip chip={chip} />}
+        {selected ? (
+          <Badge variant="outline" data-testid="version-row-chip-selected">
+            Selected
+          </Badge>
+        ) : null}
         <span className="flex-1" />
         <VersionRowActions
           row={row}
           download={download}
           useElig={useElig}
           del={del}
+          showUse={
+            row.installState.status === "installed" &&
+            (environmentPin !== null || !row.current)
+          }
+          showDelete={environmentPin === null && versionShowsDeleteAction(row)}
           showFetch={showFetch}
           fetchLabel={fetchLabel}
           deleteArmed={deleteArmed}
@@ -1353,6 +1400,8 @@ function VersionRowActions(props: {
   readonly download: VersionDownloadEligibility;
   readonly useElig: VersionUseEligibility;
   readonly del: VersionDeleteEligibility;
+  readonly showUse: boolean;
+  readonly showDelete: boolean;
   readonly showFetch: boolean;
   readonly fetchLabel: "Download" | "Retry";
   readonly deleteArmed: boolean;
@@ -1370,6 +1419,8 @@ function VersionRowActions(props: {
     download,
     useElig,
     del,
+    showUse,
+    showDelete,
     showFetch,
     fetchLabel,
     deleteArmed,
@@ -1384,8 +1435,6 @@ function VersionRowActions(props: {
   } = props;
 
   const downloading = row.installState.status === "downloading";
-  const showUse = row.installState.status === "installed" && !row.current;
-  const showDelete = versionShowsDeleteAction(row);
   const fetchDisabled = actionsDisabled || !download.allowed;
   const useDisabled = actionsDisabled || !useElig.allowed;
   const fetchTooltip = download.allowed ? null : download.reason;

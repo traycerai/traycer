@@ -418,17 +418,7 @@ export function EnvironmentProviderSource(): ReactNode {
     records,
     providerId,
   });
-  const hostMenu: EnvironmentPackHostMenu | null =
-    viewingComputer === null || viewingProviderState === undefined
-      ? null
-      : {
-          hostId: viewingComputer.hostId,
-          packId: viewingProviderState.packId,
-          managedVersions: viewingProviderState.managedVersions,
-          managedVersionsUnavailable:
-            viewingProviderState.managedVersionsUnavailable,
-          macosRequirement: viewingProviderState.macosRequirement,
-        };
+  const hostMenu = viewingHostMenu(viewingComputer, providerId);
   const headerAction = (
     <EnvironmentHeaderGlobalStatus
       viewingComputer={viewingComputer}
@@ -1205,6 +1195,21 @@ function liveViewingProviderState(
 ) {
   if (computer?.offline !== false || computer.query.isError) return undefined;
   return computerProviderState(computer, providerId);
+}
+
+function viewingHostMenu(
+  computer: EnvironmentProviderComputer | null,
+  providerId: ProviderId,
+): EnvironmentPackHostMenu | null {
+  const state = liveViewingProviderState(computer, providerId);
+  if (computer === null || state === undefined) return null;
+  return {
+    hostId: computer.hostId,
+    packId: state.packId,
+    managedVersions: state.managedVersions,
+    managedVersionsUnavailable: state.managedVersionsUnavailable,
+    macosRequirement: state.macosRequirement,
+  };
 }
 
 function hasNoEnvironmentProfiles(input: {
