@@ -49,6 +49,53 @@ import { unavailableAria } from "./unavailable-aria";
 
 type BulkConfirmKind = "accept" | "decline";
 
+interface BulkConfirmState {
+  readonly kind: BulkConfirmKind;
+  /** Frozen while a bulk mutation + reread is in flight so the dialog cannot morph mid-reread. */
+  readonly snapshotRows: readonly WaitingRow[];
+}
+
+function confirmWarranted(
+  kind: BulkConfirmKind,
+  rows: readonly WaitingRow[],
+): boolean {
+  if (rows.length === 0) return false;
+  const parts = partitionWaitingRows(rows);
+  return kind === "accept"
+    ? parts.competing.length > 0 || parts.customizedUpdates.length > 0
+    : parts.competing.length > 0;
+}
+
+function resolveConfirmRows(
+  confirm: BulkConfirmState | null,
+  selectedRows: readonly WaitingRow[],
+  bulkBusy: boolean,
+): readonly WaitingRow[] {
+  if (confirm === null) return [];
+  return bulkBusy ? confirm.snapshotRows : selectedRows;
+}
+
+function pruneSelectedIds(
+  selectedIds: ReadonlySet<string>,
+  selectableRows: readonly WaitingRow[],
+): ReadonlySet<string> {
+  if (selectedIds.size === 0) return selectedIds;
+  const validIds = new Set(selectableRows.map((row) => row.skill.skillId));
+  let changed = false;
+  for (const id of selectedIds) {
+    if (!validIds.has(id)) {
+      changed = true;
+      break;
+    }
+  }
+  if (!changed) return selectedIds;
+  const next = new Set<string>();
+  for (const id of selectedIds) {
+    if (validIds.has(id)) next.add(id);
+  }
+  return next;
+}
+
 interface PartitionedRows {
   readonly competing: readonly WaitingRow[];
   readonly customizedUpdates: readonly WaitingRow[];
@@ -115,6 +162,7 @@ function declineTargetsFor(rows: readonly WaitingRow[]): SkillBulkSettleInput {
  * agent" launch.
  */
 export function NeedsApproval(props: {
+  readonly pickKey: string;
   readonly environment: SkillsPickEnvironment;
   readonly rows: readonly WaitingRow[];
   readonly reviewer: boolean;
@@ -132,6 +180,7 @@ export function NeedsApproval(props: {
   }
   return (
     <AdminNeedsApproval
+      pickKey={props.pickKey}
       environment={props.environment}
       rows={props.rows}
       selectableRows={selectableRows}
@@ -180,6 +229,7 @@ function MemberNeedsApproval(props: {
 }
 
 function AdminNeedsApproval(props: {
+  readonly pickKey: string;
   readonly environment: SkillsPickEnvironment;
   readonly rows: readonly WaitingRow[];
   readonly selectableRows: readonly WaitingRow[];
@@ -189,12 +239,14 @@ function AdminNeedsApproval(props: {
   const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
-  const [confirmKind, setConfirmKind] = useState<BulkConfirmKind | null>(null);
-  const [trackedEnv, setTrackedEnv] = useState(environment.environmentId);
-  if (trackedEnv !== environment.environmentId) {
-    setTrackedEnv(environment.environmentId);
+  const [confirmState, setConfirmState] = useState<BulkConfirmState | null>(
+    null,
+  );
+  const [trackedPickKey, setTrackedPickKey] = useState(props.pickKey);
+  if (trackedPickKey !== props.pickKey) {
+    setTrackedPickKey(props.pickKey);
     setSelectedIds(new Set());
-    setConfirmKind(null);
+    setConfirmState(null);
   }
   const bulkSettle = useSkillBulkSettle(environment.environmentId);
   const bulkPendingElsewhere = useSkillBulkSettlePending(
@@ -203,11 +255,29 @@ function AdminNeedsApproval(props: {
   const bulkBusy = bulkSettle.isPending || bulkPendingElsewhere;
   const agentReview = useSkillAgentReview();
 
+  const selectableIdsKey = selectableRows
+    .map((row) => row.skill.skillId)
+    .join("\0");
+  const [trackedSelectableKey, setTrackedSelectableKey] =
+    useState(selectableIdsKey);
+  if (!bulkBusy && trackedSelectableKey !== selectableIdsKey) {
+    setTrackedSelectableKey(selectableIdsKey);
+    const pruned = pruneSelectedIds(selectedIds, selectableRows);
+    if (pruned !== selectedIds) setSelectedIds(pruned);
+  }
+
   const selectedRows = selectableRows.filter((row) =>
     selectedIds.has(row.skill.skillId),
   );
   const hasSelection = selectedRows.length > 0;
-  const activeConfirmKind = hasSelection ? confirmKind : null;
+  const dialogStillValid =
+    confirmState !== null &&
+    (bulkBusy || confirmWarranted(confirmState.kind, selectedRows));
+  if (confirmState !== null && !dialogStillValid) {
+    setConfirmState(null);
+  }
+  const activeConfirm = dialogStillValid ? confirmState : null;
+  const confirmRows = resolveConfirmRows(activeConfirm, selectedRows, bulkBusy);
 
   const toggleRow = (skillId: string): void => {
     setSelectedIds((prev) => {
@@ -221,7 +291,7 @@ function AdminNeedsApproval(props: {
   const handleHeaderCheckbox = (): void => {
     if (hasSelection) {
       setSelectedIds(new Set());
-      setConfirmKind(null);
+      setConfirmState(null);
       return;
     }
     setSelectedIds(new Set(selectableRows.map((row) => row.skill.skillId)));
@@ -232,7 +302,7 @@ function AdminNeedsApproval(props: {
       onSuccess: (result) => {
         if (result.settled.length > 0 || result.stale > 0) {
           setSelectedIds(new Set());
-          setConfirmKind(null);
+          setConfirmState(null);
         }
       },
     });
@@ -249,7 +319,7 @@ function AdminNeedsApproval(props: {
       runBulk(acceptTargetsFor(selectedRows));
       return;
     }
-    setConfirmKind("accept");
+    setConfirmState({ kind: "accept", snapshotRows: selectedRows });
   };
 
   const handleDeclineClick = (): void => {
@@ -259,7 +329,7 @@ function AdminNeedsApproval(props: {
       runBulk(declineTargetsFor(selectedRows));
       return;
     }
-    setConfirmKind("decline");
+    setConfirmState({ kind: "decline", snapshotRows: selectedRows });
   };
 
   const handleAgentReview = (targets: readonly WaitingRow[]): void => {
@@ -269,7 +339,7 @@ function AdminNeedsApproval(props: {
         ? reviewAllWaitingPrompt(environment.name)
         : reviewSelectedWaitingPrompt(environment.name, targets);
     if (agentReview.launch(prompt)) {
-      setConfirmKind(null);
+      setConfirmState(null);
     }
   };
 
@@ -306,23 +376,27 @@ function AdminNeedsApproval(props: {
           onOpenReview={() => props.onOpenReview(row)}
         />
       ))}
-      {activeConfirmKind === null ? null : (
+      {activeConfirm === null ? null : (
         <BulkSettleConfirmDialog
-          kind={activeConfirmKind}
+          kind={activeConfirm.kind}
           personal={environment.personal}
-          rows={selectedRows}
+          rows={confirmRows}
           pending={bulkBusy}
           agentHidden={agentReview.hidden}
           agentAvailable={agentReview.available}
-          onReviewWithAgent={() => handleAgentReview(selectedRows)}
+          onReviewWithAgent={() => handleAgentReview(confirmRows)}
           onConfirm={(targets) => {
+            setConfirmState({
+              kind: activeConfirm.kind,
+              snapshotRows: confirmRows,
+            });
             runBulk(
-              activeConfirmKind === "accept"
+              activeConfirm.kind === "accept"
                 ? acceptTargetsFor(targets)
                 : declineTargetsFor(targets),
             );
           }}
-          onClose={() => setConfirmKind(null)}
+          onClose={() => setConfirmState(null)}
         />
       )}
     </section>
@@ -474,7 +548,7 @@ function NeedsApprovalRow(props: {
         type="button"
         disabled={props.disabled}
         onClick={props.onOpenReview}
-        className="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2.5 gap-y-0.5 py-0.5 text-left text-ui-sm outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 @min-[40rem]/approval:min-h-10 @min-[40rem]/approval:grid-cols-[min(9.5rem,22%)_minmax(0,min(13rem,28%))_minmax(0,1fr)_auto_auto] @min-[40rem]/approval:py-1.5"
+        className="grid min-w-0 flex-1 grid-cols-[minmax(0,max-content)_minmax(4.5rem,1fr)] items-center gap-x-2.5 gap-y-0.5 py-0.5 text-left text-ui-sm outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 @min-[40rem]/approval:min-h-10 @min-[40rem]/approval:grid-cols-[min(9.5rem,22%)_minmax(0,min(13rem,28%))_minmax(0,1fr)_minmax(0,min(11rem,22%))_minmax(4.5rem,min(22%,11rem))] @min-[40rem]/approval:py-1.5"
       >
         <span
           className={cn(

@@ -21,6 +21,7 @@ import {
 } from "@/hooks/use-write-press";
 import { toastFromAuthError } from "@/lib/auth-error-toast";
 import { SupersededAuthEraError } from "@/lib/auth/auth-service";
+import { SettingsSaveSignInEndedError } from "@/lib/environment/settings-save-follow";
 import {
   isSkillListOf,
   skillStoreMutationKeys,
@@ -633,7 +634,13 @@ export function useSkillBulkSettle(
                 settled.push({ skill, settlement, versions: replaced });
               else failed += 1;
             } catch (error) {
-              if (error instanceof SupersededAuthEraError) throw error;
+              if (
+                error instanceof SupersededAuthEraError ||
+                error instanceof SettingsSaveSignInEndedError
+              )
+                throw error;
+              if (writePressEnded(write))
+                throw pressEndedError(write, "skills.write", null, error);
               failed += 1;
               if (firstError === null)
                 firstError =

@@ -27,7 +27,7 @@ export const FROZEN_LOCK_TOOLTIP = "Frozen. Agents' changes wait for approval.";
 /** The ⋯ menu's item on a customized built-in, and what it says once done; the version it makes gives it as its reason. */
 export const RESET_TO_TRAYCERS = "Reset to Traycer's";
 
-/** Beside View, where the person is not the reviewer, on a strip line and in a review. */
+/** Shown in a review dialog footer when the person is not the reviewer. */
 export const WAITING_FOR_AN_ADMIN = "Waiting for an admin";
 
 /**
@@ -77,7 +77,7 @@ export function authorWhere(author: Author): string | null {
  * A waiting change as its line names it: what it does first, then who asked,
  * with the one task or bot it applies to when it applies to only one.
  */
-export interface RequestWords {
+interface RequestWords {
   /** New skill, Change, Where it applies, Removal, or Traycer's Update. */
   readonly action: string;
   /**
@@ -88,7 +88,7 @@ export interface RequestWords {
   readonly from: string;
 }
 
-export function requestWords(
+function requestWords(
   skill: ListedSkill,
   change: WaitingChange,
 ): RequestWords {
@@ -165,7 +165,7 @@ export function waitingRowKindLabel(
  * Lowercase kind wording used in `Review with an agent` prompts and bulk
  * confirmation summaries (`<name> (<kind>)`).
  */
-export function waitingRowPromptKind(
+function waitingRowPromptKind(
   skill: ListedSkill,
   changes: readonly [WaitingChange, ...WaitingChange[]],
 ): string {

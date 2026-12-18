@@ -21,7 +21,7 @@ import {
   DialogFooter,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useSkillAgentReview } from "@/hooks/skill-store/use-skill-agent-review";
 import {
@@ -348,6 +348,7 @@ function CompetingReview(props: {
     setTrackedInitial(props.initialVersion);
     setSelectedVersion(props.initialVersion);
   }
+  const writing = useSkillWriteOnItsWay(props.skill.skillId);
   const activeChange =
     props.changes.find((entry) => entry.version === selectedVersion) ??
     props.changes[0];
@@ -356,13 +357,19 @@ function CompetingReview(props: {
   return (
     <Tabs
       value={activeChange.version}
-      onValueChange={setSelectedVersion}
+      onValueChange={(next) => {
+        if (!writing) setSelectedVersion(next);
+      }}
       className="flex min-h-0 flex-1 flex-col gap-0"
     >
       <div className="shrink-0 px-4">
         <TabsList variant="line" size="wrap" className="w-full">
           {props.changes.map((entry) => (
-            <TabsTrigger key={entry.version} value={entry.version}>
+            <TabsTrigger
+              key={entry.version}
+              value={entry.version}
+              disabled={writing}
+            >
               <CompetingTabLabel change={entry} />
             </TabsTrigger>
           ))}
@@ -375,23 +382,23 @@ function CompetingReview(props: {
       </p>
       {isNew ? (
         <CompetingNewSkillReview
-          key={activeChange.version}
           environmentId={props.environmentId}
           environmentName={props.environmentName}
           skill={props.skill}
           changes={props.changes}
           change={activeChange}
+          writing={writing}
           onDecided={props.onDecided}
           onClose={props.onClose}
         />
       ) : (
         <CompetingDiffReview
-          key={activeChange.version}
           environmentId={props.environmentId}
           environmentName={props.environmentName}
           skill={props.skill}
           changes={props.changes}
           change={activeChange}
+          writing={writing}
           onDecided={props.onDecided}
           onClose={props.onClose}
         />
@@ -423,6 +430,7 @@ function CompetingDiffReview(props: {
   readonly skill: ListedSkill;
   readonly changes: readonly [WaitingChange, ...WaitingChange[]];
   readonly change: WaitingChange;
+  readonly writing: boolean;
   readonly onDecided: () => void;
   readonly onClose: () => void;
 }): ReactNode {
@@ -434,18 +442,24 @@ function CompetingDiffReview(props: {
     keepPlaces: sourceUpdateName(props.change) !== null,
     builtInCopy: props.skill.builtIn !== null,
   });
-  const [drawn, setDrawn] = useState(false);
-  const failedRead = versions.kind === "failed";
-  const [failedReadSeen, setFailedReadSeen] = useState(false);
-  if (failedRead !== failedReadSeen) {
-    setFailedReadSeen(failedRead);
-    if (failedReadSeen) setDrawn(false);
+  const [drawnVersion, setDrawnVersion] = useState<string | null>(null);
+  const failedReadKey =
+    versions.kind === "failed" ? props.change.version : null;
+  const [trackedFailedKey, setTrackedFailedKey] = useState<string | null>(null);
+  if (failedReadKey !== trackedFailedKey) {
+    setTrackedFailedKey(failedReadKey);
+    if (trackedFailedKey === props.change.version) setDrawnVersion(null);
   }
-  const shown = drawn && versions.kind === "read";
+  const shown =
+    drawnVersion === props.change.version && versions.kind === "read";
   return (
     <>
-      <div className="flex min-h-0 flex-1 flex-col px-4 pb-4">
+      <TabsContent
+        value={props.change.version}
+        className="flex min-h-0 flex-1 flex-col px-4 pb-4"
+      >
         <SkillVersionComparison
+          key={props.change.version}
           environmentId={props.environmentId}
           skill={props.skill}
           compared={versions}
@@ -454,15 +468,16 @@ function CompetingDiffReview(props: {
           readFailed={READ_CHANGE_FAILED}
           action={null}
           entryFileWhole={false}
-          onDrawn={() => setDrawn(true)}
+          onDrawn={() => setDrawnVersion(props.change.version)}
         />
-      </div>
+      </TabsContent>
       <CompetingFooter
         environmentId={props.environmentId}
         environmentName={props.environmentName}
         skill={props.skill}
         changes={props.changes}
         change={props.change}
+        writing={props.writing}
         shown={shown}
         frozen={null}
         onDecided={props.onDecided}
@@ -478,6 +493,7 @@ function CompetingNewSkillReview(props: {
   readonly skill: ListedSkill;
   readonly changes: readonly [WaitingChange, ...WaitingChange[]];
   readonly change: WaitingChange;
+  readonly writing: boolean;
   readonly onDecided: () => void;
   readonly onClose: () => void;
 }): ReactNode {
@@ -500,50 +516,57 @@ function CompetingNewSkillReview(props: {
   const places = version.data?.places ?? [];
   return (
     <>
-      <div className="flex shrink-0 flex-col gap-1 px-4 pb-3">
-        <p className="max-h-[16dvh] overflow-y-auto text-muted-foreground wrap-anywhere whitespace-pre-wrap">
-          {whyLine(props.change.reason)}
-        </p>
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 pt-1">
-          {places.length === 0 ? null : (
-            <span className="flex min-w-0 items-center gap-1.5">
-              <span className="shrink-0 text-muted-foreground">
-                {APPLIES_TO}
+      <TabsContent
+        value={props.change.version}
+        className="flex min-h-0 flex-1 flex-col"
+      >
+        <div className="flex shrink-0 flex-col gap-1 px-4 pb-3">
+          <p className="max-h-[16dvh] overflow-y-auto text-muted-foreground wrap-anywhere whitespace-pre-wrap">
+            {whyLine(props.change.reason)}
+          </p>
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2 pt-1">
+            {places.length === 0 ? null : (
+              <span className="flex min-w-0 items-center gap-1.5">
+                <span className="shrink-0 text-muted-foreground">
+                  {APPLIES_TO}
+                </span>
+                <SkillPlaceChip
+                  places={[places[0], ...places.slice(1)]}
+                  owner={props.skill.owner}
+                />
               </span>
-              <SkillPlaceChip
-                places={[places[0], ...places.slice(1)]}
-                owner={props.skill.owner}
+            )}
+            <span className="flex items-center gap-1.5">
+              <span className="text-muted-foreground">{ONCE_ACCEPTED}</span>
+              <SettingsSegmentedControl
+                value={frozen ? "frozen" : "self-evolving"}
+                options={[
+                  { value: "self-evolving", label: SELF_EVOLVING },
+                  { value: "frozen", label: FROZEN },
+                ]}
+                onChange={(next) => setFrozen(next === "frozen")}
+                ariaLabel={ONCE_ACCEPTED}
+                disabled={!props.skill.reviewer}
               />
             </span>
-          )}
-          <span className="flex items-center gap-1.5">
-            <span className="text-muted-foreground">{ONCE_ACCEPTED}</span>
-            <SettingsSegmentedControl
-              value={frozen ? "frozen" : "self-evolving"}
-              options={[
-                { value: "self-evolving", label: SELF_EVOLVING },
-                { value: "frozen", label: FROZEN },
-              ]}
-              onChange={(next) => setFrozen(next === "frozen")}
-              ariaLabel={ONCE_ACCEPTED}
-              disabled={!props.skill.reviewer}
-            />
-          </span>
+          </div>
         </div>
-      </div>
-      <div className="flex min-h-0 flex-1 flex-col border-t border-border/60">
-        <SkillFilesTab
-          environmentId={props.environmentId}
-          skillId={props.skill.skillId}
-          version={version}
-        />
-      </div>
+        <div className="flex min-h-0 flex-1 flex-col border-t border-border/60">
+          <SkillFilesTab
+            key={props.change.version}
+            environmentId={props.environmentId}
+            skillId={props.skill.skillId}
+            version={version}
+          />
+        </div>
+      </TabsContent>
       <CompetingFooter
         environmentId={props.environmentId}
         environmentName={props.environmentName}
         skill={props.skill}
         changes={props.changes}
         change={props.change}
+        writing={props.writing}
         shown={shown}
         frozen={frozen}
         onDecided={props.onDecided}
@@ -559,15 +582,15 @@ function CompetingFooter(props: {
   readonly skill: ListedSkill;
   readonly changes: readonly [WaitingChange, ...WaitingChange[]];
   readonly change: WaitingChange;
+  readonly writing: boolean;
   readonly shown: boolean;
   readonly frozen: boolean | null;
   readonly onDecided: () => void;
   readonly onClose: () => void;
 }): ReactNode {
   const settle = useSkillSettle(props.environmentId, props.skill);
-  const writing = useSkillWriteOnItsWay(props.skill.skillId);
   if (!props.skill.reviewer) return <MemberFooter />;
-  const unavailable = !props.shown || writing;
+  const unavailable = !props.shown || props.writing;
   const pending = settle.isPending ? settle.variables.choice : null;
   const choose = (settlement: SkillSettlement): void => {
     settle.mutate(settlement, {
@@ -599,7 +622,7 @@ function CompetingFooter(props: {
         request={mergePrompt}
         variant="outline"
         quiet={false}
-        disabled={writing}
+        disabled={props.writing}
         availableTooltip="Opens a new chat with the request written."
         onClose={props.onClose}
       />

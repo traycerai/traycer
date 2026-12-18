@@ -29,7 +29,11 @@ import {
   authorWhere,
   reachesWholeEnvironment,
 } from "@/lib/skill-store/skill-store-words";
-import { skillsPickName, type SkillsPick } from "@/lib/skill-store/skills-pick";
+import {
+  skillsPickKey,
+  skillsPickName,
+  type SkillsPick,
+} from "@/lib/skill-store/skills-pick";
 import { cn } from "@/lib/utils";
 import { useJustAddedSkillStore } from "@/stores/settings/just-added-skill-store";
 import type { OpenOverList } from "./skill-open-selection";
@@ -82,6 +86,7 @@ export function SkillListTab(props: {
             Retry beside it: built-in actions stay off until both read again. */}
         {props.failed ? readFailure : null}
         <NeedsApproval
+          pickKey={skillsPickKey(props.pick)}
           environment={props.pick.environment}
           rows={listing.list.waiting}
           reviewer={list.data.reviewer}
