@@ -591,6 +591,23 @@ describe("Provider settings for an environment", () => {
     const claudeWithCli = {
       ...providerState("claude-code", null),
       packId: "claude-pack",
+      candidates: [
+        {
+          kind: "bundled" as const,
+          path: "",
+          version: "1.2.0",
+          available: true,
+          versionPending: false,
+        },
+      ],
+      managedVersions: {
+        autoDownload: true,
+        pinnedVersion: null,
+        updateAvailable: null,
+        sharedWithProviders: [],
+        totalSizeBytes: null,
+        available: [],
+      },
       nativeCapabilities: {
         ...providerState("claude-code", null).nativeCapabilities,
         supportedTabs: ["general" as const],
@@ -607,11 +624,19 @@ describe("Provider settings for an environment", () => {
         native: null,
       }),
     };
+    const negotiated = {
+      "providers.list": { major: 10, minor: 20 },
+      "providers.installPackVersion": { major: 1, minor: 0 },
+      "providers.removePackVersion": { major: 1, minor: 0 },
+      "providers.usePackVersion": { major: 1, minor: 2 },
+      "providers.setPackPolicy": { major: 1, minor: 1 },
+    };
     const editor = mountVerifiedTeamProvidersPage(
       poolSource("editor"),
       providerHandlers,
-      { "providers.list": { major: 10, minor: 20 } },
+      negotiated,
     );
+    negotiateMethodsOn(reachableHost.hostId, negotiated);
     const { unmount } = render(<EnvironmentProviderSource />, {
       wrapper: editor.Wrapper,
     });
@@ -619,11 +644,14 @@ describe("Provider settings for an environment", () => {
     await userEvent.click(
       await screen.findByRole("tab", { name: "CLI & Args" }),
     );
+    await userEvent.click(
+      await screen.findByRole("button", { name: "claude-pack CLI version" }),
+    );
+    expect(
+      await screen.findByRole("switch", { name: "Auto-download updates" }),
+    ).toBeTruthy();
     expect(screen.queryByLabelText("claude-pack pinned version")).toBeNull();
     expect(screen.queryByText(/unreported-pack/)).toBeNull();
-    expect(
-      screen.queryByLabelText("unreported-pack pinned version"),
-    ).toBeNull();
 
     unmount();
     cleanup();
@@ -631,14 +659,22 @@ describe("Provider settings for an environment", () => {
     const viewer = mountVerifiedTeamProvidersPage(
       poolSource("viewer"),
       providerHandlers,
-      { "providers.list": { major: 10, minor: 20 } },
+      negotiated,
     );
+    negotiateMethodsOn(reachableHost.hostId, negotiated);
     render(<EnvironmentProviderSource />, { wrapper: viewer.Wrapper });
     await userEvent.click(
       await screen.findByRole("tab", { name: "CLI & Args" }),
     );
+    await userEvent.click(
+      await screen.findByRole("button", { name: "claude-pack CLI version" }),
+    );
+    const autoDownload = await screen.findByRole("switch", {
+      name: "Auto-download updates",
+    });
+    expect(autoDownload.hasAttribute("disabled")).toBe(true);
+    await userEvent.keyboard("{Escape}");
     expect(screen.queryByLabelText("claude-pack pinned version")).toBeNull();
-    expect(screen.queryByText(/unreported-pack/)).toBeNull();
     const enable = screen.getByRole("switch", { name: "Enabled" });
     expect(enable.hasAttribute("disabled")).toBe(true);
     await userEvent.click(enable);
