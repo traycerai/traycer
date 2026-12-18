@@ -128,6 +128,14 @@ const ALLOWED_UNANALYSED: ReadonlyMap<
     },
   ],
   [
+    "method-on-non-schema utf8.encode (protocol/src/host/epic/index-questions.ts)",
+    {
+      count: 1,
+      reason:
+        "The selection frame-size refinement uses a stateless TextEncoder at parse time and reads the byte length of the fresh output.",
+    },
+  ],
+  [
     "unresolved-module @traycer/protocol/utils/text/utf8:utf8ByteLength (protocol/src/host/a2a-review/schemas.ts)",
     {
       count: 1,
