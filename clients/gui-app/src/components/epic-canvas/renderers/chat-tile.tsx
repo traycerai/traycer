@@ -3488,6 +3488,7 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
                                           queue={view.lower.queue}
                                           composer={view.lower.composer}
                                           todo={view.todo}
+                                          codexGoal={view.lower.codexGoal}
                                           restoreContext={view.restoreContext}
                                           providerFallback={view.lower.fallback}
                                           backgroundItems={
@@ -4261,6 +4262,7 @@ function useChatTileSessionViewModel(
       accumulatedSummaryAssemblyStarted: s.accumulatedSummaryAssemblyStarted,
       accumulatedFileChangeCount: s.accumulatedFileChangeCount,
       backgroundItems: s.backgroundItems,
+      codexGoal: s.codexGoal,
       // Both change only when a traversal transitions - a handful of times per
       // failure, against `backgroundItems`' every background event - so they
       // ride this slice rather than earning a second subscription path.
@@ -6950,6 +6952,7 @@ function useChatTileSessionViewModel(
       queueStages,
       composer: lowerComposer,
       backgroundItems: state.backgroundItems,
+      codexGoal: state.codexGoal,
       backgroundStopPendingTaskIds,
       backgroundStopAllPending:
         state.pendingBackgroundStopAll !== null ||

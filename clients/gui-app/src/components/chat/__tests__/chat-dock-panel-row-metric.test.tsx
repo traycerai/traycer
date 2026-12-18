@@ -389,6 +389,7 @@ function renderAttached(section: ChatDockSection) {
               }}
               activeAgents={[]}
               todo={ONE_TODO}
+              codexGoal={null}
               restore={RESTORE}
               queue={ONE_QUEUED_MESSAGE}
               folded={new Set(DOCK_ORDER)}

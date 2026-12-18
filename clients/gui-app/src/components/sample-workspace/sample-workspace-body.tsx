@@ -266,6 +266,7 @@ export function SampleWorkspaceBody() {
                   selfAgent={SAMPLE_SELF_AGENT}
                   activeAgents={SAMPLE_AGENT_DESCENDANTS}
                   todo={SAMPLE_TODO}
+                  codexGoal={null}
                   restore={SAMPLE_RESTORE}
                   queue={SAMPLE_QUEUE}
                   folded={folded}

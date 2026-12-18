@@ -627,6 +627,7 @@ function surfacesProps(patch: {
       onContinueOnTeamHosts: () => undefined,
     },
     todo: null,
+    codexGoal: null,
     restoreContext: patch.restoreContext,
     backgroundItems: patch.backgroundItems,
     // No fallback in flight: this suite is about the dock chrome, and the

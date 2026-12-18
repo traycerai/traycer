@@ -246,6 +246,7 @@ function UnifiedChipDockHarness(props: {
                     selfAgent={SAMPLE_SELF_AGENT}
                     activeAgents={SAMPLE_AGENT_DESCENDANTS}
                     todo={SAMPLE_TODO}
+                    codexGoal={null}
                     restore={SAMPLE_RESTORE}
                     queue={EMPTY_QUEUE}
                     folded={new Set<ChatDockSection>(DOCK_PILL_SECTIONS)}
@@ -329,6 +330,7 @@ function DetailedActiveAgentsDock(props: {
                   selfAgent={SAMPLE_SELF_AGENT}
                   activeAgents={SAMPLE_AGENT_DESCENDANTS}
                   todo={null}
+                  codexGoal={null}
                   restore={SAMPLE_RESTORE}
                   queue={EMPTY_QUEUE}
                   folded={new Set<ChatDockSection>(DETAILED_DRAG_SECTIONS)}

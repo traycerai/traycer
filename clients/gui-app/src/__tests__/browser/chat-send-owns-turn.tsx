@@ -636,6 +636,7 @@ export function Fixture(): ReactElement {
               selfAgent={null}
               activeAgents={[]}
               todo={null}
+              codexGoal={null}
               restore={RESTORE}
               queue={queue}
               folded={chrome.folded}

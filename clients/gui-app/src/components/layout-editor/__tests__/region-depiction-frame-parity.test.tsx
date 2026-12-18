@@ -247,6 +247,7 @@ function renderDock(withChip: boolean): void {
             selfAgent={null}
             activeAgents={[]}
             todo={null}
+            codexGoal={null}
             restore={RESTORE}
             queue={EMPTY_QUEUE}
             folded={new Set(DOCK_SECTIONS)}

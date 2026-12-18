@@ -131,6 +131,7 @@ export function FocusedViewNoQueueFixture(): ReactElement {
     todo: null,
   });
   const frame = lowerSurfaceFrame({
+    goalVisible: false,
     folded: chrome.folded,
     openSection: chrome.openSection,
     todoHasContent: false,
@@ -160,6 +161,7 @@ export function FocusedViewNoQueueFixture(): ReactElement {
                 selfAgent={null}
                 activeAgents={[]}
                 todo={null}
+                codexGoal={null}
                 restore={restore}
                 queue={split.panel}
                 folded={chrome.folded}

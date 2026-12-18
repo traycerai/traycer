@@ -85,6 +85,8 @@ export interface LowerSurfaceFrameInput {
   readonly sandboxesHasContent: boolean;
   /** Everything queued, user-typed sends and received A2A responses alike. */
   readonly queueItemCount: number;
+  /** A Codex chat's goal row, which is never a pill. */
+  readonly goalVisible: boolean;
 }
 
 export interface LowerSurfaceFrame {
@@ -154,6 +156,7 @@ export function lowerSurfaceFrame(
     dockSandboxesVisible,
     topSpacing:
       input.openSection === "pullRequests" ||
+      input.goalVisible ||
       pinnedStackVisible ||
       queueVisible ||
       dockAgentsVisible ||

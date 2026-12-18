@@ -222,6 +222,7 @@ function PhoneDockHarness(props: PhoneDockHarnessProps) {
                     selfAgent={SAMPLE_SELF_AGENT}
                     activeAgents={SAMPLE_AGENT_DESCENDANTS}
                     todo={sectionSet.has("todo") ? SAMPLE_TODO : null}
+                    codexGoal={null}
                     restore={SAMPLE_RESTORE}
                     queue={EMPTY_QUEUE}
                     folded={sectionSet}

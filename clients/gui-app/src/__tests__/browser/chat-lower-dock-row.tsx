@@ -793,6 +793,7 @@ function surfaceProps(state: DockState): ChatLowerInteractionSurfacesProps {
       onContinueOnTeamHosts: sampleNoop,
     },
     todo: state.chips === "many" ? longTodo : null,
+    codexGoal: null,
     restoreContext:
       state.chips === "none"
         ? { ...SAMPLE_RESTORE, accumulatedFileChanges: [] }

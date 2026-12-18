@@ -210,6 +210,7 @@ export function ComposerQueueDockFixture(): ReactElement {
   // in the joined frame tucks into the input, a pills-only dock keeps the
   // composer's own `pt-4`.
   const frame = lowerSurfaceFrame({
+    goalVisible: false,
     folded: chrome.folded,
     openSection: chrome.openSection,
     // The tile passes `snapshotLoaded && todo !== null`; this fixture's
@@ -236,6 +237,7 @@ export function ComposerQueueDockFixture(): ReactElement {
               selfAgent={selfAgent}
               activeAgents={activeAgents}
               todo={todo}
+              codexGoal={null}
               restore={restore}
               queue={queue}
               folded={chrome.folded}

@@ -171,6 +171,7 @@ const NOTHING: LowerSurfaceFrameInput = {
   backgroundHasContent: false,
   sandboxesHasContent: false,
   queueItemCount: 0,
+  goalVisible: false,
 };
 
 const EVERY_MEMBER_WITH_CONTENT: LowerSurfaceFrameInput = {

@@ -16,6 +16,8 @@ import type {
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import { PinnedTodoPanel } from "@/components/chat/chat-pinned-stack";
+import { ChatCodexGoalPanel } from "@/components/chat/chat-codex-goal-panel";
+import type { CodexGoal } from "@traycer/protocol/host/agent/gui/codex-goal";
 import { ChatAccumulatedChangesPanel } from "@/components/chat/chat-accumulated-changes-panel";
 import { ActiveAgentsPanel } from "@/components/chat/chat-active-agents-panel";
 import { BackgroundItemsPanel } from "@/components/chat/chat-background-items-panel";
@@ -137,6 +139,11 @@ export interface ChatLowerDockProps {
   readonly selfAgent: AgentRow | null;
   readonly activeAgents: ReadonlyArray<AgentRow>;
   readonly todo: PinnedTodoSnapshot | null;
+  /**
+   * A Codex chat's goal, or `null`. Like the queue it is not a dock member:
+   * never a pill, never hidden, never reordered.
+   */
+  readonly codexGoal: CodexGoal | null;
   readonly restore: ChatRestoreContextValue;
   /**
    * The queue as this dock should render it. The caller may have removed the
@@ -274,8 +281,13 @@ export function ChatLowerDock(props: ChatLowerDockProps) {
   // never reordered. Whenever it holds anything it is the frame's LAST child,
   // so it sits directly on the composer under every row and attached panel.
   const queueVisible = props.queue.items.length > 0;
-  // A row or the queue follows whatever opens at the frame's top.
-  const separatedBelow = anyRowVisible || queueVisible;
+  // The goal row sits after the members' rows and before the queue.
+  const goal = drawnCodexGoal(props);
+  const { rowsAboveQueue, separatedBelow } = dockFrameBody(
+    anyRowVisible,
+    goal,
+    queueVisible,
+  );
   // The attached panel is built ONCE, here, and everything that claims a panel
   // is open follows THE NODE rather than the pill that asked for it.
   //
@@ -340,7 +352,7 @@ export function ChatLowerDock(props: ChatLowerDockProps) {
     [strip, openSection],
   );
 
-  if (!anyRowVisible && !pillShown && !queueVisible && lead === null) {
+  if (!separatedBelow && !pillShown && lead === null) {
     return null;
   }
 
@@ -430,8 +442,9 @@ export function ChatLowerDock(props: ChatLowerDockProps) {
                 {/* Passive: it is chrome the editor cannot customize, so a
                     layout session dims it like the transcript, and the canvas
                     names it with a cue rather than a setting. */}
+                <DockGoal dock={props} goal={goal} separated={anyRowVisible} />
                 {queueVisible ? (
-                  <DockQueue dock={props} separated={anyRowVisible} />
+                  <DockQueue dock={props} separated={rowsAboveQueue} />
                 ) : null}
               </div>
             </LayoutClusterContextMenu>
@@ -439,6 +452,43 @@ export function ChatLowerDock(props: ChatLowerDockProps) {
         </ChatDockPhoneLineProvider>
       </ChatDockPillActionsHostProvider>
     </ChatDockCompactStripProvider>
+  );
+}
+
+/** The goal the dock draws: none before the chat's snapshot has landed. */
+function drawnCodexGoal(dock: ChatLowerDockProps): CodexGoal | null {
+  return dock.snapshotLoaded ? dock.codexGoal : null;
+}
+
+/**
+ * What the frame holds below an open pill's panel: the members' rows, the
+ * goal, then the queue. `separatedBelow` is false when it holds none of them.
+ */
+function dockFrameBody(
+  anyRowVisible: boolean,
+  goal: CodexGoal | null,
+  queueVisible: boolean,
+): { readonly rowsAboveQueue: boolean; readonly separatedBelow: boolean } {
+  const rowsAboveQueue = anyRowVisible || goal !== null;
+  return { rowsAboveQueue, separatedBelow: rowsAboveQueue || queueVisible };
+}
+
+/** A Codex chat's goal row, read-only for a viewer. */
+function DockGoal(props: {
+  readonly dock: ChatLowerDockProps;
+  readonly goal: CodexGoal | null;
+  readonly separated: boolean;
+}) {
+  if (props.goal === null) return null;
+  const viewerOnly = !props.dock.canAct || props.dock.readOnly;
+  return (
+    <ChatCodexGoalPanel
+      epicId={props.dock.epicId}
+      chatId={props.dock.chatId}
+      goal={props.goal}
+      canAct={!viewerOnly}
+      separated={props.separated}
+    />
   );
 }
 

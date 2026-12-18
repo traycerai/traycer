@@ -196,6 +196,7 @@ function DockHarnessWithBackground(props: {
               },
             ]}
             todo={null}
+            codexGoal={null}
             restore={RESTORE}
             queue={EMPTY_QUEUE}
             folded={new Set(PILL_SECTIONS)}

@@ -874,6 +874,7 @@ function dockElement(input: DockInput) {
             selfAgent={input.selfAgent}
             activeAgents={input.activeAgents}
             todo={input.todo}
+            codexGoal={null}
             restore={baseRestore(input.changes)}
             queue={input.queue}
             folded={input.folded ?? new Set()}
