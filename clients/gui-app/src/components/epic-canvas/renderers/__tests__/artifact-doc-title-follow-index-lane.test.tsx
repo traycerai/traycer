@@ -146,8 +146,12 @@ function handOff(
 }
 
 /** The follow hook over `seam`, with the row pin of `t` not yet held. */
-function mountFollow(seam: LaneSeam, readiness: Readiness): FollowMount {
-  const editor = new Editor({ extensions: [StarterKit], content: "" });
+function mountFollow(
+  seam: LaneSeam,
+  readiness: Readiness,
+  content: string,
+): FollowMount {
+  const editor = new Editor({ extensions: [StarterKit], content });
   editors.push(editor);
   const session: { current: ArtifactIndexSession | null } = {
     current: seam.records.session,
@@ -194,7 +198,7 @@ async function openFollow(entry: FakeIndexEntry): Promise<{
   const seam = await openLaneSeam([entry]);
   seams.push(seam);
   seam.records.pin("t");
-  const mount = mountFollow(seam, { ready: true, listeners: [] });
+  const mount = mountFollow(seam, { ready: true, listeners: [] }, "");
   return { seam, editor: mount.editor, mount };
 }
 
@@ -213,6 +217,36 @@ async function typeContent(editor: Editor, html: string): Promise<void> {
 /** The heading is typed and the 800 ms debounce runs out. */
 async function typeHeading(editor: Editor, title: string): Promise<void> {
   await typeContent(editor, `<h1>${title}</h1>`);
+}
+
+/** What a case does with a faked clock while it types: edits and waits. */
+interface TypingClock {
+  type(html: string): void;
+  wait(ms: number): Promise<void>;
+}
+
+/** Runs `script` over a faked clock, so edits and debounce timers pass as it says. */
+async function typing(
+  editor: Editor,
+  script: (clock: TypingClock) => Promise<void>,
+): Promise<void> {
+  vi.useFakeTimers();
+  try {
+    await script({
+      type: (html) => {
+        act(() => {
+          editor.commands.setContent(html, { emitUpdate: true });
+        });
+      },
+      wait: async (ms) => {
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(ms);
+        });
+      },
+    });
+  } finally {
+    vi.useRealTimers();
+  }
 }
 
 async function sentCount(seam: LaneSeam, count: number): Promise<void> {
@@ -401,7 +435,7 @@ describe("the title follow of a hand-created artifact read through the index lan
         seams.push(seam);
         const readiness: Readiness = { ready: false, listeners: [] };
         // The pin has no answer when the follow starts, and the host is not ready.
-        const { editor } = mountFollow(seam, readiness);
+        const { editor } = mountFollow(seam, readiness, "");
         act(() => {
           seam.records.pin("t");
         });
@@ -435,7 +469,7 @@ describe("the title follow of a hand-created artifact read through the index lan
         ]);
         seams.push(seam);
         const readiness: Readiness = { ready: false, listeners: [] };
-        const { editor } = mountFollow(seam, readiness);
+        const { editor } = mountFollow(seam, readiness, "");
         await typeHeading(editor, "Hello");
 
         if (replaced) deliver(seam, replacement());
@@ -535,7 +569,7 @@ describe("the title follow of a hand-created artifact read through the index lan
         ]);
         seams.push(seam);
         const readiness: Readiness = { ready: false, listeners: [] };
-        const mount = mountFollow(seam, readiness);
+        const mount = mountFollow(seam, readiness, "");
         seedProjection(seam, 1, DEFAULT_TITLE);
         act(() => {
           mount.session.current = null;
@@ -565,7 +599,7 @@ describe("the title follow of a hand-created artifact read through the index lan
       const seam = await openLaneSeam([specEntry(DEFAULT_TITLE, true, "spec")]);
       seams.push(seam);
       const readiness: Readiness = { ready: true, listeners: [] };
-      const mount = mountFollow(seam, readiness);
+      const mount = mountFollow(seam, readiness, "");
       seedProjection(seam, 1, DEFAULT_TITLE);
       act(() => {
         mount.session.current = null;
@@ -598,7 +632,7 @@ describe("the title follow of a hand-created artifact read through the index lan
       seams.push(seam);
       seam.records.pin("t");
       const readiness: Readiness = { ready: false, listeners: [] };
-      const mount = mountFollow(seam, readiness);
+      const mount = mountFollow(seam, readiness, "");
       await typeHeading(mount.editor, "Hello");
 
       handOff(seam, mount, seam.records.session);
@@ -633,11 +667,77 @@ describe("the title follow of a hand-created artifact read through the index lan
       expect(seam.requests[0].intent).toMatchObject(renameOf("Hello world"));
     });
 
+    it("follows nothing typed on the lane when its first pin answer is a replacement of the artifact the tile followed on the projection", async () => {
+      const seam = await openLaneSeam([replacement()]);
+      seams.push(seam);
+      const readiness: Readiness = { ready: false, listeners: [] };
+      const mount = mountFollow(seam, readiness, "");
+      seedProjection(seam, 1, DEFAULT_TITLE);
+      act(() => {
+        mount.session.current = null;
+        mount.redraw();
+      });
+      act(() => {
+        mount.session.current = seam.records.session;
+        mount.redraw();
+      });
+      act(() => {
+        seam.records.pin("t");
+      });
+      await typeHeading(mount.editor, "Hello");
+      act(() => {
+        readiness.ready = true;
+        for (const listener of readiness.listeners) listener();
+      });
+
+      await nothingSent(seam);
+    });
+
+    it.each([
+      ["the lane", true],
+      ["the projection", false],
+    ])(
+      "revives nothing a run owed on %s through a round trip of record modes while the tile is not editable",
+      async (_label, startOnLane) => {
+        const seam = await openLaneSeam([
+          specEntry(DEFAULT_TITLE, true, "spec"),
+        ]);
+        seams.push(seam);
+        seam.records.pin("t");
+        const mount = mountFollow(seam, { ready: true, listeners: [] }, "");
+        seedProjection(seam, 1, DEFAULT_TITLE);
+        const start = startOnLane ? seam.records.session : null;
+        const other = startOnLane ? null : seam.records.session;
+        act(() => {
+          mount.session.current = start;
+          mount.redraw();
+        });
+
+        await typing(mount.editor, async (clock) => {
+          clock.type("<h1>Hello</h1>");
+          seam.handle.store.setState({ writeSessionEnded: true });
+          act(() => {
+            mount.session.current = other;
+            mount.setEditable(false);
+          });
+          act(() => {
+            mount.session.current = start;
+            mount.setEditable(false);
+          });
+          seam.handle.store.setState({ writeSessionEnded: false });
+          act(() => mount.setEditable(true));
+          await clock.wait(801);
+        });
+
+        await nothingSent(seam);
+      },
+    );
+
     it("follows no heading on a row with an explicit title when the task changes record mode", async () => {
       const seam = await openLaneSeam([specEntry("Foo", true, "spec")]);
       seams.push(seam);
       const readiness: Readiness = { ready: false, listeners: [] };
-      const mount = mountFollow(seam, readiness);
+      const mount = mountFollow(seam, readiness, "");
       seedProjection(seam, 1, "Foo");
       act(() => {
         mount.session.current = null;
@@ -659,7 +759,7 @@ describe("the title follow of a hand-created artifact read through the index lan
       const seam = await openLaneSeam([specEntry(DEFAULT_TITLE, true, "spec")]);
       seams.push(seam);
       const readiness: Readiness = { ready: false, listeners: [] };
-      const { editor } = mountFollow(seam, readiness);
+      const { editor } = mountFollow(seam, readiness, "");
       await typeHeading(editor, "Hello");
       deliver(seam, replacement());
       act(() => {
@@ -1043,4 +1143,107 @@ describe("the title follow of a hand-created artifact read through the index lan
 
     await nothingSent(seam);
   });
+});
+
+describe("a reopened tile whose title already matches its heading", () => {
+  const MODES = [["the lane"], ["the projection"]] as const;
+
+  /** A fresh tile over `t` titled "Alpha" with the heading "Alpha", read on the lane or the projection. */
+  async function openAlpha(
+    onLane: boolean,
+  ): Promise<{ readonly seam: LaneSeam; readonly editor: Editor }> {
+    const seam = await openLaneSeam([specEntry("Alpha", true, "spec")]);
+    seams.push(seam);
+    if (onLane) seam.records.pin("t");
+    const mount = mountFollow(
+      seam,
+      { ready: true, listeners: [] },
+      "<h1>Alpha</h1>",
+    );
+    if (!onLane) {
+      seedProjection(seam, 1, "Alpha");
+      act(() => {
+        mount.session.current = null;
+        mount.redraw();
+      });
+    }
+    return { seam, editor: mount.editor };
+  }
+
+  it.each(MODES)(
+    "sends one rename, to the whole heading typed over several updates inside one debounce, on %s",
+    async (label) => {
+      const { seam, editor } = await openAlpha(label === "the lane");
+
+      await typing(editor, async (clock) => {
+        for (const title of ["Alpha t", "Alpha tw", "Alpha two"]) {
+          clock.type(`<h1>${title}</h1>`);
+          await clock.wait(100);
+        }
+        await clock.wait(801);
+      });
+
+      await sentCount(seam, 1);
+      expect(seam.requests[0].intent).toMatchObject(renameOf("Alpha two"));
+      await seam.worker.settle();
+      expect(seam.requests).toHaveLength(1);
+    },
+  );
+
+  it.each(MODES)(
+    "sends nothing when an explicit rename lands inside that debounce, on %s",
+    async (label) => {
+      const onLane = label === "the lane";
+      const { seam, editor } = await openAlpha(onLane);
+
+      await typing(editor, async (clock) => {
+        clock.type("<h1>Alpha t</h1>");
+        await clock.wait(100);
+        clock.type("<h1>Alpha tw</h1>");
+        await clock.wait(100);
+        if (onLane) {
+          act(() => {
+            seam.records.lane.upsert([specEntry("Foo", true, "spec")]);
+            seam.records.settle();
+          });
+        } else {
+          seedProjection(seam, 1, "Foo");
+        }
+        clock.type("<h1>Alpha two</h1>");
+        await clock.wait(901);
+      });
+
+      await nothingSent(seam);
+    },
+  );
+
+  it("sends nothing when the projection's row is replaced by one with the same title inside that debounce", async () => {
+    const { seam, editor } = await openAlpha(false);
+
+    await typing(editor, async (clock) => {
+      clock.type("<h1>Alpha t</h1>");
+      await clock.wait(100);
+      seedProjection(seam, 2, "Alpha");
+      await clock.wait(801);
+    });
+
+    await nothingSent(seam);
+  });
+
+  it.each(MODES)(
+    "does not restart the debounce for an edit below the heading, on %s",
+    async (label) => {
+      const { seam, editor } = await openAlpha(label === "the lane");
+
+      await typing(editor, async (clock) => {
+        clock.type("<h1>Alpha two</h1>");
+        await clock.wait(500);
+        clock.type("<h1>Alpha two</h1><p>below</p>");
+        await clock.wait(300);
+      });
+
+      await sentCount(seam, 1);
+      expect(seam.requests[0].intent).toMatchObject(renameOf("Alpha two"));
+    },
+  );
 });
