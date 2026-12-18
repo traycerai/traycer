@@ -20,13 +20,13 @@
  *
  * The serving computer answers from the index it holds in memory, never from
  * the disk mirror, so the questions work for every role and from Traycer
- * cloud. Every response is a union with `unavailable`: the serving computer
- * cannot answer from the task's whole index held as confirmed (it holds no
- * open lane for the caller, or the index is in a first load, a reload, or
- * waiting on a source). Absence in a partial index proves nothing. The
- * shared reasons describe which recovery can let the caller ask again
- * ({@link epicIndexUnavailableReasonSchema}). A subtree summary can also
- * refuse an entry that cannot fit in a page.
+ * cloud. Every response is a union with `unavailable` when the serving
+ * computer cannot answer from the task's whole confirmed index. The questions
+ * require an open index lane for the caller, except `canExportSelection`,
+ * which can use an already-held publication as specified below. Absence in
+ * a partial index proves nothing. The shared reasons describe which recovery
+ * can let the caller ask again ({@link epicIndexUnavailableReasonSchema}).
+ * A subtree summary can also refuse an entry that cannot fit in a page.
  *
  * ## Degrade story
  *
@@ -82,6 +82,10 @@ const epicArtifactKindSchema = getRecordSchema(
  *   hold the task's whole index as confirmed yet. The app asks again once the
  *   latest `standing` on its lane says the index is confirmed, which may
  *   already be so when this answer arrives.
+ *
+ * For `canExportSelection`, these reasons describe the held publication
+ * instead of the caller's lane. See
+ * {@link epicIndexCanExportSelectionResponseSchema}.
  */
 export const epicIndexUnavailableReasonSchema = lazySchema(() =>
   z.enum(["notOpen", "loading"]),
@@ -824,10 +828,21 @@ export type EpicIndexCanExportSelectionRequest = z.infer<
  * counting each id once. A selected parent and a directly selected child both
  * count. The read can stop at two.
  *
- * Reauthorize each call and recheck access and publication before delivery.
- * For an authorized caller, return `notOpen` if the caller has no open index
- * lane on this peer for the task, and `loading` if the lane has no usable
- * confirmed answer. A confirmed negative is `answer` with `eligible: false`.
+ * Authorize each request independently for the addressed task. Access denial
+ * stays an RPC error. This question can answer without a live index
+ * subscription for the caller. Use only a complete publication the addressed
+ * peer already holds for the matching principal, task home, canonical task,
+ * history, and current authority. Keep private changes out of other callers'
+ * answers. The request does not open, seed, load, or rebuild a task or borrow
+ * authority from a subscription.
+ *
+ * Before delivering an answer, recheck the original request's access and
+ * require the same authority and exact confirmed publication used for the
+ * read. For an authorized caller, return `notOpen` when the peer holds no
+ * matching source at lookup. Return `loading` when that source has no usable
+ * confirmed publication, or if confirmation is lost or the authority or
+ * publication changes before delivery. A confirmed negative is `answer` with
+ * `eligible: false`.
  */
 export const epicIndexCanExportSelectionResponseSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
