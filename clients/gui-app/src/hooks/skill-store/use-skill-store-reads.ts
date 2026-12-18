@@ -17,12 +17,18 @@ import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import { useHostBinding } from "@/lib/host";
 import { isSkillListOf, skillStoreQueryKeys } from "@/lib/query-keys";
 import {
+  SINCE_SEEN,
+  type SkillActivitySince,
+} from "@/lib/skill-store/skill-activity";
+import {
   deletedSkillsSchema,
+  skillActivitySchema,
   skillFilesSchema,
   skillHistorySchema,
   skillListSchema,
   skillVersionSchema,
   type DeletedSkill,
+  type SkillActivity,
   type SkillHistory,
   type SkillList,
   type SkillVersion,
@@ -184,6 +190,70 @@ export function skillListQueryOptions(
     queryFn: () => {
       if (auth === null || userId === null) throw new Error();
       return readSkillList(auth, userId, environmentId);
+    },
+  });
+}
+
+/**
+ * An activity read as the store answered it, or `null` when it refused the
+ * person the environment, which replaces what it held as a list's refusal does.
+ */
+export type SkillActivityAnswer = SkillActivity | null;
+
+function refusedActivity(answer: SkillActivityAnswer): boolean {
+  return answer === null;
+}
+
+async function readSkillActivity(
+  auth: SkillStoreAuth,
+  userId: string,
+  environmentId: string,
+  since: SkillActivitySince,
+): Promise<SkillActivityAnswer> {
+  try {
+    return await readSkillStore(
+      { auth, environmentId, userId },
+      "activity",
+      { since },
+      skillActivitySchema,
+    );
+  } catch (error) {
+    if (error instanceof SkillStoreNotAdmittedError) return null;
+    throw error;
+  }
+}
+
+/** What changed in the environment after `since`, kept current while shown. */
+export function useSkillActivityQuery(
+  environmentId: string,
+  since: SkillActivitySince,
+): UseQueryResult<SkillActivityAnswer> {
+  return useSkillStoreRead(
+    (userId) => skillStoreQueryKeys.activity(userId, environmentId, since),
+    (auth, userId) => readSkillActivity(auth, userId, environmentId, since),
+    "changing",
+    refusedActivity,
+  );
+}
+
+/**
+ * What changed after the person's seen moment, as the bell's rounds and the
+ * Skills page share it: the same entry, so a read by either is the other's.
+ * Like the list's, it sets no freshness of its own.
+ */
+export function skillActivitySeenQueryOptions(
+  auth: SkillStoreAuth | null,
+  userId: string | null,
+  environmentId: string,
+) {
+  // `auth` only sends as the person the key already names.
+  // eslint-disable-next-line @tanstack/query/exhaustive-deps
+  return queryOptions({
+    queryKey: skillStoreQueryKeys.activity(userId, environmentId, SINCE_SEEN),
+    meta: signInReadMeta(userId, refusedActivity),
+    queryFn: () => {
+      if (auth === null || userId === null) throw new Error();
+      return readSkillActivity(auth, userId, environmentId, SINCE_SEEN);
     },
   });
 }

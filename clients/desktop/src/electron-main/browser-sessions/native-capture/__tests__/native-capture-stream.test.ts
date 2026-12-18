@@ -210,6 +210,7 @@ const fieldSample: BrowserFieldReaderSample = {
   composingStart: null,
   composingEnd: null,
   rect: null,
+  caret: null,
 };
 
 function frameHeader() {

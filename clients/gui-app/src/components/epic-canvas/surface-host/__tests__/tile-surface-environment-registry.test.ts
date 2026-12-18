@@ -5,6 +5,7 @@ import {
   expect,
   it,
   onTestFinished,
+  vi,
 } from "vitest";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { EpicCanvasState } from "@/stores/epics/canvas/types";
@@ -33,6 +34,7 @@ import {
   type ReadyTileSurfaceEnvironment,
 } from "@/components/epic-canvas/surface-host/tile-surface-environment-registry";
 import { MAX_RETAINED_TOP_LEVEL_SURFACES } from "@/stores/tabs/top-level-surface-retention";
+import { advancePastEvictionFrameAndTask } from "@/components/epic-canvas/surface-host/__tests__/evicted-surface-hold-fixture";
 import { buildSyntheticTileSurfaceEnvironment } from "@/components/epic-canvas/surface-host/__tests__/synthetic-tile-surface-fixture";
 
 function canvasWithChat(instanceId: string): EpicCanvasState {
@@ -465,6 +467,10 @@ describe("tile surface environment registry", () => {
   });
 
   it("clears a published environment when membership drops via top-level MRU eviction", () => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
     const ref0: TabRef = { kind: "epic", id: "epic-0" };
     const ref1: TabRef = { kind: "epic", id: "epic-1" };
     const ref2: TabRef = { kind: "epic", id: "epic-2" };
@@ -545,6 +551,12 @@ describe("tile surface environment registry", () => {
         activeItemId: `tab:${ref.kind}:${ref.id}`,
       }));
     }
+
+    // Held until the first frame after the eviction is committed.
+    expect(getTileSurfaceMembership().has(doomedInstanceId)).toBe(true);
+    expect(getTileSurfaceEnvironment(doomedInstanceId)).not.toBeNull();
+    expect(notifications).toBe(0);
+    advancePastEvictionFrameAndTask();
 
     expect(getTileSurfaceMembership().has(doomedInstanceId)).toBe(false);
     expect(getTileSurfaceMembership().has(`chat-${ref5.id}`)).toBe(true);

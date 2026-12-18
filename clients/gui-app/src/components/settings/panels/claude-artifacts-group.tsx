@@ -10,6 +10,7 @@ import { SettingsRow } from "@/components/settings/settings-row";
 import { PROVIDERS } from "@/components/settings/panels/providers-settings.definitions";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Switch } from "@/components/ui/switch";
+import { useCanEditConfiguration } from "@/components/settings/environment/configuration-source";
 import { useHostQuery } from "@/hooks/host/use-host-query";
 import { useHostScopedMutationForClient } from "@/hooks/host/use-host-scoped-mutation";
 import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
@@ -45,6 +46,7 @@ function ClaudeArtifactsGate(props: { readonly hostId: string }): ReactNode {
 }
 
 function ClaudeArtifactsRow(props: { readonly hostId: string }): ReactNode {
+  const canEdit = useCanEditConfiguration();
   const client = useHostClient();
   const queryClient = useQueryClient();
   const query = useHostQuery<HostRpcRegistry, typeof READ>({
@@ -103,10 +105,13 @@ function ClaudeArtifactsRow(props: { readonly hostId: string }): ReactNode {
                 checked={
                   save.isPending ? save.variables.allowed : stored.allowed
                 }
-                disabled={save.isPending || query.isFetching}
+                disabled={save.isPending || query.isFetching || !canEdit}
                 aria-label={row.label}
                 data-testid="claude-artifacts-switch"
-                onCheckedChange={(allowed) => save.mutate({ allowed })}
+                onCheckedChange={(allowed) => {
+                  if (!canEdit) return;
+                  save.mutate({ allowed });
+                }}
               />
             </div>
           }

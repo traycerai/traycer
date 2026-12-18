@@ -12,7 +12,7 @@ import {
   customTargetView,
   customWidgetNotes,
 } from "@/lib/factory-dashboard/factory-custom-metrics";
-import { formatChangeTime } from "@/lib/factory-dashboard/factory-work-attention";
+import { formatChangeTime } from "@/lib/factory-dashboard/factory-work-history";
 import {
   customDefinition,
   customResponse,

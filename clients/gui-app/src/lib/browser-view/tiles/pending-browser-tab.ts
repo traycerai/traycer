@@ -8,7 +8,11 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import { makePendingBrowserSessionTileRef } from "@/stores/epics/canvas/tile-schema/browser-tile";
 
-/** Opens a tab directly, asking for native placement on an accepted remote window. */
+/**
+ * Opens a tab directly, asking for native placement on an accepted remote
+ * window. A named session that no window can draw (a headless one, or an
+ * agent's) takes the tab where it runs, as it does on any other device.
+ */
 export async function openBrowserTabFromSessions(
   sessions: BrowserSessionsState,
   sessionId: string | null,
@@ -22,8 +26,10 @@ export async function openBrowserTabFromSessions(
       url,
       acceptance.desktopWindowId,
     );
-    if (!outcome.ok) throw new Error(outcome.reason);
-    return outcome;
+    if (outcome.ok) return outcome;
+    if (outcome.placement !== "session_not_native") {
+      throw new Error(outcome.reason);
+    }
   }
   return sessions.openTab(sessionId, url);
 }

@@ -86,6 +86,7 @@ const spies = vi.hoisted(() => ({
         url: string,
       ) => Promise<{ readonly sessionId: string; readonly tabId: string }>
     >(),
+  openBrowserTabOnWindow: vi.fn<BrowserSessionsState["openTabOnWindow"]>(),
   retryBrowserSessions: vi.fn(),
   retryTerminalBindings: vi.fn(),
   setBrowserPinSelection: vi.fn(),
@@ -171,6 +172,9 @@ const browserLifecycleMock = vi.hoisted<{
 const browserInventoryReadyMock = vi.hoisted<{ current: boolean }>(() => ({
   current: true,
 }));
+const browserAcceptanceMock = vi.hoisted<{
+  current: BrowserSessionsState["remoteDesktopAcceptance"];
+}>(() => ({ current: null }));
 
 function browserSessionsStateFor(hostId: string | null): BrowserSessionsState {
   const openTab: BrowserSessionsState["openTab"] = (sessionId, url) =>
@@ -186,10 +190,11 @@ function browserSessionsStateFor(hostId: string | null): BrowserSessionsState {
     lifecycle: browserLifecycleMock.current,
     inventoryReady: browserInventoryReadyMock.current,
     canMaterializeElectron: false,
-    remoteDesktopAcceptance: null,
+    remoteDesktopAcceptance: browserAcceptanceMock.current,
     remoteDesktopPlacementPending: false,
     reopenTabHere: null,
-    openTabOnWindow: () => Promise.reject(new Error("not used")),
+    openTabOnWindow: (sessionId, tabId, url, desktopWindowId) =>
+      spies.openBrowserTabOnWindow(sessionId, tabId, url, desktopWindowId),
     prepareOpenTabOnWindow: () => {
       throw new Error("not used");
     },
@@ -481,17 +486,6 @@ vi.mock("@/hooks/epics/use-epic-collaborators-query", () => ({
     data: { flatRows: collaboratorsMock.current },
   }),
 }));
-// Whether the cloud list states each row's kind; off, an unlabelled row has
-// no role and stays an unclassified chat.
-vi.mock(
-  "@/lib/bots-in-tasks/unlabelled-cloud-chat",
-  async (importOriginal) => ({
-    ...(await importOriginal<
-      typeof import("@/lib/bots-in-tasks/unlabelled-cloud-chat")
-    >()),
-    useCloudChatRowsStateKinds: () => false,
-  }),
-);
 const activityMock = vi.hoisted<{
   current: {
     working: ReadonlySet<string>;
@@ -575,6 +569,7 @@ function cloudChat(args: {
   readonly title: string | null;
   readonly publishedAt: number | null;
   readonly creatorUserId?: string | null;
+  readonly parentChatId?: string | null;
   readonly chatKind?: ChatKind;
   readonly threadOf?: string;
   readonly createdAt?: number;
@@ -590,7 +585,7 @@ function cloudChat(args: {
     visibility: "task",
     title: args.title,
     isTitleEditedByUser: false,
-    parentChatId: null,
+    parentChatId: args.parentChatId ?? null,
     isArchived: false,
     runSettingsSummary: null,
     metadataUpdatedAt: 1,
@@ -972,6 +967,27 @@ function setColdPool(): void {
 }
 
 describe("rendered Open palette on a cold pool", () => {
+  it("renders the Threads opener category with the thread spool glyph", () => {
+    useCommandPaletteStore.setState({
+      open: true,
+      query: "",
+      pinnedIds: [],
+      recentIds: [],
+    });
+    render(
+      createElement(
+        TooltipProvider,
+        null,
+        createElement(CommandPaletteShell, {
+          ctx: CTX,
+          RootList: OpenRootList,
+        }),
+      ),
+    );
+    const threads = screen.getByRole("option", { name: "Threads" });
+    expect(threads.querySelector(".lucide-thread-spool")).not.toBeNull();
+  });
+
   it("ignores click and Enter on Create new terminal with no ready or wakeable owner", () => {
     extraHostsMock.options = [];
     setColdPool();
@@ -1111,6 +1127,7 @@ afterEach(() => {
   });
   vi.clearAllMocks();
   spies.openBrowserTab.mockReset();
+  spies.openBrowserTabOnWindow.mockReset();
   cloudChatsMock.current = [];
   cloudListMock.current = {
     isEnabled: true,
@@ -1136,6 +1153,7 @@ afterEach(() => {
   hostEntryOverride.current = null;
   browserLifecycleMock.current = "live";
   browserInventoryReadyMock.current = true;
+  browserAcceptanceMock.current = null;
   remoteHostAvailableMock.current = true;
   extraHostsMock.directory = [];
   extraHostsMock.options = [];
@@ -2062,12 +2080,13 @@ describe("Workers opener sub-page", () => {
     expect(lastTileOpen().ref.name.length).toBeGreaterThan(0);
   });
 
-  it("keeps cloud rows with no stated kind in Workers as legacy chats, and a stated worker as a worker", () => {
+  it("keeps unlabelled cloud rows under an artifact in Workers as legacy chats, and a stated worker as a worker", () => {
     cloudChatsMock.current = [
       cloudChat({
         chatId: "unlabelled",
         ownerUserId: "collaborator-1",
         ownerHostId: "default-host",
+        parentChatId: "s1",
         title: null,
         publishedAt: 1,
       }),
@@ -2143,6 +2162,7 @@ describe("Workers opener sub-page", () => {
         chatId: "remote-unstated",
         ownerUserId: "user-test",
         ownerHostId: "default-host",
+        parentChatId: "s1",
         title: null,
         publishedAt: 8,
       }),
@@ -2192,6 +2212,7 @@ describe("Workers opener sub-page", () => {
         ownerUserId: "user-test",
         ownerHostId: "chat-host",
         title: null,
+        chatKind: "agent",
         publishedAt: 10,
       }),
       // Folds into local `c1` by chatId: not a second row.
@@ -2207,6 +2228,7 @@ describe("Workers opener sub-page", () => {
         ownerUserId: "collaborator-2",
         ownerHostId: "default-host",
         title: "Tied b",
+        chatKind: "agent",
         publishedAt: 20,
       }),
       cloudChat({
@@ -2214,6 +2236,7 @@ describe("Workers opener sub-page", () => {
         ownerUserId: "collaborator-1",
         ownerHostId: "default-host",
         title: "Remote chat",
+        chatKind: "agent",
         publishedAt: 20,
       }),
     ];
@@ -2230,7 +2253,7 @@ describe("Workers opener sub-page", () => {
       idsOf(renderItems(useBotsOpenerItems)).filter((id) => id.endsWith(":c1")),
     ).toEqual(["open:chats:c1"]);
     const olderItem = itemOf(items, older);
-    expect(olderItem.label).toBe("Untitled chat");
+    expect(olderItem.label).toBe("Untitled worker");
     expect(olderItem.hostBadge).toBe("Other Mac");
     expect(olderItem.agentTreeRow).toMatchObject({
       nodeId: "cloud:user-test:older-remote",
@@ -2286,6 +2309,7 @@ describe("Workers opener sub-page", () => {
         creatorUserId: "user-test",
         ownerHostId: owner.hostId,
         title: "Creator chat",
+        chatKind: "agent",
         publishedAt: 10,
       }),
     ];
@@ -2316,6 +2340,7 @@ describe("Workers opener sub-page", () => {
         ownerUserId: "collaborator-1",
         ownerHostId: "gone-host",
         title: "Gone chat",
+        chatKind: "agent",
         publishedAt: 5,
       }),
     ];
@@ -3762,6 +3787,7 @@ describe("Browser opener sub-page", () => {
       null,
       DEFAULT_BROWSER_TILE_URL,
     );
+    expect(spies.openBrowserTabOnWindow).not.toHaveBeenCalled();
     await waitFor(() => {
       expect(spies.openTileIntoTargetGroup).toHaveBeenCalledOnce();
     });
@@ -3774,6 +3800,41 @@ describe("Browser opener sub-page", () => {
       sessionId: "session-new",
       tabId: "tab-new",
       viewportPreset: DEFAULT_BROWSER_VIEWPORT_PRESET,
+    });
+  });
+
+  it("opens New browser on the accepted remote desktop window and places the tab it returns", async () => {
+    browserAcceptanceMock.current = {
+      desktopWindowId: "win-1",
+      accepted: true,
+      refusalReason: null,
+    };
+    spies.openBrowserTabOnWindow.mockResolvedValueOnce({
+      ok: true,
+      placement: "placed",
+      sessionId: "session-window",
+      tabId: "tab-window",
+      handoffToken: null,
+    });
+    const items = renderBrowserItems([]);
+
+    act(() => runById(items, "open:browser:new"));
+
+    expect(spies.openBrowserTabOnWindow).toHaveBeenCalledWith(
+      null,
+      null,
+      DEFAULT_BROWSER_TILE_URL,
+      "win-1",
+    );
+    expect(spies.openBrowserTab).not.toHaveBeenCalled();
+    await waitFor(() => {
+      expect(spies.openTileIntoTargetGroup).toHaveBeenCalledOnce();
+    });
+    expect(lastTileOpen().ref).toMatchObject({
+      type: "browser-session",
+      hostId: "default-host",
+      sessionId: "session-window",
+      tabId: "tab-window",
     });
   });
 

@@ -104,9 +104,9 @@ vi.mock("@/hooks/sandboxes/use-sandbox-list-query", async (importOriginal) => {
     >();
   return {
     ...actual,
-    useSandboxList: () =>
+    useSandboxList: (...args: Parameters<typeof actual.useSandboxList>) =>
       mocks.useRealList
-        ? actual.useSandboxList()
+        ? actual.useSandboxList(...args)
         : {
             data: mocks.list,
             isError: mocks.listError,
@@ -148,6 +148,7 @@ vi.mock("@/lib/auth-error-toast", () => ({ toastFromAuthError: vi.fn() }));
 
 import { sandboxFrozenLine } from "@/components/hosts/sandbox-card-model";
 import { SandboxTileStateFrame } from "@/components/hosts/sandbox-tile-state-frame";
+import { useSandboxWakeForOpenedTile } from "@/hooks/sandboxes/use-sandbox-wake-on-tile-open";
 import { sandboxFrozenClock } from "@/lib/sandboxes/sandbox-row-lines";
 import { useSandboxCosts } from "@/hooks/sandboxes/use-sandbox-costs-query";
 import { hostSandboxStateWord } from "@traycer/protocol/host/host-status";
@@ -823,10 +824,48 @@ describe("<SandboxTileStateFrame />", () => {
       expect(mocks.binding?.auth.runSandboxVerb).toHaveBeenCalledWith(
         "sbx_1",
         "resume",
-        null,
+        { gesture: null, answerOnceRecorded: true },
         expect.any(Number),
       );
     });
+  });
+
+  it("shows and cancels a confirmed capacity wait after reload despite a stale awake directory row", async () => {
+    const operationId = "2eb2c9b3-c253-4df7-8758-ae43392a8447";
+    setSandboxEntry("awake", false);
+    mocks.useRealList = true;
+    const response = {
+      sandboxes: [
+        sandboxSummaryFixture({
+          id: "sbx_1",
+          hostId: HOST_ID,
+          state: "starting",
+          capacityWait: { operationId, since: 1_791_000_020_000 },
+          wakeOperationId: operationId,
+          capacityWaitSupported: true,
+        }),
+      ],
+    };
+    const binding = mocks.binding;
+    if (binding === null) throw new Error("sandbox binding is missing");
+    binding.auth.supportsCapacityWait.mockReturnValue(true);
+    binding.auth.listSandboxes.mockResolvedValue({ kind: "ok", response });
+
+    const first = renderFrame(false);
+    await screen.findByText("Waiting for capacity");
+    first.unmount();
+    renderFrame(false);
+
+    expect(await screen.findByText("Waiting for capacity")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+
+    await waitFor(() =>
+      expect(binding.auth.cancelSandboxWake).toHaveBeenCalledExactlyOnceWith(
+        "sbx_1",
+        operationId,
+      ),
+    );
+    expect(binding.auth.runSandboxVerb).not.toHaveBeenCalled();
   });
 
   it("keeps tile Resume pending from directory facts despite an awake list row", async () => {
@@ -1236,5 +1275,84 @@ describe("<SandboxTileStateFrame /> on a computer that refuses this account", ()
       "Couldn't update this task.",
       expect.objectContaining({ id: "host-error:UNAUTHORIZED:UNAUTHORIZED" }),
     );
+  });
+});
+
+/** Mounts the tile-open wake the way a tile opened in this session runs it. */
+function OpenedTileWake(): ReactNode {
+  useSandboxWakeForOpenedTile(HOST_ID, null);
+  return null;
+}
+
+describe("<SandboxTileStateFrame /> on a row that advertises capacity waiting", () => {
+  it("opens the tile with a plain Resume, and only its own Resume button opts in to waiting for capacity", async () => {
+    const binding = mocks.binding;
+    if (binding === null) throw new Error("expected a binding");
+    binding.auth.supportsCapacityWait.mockReturnValue(true);
+    const resting = sandboxSummaryFixture({
+      id: "sbx_1",
+      hostId: HOST_ID,
+      state: "suspended",
+      capacityWaitSupported: true,
+    });
+    setSandboxEntry("suspended", false);
+    mocks.list = { sandboxes: [resting] };
+    // The list stays resting for every reader until the test says otherwise:
+    // the frame's own readers read it too, so a first-read-only answer would
+    // be spent on one of them.
+    binding.auth.listSandboxes.mockResolvedValue({
+      kind: "ok",
+      response: { sandboxes: [resting] },
+    });
+    // The open's request is answered only when the test lets it, so the button
+    // is pressed after that request has really been sent and answered.
+    const openAnswer = Promise.withResolvers<SandboxLifecycleVerbFetchResult>();
+    binding.auth.runSandboxVerb
+      .mockImplementationOnce(() => openAnswer.promise)
+      .mockResolvedValue({ kind: "ok", state: "awake", settled: true });
+    const queryClient = new QueryClient({
+      defaultOptions: { mutations: { retry: false } },
+    });
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <OpenedTileWake />
+        <SandboxTileStateFrame chat={null}>
+          <textarea data-testid="tile-body" />
+        </SandboxTileStateFrame>
+      </QueryClientProvider>,
+    );
+
+    // Opening the tile is a wake nobody pressed a button for: no opt-in.
+    await waitFor(() =>
+      expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1),
+    );
+    expect(binding.auth.runSandboxVerb).toHaveBeenNthCalledWith(
+      1,
+      "sbx_1",
+      "resume",
+      null,
+      expect.any(Number),
+    );
+    await act(async () => {
+      openAnswer.resolve({ kind: "network-error", detail: "offline" });
+      await openAnswer.promise;
+    });
+
+    // A failed automatic wake leaves the same row available for a button press.
+    fireEvent.click(await screen.findByTestId("sandbox-tile-overlay-wake"));
+
+    await waitFor(() =>
+      expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(2),
+    );
+    expect(binding.auth.runSandboxVerb).toHaveBeenNthCalledWith(
+      2,
+      "sbx_1",
+      "resume",
+      { gesture: null, waitForCapacity: true, answerOnceRecorded: true },
+      expect.any(Number),
+    );
+
+    queryClient.clear();
   });
 });

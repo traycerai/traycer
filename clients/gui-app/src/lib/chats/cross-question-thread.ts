@@ -1,28 +1,34 @@
 import { toast } from "sonner";
 import type { OpenMessage } from "@traycer/protocol/persistence/epic/open-harness-records";
+import type { WorktreeIntent } from "@traycer/protocol/host/worktree-schemas";
 import { interviewAnchorText } from "@/components/courier/use-thread-anchor-text";
 import {
   createBotThread,
   createBotThreadWithDraft,
   sideConversationOf,
+  type ThreadFork,
 } from "@/lib/bots-in-tasks/start-thread";
+import {
+  chatForkSource,
+  forkModeTitlePrefix,
+} from "@/lib/chats/chat-fork-source";
 import { crossQuestionQuote } from "@/lib/chats/cross-question-quote";
+import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 
 /**
  * Cross Question in a bot's or a thread's chat: ask about the question in a
  * thread of the bot, routed exactly as `/side` is (`sideConversationOf`).
  *
- * In the bot's own chat the thread hangs off the question card, so a second
- * press opens the same thread (`createBotThread`'s reuse). In a thread the
+ * In the bot's own chat the draft hangs off the question card. In a thread the
  * card belongs to that thread, not to the bot's chat, so the new thread is a
- * sibling with no anchor. Either way a thread copies none of the
- * conversation, so a thread this creates opens with the question quoted in
- * its message box (questions, options and any recorded answer), for the
- * person to ask under it; nothing is sent on its own.
+ * sibling with no anchor. Either way the thread is a fork of the chat the card
+ * is in, cut at the card with its questions settled, and works in that chat's
+ * folders: the bot's, or a thread's own. A thread this creates opens with the
+ * question quoted in its message box (questions, options and any recorded
+ * answer), for the person to ask under it; nothing is sent on its own.
  *
- * Answers whether it handled the press: `false` where `/side` would fork (no
- * live task, not a live bot of the viewer's, another computer, a host that
- * cannot make threads), and where the card's block is not in the transcript
+ * Answers whether it handled the press: `false` where `/side` would fork a
+ * worker, and where the card's block is not in the transcript
  * this tile holds, since a thread without the question would know nothing of
  * it: the caller's fork dialog carries the conversation instead. `true` once
  * it started or opened a thread, or said why the bot cannot take one.
@@ -32,7 +38,11 @@ export function crossQuestionInThread(input: {
   readonly chatId: string;
   readonly hostId: string;
   readonly messages: ReadonlyArray<OpenMessage>;
+  /** The assistant row the card is in, the fork's boundary. */
+  readonly assistantMessageId: string | null;
   readonly interviewBlockId: string;
+  /** The chat's workspace for a thread it forks (`threadForkWorktreeIntent`). */
+  readonly worktreeIntent: WorktreeIntent | null;
 }): boolean {
   const block = interviewBlockIn(input.messages, input.interviewBlockId);
   if (block === null) return false;
@@ -62,9 +72,37 @@ export function crossQuestionInThread(input: {
           text: interviewAnchorText(askedQuestions(block)) ?? "",
         }
       : null;
-  if (draft === null) createBotThread(input.taskId, side.botChatId, anchor);
-  else createBotThreadWithDraft(input.taskId, side.botChatId, anchor, draft);
+  const fork: ThreadFork = {
+    forkSource: chatForkSource(
+      {
+        sourceChatId: input.chatId,
+        assistantMessageId: input.assistantMessageId,
+        interviewBlockId: input.interviewBlockId,
+        carriedInterviews: "settled",
+      },
+      sourceOwnerUserId(input.taskId, input.chatId),
+    ),
+    worktreeIntent:
+      side.botChatId === input.chatId ? null : input.worktreeIntent,
+    titlePrefix: forkModeTitlePrefix("cross-question"),
+  };
+  if (draft === null) {
+    createBotThread(input.taskId, side.botChatId, anchor, fork);
+  } else {
+    createBotThreadWithDraft(input.taskId, side.botChatId, anchor, {
+      draft,
+      fork,
+    });
+  }
   return true;
+}
+
+/** The owner the task's rows give `chatId`, for the fork's owner hint. */
+function sourceOwnerUserId(taskId: string, chatId: string): string | null {
+  const handle = getOpenEpicRegistry().peek(taskId);
+  if (handle === null) return null;
+  const chats = handle.store.getState().chats.byId;
+  return Object.hasOwn(chats, chatId) ? chats[chatId].userId : null;
 }
 
 /**

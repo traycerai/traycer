@@ -36,6 +36,8 @@ import {
   type PerWindowStateChange,
 } from "../per-window-state";
 import { landingStagingShown } from "../landing-staging-shown";
+import { landingDraftIntroSchema } from "@traycer-clients/shared/landing-draft-intro";
+import { parseJsonValue } from "../../../ipc-contracts/window-state-parsers";
 import { createDesktopPerWindowProjectionBridge } from "@/lib/windows/per-window-projection-debounce";
 
 const logger = {
@@ -348,12 +350,6 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
     const base = pendingReturnDraft("staged-source");
     const intro = {
       kind: "factory",
-      environment: {
-        id: "personal",
-        bucket: "personal",
-        ownerId: null,
-        hostId: null,
-      },
       accountId: "alice",
       hostId: "host-a",
       openedAt: 1,
@@ -405,16 +401,21 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
   }
 
   it("rejects the failed write but admits a marked move when the queued sibling save restores durability", async () => {
-    const { close, windows, sourceDraft, move } = await openStagedSource();
+    const { close, windows, sourceDraft, admissionId, move } =
+      await openStagedSource();
     const failure = new Error("first window write failed");
     const write = vi
       .spyOn(durableFile, "writeFileDurably")
       .mockRejectedValueOnce(failure);
     try {
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-      const first = windows.update("source", { activeRoute: "/settings" });
+      const first = windows.update("source", {
+        landingAdmissionId: admissionId,
+        activeRoute: "/settings",
+      });
       vi.advanceTimersToNextTimer();
       const sibling = windows.update("destination", {
+        landingAdmissionId: admissionId,
         activeRoute: "/settings/general",
       });
       const pending = move();
@@ -472,6 +473,7 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
         const separate = editAt >= batchMs;
         if (separate) await sourceReceipt;
         const siblingReceipt = windows.update("destination", {
+          landingAdmissionId: admissionId,
           activeRoute: "/settings/general",
         });
         timer.mockRestore();
@@ -519,6 +521,62 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
       }
     },
   );
+
+  it("removes a staged draft whose saved marker still carries what an older build stored, against the marker as the renderer reads it", async () => {
+    const { accounts, bind, close, sends, store, windows } =
+      await openReturnWindows(join(tempDir, "desktop-windows.json"));
+    const base = stagedSourceDraft();
+    const savedIntro = {
+      ...base.deviceOnly.intro,
+      kind: "task",
+      badgeColor: null,
+      environment: {
+        id: "personal",
+        bucket: "personal",
+        ownerId: null,
+        hostId: null,
+      },
+      provisional: true,
+    };
+    const saved = {
+      ...base,
+      deviceOnly: { content: base.deviceOnly.content, intro: savedIntro },
+    };
+    // The renderer reads the marker through the shared schema when it hydrates
+    // the draft, and projects it back as it read it.
+    const readIntro = parseJsonValue(landingDraftIntroSchema.parse(savedIntro));
+    if (readIntro === undefined) throw new Error("the marker is not JSON");
+    const rendererProjection = {
+      ...saved,
+      deviceOnly: { content: base.deviceOnly.content, intro: readIntro },
+    };
+    const { admissionId } = accounts.current();
+    try {
+      sends.load();
+      await bind("source");
+      await windows.update("source", {
+        landingAdmissionId: admissionId,
+        landingDraftEdits: [{ kind: "create", draft: saved, clearRevision: 0 }],
+        activeLandingDraftId: saved.id,
+        activeRoute: `/draft/${saved.id}`,
+      });
+      await store.flush();
+
+      expect(
+        await windows.removeStagedLandingDraft(
+          "source",
+          "alice",
+          admissionId,
+          0,
+          rendererProjection,
+          () => true,
+        ),
+      ).toBe(true);
+      expect(windows.get("source").landingDrafts).toEqual([]);
+    } finally {
+      await close();
+    }
+  });
 
   it.each([
     "original",
@@ -2199,25 +2257,19 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
     expect(reloaded.getWindowSnapshots()).toEqual({});
   });
 
-  it("publishes a neutral tab change sent without a landing admission", async () => {
+  it("refuses task state sent without the bound landing admission", async () => {
     const { bind, close, windows } = await openReturnWindows(
       join(tempDir, "desktop-windows-neutral.json"),
     );
     try {
       await bind("window-a");
-      const changes: PerWindowStateChange[] = [];
-      windows.on("change", (change) => changes.push(change));
-      await windows.update("window-a", {
+      const before = windows.get("window-a");
+      const result = await windows.update("window-a", {
         epicTabs: [{ id: "tab-a", epicId: "epic-a", name: "Alpha" }],
         activeTabId: "tab-a",
       });
-      expect(changes).toMatchObject([
-        {
-          windowId: "window-a",
-          origin: "update",
-          snapshot: { activeTabId: "tab-a" },
-        },
-      ]);
+      expect(result.landingRejected).toBe(true);
+      expect(windows.get("window-a")).toEqual(before);
     } finally {
       await close();
     }

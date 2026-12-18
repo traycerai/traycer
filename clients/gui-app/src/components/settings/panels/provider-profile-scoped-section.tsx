@@ -292,8 +292,8 @@ function ProfileScopedSectionMessages(props: {
  *
  * The card's one verb is `Add a profile`: Personal carries every profile it
  * holds to each computer running it. The page header's Refresh re-probes every
- * profile's sign-in, and usage re-reads on open and after each turn, so the
- * card carries no refresh of its own.
+ * profile's sign-in, and the embedded Rate limits section carries its own
+ * Refresh control for the selected profile's usage limits.
  */
 export function ProviderProfileScopedSection(
   props: ProviderProfileScopedSectionProps,
@@ -558,6 +558,8 @@ function SelectedProfileUsage(props: {
         onSignIn={props.canSignIn ? props.onSignIn : null}
         profileId={profileCommitId(props.profile)}
         usageUpdatedAt={props.profile.usageUpdatedAt}
+        canResetCredit
+        manualRefresh={false}
         fetchEligible={profileRateLimitFetchEligible(
           props.state,
           props.profile,
@@ -679,7 +681,7 @@ function profileReadsSignedOut(
 }
 
 /** Keeps the address redacted until this profile's reveal control is used. */
-function ProfileIdentity({
+export function ProfileIdentity({
   profile,
 }: {
   readonly profile: ProviderProfile;
@@ -761,22 +763,7 @@ function ProfileSummary({
         <Badge variant="outline" size="xs" wrap className="shrink-0">
           {inventory.badge}
         </Badge>
-        {planText !== null ? (
-          <TooltipWrapper
-            label={planText}
-            side="top"
-            sideOffset={undefined}
-            align="end"
-          >
-            <Badge
-              variant="outline"
-              size="xs"
-              className="max-w-[min(28vw,14rem)] shrink-0"
-            >
-              <span className="truncate">{planText}</span>
-            </Badge>
-          </TooltipWrapper>
-        ) : null}
+        <ProfilePlanBadge tier={planText} />
       </div>
       <div>
         {terminalLine === null ? null : (
@@ -796,6 +783,24 @@ function ProfileSummary({
         )}
       </div>
     </div>
+  );
+}
+
+export function ProfilePlanBadge(props: {
+  readonly tier: string | null;
+}): ReactNode {
+  const { tier } = props;
+  if (tier === null || tier.length === 0) return null;
+  return (
+    <TooltipWrapper label={tier} side="top" sideOffset={undefined} align="end">
+      <Badge
+        variant="outline"
+        size="xs"
+        className="max-w-[min(28vw,14rem)] shrink-0"
+      >
+        <span className="truncate">{tier}</span>
+      </Badge>
+    </TooltipWrapper>
   );
 }
 

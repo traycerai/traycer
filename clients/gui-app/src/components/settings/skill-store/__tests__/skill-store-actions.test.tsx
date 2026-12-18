@@ -21,6 +21,8 @@ import {
   findNotice,
   historyVersion,
   listedSkill,
+  lockOf,
+  lockState,
   minutesAgo,
   mountSkillsPage,
   pageTab,
@@ -46,14 +48,9 @@ afterEach(unmountSkillsPage);
 
 const TEN_MINUTES_AGO = minutesAgo(10);
 
-/** The attribution line: the author's slot and the age beside it, as one phrase. */
-function shownAttribution(list: HTMLElement, author: string): string {
-  return (
-    within(list)
-      .getByText(author)
-      .parentElement?.textContent.replace(/\s+/g, " ")
-      .trim() ?? ""
-  );
+/** What a row reads as, its spaces collapsed. */
+function rowText(row: HTMLElement): string {
+  return row.textContent.replace(/\s+/g, " ");
 }
 
 /** One row in Deleted: the sole direct child of the list that names `name`. */
@@ -80,7 +77,6 @@ function notes(fields: Partial<ListedSkill>): ListedSkill {
       description: null,
       places: [{ kind: "environment" }],
       changedAt: TEN_MINUTES_AGO,
-      usedInstead: null,
     },
     ...fields,
   });
@@ -108,7 +104,11 @@ async function openSkill(user: UserEvent): Promise<HTMLElement> {
   const list = await screen.findByLabelText("Skills", {
     selector: "[aria-label]",
   });
-  await user.click(within(list).getByRole("button", { name: /^notes/ }));
+  await user.click(
+    within(list).getByRole("button", {
+      name: /^(?:A change is waiting\.\s*)?notes/,
+    }),
+  );
   return screen.findByRole("dialog");
 }
 
@@ -149,18 +149,14 @@ describe("freezing", () => {
     const user = userEvent.setup();
     const dialog = await openSkill(user);
 
-    await user.click(within(dialog).getByRole("switch", { name: "Frozen" }));
+    await user.click(lockOf(dialog).frozen);
 
     await findNotice("Frozen");
     expect(shell.writes()).toEqual([
       { kind: "freeze", skillId: "notes", frozen: true, reason: "Frozen" },
     ]);
     await waitFor(() => {
-      expect(
-        within(dialog)
-          .getByRole("switch", { name: "Frozen" })
-          .getAttribute("aria-checked"),
-      ).toBe("true");
+      expect(lockState(dialog)).toBe("frozen");
     });
     expect(
       within(await findListRow("notes")).getByLabelText("Frozen"),
@@ -182,7 +178,7 @@ describe("freezing", () => {
     const user = userEvent.setup();
     const dialog = await openSkill(user);
 
-    await user.click(within(dialog).getByRole("switch", { name: "Frozen" }));
+    await user.click(lockOf(dialog).selfEvolving);
 
     await findNotice("Unfrozen");
     expect(shell.writes()).toEqual([
@@ -209,7 +205,7 @@ describe("freezing", () => {
       const user = userEvent.setup();
       const dialog = await openSkill(user);
 
-      await user.click(within(dialog).getByRole("switch", { name: "Frozen" }));
+      await user.click(lockOf(dialog).frozen);
 
       await findNotice(notice);
     },
@@ -235,7 +231,7 @@ describe("freezing", () => {
       const user = userEvent.setup();
       const dialog = await openSkill(user);
 
-      await user.click(within(dialog).getByRole("switch", { name: "Frozen" }));
+      await user.click(lockOf(dialog).selfEvolving);
 
       await findNotice(notice);
     },
@@ -248,14 +244,10 @@ describe("freezing", () => {
     const user = userEvent.setup();
     const dialog = await openSkill(user);
 
-    await user.click(within(dialog).getByRole("switch", { name: "Frozen" }));
+    await user.click(lockOf(dialog).frozen);
 
     await findNotice("Couldn't freeze notes.");
-    expect(
-      within(dialog)
-        .getByRole("switch", { name: "Frozen" })
-        .getAttribute("aria-checked"),
-    ).toBe("false");
+    expect(lockState(dialog)).toBe("self-evolving");
   });
 
   it("says it could not unfreeze when the unfreeze fails", async () => {
@@ -265,14 +257,10 @@ describe("freezing", () => {
     const user = userEvent.setup();
     const dialog = await openSkill(user);
 
-    await user.click(within(dialog).getByRole("switch", { name: "Frozen" }));
+    await user.click(lockOf(dialog).selfEvolving);
 
     await findNotice("Couldn't unfreeze notes.");
-    expect(
-      within(dialog)
-        .getByRole("switch", { name: "Frozen" })
-        .getAttribute("aria-checked"),
-    ).toBe("true");
+    expect(lockState(dialog)).toBe("frozen");
   });
 });
 
@@ -292,7 +280,7 @@ describe("removing and restoring", () => {
     expect(within(question).getByText("Remove notes?")).toBeTruthy();
     expect(
       within(question).getByText(
-        "Agents stop using it. Restore it from Deleted.",
+        "Agents stop using it. It stays under Deleted.",
       ),
     ).toBeTruthy();
 
@@ -332,7 +320,7 @@ describe("removing and restoring", () => {
     await waitFor(() => {
       expect(screen.queryByRole("dialog")).toBeNull();
     });
-    expect(await screen.findByText("No skills yet.")).toBeTruthy();
+    expect(await screen.findByText("Nothing here yet.")).toBeTruthy();
     await waitFor(() => {
       pageTab("Skills", 0);
       pageTab("Deleted", 1);
@@ -359,13 +347,13 @@ describe("removing and restoring", () => {
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
 
-    await user.click(screen.getByRole("tab", { name: /^Deleted/ }));
+    await user.click(await screen.findByRole("tab", { name: /^Deleted/ }));
     const list = await screen.findByLabelText("Deleted skills");
 
     // The author and the age are separate slots, so a long name truncates
     // before the age. The phrase is still the one line the row reads as.
-    expect(shownAttribution(list, "Dana")).toBe("Dana · 1h");
-    expect(shownAttribution(list, "Eli")).toBe("Eli · 3h");
+    expect(rowText(deletedRow(list, "can-restore"))).toContain("Dana · 1h");
+    expect(rowText(deletedRow(list, "cannot-restore"))).toContain("Eli · 3h");
     expect(
       within(list).getAllByRole("button", { name: "Restore" }),
     ).toHaveLength(1);
@@ -383,9 +371,9 @@ describe("removing and restoring", () => {
     mountSkillsPage(new SkillStoreShell(), "team", "admin");
     const user = userEvent.setup();
 
-    await user.click(screen.getByRole("tab", { name: /^Deleted/ }));
+    await user.click(await screen.findByRole("tab", { name: /^Deleted/ }));
 
-    expect(await screen.findByText("Nothing deleted.")).toBeTruthy();
+    expect(await screen.findByText("Nothing removed.")).toBeTruthy();
   });
 
   it("restores a deleted skill from the removed version, brings it back to the list, and says Restored", async () => {
@@ -404,7 +392,7 @@ describe("removing and restoring", () => {
     };
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
-    await user.click(screen.getByRole("tab", { name: /^Deleted/ }));
+    await user.click(await screen.findByRole("tab", { name: /^Deleted/ }));
 
     await user.click(await screen.findByRole("button", { name: "Restore" }));
 
@@ -418,7 +406,7 @@ describe("removing and restoring", () => {
         reason: "Restored",
       },
     ]);
-    expect(await screen.findByText("Nothing deleted.")).toBeTruthy();
+    expect(await screen.findByText("Nothing removed.")).toBeTruthy();
     await waitFor(() => {
       pageTab("Skills", 1);
       pageTab("Deleted", 0);
@@ -540,7 +528,7 @@ describe("every failure is said with what failed and why", () => {
     failWith(shell, { status: 404, body: { code: "skill_version_not_found" } });
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
-    await user.click(screen.getByRole("tab", { name: /^Deleted/ }));
+    await user.click(await screen.findByRole("tab", { name: /^Deleted/ }));
 
     await user.click(await screen.findByRole("button", { name: "Restore" }));
 
@@ -559,7 +547,6 @@ describe("every failure is said with what failed and why", () => {
           description: null,
           places: [{ kind: "environment" }],
           changedAt: TEN_MINUTES_AGO,
-          usedInstead: null,
         },
       }),
     );
@@ -688,7 +675,7 @@ describe("while a write is on its way", () => {
     expect(noticeIsShown("This changed while you were looking.")).toBe(false);
   });
 
-  it("keeps the Frozen switch off while a decision on the same skill is on its way", async () => {
+  it("keeps the lock off while a decision on the same skill is on its way", async () => {
     const shell = shellWith(notes({ frozen: true, waiting: [CHANGE] }));
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
@@ -700,11 +687,9 @@ describe("while a write is on its way", () => {
     await user.click(await findListRow("notes"));
     const dialog = await screen.findByRole("dialog");
 
-    expect(
-      within(dialog)
-        .getByRole("switch", { name: "Frozen" })
-        .hasAttribute("disabled"),
-    ).toBe(true);
+    const lock = lockOf(dialog);
+    expect(lock.frozen.hasAttribute("disabled")).toBe(true);
+    expect(lock.selfEvolving.hasAttribute("disabled")).toBe(true);
 
     release();
     await findNotice("Declined");
@@ -762,7 +747,7 @@ describe("the page keeps itself true", () => {
     ).toBeTruthy();
   });
 
-  it("keeps the list, the search and the filter when a read fails with no network, says so with Retry beside them, and Retry reads the list again", async () => {
+  it("keeps the list and the search when a read fails with no network, says so with Retry beside them, and Retry reads the list again", async () => {
     const shell = shellWith(notes({}));
     const { harness } = mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
@@ -772,7 +757,6 @@ describe("the page keeps itself true", () => {
       screen.getByRole("searchbox", { name: "Search skills" }),
       "not",
     );
-    await user.click(screen.getByRole("button", { name: /^Team/ }));
     shell.failing.set("list", { kind: "no_response" });
     const failed = whenQueryState(harness, listKey, () => {
       const state = harness.queryClient.getQueryState(listKey);
@@ -786,11 +770,6 @@ describe("the page keeps itself true", () => {
 
     expect(await findListRow("notes")).toBeTruthy();
     expect(searchBoxText()).toBe("not");
-    expect(
-      screen
-        .getByRole("button", { name: /^Team/ })
-        .getAttribute("aria-pressed"),
-    ).toBe("true");
     expect(screen.getByText("Couldn't read Acme's skills.")).toBeTruthy();
     const retry = screen.getByRole("button", { name: "Retry" });
 
@@ -829,7 +808,7 @@ describe("the page keeps itself true", () => {
     expect(await findListRow("notes")).toBeTruthy();
   });
 
-  it("leaves a failed action's dialog, search and filter as they were when there is no network", async () => {
+  it("leaves a failed action's dialog and search as they were when there is no network", async () => {
     const shell = shellWith(notes({ frozen: true, waiting: [CHANGE] }));
     const { harness } = mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
@@ -838,7 +817,6 @@ describe("the page keeps itself true", () => {
       await screen.findByRole("searchbox", { name: "Search skills" }),
       "not",
     );
-    await user.click(screen.getByRole("button", { name: /^Team/ }));
     const review = await openReview(user);
     shell.failing.set("write", { kind: "no_response" });
     shell.failing.set("list", { kind: "no_response" });
@@ -857,11 +835,6 @@ describe("the page keeps itself true", () => {
     expect(screen.getByRole("dialog")).toBeTruthy();
     // The open review hides the page behind it from assistive tech, not from the person.
     expect(searchBoxText()).toBe("not");
-    expect(
-      screen
-        .getByRole("button", { name: /^Team/, hidden: true })
-        .getAttribute("aria-pressed"),
-    ).toBe("true");
     expect(screen.getByText("Couldn't read Acme's skills.")).toBeTruthy();
   });
 });

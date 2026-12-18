@@ -9,7 +9,7 @@ import { mcpCallToolResultSchema } from "@traycer/protocol/persistence/epic/cont
  * Host <-> client wire shapes for an MCP App's requests (`chat.mcpApp.*`).
  *
  * An MCP App renders from a tool call's `mcpApp` stamp. When the app asks for
- * something - describe or call a tool, read a resource, update what the model
+ * something - call a tool, read a resource, update what the model
  * sees - the client forwards it here, and the host serves it through the
  * HARNESS'S OWN MCP connection. Nothing opens a second connection.
  *
@@ -72,44 +72,6 @@ const chatMcpAppErrorSchema = lazySchema(() =>
     message: z.string().nullable(),
   }),
 );
-
-// ─── chat.mcpApp.describeTool ─────────────────────────────────────────────
-
-export const chatMcpAppDescribeToolRequestSchema = lazySchema(() =>
-  z.object({
-    ...chatMcpAppBlockFields,
-    name: z.string().min(1),
-  }),
-);
-export type ChatMcpAppDescribeToolRequest = z.infer<
-  typeof chatMcpAppDescribeToolRequestSchema
->;
-
-export const chatMcpAppDescribeToolResponseSchema = lazySchema(() =>
-  z.discriminatedUnion("kind", [
-    z.object({
-      kind: z.literal("tool"),
-      /** Whether the app may call it (visible to the app). */
-      callable: z.boolean(),
-      /** The tool's `readOnlyHint`: a read-only call never needs approval. */
-      readOnly: z.boolean(),
-      title: z.string().nullable(),
-      /** The MCP `Tool` definition as the server lists it. */
-      tool: jsonObjectSchema,
-    }),
-    chatMcpAppErrorSchema,
-  ]),
-);
-export type ChatMcpAppDescribeToolResponse = z.infer<
-  typeof chatMcpAppDescribeToolResponseSchema
->;
-
-export const chatMcpAppDescribeToolV10 = defineRpcContract({
-  method: "chat.mcpApp.describeTool",
-  schemaVersion: { major: 1, minor: 0 } as const,
-  requestSchema: chatMcpAppDescribeToolRequestSchema,
-  responseSchema: chatMcpAppDescribeToolResponseSchema,
-});
 
 // ─── chat.mcpApp.callTool ─────────────────────────────────────────────────
 

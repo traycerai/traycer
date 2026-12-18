@@ -12,13 +12,14 @@
  * lose, so it must not make the app ask.
  */
 import { afterEach, describe, expect, it } from "vitest";
-import * as Y from "yjs";
-import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
-import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
-import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import type { EpicWriteCommandIntent } from "@/stores/epics/open-epic/runtime/epic-write-command";
-import { createArtifactInDocForTests } from "@/stores/epics/open-epic/__tests__/projection-helpers-test-shims";
+import { absentLaneUnaries } from "@/stores/epics/open-epic/test-support/absent-lane-unaries";
+import {
+  createLaneSessionDriver,
+  laneArtifactRecord,
+  laneTask,
+} from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import {
   openStoreForTest,
   type OpenedStoreForTest,
@@ -26,77 +27,47 @@ import {
 
 const EPIC_ID = "epic-pending-intent";
 
-function encodeBase64(bytes: Uint8Array): string {
-  return btoa(String.fromCharCode(...bytes));
-}
-
-function writeGateOpenSnapshotMeta(): SnapshotMetaEpic {
-  return {
-    schemaVersion: "1.0",
-    epicLight: {
-      id: EPIC_ID,
-      title: "Epic test",
-      initialUserPrompt: "",
-      ticketCount: 0,
-      specCount: 0,
-      storyCount: 0,
-      reviewCount: 0,
-      status: "open",
-      createdAt: 0,
-      updatedAt: 0,
-      createdBy: "u",
-      version: "1",
-    },
-    permissionRole: "editor",
-    repos: [],
-    workspaces: [],
-    repoMapping: [],
-    workspaceFolders: [],
-    unresolvedRepos: [],
-    hostStateVectorBase64: encodeBase64(Y.encodeStateVector(new Y.Doc())),
-  };
-}
-
 type WriteAnswer = Promise<{ readonly hostId: string }>;
 
-/**
- * A mounted, write-ready session with one ticket in its document and no
- * document divergence, whose host answers every write with `answer`.
- */
-function openCleanSession(answer: () => WriteAnswer): {
+async function openCleanSession(answer: () => WriteAnswer): Promise<{
   readonly handle: OpenedStoreForTest;
   readonly artifactId: string;
   readonly otherParentId: string;
-} {
-  const captured: { value: EpicStreamCallbacks | null } = { value: null };
-  const factory: EpicStreamClientFactory = (_id, callbacks) => {
-    captured.value = callbacks;
-    return {
-      applyUpdate: () => undefined,
-      awareness: () => undefined,
-      applyArtifactRoomUpdate: () => undefined,
-      artifactRoomAwareness: () => undefined,
-      retryMigration: () => undefined,
-      close: () => undefined,
-    };
-  };
+}> {
+  const driver = createLaneSessionDriver({
+    unaries: absentLaneUnaries(),
+    onLanesOpened: null,
+  });
   const handle = openStoreForTest({
     epicId: EPIC_ID,
     userId: null,
-    factories: { streamClientFactory: factory, laneSelection: null },
+    factories: driver.factories,
     writeCommand: answer,
   });
-  if (captured.value === null) throw new Error("factory not invoked");
-  captured.value.onConnectionStatus("open", null, false, null);
-  captured.value.onSnapshot(
-    writeGateOpenSnapshotMeta(),
-    Y.encodeStateAsUpdate(new Y.Doc()),
+  await handle.flush();
+  const artifactId = "ticket";
+  const otherParentId = "spec";
+  const record = { parentId: null, revision: 0 };
+  driver.serve(
+    laneTask({
+      artifactRecords: [
+        laneArtifactRecord({
+          ...record,
+          kind: "ticket",
+          id: artifactId,
+          title: "Ticket",
+          status: 0,
+        }),
+        laneArtifactRecord({
+          ...record,
+          kind: "spec",
+          id: otherParentId,
+          title: "Spec",
+        }),
+      ],
+    }),
   );
-  const artifactId = createArtifactInDocForTests(handle.doc, "ticket", null);
-  const otherParentId = createArtifactInDocForTests(handle.doc, "spec", null);
-  // Seeding the document made it dirty; every case here is about the absence
-  // of document divergence, so the session starts clean.
-  handle.store.setState({ isDirty: false, unsyncedQueueSize: 0 });
+  await handle.flush();
   __getOpenEpicRegistryForTests().acquireMounted(EPIC_ID, () => handle);
   return { handle, artifactId, otherParentId };
 }
@@ -145,7 +116,7 @@ describe("a command intent the app still holds", () => {
   it.each(INTENT_KINDS)(
     "a window whose only unconfirmed work is a pending %s is listed as unsynced",
     async (kind) => {
-      const { handle, artifactId, otherParentId } = openCleanSession(
+      const { handle, artifactId, otherParentId } = await openCleanSession(
         () => new Promise<{ readonly hostId: string }>(() => {}),
       );
       const intent = intentsFor(artifactId, otherParentId).find(
@@ -167,7 +138,7 @@ describe("a command intent the app still holds", () => {
   // GUARD (passes today): a refusal the person has been shown is not owed
   // anything, so a window holding only that must not make the app ask.
   it("a window whose only record is a terminal refusal is not listed as unsynced", async () => {
-    const { handle, artifactId } = openCleanSession(() =>
+    const { handle, artifactId } = await openCleanSession(() =>
       Promise.reject(new Error("the host refused this command")),
     );
     await enqueue(handle, {
@@ -190,8 +161,10 @@ describe("a command intent the app still holds", () => {
 
   // GUARD (passes today): with no intent and no divergence the registry is
   // empty, so the new rows above are witnessed by the intent and nothing else.
-  it("a clean window with no intent is not listed as unsynced", () => {
-    openCleanSession(() => new Promise<{ readonly hostId: string }>(() => {}));
+  it("a clean window with no intent is not listed as unsynced", async () => {
+    await openCleanSession(
+      () => new Promise<{ readonly hostId: string }>(() => {}),
+    );
     expect(__getOpenEpicRegistryForTests().getUnsyncedEdits()).toEqual([]);
   });
 });

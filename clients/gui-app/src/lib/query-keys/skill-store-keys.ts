@@ -1,3 +1,6 @@
+import type { SkillActivitySince } from "@/lib/skill-store/skill-activity";
+import type { SkillPlacesSearch } from "@/lib/skill-store/skills-pick";
+
 /**
  * Keys for the skill store's reads on the Skills settings page, per person
  * and environment, and for its writes.
@@ -18,6 +21,17 @@ export const skillStoreQueryKeys = {
       ...skillStoreQueryKeys.changing(userId, environmentId),
       "history",
       skillId,
+    ] as const,
+  /** What changed after the person's seen moment, or over one of Activity's periods. */
+  activity: (
+    userId: string | null,
+    environmentId: string,
+    since: SkillActivitySince,
+  ) =>
+    [
+      ...skillStoreQueryKeys.changing(userId, environmentId),
+      "activity",
+      since.kind === "seen" ? "seen" : since.hours,
     ] as const,
   /**
    * The list read that confirms one Review press (`reviewId`, the intent's
@@ -46,6 +60,20 @@ export const skillStoreQueryKeys = {
   /** Content never changes under one fingerprint, whichever version names it. */
   fileText: (userId: string | null, sha256: string | null) =>
     ["skillStore", userId, "fileText", sha256] as const,
+  /**
+   * The search for the places skills apply to, its pages kept together.
+   * `environmentId` is the one it keeps to, or null for every environment.
+   */
+  places: (userId: string | null, search: SkillPlacesSearch) =>
+    [
+      "skillStore",
+      userId,
+      "places",
+      search.query,
+      search.kind,
+      search.environmentId,
+      search.taskId,
+    ] as const,
   /**
    * The bell's configurations for one sign-in: the raw directory of Personal
    * and the person's teams, each team set its own read.
@@ -87,9 +115,33 @@ export function isSkillListOf(
   );
 }
 
+/** Whether `queryKey` is one of the person's activity reads, in any environment. */
+export function isSkillActivityOf(
+  userId: string | null,
+  queryKey: readonly unknown[],
+): boolean {
+  return (
+    queryKey[0] === "skillStore" &&
+    queryKey[1] === userId &&
+    queryKey[3] === "changing" &&
+    queryKey[4] === "activity"
+  );
+}
+
 export const skillStoreMutationKeys = {
   /** Every write on one skill, whichever control sent it: how the page knows one is on its way. */
   onSkill: (skillId: string | null) => ["skillStore.write", skillId] as const,
   write: (skillId: string, action: string) =>
     [...skillStoreMutationKeys.onSkill(skillId), action] as const,
+  /** Every move of this person's seen moment, in any environment, whichever control sent it. */
+  seenBy: (userId: string | null) => ["skillStore.seen", userId] as const,
+  /** A move of this person's seen moment by one control, which shows its own as on their way, across a close and reopen. */
+  seen: (userId: string | null, from: string) =>
+    [...skillStoreMutationKeys.seenBy(userId), from] as const,
+  /** A change of how new skills start, by this person in this environment: the menu holds its choices while one is on its way, across a close and reopen. */
+  newSkills: (userId: string | null, environmentId: string) =>
+    ["skillStore.newSkills", userId, environmentId] as const,
+  /** A bot's settings finding its row for Settings ▸ Skills. */
+  browseBot: (taskId: string, chatId: string) =>
+    ["skillStore.browseBot", taskId, chatId] as const,
 };

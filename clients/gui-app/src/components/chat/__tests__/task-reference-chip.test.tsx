@@ -103,11 +103,11 @@ import {
   disposeOpenEpicListings,
   listTaskLight,
   lookupAnswer,
-  noopStreamClientFactory,
   openEpicListing,
   referencedAgent,
   resolveCalls,
 } from "@/components/chat/__tests__/agent-reference-chip-support";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 const SIBLING_HOST_ID = "host-sibling";
 const TASK_ID = "6f1c2a9e-4b7d-4e21-9c3a-1d2e3f4a5b6c";
@@ -243,7 +243,6 @@ vi.mock("@/lib/epic-selectors", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/epic-selectors")>()),
   useEpicArtifactRecords: () => mocks.records,
   useOpenEpicId: () => "epic-1",
-  useEpicChatHarnessId: () => null,
 }));
 
 vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
@@ -969,10 +968,7 @@ describe("a task id prefix in a message", () => {
     const handle = openStoreForTest({
       epicId: TASK_ID,
       userId: null,
-      factories: {
-        streamClientFactory: noopStreamClientFactory,
-        laneSelection: null,
-      },
+      factories: silentLaneFactories(),
       writeCommand: null,
     });
     act(() => {

@@ -42,7 +42,6 @@ import type {
   DesktopWindowsBridge,
 } from "@/lib/windows/types";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
-import { type EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import {
   clearDesktopTabsPersistence,
@@ -92,6 +91,7 @@ import {
   resetTabStructuralLockForTesting,
 } from "@/stores/tabs/tab-structural-lock";
 import type { TabRef } from "@/stores/tabs/types";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 const CAPABILITIES = {
   schemaVersion: 2,
@@ -103,26 +103,11 @@ const PARTNER: TabRef = { kind: "epic", id: "partner-tab" };
 const MOVING_ROUTE = "/epics/epic-moving/moving-tab";
 const PARTNER_ROUTE = "/epics/epic-partner/partner-tab";
 
-const fakeStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
-
 function registerDirtySession(epicId: string): void {
   const handle = openStoreForTest({
     epicId: epicId,
     userId: null,
-    // The factories go to the COMPOSITION now: the store stopped
-    // constructing a runtime, so a `streamClientFactory` has nowhere
-    // else to go.
-    factories: {
-      streamClientFactory: fakeStreamClientFactory,
-      laneSelection: null,
-    },
+    factories: silentLaneFactories(),
     writeCommand: null,
   });
   handle.store.setState({ isDirty: true });

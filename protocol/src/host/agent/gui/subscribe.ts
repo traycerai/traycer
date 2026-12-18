@@ -2,13 +2,56 @@ import {
   CHAT_SUBSCRIBE_EXTERNAL_MESSAGE_MINOR,
   CHAT_SUBSCRIBE_CONNECTOR_PROPOSAL_MINOR,
   CHAT_SUBSCRIBE_REPLY_NEXT_STEPS_MINOR,
+  CHAT_SUBSCRIBE_SKILL_CHANGE_MINOR,
+  CHAT_SUBSCRIBE_TRIGGER_PROPOSAL_MINOR,
+  CHAT_SUBSCRIBE_HISTORY_FACT_MINOR,
 } from "./chat-subscribe-connector-minors";
 import { CHAT_SUBSCRIBE_HELD_RECORDS_MINOR } from "./chat-subscribe-held-records";
+import {
+  CHAT_SUBSCRIBE_ACCESS_PUBLICATION_MINOR,
+  chatAccessVerdictSchema,
+  chatPublicationFactSchema,
+  chatRoleFactSchema,
+  chatSubscribeAccessPublicationChangedServerFrameSchema,
+} from "./chat-subscribe-access-publication";
+export {
+  CHAT_KIND_CONFLICT_CODE,
+  CHAT_SUBSCRIBE_ACCESS_PUBLICATION_MINOR,
+  chatAccessPublicationStatesEqual,
+  chatAccessRefusalCodeSchema,
+  chatAccessUnavailableReasonSchema,
+  chatAccessVerdictSchema,
+  chatAccessVerdictsEqual,
+  chatHistoricalRoleSchema,
+  chatPublicationFactSchema,
+  chatPublicationFactsEqual,
+  chatPublicationOwedReasonSchema,
+  chatPublicationUnavailableReasonSchema,
+  chatRoleFactSchema,
+  chatRoleFactsEqual,
+  chatRoleUnavailableReasonSchema,
+  chatSubscribeAccessPublicationChangedServerFrameSchema,
+  chatSubscribeSupportsAccessPublication,
+  type ChatAccessPublicationState,
+  type ChatAccessRefusalCode,
+  type ChatAccessUnavailableReason,
+  type ChatAccessVerdict,
+  type ChatHistoricalRole,
+  type ChatPublicationFact,
+  type ChatPublicationOwedReason,
+  type ChatPublicationUnavailableReason,
+  type ChatRoleFact,
+  type ChatRoleUnavailableReason,
+  type ChatSubscribeAccessPublicationChangedServerFrame,
+} from "./chat-subscribe-access-publication";
 import {
   chatRunSettingsSchema,
   chatRunSettingsSchemaPreProfileBinding,
 } from "@traycer/protocol/persistence/epic/foundation";
-import { chatKindSchema } from "@traycer/protocol/host/bot/schemas";
+import {
+  chatKindSchema,
+  chatRevisionedHistoryFactSchema,
+} from "@traycer/protocol/host/bot/schemas";
 /**
  * `chat.subscribe` - versioned streaming-RPC contract for a single host-owned
  * GUI chat session. The LATEST minor is whatever `registry.ts` says it is
@@ -144,6 +187,7 @@ import {
   openRuntimeEventSchemaPreConnectorProposal,
   openRuntimeEventSchemaPreNextSteps,
   openRuntimeEventSchemaPreSkillChange,
+  openRuntimeEventSchemaPreTriggerProposal,
   openRuntimeEventSchemaPreSandboxSetupProposal,
   openRuntimeEventSchemaPreSandbox,
   openRuntimeEventSchemaPreNotApplied,
@@ -204,6 +248,7 @@ import {
   openChatRangeResponseSchemaPreHeldRecords,
   openChatRangeResponseSchemaPreNextSteps,
   openChatRangeResponseSchemaPreSkillChange,
+  openChatRangeResponseSchemaPreTriggerProposal,
   openChatRangeResponseSchemaPreRemoteShell,
   openChatRangeResponseSchemaPreQuotedPerson,
   openChatRangeResponseSchemaPreRequest,
@@ -228,6 +273,7 @@ import {
   openChatTranscriptWindowSchemaPreConnectorProposal,
   openChatTranscriptWindowSchemaPreNextSteps,
   openChatTranscriptWindowSchemaPreSkillChange,
+  openChatTranscriptWindowSchemaPreTriggerProposal,
   openChatTranscriptWindowSchemaPreRemoteShell,
   openChatTranscriptWindowSchemaPreQuotedPerson,
   openChatTranscriptWindowSchemaPreRequest,
@@ -357,8 +403,8 @@ export type ChatOpenExpectation = z.infer<typeof chatOpenExpectationSchema>;
  * access gets `CHAT_NOT_VISIBLE` whatever it sends. Then a different owner or
  * public id closes {@link CHAT_EXPECTATION_MISMATCH_CODE}, and a public id the
  * host cannot prove for its chat closes
- * {@link CHAT_EXPECTATION_UNCONFIRMED_CODE}. A peer below 1.49 (an older host,
- * or the server pool, which does not check it) strips the key, so a client
+ * {@link CHAT_EXPECTATION_UNCONFIRMED_CODE}. A peer below 1.49 (an older host
+ * that does not check it) strips the key, so a client
  * pins its first open with an expectation at this minor. Only after a 1.49
  * peer has accepted one may a resubscribe on a peer below go without it.
  */
@@ -9260,6 +9306,38 @@ const chatSubscribePersonWriteChangedServerFrameSchema = lazySchema(() =>
   }),
 );
 
+const accessPublicationFieldsOptionalV163 = {
+  chatRole: lazySchema(() => chatRoleFactSchema.optional()),
+  accessVerdict: lazySchema(() => chatAccessVerdictSchema.optional()),
+  publication: lazySchema(() => chatPublicationFactSchema.optional()),
+};
+const accessPublicationFieldsRequiredV163 = {
+  chatRole: chatRoleFactSchema,
+  accessVerdict: chatAccessVerdictSchema,
+  publication: chatPublicationFactSchema,
+};
+
+/**
+ * `chat.subscribe@1.64`: the snapshot carries the chat's revisioned live
+ * history fact (`history: { value, revision }`) when the chat has a committed
+ * kind. Absent on an uncommitted-kind chat, an older host, or a line below
+ * 1.64; `chatHistoryChanged` restates it on every transition.
+ */
+const historyFieldsV164 = {
+  history: lazySchema(() =>
+    chatRevisionedHistoryFactSchema.optional().catch(undefined),
+  ),
+};
+
+const chatSubscribeHistoryChangedServerFrameSchema = lazySchema(() =>
+  z.object({
+    kind: z.literal("chatHistoryChanged"),
+    ...textFrameFields,
+    ...chatReferenceFields,
+    history: chatRevisionedHistoryFactSchema,
+  }),
+);
+
 export const chatSnapshotSchema = lazySchema(() =>
   chatSnapshotSchemaPreUltracode.extend({
     chat: chatSchemaLive,
@@ -9270,6 +9348,8 @@ export const chatSnapshotSchema = lazySchema(() =>
     ...pendingRequestsFields,
     ...personWriteFieldsV152,
     ...retirementHoldFieldsV155,
+    ...accessPublicationFieldsOptionalV163,
+    ...historyFieldsV164,
   }),
 );
 export const openChatSnapshotSchema = lazySchema(() =>
@@ -9281,6 +9361,8 @@ export const openChatSnapshotSchema = lazySchema(() =>
     ...deliveryWorktreeIntentFields,
     ...personWriteFieldsV152,
     ...retirementHoldFieldsV155,
+    ...accessPublicationFieldsOptionalV163,
+    ...historyFieldsV164,
   }),
 );
 export const chatWindowedSnapshotSchema = lazySchema(() =>
@@ -9294,6 +9376,8 @@ export const chatWindowedSnapshotSchema = lazySchema(() =>
     ...pendingRequestsFields,
     ...personWriteFieldsV152,
     ...retirementHoldFieldsV155,
+    ...accessPublicationFieldsOptionalV163,
+    ...historyFieldsV164,
   }),
 );
 const openChatWindowedSnapshotSchemaV141 = lazySchema(() =>
@@ -9345,7 +9429,7 @@ const openChatWindowedSnapshotSchemaV147 = lazySchema(() =>
     queue: openChatQueueStateSchemaPreExternal,
   }),
 );
-export const openChatWindowedSnapshotSchema = lazySchema(() =>
+const openChatWindowedSnapshotSchemaPreAccessPublication = lazySchema(() =>
   openChatWindowedSnapshotSchemaPreAccountWait.extend({
     chat: chatRecordSchemaLive,
     tail: openChatTranscriptWindowSchema,
@@ -9353,6 +9437,12 @@ export const openChatWindowedSnapshotSchema = lazySchema(() =>
     managedCommands: z.array(chatManagedCommandSchema).default([]),
     ...personWriteFieldsV152,
     ...retirementHoldFieldsV155,
+  }),
+);
+export const openChatWindowedSnapshotSchema = lazySchema(() =>
+  openChatWindowedSnapshotSchemaPreAccessPublication.extend({
+    ...accessPublicationFieldsOptionalV163,
+    ...historyFieldsV164,
   }),
 );
 const chatSubscribeCommonServerFrameSchemasOpenHarnessV141 =
@@ -9883,7 +9973,7 @@ const openChatSubscribeWindowedServerFrameSchemaV155 = lazySchema(() =>
 const openChatSubscribeWindowedServerFrameSchemaV157 = lazySchema(() =>
   z.discriminatedUnion("kind", [
     ...composeOpenChatWindowedServerFrameSchema({
-      snapshot: openChatWindowedSnapshotSchema.extend({
+      snapshot: openChatWindowedSnapshotSchemaPreAccessPublication.extend({
         ...accountWaitFieldsV146,
         tail: openChatTranscriptWindowSchemaPreConnectorProposal,
         ...pendingRequestsFields,
@@ -9904,7 +9994,7 @@ const openChatSubscribeWindowedServerFrameSchemaV157 = lazySchema(() =>
 const openChatSubscribeWindowedServerFrameSchemaV158 = lazySchema(() =>
   z.discriminatedUnion("kind", [
     ...composeOpenChatWindowedServerFrameSchema({
-      snapshot: openChatWindowedSnapshotSchema.extend({
+      snapshot: openChatWindowedSnapshotSchemaPreAccessPublication.extend({
         ...accountWaitFieldsV146,
         tail: openChatTranscriptWindowSchemaPreNextSteps,
         ...pendingRequestsFields,
@@ -9925,7 +10015,7 @@ const openChatSubscribeWindowedServerFrameSchemaV158 = lazySchema(() =>
 const openChatSubscribeWindowedServerFrameSchemaV159 = lazySchema(() =>
   z.discriminatedUnion("kind", [
     ...composeOpenChatWindowedServerFrameSchema({
-      snapshot: openChatWindowedSnapshotSchema.extend({
+      snapshot: openChatWindowedSnapshotSchemaPreAccessPublication.extend({
         ...accountWaitFieldsV146,
         tail: openChatTranscriptWindowSchemaPreSkillChange,
         ...pendingRequestsFields,
@@ -9947,7 +10037,7 @@ const openChatSubscribeWindowedServerFrameSchemaV159 = lazySchema(() =>
 const openChatSubscribeWindowedServerFrameSchemaV160 = lazySchema(() =>
   z.discriminatedUnion("kind", [
     ...composeOpenChatWindowedServerFrameSchema({
-      snapshot: openChatWindowedSnapshotSchema.extend({
+      snapshot: openChatWindowedSnapshotSchemaPreAccessPublication.extend({
         ...accountWaitFieldsV146,
         tail: openChatTranscriptWindowSchemaPreSkillChange,
         ...pendingRequestsFields,
@@ -9962,6 +10052,100 @@ const openChatSubscribeWindowedServerFrameSchemaV160 = lazySchema(() =>
       indexChanged: chatSubscribeIndexChangedServerFrameSchemaV153,
     }).options,
     chatSubscribePersonWriteChangedServerFrameSchema,
+  ]),
+);
+
+/** The open server frame `chat.subscribe@1.61` ships: 1.60's frames with a skill change on the tool block. */
+const openChatSubscribeWindowedServerFrameSchemaV161 = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...composeOpenChatWindowedServerFrameSchema({
+      snapshot: openChatWindowedSnapshotSchemaPreAccessPublication.extend({
+        ...accountWaitFieldsV146,
+        tail: openChatTranscriptWindowSchemaPreTriggerProposal,
+        ...pendingRequestsFields,
+      }),
+      turnState: chatSubscribeTurnStateChangedServerFrameSchemaV155,
+      range: openChatRangeResponseSchemaPreTriggerProposal,
+      runtimeEvent: openRuntimeEventSchemaPreTriggerProposal,
+      managedCommandsChanged:
+        chatSubscribeManagedCommandsChangedServerFrameSchemaV151,
+      common: chatSubscribeCommonServerFrameSchemasOpenHarnessV155,
+      skeletonChunk: chatSubscribeSkeletonChunkServerFrameSchemaV153,
+      indexChanged: chatSubscribeIndexChangedServerFrameSchemaV153,
+    }).options,
+    chatSubscribePersonWriteChangedServerFrameSchema,
+  ]),
+);
+
+/** A host-stamped trigger proposal on rows and live completions. */
+const openChatSubscribeWindowedServerFrameSchemaV162 = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...composeOpenChatWindowedServerFrameSchema({
+      snapshot: openChatWindowedSnapshotSchemaPreAccessPublication.extend({
+        ...accountWaitFieldsV146,
+        tail: openChatTranscriptWindowSchema,
+        ...pendingRequestsFields,
+      }),
+      turnState: chatSubscribeTurnStateChangedServerFrameSchemaV155,
+      range: openChatRangeResponseSchema,
+      runtimeEvent: openRuntimeEventSchema,
+      managedCommandsChanged:
+        chatSubscribeManagedCommandsChangedServerFrameSchemaV151,
+      common: chatSubscribeCommonServerFrameSchemasOpenHarnessV155,
+      skeletonChunk: chatSubscribeSkeletonChunkServerFrameSchemaV153,
+      indexChanged: chatSubscribeIndexChangedServerFrameSchemaV153,
+    }).options,
+    chatSubscribePersonWriteChangedServerFrameSchema,
+  ]),
+);
+
+/** The open server frame `chat.subscribe@1.63` ships: 1.62's frames with required per-subscriber `chatRole`, `accessVerdict` and `publication`, and `accessPublicationChanged`. */
+const openChatSubscribeWindowedServerFrameSchemaV163 = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...composeOpenChatWindowedServerFrameSchema({
+      snapshot: openChatWindowedSnapshotSchemaPreAccessPublication.extend({
+        ...accountWaitFieldsV146,
+        tail: openChatTranscriptWindowSchema,
+        ...pendingRequestsFields,
+        ...accessPublicationFieldsRequiredV163,
+      }),
+      turnState: chatSubscribeTurnStateChangedServerFrameSchemaV155,
+      range: openChatRangeResponseSchema,
+      runtimeEvent: openRuntimeEventSchema,
+      managedCommandsChanged:
+        chatSubscribeManagedCommandsChangedServerFrameSchemaV151,
+      common: chatSubscribeCommonServerFrameSchemasOpenHarnessV155,
+      skeletonChunk: chatSubscribeSkeletonChunkServerFrameSchemaV153,
+      indexChanged: chatSubscribeIndexChangedServerFrameSchemaV153,
+    }).options,
+    chatSubscribePersonWriteChangedServerFrameSchema,
+    chatSubscribeAccessPublicationChangedServerFrameSchema,
+  ]),
+);
+
+/** The open server frame `chat.subscribe@1.64` ships: 1.63's frames with the revisioned `history` fact and `chatHistoryChanged`. */
+const openChatSubscribeWindowedServerFrameSchemaV164 = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...composeOpenChatWindowedServerFrameSchema({
+      snapshot: openChatWindowedSnapshotSchemaPreAccessPublication.extend({
+        ...accountWaitFieldsV146,
+        tail: openChatTranscriptWindowSchema,
+        ...pendingRequestsFields,
+        ...accessPublicationFieldsRequiredV163,
+        ...historyFieldsV164,
+      }),
+      turnState: chatSubscribeTurnStateChangedServerFrameSchemaV155,
+      range: openChatRangeResponseSchema,
+      runtimeEvent: openRuntimeEventSchema,
+      managedCommandsChanged:
+        chatSubscribeManagedCommandsChangedServerFrameSchemaV151,
+      common: chatSubscribeCommonServerFrameSchemasOpenHarnessV155,
+      skeletonChunk: chatSubscribeSkeletonChunkServerFrameSchemaV153,
+      indexChanged: chatSubscribeIndexChangedServerFrameSchemaV153,
+    }).options,
+    chatSubscribePersonWriteChangedServerFrameSchema,
+    chatSubscribeAccessPublicationChangedServerFrameSchema,
+    chatSubscribeHistoryChangedServerFrameSchema,
   ]),
 );
 
@@ -9982,6 +10166,8 @@ export const openChatSubscribeWindowedServerFrameSchema = lazySchema(() =>
       indexChanged: chatSubscribeIndexChangedServerFrameSchemaV153,
     }).options,
     chatSubscribePersonWriteChangedServerFrameSchema,
+    chatSubscribeAccessPublicationChangedServerFrameSchema,
+    chatSubscribeHistoryChangedServerFrameSchema,
   ]),
 );
 export const chatSubscribeServerFrameSchema = lazySchema(() =>
@@ -9996,6 +10182,8 @@ export const chatSubscribeServerFrameSchema = lazySchema(() =>
     chatSubscribeThinkingTokensServerFrameSchema,
     messageDeliveryChangedServerFrameSchemaV142,
     chatSubscribePersonWriteChangedServerFrameSchema,
+    chatSubscribeAccessPublicationChangedServerFrameSchema,
+    chatSubscribeHistoryChangedServerFrameSchema,
     ...chatSubscribeCommonServerFrameSchemasLive,
     blockDeltaServerFrameSchema(runtimeEventSchema),
   ]),
@@ -10225,10 +10413,27 @@ const chatSubscribeClientFrameSchemaOptionsV154 = [
   attentionClientFrameSchema,
 ] as const;
 
-export const chatSubscribeClientFrameSchema = lazySchema(() =>
-  z.discriminatedUnion("kind", chatSubscribeClientFrameSchemaOptionsV154),
+/**
+ * `1.64`: asks the host to retry history backfill on a chat whose history fact
+ * is `pending`. Not an action: no ack; a transition publishes
+ * `chatHistoryChanged` with an advanced revision.
+ */
+const retryHistoryBackfillClientFrameSchema = lazySchema(() =>
+  z.object({
+    kind: z.literal("retryHistoryBackfill"),
+    ...textFrameFields,
+    ...chatReferenceFields,
+  }),
 );
-/** The windowed client union `chat.subscribe@1.54` through `@1.58` ship. */
+const chatSubscribeClientFrameSchemaOptionsV164 = [
+  ...chatSubscribeClientFrameSchemaOptionsV154,
+  retryHistoryBackfillClientFrameSchema,
+] as const;
+
+export const chatSubscribeClientFrameSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", chatSubscribeClientFrameSchemaOptionsV164),
+);
+/** The windowed client union `chat.subscribe@1.54` through `@1.59` ship. */
 export const chatSubscribeWindowedClientFrameSchemaPreHeldRecords = lazySchema(
   () =>
     z.discriminatedUnion("kind", [
@@ -10237,9 +10442,18 @@ export const chatSubscribeWindowedClientFrameSchemaPreHeldRecords = lazySchema(
       resnapshotClientFrameSchema,
     ]),
 );
+/** The windowed client union `chat.subscribe@1.60` through `@1.63` ship. */
+export const chatSubscribeWindowedClientFrameSchemaPreHistoryFact = lazySchema(
+  () =>
+    z.discriminatedUnion("kind", [
+      ...chatSubscribeClientFrameSchemaOptionsV154,
+      loadRangeClientFrameSchema,
+      resnapshotClientFrameSchema,
+    ]),
+);
 export const chatSubscribeWindowedClientFrameSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
-    ...chatSubscribeClientFrameSchemaOptionsV154,
+    ...chatSubscribeClientFrameSchemaOptionsV164,
     loadRangeClientFrameSchema,
     resnapshotClientFrameSchema,
   ]),
@@ -10571,9 +10785,78 @@ export const chatSubscribeV160 = defineStreamRpcContract({
   } as const,
   openRequestSchema: chatSubscribeV159.openRequestSchema,
   serverFrameSchema: openChatSubscribeWindowedServerFrameSchemaV160,
-  clientFrameSchema: chatSubscribeWindowedClientFrameSchema,
+  clientFrameSchema: chatSubscribeWindowedClientFrameSchemaPreHistoryFact,
 });
 
+/**
+ * 1.61: `skillChange`, the change an agent made to a skill, on the tool block
+ * of the card the host writes for it: on rows in snapshots, tails and ranges
+ * and on `tool_call.completed`. Optional and reader-only. The open request and
+ * the client frames are 1.60's.
+ *
+ * `1.60` and every older line bind the frozen tool block and completed event
+ * and are sent no such card: the host drops the completion and projection
+ * drops the block from rows (`CHAT_SUBSCRIBE_SKILL_CHANGE_MINOR`). A client
+ * reading an older host simply never sees one.
+ */
+export const chatSubscribeV161 = defineStreamRpcContract({
+  method: "chat.subscribe",
+  schemaVersion: {
+    major: 1,
+    minor: CHAT_SUBSCRIBE_SKILL_CHANGE_MINOR,
+  } as const,
+  openRequestSchema: chatSubscribeV160.openRequestSchema,
+  serverFrameSchema: openChatSubscribeWindowedServerFrameSchemaV161,
+  clientFrameSchema: chatSubscribeV160.clientFrameSchema,
+});
+
+export const chatSubscribeV162 = defineStreamRpcContract({
+  method: "chat.subscribe",
+  schemaVersion: {
+    major: 1,
+    minor: CHAT_SUBSCRIBE_TRIGGER_PROPOSAL_MINOR,
+  } as const,
+  openRequestSchema: chatSubscribeV161.openRequestSchema,
+  serverFrameSchema: openChatSubscribeWindowedServerFrameSchemaV162,
+  clientFrameSchema: chatSubscribeV161.clientFrameSchema,
+});
+
+/**
+ * 1.63: per-subscriber `chatRole`, `accessVerdict` and `publication` on the
+ * snapshot, and `accessPublicationChanged` on every change. Below 1.63 the host
+ * drops the change frame and strips all three keys from snapshots
+ * (`CHAT_SUBSCRIBE_ACCESS_PUBLICATION_MINOR`).
+ */
+export const chatSubscribeV163 = defineStreamRpcContract({
+  method: "chat.subscribe",
+  schemaVersion: {
+    major: 1,
+    minor: CHAT_SUBSCRIBE_ACCESS_PUBLICATION_MINOR,
+  } as const,
+  openRequestSchema: chatSubscribeV162.openRequestSchema,
+  serverFrameSchema: openChatSubscribeWindowedServerFrameSchemaV163,
+  clientFrameSchema: chatSubscribeV162.clientFrameSchema,
+});
+
+/**
+ * 1.64: every committed-kind chat carries a revisioned live `history` fact on
+ * the snapshot (`{ value, revision }`), restates transitions on
+ * `chatHistoryChanged`, and accepts `retryHistoryBackfill` while `pending`.
+ *
+ * `1.63` and every older line receive no `chatHistoryChanged` frame, strip
+ * `history` off snapshots (`CHAT_SUBSCRIBE_HISTORY_FACT_MINOR`), and do not
+ * accept `retryHistoryBackfill`.
+ */
+export const chatSubscribeV164 = defineStreamRpcContract({
+  method: "chat.subscribe",
+  schemaVersion: {
+    major: 1,
+    minor: CHAT_SUBSCRIBE_HISTORY_FACT_MINOR,
+  } as const,
+  openRequestSchema: chatSubscribeV163.openRequestSchema,
+  serverFrameSchema: openChatSubscribeWindowedServerFrameSchemaV164,
+  clientFrameSchema: chatSubscribeWindowedClientFrameSchema,
+});
 // The closed live common frames: the 1.54 action set and the request frames.
 const chatSubscribeCommonServerFrameSchemasLive = [
   ...buildChatSubscribeCommonServerFrameSchemas({
@@ -10614,6 +10897,8 @@ export const chatSubscribeWindowedServerFrameSchema = lazySchema(() =>
     chatSubscribeThinkingTokensServerFrameSchema,
     messageDeliveryChangedServerFrameSchemaV142,
     chatSubscribePersonWriteChangedServerFrameSchema,
+    chatSubscribeAccessPublicationChangedServerFrameSchema,
+    chatSubscribeHistoryChangedServerFrameSchema,
     ...chatSubscribeCommonServerFrameSchemasLive,
     blockDeltaServerFrameSchema(runtimeEventSchema),
   ]),

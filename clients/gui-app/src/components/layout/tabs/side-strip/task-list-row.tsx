@@ -11,7 +11,7 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import { LayoutList, X } from "lucide-react";
+import { LayoutList, Users, X } from "lucide-react";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -79,6 +79,11 @@ export function TaskListRow(props: {
   readonly selected: boolean;
   /** The row is a draft not yet sent, which says so in place of a time. */
   readonly draft: boolean;
+  /**
+   * Draws the people icon after the name: a team's task or one shared with
+   * the person, where no environment heading says so.
+   */
+  readonly peopleMark: boolean;
   /** `null` while someone waits but the task's chats do not say how many. */
   readonly needsYouCount: number | null;
   /** The task's live agents by tier, which its meter draws. */
@@ -171,6 +176,7 @@ export function TaskListRow(props: {
               draft={props.draft}
               row={props.row}
               title={props.title}
+              peopleMark={props.peopleMark}
               className={box.title}
             />
             <RowTrailing
@@ -227,11 +233,15 @@ export function TaskListRow(props: {
   );
 }
 
-/** A factory's badge, then the name, which fades at its edge as every title in the strip is cut. */
+/**
+ * A factory's badge, then the name, which fades at its edge as every title in
+ * the strip is cut, and the people icon after it.
+ */
 function RowTitle(props: {
   readonly draft: boolean;
   readonly row: TaskListGroupInput;
   readonly title: ReactNode;
+  readonly peopleMark: boolean;
   readonly className: string;
 }): ReactNode {
   // The name's own text, whose full width the floor is read from: the outer
@@ -253,6 +263,10 @@ function RowTitle(props: {
         "--task-name-shrink": NAME_FLOOR_SHRINK,
       } as CSSProperties)
     : undefined;
+  // The icon is inside the name's box and its floor, so a row with it is no
+  // wider than one without: at its floor the name shows a little less text,
+  // and the icon never pushes the marks out of a narrow row.
+  const peopleMark = props.peopleMark && typeof props.title === "string";
   return (
     <>
       {props.row.kind === "factory" ? (
@@ -280,6 +294,13 @@ function RowTitle(props: {
         ) : (
           props.title
         )}
+        {peopleMark ? (
+          <Users
+            aria-hidden
+            data-testid="task-list-row-people"
+            className="ms-1.5 size-3.5 shrink-0 text-muted-foreground"
+          />
+        ) : null}
       </span>
     </>
   );
@@ -872,10 +893,11 @@ function LabelsMeasure(props: {
 }
 
 /**
- * Shows or hides what is in the selected task, beside its tab element: dim
- * while the panel is shut, lit on its own fill while it is open. In the phone's
- * drawer it is 30px, so it stays inside the row's 34px line, at the row's own
- * edge.
+ * Shows or hides what is in the selected task, beside its tab element, where
+ * the task draws no column of its own (a narrow window and the phone's
+ * drawer): dim while the panel is shut, lit on its own fill while it is open.
+ * In the phone's drawer it is 30px, so it stays inside the row's 34px line, at
+ * the row's own edge.
  */
 function PanelToggle(props: {
   readonly expanded: boolean;

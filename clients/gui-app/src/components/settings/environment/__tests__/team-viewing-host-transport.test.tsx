@@ -6,12 +6,11 @@ import { mockRemoteHostEntry } from "@traycer-clients/shared/host-client/mock/mo
 import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { RetryableTransportError } from "@traycer-clients/shared/host-transport/host-messenger";
-import type { EnvironmentPlan } from "@traycer/protocol/host/environment/configuration-contracts";
 import type {
   ProviderCliState,
   ProviderProfile,
 } from "@traycer/protocol/host/provider-schemas";
-import { TeamProviderLiveFacts } from "@/components/settings/environment/team-provider-live-facts";
+import { EnvironmentSelectedProfileLimits } from "@/components/settings/environment/environment-selected-profile-limits";
 import type { HostRpcRegistry } from "@/lib/host";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import {
@@ -149,12 +148,6 @@ function expectNoAwayNotice(): void {
 
 describe("a team page whose viewing host's read failed in transport", () => {
   it("keeps the team usage card's own line and names no computer", async () => {
-    const plan: EnvironmentPlan = {
-      profileId: "team-plan",
-      harness: "openrouter",
-      status: "linked",
-      linkedBy: { name: "Ada", you: false },
-    };
     const profile: ProviderProfile = {
       profileId: "team-plan",
       enabled: true,
@@ -181,19 +174,22 @@ describe("a team page whose viewing host's read failed in transport", () => {
     };
     const harness = mountTeamPage(poolSource("editor"), {
       ...teamHandlers(),
-      "environment.plans.list": () => ({ plans: [plan] }),
       "providers.list": () => ({ providers: [state], native: null }),
       "host.getRateLimitUsage": () =>
         Promise.reject(transportFailure("host.getRateLimitUsage")),
     });
 
     render(
-      <TeamProviderLiveFacts
+      <EnvironmentSelectedProfileLimits
         providerId="openrouter"
+        selectedRowKey="team-plan"
+        profileRowsById={new Map([["team-plan", "team-plan"]])}
         computer={providerComputer("host-remote", "Team box", {
           providers: [state],
           native: null,
         })}
+        onSignInProfile={null}
+        onOpenHostPicker={() => undefined}
       />,
       { wrapper: wrapperOf(harness) },
     );

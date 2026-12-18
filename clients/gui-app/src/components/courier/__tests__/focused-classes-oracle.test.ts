@@ -1,3 +1,4 @@
+import { NO_EXCHANGE_PEERS } from "@/components/courier/courier-bot-exchanges";
 import { renderHook } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { QUEUE_PAUSED_AFTER_ERROR_CODE } from "@traycer/protocol/host/agent/gui/agent-runtime";
@@ -979,6 +980,7 @@ describe("focusedRowClasses oracle against rendered-messages + projectCourierTra
       unmount();
 
       const drawn = projectCourierTranscript({
+        exchangePeers: NO_EXCHANGE_PEERS,
         messages: rendered,
         judgingApprovalIds: new Set(),
       });
@@ -1322,6 +1324,7 @@ describe("focusedRowClasses oracle against rendered-messages + projectCourierTra
       useRenderedMessages(input, DISPLAY_CONTEXT),
     );
     const drawn = projectCourierTranscript({
+      exchangePeers: NO_EXCHANGE_PEERS,
       messages: result.current,
       judgingApprovalIds: new Set(),
     });
@@ -1359,5 +1362,129 @@ describe("focusedRowClasses oracle against rendered-messages + projectCourierTra
     }
     expect(turnModel.get(0)?.drawnIds).toEqual(["send-homed"]);
     expect(turnModel.get(1)?.drawnIds).toEqual([]);
+  });
+
+  it("keeps the card the host wrote for a changed skill, and one a subagent made lifted out of its card, in order in both the GUI and focusedRowClasses", () => {
+    const stamp = (operation: "update" | "delete", skillId: string) => ({
+      operation,
+      environmentId: "env-1",
+      skillId,
+      version: `${skillId}-v2`,
+      name: skillId,
+      waiting: false,
+    });
+    const assistant = messageSchema.parse({
+      role: "assistant",
+      messageId: "m-t-skill",
+      sender: agentSender("claude"),
+      blocks: [
+        {
+          blockId: "prose",
+          status: "completed",
+          timestamp: 51,
+          type: "text",
+          text: "agent prose",
+          providerNotice: null,
+        },
+        {
+          blockId: "skill-top",
+          status: "completed",
+          timestamp: 52,
+          type: "tool_call",
+          toolName: "traycer_save_skill",
+          error: null,
+          skillChange: stamp("update", "notes"),
+        },
+        {
+          blockId: "card-skill",
+          status: "completed",
+          timestamp: 53,
+          type: "subagent",
+          name: "helper",
+          task: "work",
+          progressUpdates: [],
+          result: null,
+          spawnToolCallId: null,
+        },
+        {
+          blockId: "skill-nested",
+          status: "completed",
+          timestamp: 54,
+          type: "tool_call",
+          toolName: "traycer_delete_skill",
+          error: null,
+          parentBlockId: "card-skill",
+          skillChange: stamp("delete", "drafts"),
+        },
+        {
+          blockId: "nested-prose",
+          status: "completed",
+          timestamp: 55,
+          type: "text",
+          text: "subagent prose",
+          providerNotice: null,
+          parentBlockId: "card-skill",
+        },
+      ],
+      startedAt: 50,
+      timestamp: 60,
+      turnId: "t-skill",
+      usage: null,
+      reasoningEffort: null,
+      serviceTier: null,
+      imageResolutions: [],
+    });
+    const messages = [makeUserMessage("m-user-0", false, 10), assistant];
+
+    const input: RenderedMessagesInput = {
+      messages,
+      events: [],
+      rowContext: {},
+      pendingUserMessages: [],
+      withdrawnMessageId: null,
+      liveAssistantMessage: null,
+      activeTurn: null,
+      runStatus: "idle",
+      setupCardWindows: [],
+      epicId: "epic-1",
+      ownerId: "chat-1",
+      ownerKind: "chat",
+      viewTabId: "tab-1",
+    };
+    const { result, unmount } = renderHook(() =>
+      useRenderedMessages(input, DISPLAY_CONTEXT),
+    );
+    const drawn = projectCourierTranscript({
+      exchangePeers: NO_EXCHANGE_PEERS,
+      messages: result.current,
+      judgingApprovalIds: new Set(),
+    });
+    unmount();
+
+    const appRow = drawn.find((row) => row.role === "assistant");
+    expect(appRow?.segments.map((segment) => segment.id)).toEqual([
+      "skill-top",
+      "skill-nested",
+    ]);
+
+    const descriptors = projectTranscriptRows({
+      messages,
+      events: [],
+      activeTurnId: null,
+      chatId: "chat-1",
+    });
+    const { classes, turns } = focusedRowClasses(descriptors, messages, []);
+    const classById = new Map(
+      descriptors.map((descriptor, index) => [
+        descriptor.rowId,
+        classes[index],
+      ]),
+    );
+    expect(classById.get(appRow?.id ?? "")).toBe("drawn");
+    const turnModel = turns.get("t-skill");
+    if (turnModel === undefined || turnModel === "unknown") {
+      throw new Error("expected slice models for t-skill");
+    }
+    expect(turnModel.get(0)?.drawnIds).toEqual(["skill-top", "skill-nested"]);
   });
 });

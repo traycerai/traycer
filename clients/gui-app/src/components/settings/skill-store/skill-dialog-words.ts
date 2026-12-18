@@ -1,5 +1,5 @@
 import type {
-  SkillWidening,
+  SkillDerivation,
   SkillWithCopy,
   WaitingChange,
 } from "@/lib/skill-store/skill-store-answers";
@@ -22,6 +22,15 @@ export const REVIEW_DIFF_HEADINGS: DiffHeadings = {
   after: "Proposed",
 };
 
+/**
+ * "Derived from" and the skill it was copied from, in the header and on
+ * History's first entry; null when the source has no name to give, which
+ * leaves both out.
+ */
+export function derivedFromLine(source: SkillDerivation): string | null {
+  return source.name === null ? null : `Derived from ${source.name}`;
+}
+
 export const NO_PREVIEW = "No preview for this file.";
 
 export const NO_CHANGES = "No changes.";
@@ -29,54 +38,65 @@ export const NO_CHANGES = "No changes.";
 /** In place of a diff, under a move that changes no file. */
 export const NO_FILE_CHANGES = "No file changes.";
 
-export const WIDEN_TO = "Widen to";
-
-/** At the right of the task in the Widen to menu. */
-export const TASK_LEVEL = "Task";
-
-/** The task's hint in the Widen to menu. */
-export function everyAgentInTask(task: string): string {
-  return `Every agent in the task ${task}.`;
+/** The one question before "Applies to" narrows a skill; the line under it says who loses it. */
+export function narrowTitle(name: string): string {
+  return `Narrow ${name}?`;
 }
 
-export function widenTitle(name: string, destination: string): string {
-  return `Widen ${name} to ${destination}?`;
+/** Under Add skill's drop area, for anything given that is not one skill. */
+export function notASkillLine(label: string): string {
+  return `${label} is not a skill. It needs a SKILL.md with a name and a description.`;
 }
 
-/** The widening question's sentence when the widening will wait for an admin. */
-export const WIDEN_NEEDS_APPROVAL =
-  "Sends the widening to an admin for approval. Only an agent can narrow it after approval.";
+/** Beside the name Add skill read, when the environment already has a skill of that name. */
+export const NAME_ALREADY_HERE = "Already here. Rename it in the file.";
 
-/**
- * The widening question's sentence when the widening takes effect at once:
- * who gets the skill. `personal`: the page is a person's own settings.
- */
-export function widenDescription(to: SkillWidening, personal: boolean): string {
-  switch (to.kind) {
-    case "factory":
-      return `Every agent in the task ${to.name} gets it. Only an agent can narrow it again.`;
-    case "environment":
-      return personal
-        ? "Every agent on your own computers gets it. Only an agent can narrow it again."
-        : "Every agent on the team's computers gets it. Only an agent can narrow it again.";
-    case "all_users":
-      return "Every agent on the team's computers and each member's own computers gets it. Only an agent can narrow it again.";
-  }
-}
+/** The opened skill's lock, one pair of words for both its states. */
+export const SELF_EVOLVING = "Self-evolving";
+export const FROZEN = "Frozen";
 
-export const FROZEN_SWITCH_TOOLTIP =
-  "Agents' changes need an admin's approval.";
+/** The lock's information mark: what each state does, or for a member, who decides. */
+export const LOCK_TOOLTIP_ADMIN =
+  "Self-evolving: agents' changes apply at once. Frozen: they wait for approval.";
+export const LOCK_TOOLTIP_MEMBER = "Only admins change this.";
+
+/** The marks beside a built-in's name, with their tooltips. */
+export const BUILT_IN_MARK = {
+  label: "Built-in",
+  tooltip: "Shipped with the app.",
+} as const;
+export const CUSTOMIZED_MARK = {
+  label: "Customized",
+  tooltip:
+    "This environment has its own version. Traycer's updates wait for approval.",
+} as const;
+export const DERIVED_FROM_TOOLTIP = "Started as a copy of this skill.";
 
 export const READ_SKILL_FAILED = "Couldn't read this skill.";
 
+/** The tooltip on each control of an opened skill that a waiting change turns off: Applies to, Remove, Reset to Traycer's and Restore this version. */
+export const UNAVAILABLE_WHILE_WAITING =
+  "Unavailable while a change waits for approval.";
+
 export const READ_CHANGE_FAILED = "Couldn't read this change.";
+
+export function resetTitle(name: string): string {
+  return `Reset ${name}?`;
+}
+
+/** Reset replaces the environment's text, so it asks once, as Remove does. */
+export const RESET_DESCRIPTION =
+  "Agents use Traycer's own again. The earlier version stays in History.";
 
 export function removeTitle(name: string): string {
   return `Remove ${name}?`;
 }
 
 export const REMOVE_DESCRIPTION =
-  "Agents stop using it. Restore it from Deleted.";
+  "Agents stop using it. It stays under Deleted.";
+
+/** Remove's sentence for a member on a frozen skill, whose removal waits. */
+export const REMOVAL_WAITS = "Sends the removal to an admin for approval.";
 
 /**
  * What Remove will do, from the skill as the row shows it: a member's removal
@@ -85,12 +105,29 @@ export const REMOVE_DESCRIPTION =
  */
 export function removeDescription(skill: SkillWithCopy): string {
   if (!skill.reviewer) {
-    if (skill.frozen) return "Sends the removal to an admin for approval.";
+    if (skill.frozen) return REMOVAL_WAITS;
     if (skill.inUse.places.some((place) => place.kind === "all_users"))
       return "Stops on these computers. An admin decides for the rest.";
   }
   return REMOVE_DESCRIPTION;
 }
+
+/** The line under a removed skill's name, opened from a chat's card. */
+export function removedLine(who: string, age: string): string {
+  return `Removed by ${who} · ${age}. Agents no longer use it.`;
+}
+
+/**
+ * A removal and a restore, each an entry of History's own: the entry's line,
+ * and what History says of it in place of a comparison.
+ */
+export const HISTORY_EVENTS = {
+  removed: {
+    reason: "Removed",
+    said: "Removed. Agents stopped using it, and it went under Deleted.",
+  },
+  restored: { reason: "Restored", said: "Brought back from Deleted." },
+} as const;
 
 export function waitingLine(who: string, removes: boolean): string {
   return removes
@@ -98,8 +135,16 @@ export function waitingLine(who: string, removes: boolean): string {
     : `${who} wants to change this.`;
 }
 
-export function changeFrom(who: string): string {
-  return `Change from ${who}`;
+export function changeFrom(who: string, newSkill: boolean): string {
+  return newSkill ? `New skill from ${who}` : `Change from ${who}`;
+}
+
+/** The review of a new skill: where it would apply, and the lock it keeps once accepted. */
+export const APPLIES_TO = "Applies to";
+export const ONCE_ACCEPTED = "Once accepted";
+
+export function whyLine(reason: string): string {
+  return `Why: ${reason}`;
 }
 
 /** What a version does besides its files, against the one before it. */
@@ -109,11 +154,9 @@ export function renamesTo(name: string): string {
   return `Renames it to ${name}.`;
 }
 
-export function movesBetween(
-  from: readonly string[],
-  to: readonly string[],
-): string {
-  return `Moves it from ${from.join(", ")} to ${to.join(", ")}.`;
+/** A move of where the skill applies, in the words its chip uses: "Moves it from All of acme to Everywhere." */
+export function movesBetween(from: string, to: string): string {
+  return `Moves it from ${from} to ${to}.`;
 }
 
 /** Where a waiting change was made: a team's computers or a person's own. */

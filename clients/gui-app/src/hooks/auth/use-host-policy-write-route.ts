@@ -1,4 +1,5 @@
 import { isRemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
+import { listedSandboxRows } from "@/lib/sandboxes/listed-sandbox-rows";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
 
@@ -44,7 +45,9 @@ export function useHostPolicyWriteRoute(
     entry.owner?.kind === "team";
   if (!teamSandbox) return { kind: "registry" };
   if (list === null) return { kind: "unknown" };
-  const row = list.sandboxes.find((sandbox) => sandbox.hostId === hostId);
+  const row = listedSandboxRows(list).find(
+    (sandbox) => sandbox.hostId === hostId,
+  );
   return row === undefined
     ? { kind: "denied" }
     : { kind: "sandbox", sandboxId: row.id };

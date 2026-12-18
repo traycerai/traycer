@@ -2,7 +2,8 @@ import { QUEUE_PAUSED_AFTER_ERROR_CODE } from "@traycer/protocol/host/agent/gui/
 import { isKnownInterviewDisplayToolName } from "@traycer/protocol/host/agent/gui/interview-tools";
 import { isRoutingCancellationNotice } from "@/stores/chats/hidden-transcript-notices";
 import { segmentContainsBlockId } from "@/stores/chats/segment-block-ids";
-import type { MessageSegment } from "@/stores/composer/chat-store";
+import { isCourierLine } from "@/components/courier/courier-lines";
+import type { ChatMessage, MessageSegment } from "@/stores/composer/chat-store";
 
 /**
  * # One long agent turn, drawn as several list items
@@ -165,6 +166,29 @@ const planBySegments = new WeakMap<
   AssistantTurnPartPlan
 >();
 
+/**
+ * Whether `segment` opens its own part when preceded by a drawn segment.
+ * Cutting before text bubbles and question cards keeps each bubble's hover
+ * actions isolated to its own `data-courier-row-box` row. Interview display
+ * tools are excluded (matching {@link alwaysDrawnSegment}) because the
+ * timeline suppresses them when the turn carries their interview, and an
+ * emitted cut missing from the timeline would stall later cuts in
+ * `assistantTurnPartIndexes`.
+ */
+function isTurnCutSegment(segment: MessageSegment): boolean {
+  if (segment.kind === "text") return true;
+  if (
+    segment.kind === "tool" &&
+    segment.request !== undefined &&
+    segment.request.secret === null &&
+    segment.request.input !== null &&
+    !isKnownInterviewDisplayToolName(segment.toolName)
+  ) {
+    return true;
+  }
+  return segment.kind === "interview" && segment.status !== "streaming";
+}
+
 function assistantTurnPartPlan(
   segments: ReadonlyArray<MessageSegment>,
 ): AssistantTurnPartPlan {
@@ -176,7 +200,7 @@ function assistantTurnPartPlan(
   let drawnBefore = false;
   for (let at = 0; at < segments.length; at += 1) {
     const segment = segments[at];
-    if (segment.kind === "text") {
+    if (isTurnCutSegment(segment)) {
       if (drawnBefore) {
         cuts.push(segment.id);
         ranges.push({ from, to: at });
@@ -185,7 +209,12 @@ function assistantTurnPartPlan(
       drawnBefore = true;
       continue;
     }
-    if (alwaysDrawnSegment(segment)) drawnBefore = true;
+    // A line naming the chats a bot messaged or the documents it changed is
+    // drawn above its turn's first part (`CourierTimelineRow`), and so starts
+    // no part of its own.
+    if (alwaysDrawnSegment(segment) && !isCourierLine(segment)) {
+      drawnBefore = true;
+    }
   }
   ranges.push({ from, to: segments.length });
   const plan: AssistantTurnPartPlan = { cuts, ranges };
@@ -239,4 +268,30 @@ export function assistantTurnPartIndexOfSegment(
     0,
     ranges.findIndex((range) => at >= range.from && at < range.to),
   );
+}
+
+/**
+ * The key of the part of `message`, whose part 0 is `ownerKey`, that now
+ * draws the segment a saved part key `savedKey` hangs off, when that is
+ * another part: a line that came to lead the turn starts no part of its own,
+ * so a part once cut after it is part of the first one now. `null` when the
+ * key names no part of this turn, the turn no longer carries the segment, or
+ * the part is unchanged.
+ */
+export function movedAssistantTurnPartKey(
+  savedKey: string,
+  ownerKey: string,
+  message: ChatMessage,
+): string | null {
+  if (message.role !== "assistant") return null;
+  if (!savedKey.startsWith(`${ownerKey}#`)) return null;
+  const segmentId = savedKey.slice(ownerKey.length + 1);
+  const { segments } = message;
+  if (!segments.some((segment) => segment.id === segmentId)) return null;
+  const key = assistantTurnPartKey(
+    ownerKey,
+    assistantTurnPartCuts(segments),
+    assistantTurnPartIndexOfSegment(segments, segmentId),
+  );
+  return key === savedKey ? null : key;
 }

@@ -1331,6 +1331,12 @@ describe("the Labels panel in a task's menu", () => {
         "bug",
         "You already have a label named “Bug”.",
       ],
+      [
+        "a name the person uses, with an accent",
+        "BÜG",
+        "You already have a label named “Bug”.",
+      ],
+      ["a system label's name with an accent", "ÍMPORTED", SYSTEM_NAME_REFUSAL],
     ] as const)("%s on a new label", async (_title, typed, message) => {
       const user = openPanel(EDITOR);
       const form = await openNewLabelEditor(user);
@@ -1340,6 +1346,44 @@ describe("the Labels panel in a task's menu", () => {
       expect(within(form).getByRole("alert").textContent).toBe(message);
       expect(state.command).not.toHaveBeenCalled();
       expect(editorForm("New label")).toBe(form);
+    });
+
+    describe("beside labels named with an emoji", () => {
+      beforeEach(() => {
+        seedLabels(
+          [ownLabel("butterfly", "🦋", BLUE), ownLabel("bug", "🐛 bugs", RED)],
+          [],
+        );
+      });
+
+      it.each([["🐼"], ["🚀 bugs"]])(
+        "takes %s, which differs from them by an emoji only",
+        async (typed) => {
+          hostTakesCommands();
+          const user = openPanel(EDITOR);
+          const form = await openNewLabelEditor(user);
+
+          await user.type(nameField(form), `${typed}{Enter}`);
+
+          expect(commands()[0]).toMatchObject({
+            kind: "catalog",
+            command: { operation: "create", name: typed },
+          });
+          expect(screen.queryByRole("alert")).toBeNull();
+        },
+      );
+
+      it("refuses 🐛 BUGS, which differs from theirs by case only", async () => {
+        const user = openPanel(EDITOR);
+        const form = await openNewLabelEditor(user);
+
+        await user.type(nameField(form), "🐛 BUGS{Enter}");
+
+        expect(within(form).getByRole("alert").textContent).toBe(
+          "You already have a label named “🐛 bugs”.",
+        );
+        expect(state.command).not.toHaveBeenCalled();
+      });
     });
 
     it("withdraws its refusal as soon as the name changes", async () => {

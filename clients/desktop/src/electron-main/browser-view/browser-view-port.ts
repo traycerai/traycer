@@ -343,6 +343,7 @@ export interface BrowserViewWebContents {
   stopFindInPage(action: "clearSelection"): void;
   getZoomFactor(): number;
   setZoomFactor(factor: number): void;
+  invalidate(): void;
   setBackgroundThrottling(allowed: boolean): void;
   setDevToolsWebContents(webContents: BrowserViewDevToolsWebContents): void;
   openDevTools(options: BrowserViewOpenDevToolsOptions): void;

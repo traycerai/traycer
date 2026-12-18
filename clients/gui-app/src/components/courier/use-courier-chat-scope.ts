@@ -1,4 +1,5 @@
 import { useMemo } from "react";
+import { displayTitle } from "@/lib/display-title";
 import { useShallow } from "zustand/react/shallow";
 import type { CourierChatScope } from "@/components/courier/courier-chat-scope";
 import { useHostNegotiatedMethodVersions } from "@/hooks/host/use-host-negotiated-method-version";
@@ -64,6 +65,23 @@ export function useCourierChatScopeValue(
   }, [chatId, facts, messageInput, sessionHostId, taskId, versions]);
 }
 
+/**
+ * The display name of the bot owning `chatId` (or the parent bot for a
+ * thread), or `null` while `chatId` is not loaded in `s`.
+ */
+export function courierBotNameOf(
+  s: OpenEpicState,
+  chatId: string,
+): string | null {
+  const chats = s.chats.byId;
+  if (!Object.hasOwn(chats, chatId)) return null;
+  const chat = chats[chatId];
+  const botChatId = chat.threadOf ?? chatId;
+  const bot = Object.hasOwn(chats, botChatId) ? chats[botChatId] : null;
+  const botTitle = bot === null || bot.title.length === 0 ? null : bot.title;
+  return botTitle ?? BOT_NAME_FALLBACK;
+}
+
 function botFactsOf(
   s: OpenEpicState,
   chatId: string,
@@ -79,7 +97,7 @@ function botFactsOf(
   const botTitle = bot === null || bot.title.length === 0 ? null : bot.title;
   return {
     botChatId,
-    botName: botTitle ?? BOT_NAME_FALLBACK,
+    botName: bot === null ? BOT_NAME_FALLBACK : displayTitle(bot.title, "bot"),
     botTitle,
     botHostId: (bot ?? chat).hostId ?? sessionHostId,
     settledBot:

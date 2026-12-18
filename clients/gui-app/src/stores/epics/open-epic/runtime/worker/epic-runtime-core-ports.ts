@@ -26,7 +26,7 @@ import {
  * copy.
  */
 import type { SendOutcome } from "@traycer-clients/shared/replica-runtime/adapter";
-import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
+import type { CompatibleChatRecordSummary } from "@traycer/protocol/host/epic/chat-records";
 import {
   createChatThreadSchema,
   type CreateChatThread,
@@ -181,10 +181,7 @@ export interface EpicRuntimeCorePortSource {
     artifactId: string,
     need: ArtifactPublishedSeqDemand | null,
   ): void;
-  renameArtifact(artifactId: string, nextTitle: string): boolean;
-  deleteArtifact(artifactId: string): boolean;
   /** MAY THROW for an illegal move - the caller turns that into an error result. */
-  reparentArtifact(artifactId: string, newParentId: string | null): boolean;
   beginRenameMutation(nodeId: string, nextTitle: string): string | null;
   beginEpicTitleMutation(nextTitle: string): string | null;
   beginReparentMutation(
@@ -213,7 +210,7 @@ export interface EpicRuntimeCorePortSource {
    */
   readWriteCommandIntent(intent: unknown): EpicWriteCommandIntent | null;
   applyChatRecords(
-    records: readonly ChatRecordSummaryV17[],
+    records: readonly CompatibleChatRecordSummary[],
     issuedAtSeq: number | null,
   ): void;
   applyChatRecordTouches(patches: readonly RecordListRecencyPatch[]): void;
@@ -231,13 +228,11 @@ export interface EpicRuntimeCorePortSource {
   republishRecordsForCurrentUser(): void;
   reprojectForViewerChange(): void;
   discardUnsyncedEdits(): void;
-  requestFreshSnapshot(): void;
+  requestFreshSnapshot(hostChanged: boolean): void;
   retryMigration(): void;
   retryChatMigration(): void;
   retryWriteCommand(commandId: string): void;
   discardWriteCommand(commandId: string): void;
-  encodeRootState(): Promise<Uint8Array>;
-  applyRootUpdate(update: Uint8Array, asLocalEdit: boolean): Promise<boolean>;
   detachTransport(): void;
   dispose(): void;
 }
@@ -268,6 +263,8 @@ function readPendingChatCreation(value: unknown): PendingChatCreation | null {
   if (ownerUserId !== null && typeof ownerUserId !== "string") return null;
   const thread = readPendingThread(Reflect.get(value, "thread"));
   if (thread === null) return null;
+  const harnessId: unknown = Reflect.get(value, "harnessId");
+  if (harnessId !== undefined && typeof harnessId !== "string") return null;
   return {
     chatId,
     hostId,
@@ -275,6 +272,7 @@ function readPendingChatCreation(value: unknown): PendingChatCreation | null {
     title,
     ownerUserId,
     ...(thread === undefined ? {} : { thread }),
+    ...(harnessId === undefined ? {} : { harnessId }),
   };
 }
 
@@ -1023,33 +1021,6 @@ export function buildEpicRuntimeCorePorts(
        */
       apply: (mutation) => {
         switch (mutation.kind) {
-          case "rename-artifact":
-            return {
-              kind: "rename-artifact",
-              value: {
-                changed: source.renameArtifact(
-                  mutation.request.artifactId,
-                  mutation.request.title,
-                ),
-              },
-            };
-          case "delete-artifact":
-            return {
-              kind: "delete-artifact",
-              value: {
-                changed: source.deleteArtifact(mutation.request.artifactId),
-              },
-            };
-          case "reparent-artifact":
-            return {
-              kind: "reparent-artifact",
-              value: {
-                changed: source.reparentArtifact(
-                  mutation.request.artifactId,
-                  mutation.request.newParentId,
-                ),
-              },
-            };
           case "begin-rename":
             return {
               kind: "begin-rename",
@@ -1147,11 +1118,6 @@ export function buildEpicRuntimeCorePorts(
     },
     chatCreations: {
       read: () => source.readPendingChatCreations(),
-    },
-    root: {
-      encode: () => source.encodeRootState(),
-      apply: (update, asLocalEdit) =>
-        source.applyRootUpdate(update, asLocalEdit),
     },
     // The core's documented shutdown order, mapped onto the runtime's two
     // teardown members: the core stops serving, then the transport closes,
@@ -1281,7 +1247,7 @@ function applyControlCommand(
       source.reprojectForViewerChange();
       return;
     case "request-fresh-snapshot":
-      source.requestFreshSnapshot();
+      source.requestFreshSnapshot(command.payload.hostChanged === true);
       return;
     case "retry-migration":
       source.retryMigration();

@@ -1,3 +1,4 @@
+import { sandboxOperationFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   HOST_SANDBOX_STATES,
@@ -9,6 +10,7 @@ import {
   sandboxCardActions,
   sandboxFrozenLine,
   sandboxGuestConfigFailure,
+  sandboxHeaderFailureLine,
   sandboxIdleLine,
   sandboxBilledPriceField,
   sandboxOperationalLine,
@@ -261,6 +263,29 @@ describe("sandboxStateLine", () => {
     );
   });
 
+  it("says the image failed verification, with no retry promise, for a create and a refused start", () => {
+    expect(
+      sandboxStateLine(
+        "failed",
+        summaryOf({ failureCode: "firecracker-node-template-mismatch" }),
+      ),
+    ).toBe(
+      "The sandbox image failed verification. It couldn't start. · SBX-0512.",
+    );
+    expect(
+      sandboxStateLine(
+        "stopped",
+        summaryOf({ failureCode: "start:firecracker-node-template-mismatch" }),
+      ),
+    ).toBe("The sandbox image failed verification. The sandbox was stopped.");
+    expect(
+      sandboxStateLine(
+        "stopped",
+        summaryOf({ failureCode: "firecracker-node-template-mismatch" }),
+      ),
+    ).toBe("The sandbox image failed verification. The sandbox was stopped.");
+  });
+
   it("keeps the plain stopped line for a stopped row with no failure code", () => {
     const plain = sandboxStateLine("stopped", null);
     expect(plain).toBe(
@@ -281,6 +306,35 @@ describe("sandboxStateLine", () => {
       "Failed to start · The sandbox needs an update to open its saved agents. · SBX-0430.",
     );
   });
+
+  it.each([
+    {
+      label: "with the terminal operation",
+      operation: sandboxOperationFixture({
+        fromState: "starting",
+        state: "stopped",
+        outcomeCause: "failure",
+        outcomeDetail: "capacity-wait-cancelled",
+      }),
+    },
+    { label: "without operation enrichment", operation: null },
+  ] as const)(
+    "does not show a cancelled capacity wait as a failed start $label",
+    ({ operation }) => {
+      const summary = summaryOf({
+        state: "stopped",
+        failureCode: "capacity-wait-cancelled",
+        operation,
+      });
+      const stoppedLine =
+        "Stopped. Disk kept, processes ended. Start boots it again; shells marked relaunch-on-restart come back.";
+
+      expect(sandboxStateLine("stopped", summary)).toBe(stoppedLine);
+      expect(
+        sandboxHeaderFailureLine({ state: "stopped", frozen: false, summary }),
+      ).toBeNull();
+    },
+  );
 
   it("says just Sandbox for a state it does not know", () => {
     expect(sandboxStateLine(null, null)).toBe("Sandbox");

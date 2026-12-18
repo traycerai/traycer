@@ -112,6 +112,50 @@ describe("nextHandoffTransition", () => {
     });
   });
 
+  describe.each(["pending", "waitingProjection"] as const)(
+    "while the handoff is %s",
+    (status) => {
+      const named = makeHandoff({ status, messageId: "message-1" });
+
+      it("consumes without sending once the delivery view names its message, even when nothing can act", () => {
+        const ctx = makeCtx({ canAct: false, deliveryMessageId: "message-1" });
+        expect(nextHandoffTransition(named, ctx)).toEqual({
+          kind: "consume",
+          clientActionId: null,
+        });
+      });
+
+      it("waits when the snapshot is not loaded or the delivery view names another message", () => {
+        expect(
+          nextHandoffTransition(
+            named,
+            makeCtx({ snapshotLoaded: false, deliveryMessageId: "message-1" }),
+          ),
+        ).toEqual({ kind: "noop" });
+        expect(
+          nextHandoffTransition(
+            named,
+            makeCtx({ deliveryMessageId: "message-2" }),
+          ),
+        ).toEqual({ kind: "noop" });
+      });
+
+      it("waits for an imported pending message even when the delivery view names it", () => {
+        const imported = makeHandoff({
+          status,
+          messageId: "message-1",
+          importedPending: true,
+        });
+        expect(
+          nextHandoffTransition(
+            imported,
+            makeCtx({ deliveryMessageId: "message-1" }),
+          ),
+        ).toEqual({ kind: "noop" });
+      });
+    },
+  );
+
   it("still sends when waitingChat and the delivery view names a DIFFERENT message", () => {
     const handoff = makeHandoff({
       status: "waitingChat",
@@ -119,6 +163,34 @@ describe("nextHandoffTransition", () => {
     });
     const ctx = makeCtx({ deliveryMessageId: "message-2" });
     expect(nextHandoffTransition(handoff, ctx)).toEqual({ kind: "send" });
+  });
+
+  it("consumes with no send when waitingChat and the message is already in messages, even if delivery moved on and cannot act", () => {
+    const handoff = makeHandoff({
+      status: "waitingChat",
+      messageId: "message-1",
+    });
+    const message: Message = {
+      role: "user",
+      messageId: "message-1",
+      sender: { type: "user", userId: "owner-1" },
+      message: {
+        kind: "user",
+        content: CONTENT,
+        browserAnnotations: [],
+      },
+      timestamp: 1000,
+      sessionAnchor: null,
+    };
+    const ctx = makeCtx({
+      canAct: false,
+      deliveryMessageId: "message-2",
+      messages: [message],
+    });
+    expect(nextHandoffTransition(handoff, ctx)).toEqual({
+      kind: "consume",
+      clientActionId: null,
+    });
   });
 
   it("consume when handoff is sending and the action is accepted", () => {

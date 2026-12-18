@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type {
-  UpdateChatRunSettingsRequestV12,
+  UpdateChatRunSettingsRequestV13,
   UpdateChatRunSettingsResponse,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import { appLogger } from "@/lib/logger";
@@ -12,8 +12,8 @@ import {
 
 function makeRequest(
   chatId: string,
-  overrides: Partial<UpdateChatRunSettingsRequestV12>,
-): UpdateChatRunSettingsRequestV12 {
+  overrides: Partial<UpdateChatRunSettingsRequestV13>,
+): UpdateChatRunSettingsRequestV13 {
   return {
     epicId: "epic-1",
     chatId,
@@ -48,7 +48,7 @@ describe("enqueuePersistChatRunSettings", () => {
     const mutateAsync = vi
       .fn<
         (
-          params: UpdateChatRunSettingsRequestV12,
+          params: UpdateChatRunSettingsRequestV13,
         ) => Promise<UpdateChatRunSettingsResponse>
       >()
       .mockImplementationOnce(async () => {
@@ -100,7 +100,7 @@ describe("enqueuePersistChatRunSettings", () => {
     const mutateAsync = vi
       .fn<
         (
-          params: UpdateChatRunSettingsRequestV12,
+          params: UpdateChatRunSettingsRequestV13,
         ) => Promise<UpdateChatRunSettingsResponse>
       >()
       .mockResolvedValue({ updated: true });
@@ -160,7 +160,7 @@ describe("enqueuePersistChatRunSettings", () => {
     const mutateAsync = vi
       .fn<
         (
-          params: UpdateChatRunSettingsRequestV12,
+          params: UpdateChatRunSettingsRequestV13,
         ) => Promise<UpdateChatRunSettingsResponse>
       >()
       .mockImplementation((params) => {
@@ -180,7 +180,7 @@ describe("enqueuePersistChatRunSettings", () => {
     const mutateAsync = vi
       .fn<
         (
-          params: UpdateChatRunSettingsRequestV12,
+          params: UpdateChatRunSettingsRequestV13,
         ) => Promise<UpdateChatRunSettingsResponse>
       >()
       .mockRejectedValue(unsupportedError());
@@ -207,7 +207,7 @@ describe("enqueuePersistChatRunSettings", () => {
     const mutateAsync = vi
       .fn<
         (
-          params: UpdateChatRunSettingsRequestV12,
+          params: UpdateChatRunSettingsRequestV13,
         ) => Promise<UpdateChatRunSettingsResponse>
       >()
       .mockRejectedValue(failure);
@@ -226,7 +226,7 @@ describe("enqueuePersistChatRunSettings", () => {
     const mutateAsync = vi
       .fn<
         (
-          params: UpdateChatRunSettingsRequestV12,
+          params: UpdateChatRunSettingsRequestV13,
         ) => Promise<UpdateChatRunSettingsResponse>
       >()
       .mockImplementationOnce(() => {
@@ -265,7 +265,7 @@ describe("enqueuePersistChatRunSettings", () => {
     const mutateAsync = vi
       .fn<
         (
-          params: UpdateChatRunSettingsRequestV12,
+          params: UpdateChatRunSettingsRequestV13,
         ) => Promise<UpdateChatRunSettingsResponse>
       >()
       .mockRejectedValueOnce(failure)
@@ -289,7 +289,7 @@ describe("enqueuePersistChatRunSettings", () => {
     const mutateAsync = vi
       .fn<
         (
-          params: UpdateChatRunSettingsRequestV12,
+          params: UpdateChatRunSettingsRequestV13,
         ) => Promise<UpdateChatRunSettingsResponse>
       >()
       .mockResolvedValue({ updated: true });
@@ -307,7 +307,7 @@ describe("enqueuePersistChatRunSettings", () => {
     const mutateAsync = vi
       .fn<
         (
-          params: UpdateChatRunSettingsRequestV12,
+          params: UpdateChatRunSettingsRequestV13,
         ) => Promise<UpdateChatRunSettingsResponse>
       >()
       .mockImplementationOnce(async () => {

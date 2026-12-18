@@ -2,29 +2,29 @@
  * Store integration for Phase 1.1's optimistic metadata overlay
  * (`beginRenameMutation` / `beginEpicTitleMutation` / `beginReparentMutation`
  * / `retirePendingMutation`). Drives a REAL `createOpenEpicStore` session
- * against a real Y.Doc - the same `newSession()` shape as
- * `epic-projector.test.ts` - so these assert the published projection, not a
+ * served over the lanes - so these assert the published projection, not a
  * mocked stand-in for it.
  */
 import { describe, expect, it, vi } from "vitest";
-import * as Y from "yjs";
-import { createArtifactInDocForTests } from "./projection-helpers-test-shims";
-import {
-  LOCAL_ORIGIN,
-  type EpicStreamClientFactory,
-} from "@/stores/epics/open-epic/store";
 import {
   openStoreForTest,
   type OpenedStoreForTest,
 } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import {
-  ensureMap,
-  getEpicMap,
-} from "@/stores/epics/open-epic/projection-helpers";
-import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
-import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
-import type { WirePermissionRole } from "@traycer/protocol/host/epic/unary-schemas";
-import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
+  answeringWorkspaceContext,
+  createLaneSessionDriver,
+  emptyWorkspaceContext,
+  laneArtifactRecord,
+  laneTask,
+  listedChatRecord,
+  NO_LANE_STATE_CHANGES,
+  type LanePermissionRole,
+  type LaneSessionDriver,
+} from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import type {
+  ChatRecordSummaryStreamV112,
+  ChatRecordSummaryV17,
+} from "@traycer/protocol/host/epic/chat-records";
 import {
   createMetadataOverlayStore,
   type MetadataOverlaySources,
@@ -69,9 +69,10 @@ function metadataOverlayFixture() {
   return { store: createMetadataOverlayStore(sources), reconciled, scheduled };
 }
 
-function chatRecord(
-  overrides: Partial<ChatRecordSummaryV17>,
-): ChatRecordSummaryV17 {
+type ListedRow = ChatRecordSummaryV17 &
+  Pick<ChatRecordSummaryStreamV112, "publicId" | "ownerEpoch">;
+
+function chatRecord(overrides: Partial<ListedRow>): ListedRow {
   return {
     chatId: "c",
     ownerUserId: "user-a",
@@ -91,112 +92,115 @@ function chatRecord(
     docResident: false,
     evicted: false,
     pendingMove: false,
+    publicId: null,
+    ownerEpoch: 0,
     ...overrides,
   };
 }
 
-/**
- * Seeds an UNTITLED chat directly (raw `title: ""`) - the shim's
- * `createArtifactInDocForTests` always seeds a non-empty placeholder title,
- * so an untitled row needs its own helper.
- */
-function createUntitledChatInDocForTests(doc: Y.Doc): string {
-  const id = crypto.randomUUID();
-  const now = Date.now();
-  doc.transact(() => {
-    const chats = ensureMap(getEpicMap(doc), "chats");
-    const entry = new Y.Map<unknown>();
-    entry.set("id", id);
-    entry.set("title", "");
-    entry.set("parentId", null);
-    entry.set("createdAt", now);
-    entry.set("updatedAt", now);
-    entry.set("messages", new Y.Array());
-    chats.set(id, entry);
-  }, LOCAL_ORIGIN);
-  return id;
+interface Session {
+  readonly handle: OpenedStoreForTest;
+  /** Serves a spec or ticket row on the records lane, titled "New <kind>". */
+  readonly addArtifact: (
+    kind: "spec" | "ticket",
+    parentId: string | null,
+  ) => Promise<string>;
+  /** Lists a chat row, titled `title`. */
+  readonly addChat: (title: string) => Promise<string>;
+  /** The records lane serves the row again, titled `title`, one revision on. */
+  readonly echoTitle: (id: string, title: string) => Promise<void>;
+  /** The records lane serves the task's own title. */
+  readonly setEpicTitle: (title: string) => Promise<void>;
 }
 
-function encodeBase64(bytes: Uint8Array): string {
-  return btoa(String.fromCharCode(...bytes));
-}
-
-function makeMeta(permissionRole: WirePermissionRole): SnapshotMetaEpic {
-  return {
-    schemaVersion: "1.0",
-    epicLight: {
-      id: "epic-test",
-      title: "Epic test",
-      initialUserPrompt: "",
-      ticketCount: 0,
-      specCount: 0,
-      storyCount: 0,
-      reviewCount: 0,
-      status: "open",
-      createdAt: 0,
-      updatedAt: 0,
-      createdBy: "u",
-      version: "1",
-    },
-    permissionRole,
-    repos: [],
-    workspaces: [],
-    repoMapping: [],
-    workspaceFolders: [],
-    unresolvedRepos: [],
-    hostStateVectorBase64: encodeBase64(Y.encodeStateVector(new Y.Doc())),
-  };
-}
-
-function newSession(permissionRole: WirePermissionRole | "supervisor"): {
-  handle: OpenedStoreForTest;
-  callbacks: EpicStreamCallbacks;
-} {
-  const captured: { value: EpicStreamCallbacks | null } = { value: null };
-  const factory: EpicStreamClientFactory = (_id, callbacks) => {
-    captured.value = callbacks;
-    return {
-      applyUpdate: () => undefined,
-      awareness: () => undefined,
-      applyArtifactRoomUpdate: () => undefined,
-      artifactRoomAwareness: () => undefined,
-      retryMigration: () => undefined,
-      close: () => undefined,
-    };
-  };
-  // The ONE blessed wiring: real host, real core, real composition, real
-  // bridge. `createOpenEpicStore` stopped constructing a runtime, so a suite
-  // that used to hand it a `streamClientFactory` has nothing to hand it - the
-  // factories go to the composition instead. `handle.doc` keeps working
-  // because this harness built the runtime in THIS thread and exposes its
-  // live doc as a getter.
+function newSession(permissionRole: LanePermissionRole): Session {
+  const driver: LaneSessionDriver = createLaneSessionDriver({
+    unaries: answeringWorkspaceContext(
+      emptyWorkspaceContext({
+        epicId: "epic-test",
+        title: "Epic test",
+        permissionRole,
+      }),
+    ),
+    onLanesOpened: null,
+  });
   const handle = openStoreForTest({
     epicId: "epic-test",
     userId: null,
-    factories: {
-      streamClientFactory: factory,
-      // No lane stream clients in this suite - the legacy @1 arm, which is
-      // what these tests drive.
-      laneSelection: null,
-    },
+    factories: driver.factories,
     writeCommand: null,
   });
-  if (captured.value === null) throw new Error("factory not invoked");
-  const seed = Y.encodeStateAsUpdate(new Y.Doc());
-  // `"supervisor"` stands for a role nothing recognises: it never parses on the
-  // wire, so the snapshot is handed to the callback the way a decoder that let
-  // it through would.
-  captured.value.onSnapshot(
-    Object.assign(makeMeta("editor"), { permissionRole }),
-    seed,
-  );
-  return { handle, callbacks: captured.value };
+  driver.serve(laneTask({ title: "Epic test", permissionRole }));
+  const kinds = new Map<string, "spec" | "ticket">();
+  const parents = new Map<string, string | null>();
+  const revisions = new Map<string, number>();
+  let metaRevision = 0;
+  const deliver = async (id: string, title: string): Promise<void> => {
+    const kind = kinds.get(id);
+    const parentId = parents.get(id);
+    if (kind === undefined || parentId === undefined) {
+      throw new Error("unknown artifact");
+    }
+    const revision = (revisions.get(id) ?? 0) + 1;
+    revisions.set(id, revision);
+    driver.deliverStateDelta({
+      ...NO_LANE_STATE_CHANGES,
+      artifactUpserts: [
+        laneArtifactRecord(
+          kind === "ticket"
+            ? { id, kind, title, parentId, revision, status: 0 }
+            : { id, kind, title, parentId, revision },
+        ),
+      ],
+    });
+    await handle.flush();
+  };
+  return {
+    handle,
+    addArtifact: async (kind, parentId) => {
+      const id = `${kind}-${crypto.randomUUID()}`;
+      kinds.set(id, kind);
+      parents.set(id, parentId);
+      await deliver(id, `New ${kind}`);
+      return id;
+    },
+    addChat: async (title) => {
+      const chatId = `chat-${crypto.randomUUID()}`;
+      handle.store.getState().applyChatRecords(
+        [
+          {
+            ...listedChatRecord({
+              chatId,
+              title,
+              parentChatId: null,
+              ownerUserId: "user-a",
+              originHostId: "host-1",
+              docResident: true,
+            }),
+          },
+        ],
+        null,
+      );
+      await handle.flush();
+      return chatId;
+    },
+    echoTitle: deliver,
+    setEpicTitle: async (title) => {
+      metaRevision += 1;
+      driver.deliverStateDelta({
+        ...NO_LANE_STATE_CHANGES,
+        epicMeta: { revision: metaRevision, meta: { title, updatedAt: 1000 } },
+      });
+      await handle.flush();
+    },
+  };
 }
 
 describe("beginRenameMutation", () => {
   it("shows the optimistic title synchronously, before any RPC settles", async () => {
-    const { handle } = newSession("editor");
-    const id = createArtifactInDocForTests(handle.doc, "spec", null);
+    const session = newSession("editor");
+    const { handle } = session;
+    const id = await session.addArtifact("spec", null);
 
     const requestId = await handle.store
       .getState()
@@ -213,8 +217,9 @@ describe("beginRenameMutation", () => {
   });
 
   it("retiring as FAILED deletes the entry and reveals the authoritative value", async () => {
-    const { handle } = newSession("editor");
-    const id = createArtifactInDocForTests(handle.doc, "spec", null);
+    const session = newSession("editor");
+    const { handle } = session;
+    const id = await session.addArtifact("spec", null);
     const requestId = await handle.store
       .getState()
       .beginRenameMutation(id, "Renamed live");
@@ -232,8 +237,9 @@ describe("beginRenameMutation", () => {
   });
 
   it("retiring as LANDED, with no doc echo yet, keeps showing the acked target (the row IS the projection, not stale)", async () => {
-    const { handle } = newSession("editor");
-    const id = createArtifactInDocForTests(handle.doc, "spec", null);
+    const session = newSession("editor");
+    const { handle } = session;
+    const id = await session.addArtifact("spec", null);
     const requestId = await handle.store
       .getState()
       .beginRenameMutation(id, "Renamed live");
@@ -253,8 +259,9 @@ describe("beginRenameMutation", () => {
   });
 
   it("no-ops against the DISPLAYED value, not the chain baseline - renaming back to the original while a landed rename awaits its echo stamps a real entry", async () => {
-    const { handle } = newSession("editor");
-    const id = createArtifactInDocForTests(handle.doc, "spec", null);
+    const session = newSession("editor");
+    const { handle } = session;
+    const id = await session.addArtifact("spec", null);
     const first = await handle.store.getState().beginRenameMutation(id, "B");
     if (first === null) throw new Error("expected a request id");
     await handle.store.getState().retirePendingMutation(first, "landed");
@@ -275,24 +282,17 @@ describe("beginRenameMutation", () => {
   });
 
   it("once the doc echoes a landed mutation's target, the chain goes dead and is swept from the map", async () => {
-    const { handle } = newSession("editor");
-    const id = createArtifactInDocForTests(handle.doc, "spec", null);
+    const session = newSession("editor");
+    const { handle } = session;
+    const id = await session.addArtifact("spec", null);
     const requestId = await handle.store
       .getState()
       .beginRenameMutation(id, "Renamed live");
     if (requestId === null) throw new Error("expected a request id");
     await handle.store.getState().retirePendingMutation(requestId, "landed");
 
-    // Simulate the doc echoing the host's own write of the acked value.
-    const rawArtifactsMap = handle.doc.getMap("epic").get("artifacts");
-    if (!(rawArtifactsMap instanceof Y.Map)) throw new Error("expected map");
-    const artifactsMap: Y.Map<unknown> = rawArtifactsMap;
-    const rawEntry = artifactsMap.get(id);
-    if (!(rawEntry instanceof Y.Map)) throw new Error("expected entry");
-    const entry: Y.Map<unknown> = rawEntry;
-    handle.doc.transact(() => {
-      entry.set("title", "Renamed live");
-    });
+    // The records lane echoes the host's own write of the acked value.
+    await session.echoTitle(id, "Renamed live");
 
     expect(handle.store.getState().artifacts.byId[id].title).toBe(
       "Renamed live",
@@ -306,7 +306,8 @@ describe("beginRenameMutation", () => {
   });
 
   it("retiring an unknown requestId is a no-op that returns false", async () => {
-    const { handle } = newSession("editor");
+    const session = newSession("editor");
+    const { handle } = session;
 
     expect(
       await handle.store.getState().retirePendingMutation("ghost", "failed"),
@@ -315,8 +316,9 @@ describe("beginRenameMutation", () => {
   });
 
   it("a chat (registry-backed row shape) also gets the optimistic overlay", async () => {
-    const { handle } = newSession("editor");
-    const chatId = createArtifactInDocForTests(handle.doc, "chat", null);
+    const session = newSession("editor");
+    const { handle } = session;
+    const chatId = await session.addChat("New agent");
 
     const requestId = await handle.store
       .getState()
@@ -330,8 +332,9 @@ describe("beginRenameMutation", () => {
   });
 
   it("baseline comes from the RAW union row, not the tree's display fallback - an UNTITLED row's rename applies", async () => {
-    const { handle } = newSession("editor");
-    const chatId = createUntitledChatInDocForTests(handle.doc);
+    const session = newSession("editor");
+    const { handle } = session;
+    const chatId = await session.addChat("");
     // The tree carries an "Untitled ..." display fallback for empty titles;
     // the raw row title is still "".
     expect(handle.store.getState().chats.byId[chatId].title).toBe("");
@@ -349,8 +352,9 @@ describe("beginRenameMutation", () => {
   });
 
   it("a second begin on the same node chains off the FIRST mutation's baseline, and survives retiring the first as LANDED", async () => {
-    const { handle } = newSession("editor");
-    const id = createArtifactInDocForTests(handle.doc, "spec", null);
+    const session = newSession("editor");
+    const { handle } = session;
+    const id = await session.addArtifact("spec", null);
     const first = await handle.store.getState().beginRenameMutation(id, "B");
     if (first === null) throw new Error("expected a request id");
     const second = await handle.store.getState().beginRenameMutation(id, "C");
@@ -370,30 +374,21 @@ describe("beginRenameMutation", () => {
     // The doc now echoes the host's write of "B" - the row moves off the
     // ORIGINAL baseline ("New spec") but lands on the chain's own (now
     // landed) first target, so the still-pending second entry still applies.
-    const rawArtifactsMap = handle.doc.getMap("epic").get("artifacts");
-    if (!(rawArtifactsMap instanceof Y.Map)) throw new Error("expected map");
-    const artifactsMap: Y.Map<unknown> = rawArtifactsMap;
-    const rawEntry = artifactsMap.get(id);
-    if (!(rawEntry instanceof Y.Map)) throw new Error("expected entry");
-    const entry: Y.Map<unknown> = rawEntry;
-    handle.doc.transact(() => {
-      entry.set("title", "B");
-    });
+    await session.echoTitle(id, "B");
     expect(handle.store.getState().artifacts.byId[id].title).toBe("C");
 
     // Finally the second's own RPC acks too and the doc echoes it - the
     // chain is now fully landed and caught up, so it goes dead.
     await handle.store.getState().retirePendingMutation(second, "landed");
-    handle.doc.transact(() => {
-      entry.set("title", "C");
-    });
+    await session.echoTitle(id, "C");
     expect(handle.store.getState().artifacts.byId[id].title).toBe("C");
     handle.dispose();
   });
 
   it("shows the LAST-STAMPED target when the NEWER entry acks first, not the older still-pending one - an out-of-order ACK must not walk the display backward", async () => {
-    const { handle } = newSession("editor");
-    const id = createArtifactInDocForTests(handle.doc, "spec", null);
+    const session = newSession("editor");
+    const { handle } = session;
+    const id = await session.addArtifact("spec", null);
     const first = await handle.store.getState().beginRenameMutation(id, "B");
     if (first === null) throw new Error("expected a request id");
     const second = await handle.store.getState().beginRenameMutation(id, "C");
@@ -415,8 +410,9 @@ describe("beginRenameMutation", () => {
   });
 
   it("marks the node's rename in flight until a FAILED retire has revealed the authoritative title", async () => {
-    const { handle } = newSession("editor");
-    const id = createArtifactInDocForTests(handle.doc, "spec", null);
+    const session = newSession("editor");
+    const { handle } = session;
+    const id = await session.addArtifact("spec", null);
     expect(isRenameInFlight("epic-test", id)).toBe(false);
 
     const requestId = await handle.store
@@ -433,8 +429,9 @@ describe("beginRenameMutation", () => {
   });
 
   it("releases the in-flight mark on a LANDED retire, the acked title being the host's", async () => {
-    const { handle } = newSession("editor");
-    const id = createArtifactInDocForTests(handle.doc, "spec", null);
+    const session = newSession("editor");
+    const { handle } = session;
+    const id = await session.addArtifact("spec", null);
     const requestId = await handle.store
       .getState()
       .beginRenameMutation(id, "Renamed live");
@@ -450,8 +447,9 @@ describe("beginRenameMutation", () => {
   });
 
   it("lets a stored viewer rename: a viewer role reads as editor", async () => {
-    const { handle } = newSession("viewer");
-    const id = createArtifactInDocForTests(handle.doc, "spec", null);
+    const session = newSession("viewer");
+    const { handle } = session;
+    const id = await session.addArtifact("spec", null);
 
     const requestId = await handle.store
       .getState()
@@ -468,9 +466,10 @@ describe("beginRenameMutation", () => {
     handle.dispose();
   });
 
-  it("returns null for a role nothing recognises - it grants no access", async () => {
-    const { handle } = newSession("supervisor");
-    const id = createArtifactInDocForTests(handle.doc, "spec", null);
+  it("returns null when the task states no access role - it grants no access", async () => {
+    const session = newSession(null);
+    const { handle } = session;
+    const id = await session.addArtifact("spec", null);
 
     expect(
       await handle.store.getState().beginRenameMutation(id, "Nope"),
@@ -481,8 +480,9 @@ describe("beginRenameMutation", () => {
   });
 
   it("returns null when the requested title already equals the current value", async () => {
-    const { handle } = newSession("editor");
-    const id = createArtifactInDocForTests(handle.doc, "spec", null);
+    const session = newSession("editor");
+    const { handle } = session;
+    const id = await session.addArtifact("spec", null);
 
     expect(
       await handle.store.getState().beginRenameMutation(id, "New spec"),
@@ -491,7 +491,8 @@ describe("beginRenameMutation", () => {
   });
 
   it("returns null for an unknown nodeId", async () => {
-    const { handle } = newSession("editor");
+    const session = newSession("editor");
+    const { handle } = session;
 
     expect(
       await handle.store.getState().beginRenameMutation("ghost", "Anything"),
@@ -502,10 +503,9 @@ describe("beginRenameMutation", () => {
 
 describe("beginEpicTitleMutation", () => {
   it("shows the optimistic title in epic.title synchronously", async () => {
-    const { handle } = newSession("editor");
-    handle.doc.transact(() => {
-      handle.doc.getMap("epic").set("title", "Original epic title");
-    });
+    const session = newSession("editor");
+    const { handle } = session;
+    await session.setEpicTitle("Original epic title");
 
     const requestId = await handle.store
       .getState()
@@ -517,10 +517,9 @@ describe("beginEpicTitleMutation", () => {
   });
 
   it("returns null when the value already matches", async () => {
-    const { handle } = newSession("editor");
-    handle.doc.transact(() => {
-      handle.doc.getMap("epic").set("title", "Same title");
-    });
+    const session = newSession("editor");
+    const { handle } = session;
+    await session.setEpicTitle("Same title");
 
     expect(
       await handle.store.getState().beginEpicTitleMutation("Same title"),
@@ -531,9 +530,10 @@ describe("beginEpicTitleMutation", () => {
 
 describe("beginReparentMutation", () => {
   it("moves the node in the published tree", async () => {
-    const { handle } = newSession("editor");
-    const parent = createArtifactInDocForTests(handle.doc, "spec", null);
-    const child = createArtifactInDocForTests(handle.doc, "ticket", null);
+    const session = newSession("editor");
+    const { handle } = session;
+    const parent = await session.addArtifact("spec", null);
+    const child = await session.addArtifact("ticket", null);
 
     const requestId = await handle.store
       .getState()
@@ -547,18 +547,15 @@ describe("beginReparentMutation", () => {
   });
 
   it("stale-parent case: a row whose RAW parentId points at a deleted node (tree promotes it to root) still reparents optimistically", async () => {
-    const { handle } = newSession("editor");
+    const session = newSession("editor");
+    const { handle } = session;
     // The raw doc parentId names a node that was never created - the tree
     // projector's `resolveEffectiveParent` cannot resolve it and promotes
     // this row to root, but the ARTIFACT'S OWN raw `parentId` field still
     // reads "deleted-parent" verbatim. The new baseline-capture contract
     // reads THAT raw value, not the tree's nulled effective parent.
-    const orphan = createArtifactInDocForTests(
-      handle.doc,
-      "spec",
-      "deleted-parent",
-    );
-    const newParent = createArtifactInDocForTests(handle.doc, "spec", null);
+    const orphan = await session.addArtifact("spec", "deleted-parent");
+    const newParent = await session.addArtifact("spec", null);
     expect(handle.store.getState().tree.rootIds).toContain(orphan);
     expect(handle.store.getState().artifacts.byId[orphan].parentId).toBe(
       "deleted-parent",
@@ -576,9 +573,10 @@ describe("beginReparentMutation", () => {
   });
 
   it("returns null for a cycle (parent is the node's own descendant)", async () => {
-    const { handle } = newSession("editor");
-    const root = createArtifactInDocForTests(handle.doc, "spec", null);
-    const child = createArtifactInDocForTests(handle.doc, "ticket", root);
+    const session = newSession("editor");
+    const { handle } = session;
+    const root = await session.addArtifact("spec", null);
+    const child = await session.addArtifact("ticket", root);
 
     // Dropping `root` onto its own child would create a cycle.
     expect(
@@ -588,9 +586,10 @@ describe("beginReparentMutation", () => {
   });
 
   it("returns null for a cross-family move (artifact under a chat)", async () => {
-    const { handle } = newSession("editor");
-    const artifact = createArtifactInDocForTests(handle.doc, "spec", null);
-    const chat = createArtifactInDocForTests(handle.doc, "chat", null);
+    const session = newSession("editor");
+    const { handle } = session;
+    const artifact = await session.addArtifact("spec", null);
+    const chat = await session.addChat("New agent");
 
     expect(
       await handle.store.getState().beginReparentMutation(artifact, chat),
@@ -599,9 +598,10 @@ describe("beginReparentMutation", () => {
   });
 
   it("returns null for a same-parent move (no-op)", async () => {
-    const { handle } = newSession("editor");
-    const parent = createArtifactInDocForTests(handle.doc, "spec", null);
-    const child = createArtifactInDocForTests(handle.doc, "ticket", parent);
+    const session = newSession("editor");
+    const { handle } = session;
+    const parent = await session.addArtifact("spec", null);
+    const child = await session.addArtifact("ticket", parent);
 
     expect(
       await handle.store.getState().beginReparentMutation(child, parent),
@@ -610,9 +610,10 @@ describe("beginReparentMutation", () => {
   });
 
   it("lets a stored viewer move a node: a viewer role reads as editor", async () => {
-    const { handle } = newSession("viewer");
-    const parent = createArtifactInDocForTests(handle.doc, "spec", null);
-    const child = createArtifactInDocForTests(handle.doc, "ticket", null);
+    const session = newSession("viewer");
+    const { handle } = session;
+    const parent = await session.addArtifact("spec", null);
+    const child = await session.addArtifact("ticket", null);
 
     const requestId = await handle.store
       .getState()
@@ -625,10 +626,11 @@ describe("beginReparentMutation", () => {
     handle.dispose();
   });
 
-  it("returns null for a role nothing recognises - it grants no access", async () => {
-    const { handle } = newSession("supervisor");
-    const parent = createArtifactInDocForTests(handle.doc, "spec", null);
-    const child = createArtifactInDocForTests(handle.doc, "ticket", null);
+  it("returns null when the task states no access role - it grants no access", async () => {
+    const session = newSession(null);
+    const { handle } = session;
+    const parent = await session.addArtifact("spec", null);
+    const child = await session.addArtifact("ticket", null);
 
     expect(
       await handle.store.getState().beginReparentMutation(child, parent),
@@ -640,8 +642,9 @@ describe("beginReparentMutation", () => {
 
 describe("dispose", () => {
   it("clears the pending mutation map", async () => {
-    const { handle } = newSession("editor");
-    const id = createArtifactInDocForTests(handle.doc, "spec", null);
+    const session = newSession("editor");
+    const { handle } = session;
+    const id = await session.addArtifact("spec", null);
     const requestId = await handle.store
       .getState()
       .beginRenameMutation(id, "Renamed live");
@@ -658,8 +661,9 @@ describe("dispose", () => {
 
 describe("detachTransport", () => {
   it("an un-landed entry survives detach, but its later 'landed' retire deletes instead of marking landed - the RPC still owns a terminal retire, but there is no attached projector left to keep it around for", async () => {
-    const { handle } = newSession("editor");
-    const id = createArtifactInDocForTests(handle.doc, "spec", null);
+    const session = newSession("editor");
+    const { handle } = session;
+    const id = await session.addArtifact("spec", null);
     const requestId = await handle.store
       .getState()
       .beginRenameMutation(id, "Renamed live");
@@ -799,10 +803,11 @@ describe("landed-entry TTL", () => {
   });
 
   it("a landed entry self-expires and row-wins once LANDED_MUTATION_TTL_MS passes with no echo - the bounded bridge for a peer's write-back to the baseline", async () => {
+    const session = newSession("editor");
+    const { handle } = session;
+    const id = await session.addArtifact("spec", null);
     vi.useFakeTimers();
     try {
-      const { handle } = newSession("editor");
-      const id = createArtifactInDocForTests(handle.doc, "spec", null);
       const baseline = handle.store.getState().artifacts.byId[id].title;
       const requestId = await handle.store
         .getState()
@@ -850,10 +855,11 @@ describe("landed-entry TTL", () => {
   });
 
   it("is CHAIN-SCOPED: a landed entry re-arms instead of expiring while an un-landed sibling still anchors on it, and only expires once the chain drains", async () => {
+    const session = newSession("editor");
+    const { handle } = session;
+    const id = await session.addArtifact("spec", null);
     vi.useFakeTimers();
     try {
-      const { handle } = newSession("editor");
-      const id = createArtifactInDocForTests(handle.doc, "spec", null);
       const baseline = handle.store.getState().artifacts.byId[id].title;
 
       const r1 = await handle.store.getState().beginRenameMutation(id, "B");
@@ -895,10 +901,11 @@ describe("landed-entry TTL", () => {
   });
 
   it("is TAIL-owned and chain-ATOMIC: an out-of-order ACK must not walk the display backward through the chain's history", async () => {
+    const session = newSession("editor");
+    const { handle } = session;
+    const id = await session.addArtifact("spec", null);
     vi.useFakeTimers();
     try {
-      const { handle } = newSession("editor");
-      const id = createArtifactInDocForTests(handle.doc, "spec", null);
       const baseline = handle.store.getState().artifacts.byId[id].title;
 
       const r1 = await handle.store.getState().beginRenameMutation(id, "B");
@@ -948,7 +955,8 @@ describe("landed-entry TTL", () => {
 
 describe("chat-record revision guard protects a pending overlay chain from a delayed poll answer", () => {
   it("list P(rev1/A) -> push rev2/C -> delayed P lands -> C survives and the pending C->B overlay chain is not swept", async () => {
-    const { handle } = newSession("editor");
+    const session = newSession("editor");
+    const { handle } = session;
     const store = handle.store;
 
     store

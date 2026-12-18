@@ -5,13 +5,29 @@ import {
   useWritePress,
   type WritePress,
 } from "@/hooks/use-write-press";
-import { useQueryClient, type UseMutationResult } from "@tanstack/react-query";
+import {
+  useQueryClient,
+  type QueryClient,
+  type UseMutationResult,
+} from "@tanstack/react-query";
 import type { HostSandboxState } from "@traycer/protocol/host/host-status";
 import {
+  SANDBOX_ANSWER_ONCE_RECORDED_KEY,
   SANDBOX_REFUSAL_CODE_NOT_FOUND,
   type SandboxLifecycleVerb,
+  type SandboxLifecycleVerbRequest,
+  type SandboxSummary,
+  type SandboxListResponse,
 } from "@traycer/protocol/host/sandbox-control";
-import { SANDBOX_VERB_FETCH_TIMEOUT_MS } from "@traycer-clients/shared/host-client/sandbox-control";
+import {
+  SANDBOX_VERB_FETCH_TIMEOUT_MS,
+  sandboxCapacityWait,
+  type SandboxLifecycleVerbFetchResult,
+  type SandboxWakeVerb,
+} from "@traycer-clients/shared/host-client/sandbox-control";
+import type { AuthService } from "@/lib/auth/auth-service";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { requestSandboxWake } from "@/lib/sandboxes/sandbox-wake-request";
 import { useHostBinding, type HostDirectoryService } from "@/lib/host";
 import { requestFleetRefresh } from "@/lib/host/fleet-refresh";
 import {
@@ -20,6 +36,7 @@ import {
   sandboxQueryKeys,
 } from "@/lib/query-keys";
 import { useRunnerHost } from "@/providers/use-runner-host";
+import { recordSandboxRowAnswer } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { useAccountFencedMutation } from "@/hooks/sandboxes/use-account-fenced-mutation";
 import { SandboxOperationError } from "@/hooks/sandboxes/sandbox-failure-copy";
 import {
@@ -30,7 +47,8 @@ import {
 /**
  * How a verb ended: `settled` (`200`, at rest, with the state the row reached,
  * which need not be the verb's own: a suspend can land `stopped`), `moving`
- * (`202`, still moving at the server's deadline), or `gone`
+ * (`202`, still moving at the server's deadline), observed (the list owns
+ * the outcome of a joined, cancelled or superseded wake), or `gone`
  * (`404 sandbox_not_found`: the row was destroyed while the verb waited,
  * typically by the card's own Destroy - nothing to report, the destroy
  * already said it).
@@ -38,7 +56,14 @@ import {
 export type SandboxVerbOutcome =
   | { readonly kind: "settled"; readonly state: HostSandboxState | null }
   | { readonly kind: "moving" }
+  | { readonly kind: "observed" }
   | { readonly kind: "gone" };
+
+/** A press asks the server to answer once it has recorded the transition. */
+const PRESS_REQUEST: SandboxLifecycleVerbRequest = {
+  gesture: null,
+  [SANDBOX_ANSWER_ONCE_RECORDED_KEY]: true,
+};
 
 interface SandboxVerbContext {
   readonly directory: HostDirectoryService | null;
@@ -60,13 +85,14 @@ interface SandboxVerbContext {
  * that started the verb, as the hook's own do.
  */
 export function useSandboxVerb(
-  sandboxId: string,
+  target: string | SandboxSummary,
 ): UseMutationResult<
   SandboxVerbOutcome,
   Error,
   SandboxLifecycleVerb,
   SandboxVerbContext
 > {
+  const sandboxId = typeof target === "string" ? target : target.id;
   const binding = useHostBinding();
   const queryClient = useQueryClient();
   const runnerHost = useRunnerHost();
@@ -92,13 +118,28 @@ export function useSandboxVerb(
           if (binding === null) {
             throw new Error("Sign in to change this sandbox.");
           }
-          const result = await binding.auth.runSandboxVerb(
-            sandboxId,
-            verb,
-            null,
-            SANDBOX_VERB_FETCH_TIMEOUT_MS,
-          );
+          const { auth } = binding;
+          const startedFor = signedInUserId();
+          const result =
+            verb === "start" || verb === "resume"
+              ? await directWake(queryClient, auth, target, verb)
+              : await auth.runSandboxVerb(
+                  sandboxId,
+                  verb,
+                  PRESS_REQUEST,
+                  SANDBOX_VERB_FETCH_TIMEOUT_MS,
+                );
+          if (result === null) return { kind: "observed" };
           if (result.kind === "ok") {
+            // The server's own row, from the answer to this press, never a
+            // guess. It belongs to the account that pressed.
+            if (result.sandbox !== undefined)
+              await recordSandboxRowAnswer(
+                queryClient,
+                sandboxQueryKeys.list(auth, startedFor),
+                result.sandbox,
+                () => signedInUserId() === startedFor,
+              );
             return result.settled
               ? { kind: "settled", state: result.state }
               : { kind: "moving" };
@@ -126,4 +167,109 @@ export function useSandboxVerb(
     },
   });
   return useAccountFencedMutation(mutation);
+}
+
+function atRest(state: HostSandboxState | null): boolean {
+  return state === "stopped" || state === "suspended" || state === "released";
+}
+
+/** Keep the list live while the lifecycle POST is held, even before a 202. */
+async function directWake(
+  client: QueryClient,
+  auth: AuthService,
+  target: string | SandboxSummary,
+  verb: SandboxWakeVerb,
+): Promise<SandboxLifecycleVerbFetchResult | null> {
+  const id = typeof target === "string" ? target : target.id;
+  const queryKey = sandboxQueryKeys.list(auth, signedInUserId());
+  const listed = (): SandboxSummary | undefined =>
+    client
+      .getQueryData<SandboxListResponse | null>(queryKey)
+      ?.sandboxes.find((item) => item.id === id);
+  const initial = listed() ?? (typeof target === "string" ? undefined : target);
+  if (initial?.state === "starting" || initial?.state === "resuming")
+    return null;
+  if (initial?.capacityWaitSupported !== true || !auth.supportsCapacityWait())
+    return auth.runSandboxVerb(
+      id,
+      verb,
+      PRESS_REQUEST,
+      SANDBOX_VERB_FETCH_TIMEOUT_MS,
+    );
+  const request = requestSandboxWake({
+    auth,
+    row: initial,
+    verb,
+    gesture: null,
+    timeoutMs: SANDBOX_VERB_FETCH_TIMEOUT_MS,
+    waitForCapacity: true,
+    answerOnceRecorded: true,
+  });
+  const chosen = auth.chosenSignIn();
+  const current = (): boolean => auth.signInCurrent(chosen);
+  const ended = Promise.withResolvers<null>();
+  const account = useAuthStore.subscribe(() => {
+    if (!current()) ended.resolve(null);
+  });
+  // A rest carrying a new wake id or a replacement releases the button
+  // even if the original request is still waiting for a response.
+  let observedId: string | undefined;
+  const { queryHash } = client.defaultQueryOptions({ queryKey });
+  const unsubscribe = client.getQueryCache().subscribe((event) => {
+    if (
+      event.query.queryHash !== queryHash ||
+      event.type !== "updated" ||
+      event.action.type !== "success"
+    )
+      return;
+    const row = listed();
+    const operationId = row?.wakeOperationId;
+    if (
+      row === undefined ||
+      row.lastTransitionAt < initial.lastTransitionAt ||
+      operationId === undefined ||
+      operationId === initial.wakeOperationId
+    )
+      return;
+    if (
+      (observedId !== undefined && observedId !== operationId) ||
+      atRest(row.state)
+    )
+      ended.resolve(null);
+    observedId = operationId;
+  });
+  const poll = setInterval(() => {
+    if (!current()) {
+      ended.resolve(null);
+      return;
+    }
+    void client.refetchQueries(
+      { queryKey, exact: true, type: "active" },
+      { cancelRefetch: false },
+    );
+  }, 2_000);
+  try {
+    const result = await Promise.race([request, ended.promise]);
+    if (!current() || result === null) return null;
+    return directWakeAnswer(result, listed(), observedId);
+  } finally {
+    clearInterval(poll);
+    unsubscribe();
+    account();
+  }
+}
+
+// A settled POST can report rollback before the first list tick. Only
+// the list distinguishes cancellation from a failed launch.
+function directWakeAnswer(
+  result: SandboxLifecycleVerbFetchResult,
+  row: SandboxSummary | undefined,
+  observedId: string | undefined,
+): SandboxLifecycleVerbFetchResult | null {
+  if (row !== undefined && sandboxCapacityWait(row) !== null) return null;
+  if (result.kind !== "ok") return result;
+  if (result.settled && atRest(result.state)) return null;
+  if (observedId !== undefined && result.wakeOperationId !== observedId)
+    return null;
+  return result;
 }

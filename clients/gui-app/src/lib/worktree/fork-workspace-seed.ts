@@ -97,6 +97,21 @@ export function visibleWorktreeIntent(
   return entries.length === 0 ? null : { entries };
 }
 
+/**
+ * The workspace a thread forked from a chat works in: the chat's visible
+ * folders, or, for a chat that runs with no folder by choice, an intent with
+ * no entries, which a create sends as folderless (`deriveWorkspaceMode`).
+ * `null` for a chat with no binding, whose thread takes its bot's folders.
+ */
+export function threadForkWorktreeIntent(
+  binding: WorktreeBinding | null,
+  stagedIntent: WorktreeIntent | null,
+): WorktreeIntent | null {
+  const visible = visibleWorktreeIntent(binding, stagedIntent);
+  if (visible !== null) return visible;
+  return binding?.workspaceMode === "folderless" ? { entries: [] } : null;
+}
+
 function mergeVisibleEntries(
   bindingEntries: ReadonlyArray<WorktreeFolderIntent>,
   stagedEntries: ReadonlyArray<WorktreeFolderIntent>,

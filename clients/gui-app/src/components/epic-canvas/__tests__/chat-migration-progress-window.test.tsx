@@ -76,7 +76,7 @@ async function deliver(overrides: Partial<ResultFrame>): Promise<void> {
     outcome: "updating",
     reason: null,
     kindlessAreUpdating: true,
-    exemptChatIds: [],
+    chatCreateReadiness: "ready",
     uncheckedChatIds: [],
     setAsideChatIds: [],
     hasBinaryPayload: false,
@@ -316,17 +316,6 @@ describe("the progress window", () => {
     render(task({ window: true, row: true }));
 
     await deliver({ runId: 1, quiet: true });
-    await elapse(SHOW_AFTER * 3);
-
-    expect(windowOf()).toBeNull();
-    expect(rowState()).toBeNull();
-  });
-
-  it("is not opened, and the row not changed, for a host that never sorts its chats", async () => {
-    await openTask();
-    render(task({ window: true, row: true }));
-
-    await deliver({ runId: 1, sortsChats: false });
     await elapse(SHOW_AFTER * 3);
 
     expect(windowOf()).toBeNull();

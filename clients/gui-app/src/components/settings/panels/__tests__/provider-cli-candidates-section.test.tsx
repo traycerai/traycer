@@ -67,8 +67,6 @@ type SectionMocks = {
   removeCustomPathMutate: Mock;
   ensurePackMutate: Mock;
   hostSupportsMethod: boolean | null;
-  // The host's negotiated `providers.setSelection`; null reads as no handshake.
-  setSelectionVersion: SchemaVersion | null;
   // Optional per-method version overrides for capability-gated pickers.
   methodSchemaVersions: Readonly<Record<string, SchemaVersion>> | null;
   useVersionManagerSupport: Mock<(hostId: string | null) => boolean | null>;
@@ -96,7 +94,6 @@ const mocks = vi.hoisted((): SectionMocks => ({
   removeCustomPathMutate: vi.fn(),
   ensurePackMutate: vi.fn(),
   hostSupportsMethod: false,
-  setSelectionVersion: null,
   methodSchemaVersions: null,
   useHostSupportsMethod: vi.fn(
     (hostId: string | null, _method: string): boolean | null => {
@@ -159,12 +156,7 @@ vi.mock("@/hooks/host/use-host-supports-method", () => ({
     _hostId: string | null,
     method: string,
   ): SchemaVersion | null => {
-    if (mocks.methodSchemaVersions !== null) {
-      return mocks.methodSchemaVersions[method] ?? null;
-    }
-    return method === "providers.setSelection"
-      ? mocks.setSelectionVersion
-      : null;
+    return mocks.methodSchemaVersions?.[method] ?? null;
   },
   useHostSupportsMethod: (
     hostId: string | null,
@@ -1804,28 +1796,6 @@ describe("ProviderCliCandidatesSection: OpenCode Managed lines", () => {
     ).not.toContain("Default");
   });
 
-  it("selects Managed 2.x for a stored plain bundled selection", () => {
-    renderSection(
-      opencodeState({
-        selected: { kind: "bundled" },
-        withLines: true,
-        candidates: [bundledCandidate({ available: true })],
-      }),
-    );
-    expect(radios().map((radio) => radio.checked)).toEqual([true, false]);
-  });
-
-  it("selects the line a stored selection names", () => {
-    renderSection(
-      opencodeState({
-        selected: { kind: "bundled", line: 1 },
-        withLines: true,
-        candidates: [bundledCandidate({ available: true })],
-      }),
-    );
-    expect(radios().map((radio) => radio.checked)).toEqual([false, true]);
-  });
-
   it("sends the line when a Managed row is picked", () => {
     renderSection(
       opencodeState({
@@ -1852,7 +1822,6 @@ describe("ProviderCliCandidatesSection: OpenCode Managed lines", () => {
     );
     expect(radios()).toHaveLength(1);
     expect(screen.queryByText("Default")).toBeNull();
-    expect(screen.queryByText(/existing agents keep the line/u)).toBeNull();
   });
 
   it("keeps a single row for a sibling provider", () => {
@@ -1894,8 +1863,6 @@ describe("ProviderCliCandidatesSection: OpenCode Managed lines", () => {
 });
 
 describe("ProviderCliCandidatesSection: chats follow the Managed line", () => {
-  const NEW_CHATS_ONLY =
-    "New agents use the Managed line you pick; existing agents keep the line they started on.";
   const FOLLOW =
     "Your agents use the line you pick, including existing ones from their next message.";
 
@@ -1959,125 +1926,93 @@ describe("ProviderCliCandidatesSection: chats follow the Managed line", () => {
     return radios.map((radio) => radio.checked);
   }
 
-  beforeEach(() => {
-    mocks.setSelectionVersion = { major: 2, minor: 3 };
-  });
-  afterEach(() => {
-    mocks.setSelectionVersion = null;
+  it("checks neither row for a plain selection, and says new chats use 2.x until a pick", () => {
+    renderOpencode({ kind: "bundled" }, undefined);
+    expect(checked()).toEqual([false, false]);
+    expect(
+      screen.getByText("New agents use Managed 2.x until you pick one."),
+    ).toBeDefined();
+    expect(screen.queryByText(FOLLOW)).toBeNull();
   });
 
-  describe("on a host at providers.setSelection 2.3", () => {
-    it("checks neither row for a plain selection, and says new chats use 2.x until a pick", () => {
-      renderOpencode({ kind: "bundled" }, undefined);
-      expect(checked()).toEqual([false, false]);
+  it.each([
+    [1, [false, true]],
+    [2, [true, false]],
+  ] as const)(
+    "checks only the followed row for line %s and drops the until-you-pick sentence",
+    (line, expected) => {
+      renderOpencode({ kind: "bundled", line }, true);
+      expect(checked()).toEqual(expected);
+      expect(screen.getByText(FOLLOW)).toBeDefined();
+      expect(screen.queryByText(/until you pick one/u)).toBeNull();
+    },
+  );
+
+  it("checks neither row for a line an older client saved, and names that line", () => {
+    renderOpencode({ kind: "bundled", line: 1 }, undefined);
+    expect(checked()).toEqual([false, false]);
+    expect(
+      screen.getByText("New agents use Managed 1.x until you pick one."),
+    ).toBeDefined();
+    expect(screen.queryByText(FOLLOW)).toBeNull();
+  });
+
+  it("reads an explicit chatsFollow false like an absent one", () => {
+    renderOpencode({ kind: "bundled", line: 1 }, false);
+    expect(checked()).toEqual([false, false]);
+  });
+
+  describe("with a PATH and a custom candidate", () => {
+    it("checks only the PATH row when it is saved and followed", () => {
+      renderOpencodeWith({ kind: "path" }, true, EXTRA_ROWS);
+      expect(checked()).toEqual([false, false, true, false]);
+      expect(screen.getByText(FOLLOW)).toBeDefined();
+    });
+
+    it("checks no row for a PATH selection chats do not follow, and a click saves it", () => {
+      renderOpencodeWith({ kind: "path" }, undefined, EXTRA_ROWS);
+      expect(checked()).toEqual([false, false, false, false]);
       expect(
-        screen.getByText("New agents use Managed 2.x until you pick one."),
+        screen.getByText(
+          "New agents use the OpenCode on your PATH until you pick one.",
+        ),
       ).toBeDefined();
       expect(screen.queryByText(FOLLOW)).toBeNull();
-      expect(screen.queryByText(NEW_CHATS_ONLY)).toBeNull();
-    });
-
-    it.each([
-      [1, [false, true]],
-      [2, [true, false]],
-    ] as const)(
-      "checks only the followed row for line %s and drops the until-you-pick sentence",
-      (line, expected) => {
-        renderOpencode({ kind: "bundled", line }, true);
-        expect(checked()).toEqual(expected);
-        expect(screen.getByText(FOLLOW)).toBeDefined();
-        expect(screen.queryByText(/until you pick one/u)).toBeNull();
-      },
-    );
-
-    it("checks neither row for a line an older client saved, and names that line", () => {
-      renderOpencode({ kind: "bundled", line: 1 }, undefined);
-      expect(checked()).toEqual([false, false]);
-      expect(
-        screen.getByText("New agents use Managed 1.x until you pick one."),
-      ).toBeDefined();
-      expect(screen.queryByText(FOLLOW)).toBeNull();
-    });
-
-    it("reads an explicit chatsFollow false like an absent one", () => {
-      renderOpencode({ kind: "bundled", line: 1 }, false);
-      expect(checked()).toEqual([false, false]);
-    });
-
-    describe("with a PATH and a custom candidate", () => {
-      it("checks only the PATH row when it is saved and followed", () => {
-        renderOpencodeWith({ kind: "path" }, true, EXTRA_ROWS);
-        expect(checked()).toEqual([false, false, true, false]);
-        expect(screen.getByText(FOLLOW)).toBeDefined();
-      });
-
-      it("checks no row for a PATH selection chats do not follow, and a click saves it", () => {
-        renderOpencodeWith({ kind: "path" }, undefined, EXTRA_ROWS);
-        expect(checked()).toEqual([false, false, false, false]);
-        expect(
-          screen.getByText(
-            "New agents use the OpenCode on your PATH until you pick one.",
-          ),
-        ).toBeDefined();
-        expect(screen.queryByText(FOLLOW)).toBeNull();
-        fireEvent.click(screen.getByLabelText(PATH_ROW));
-        expect(mocks.setSelectionMutate).toHaveBeenCalledTimes(1);
-        expect(mocks.setSelectionMutate.mock.calls[0]?.[0]).toEqual({
-          providerId: "opencode",
-          selection: { kind: "path" },
-        });
-      });
-
-      it("checks only the custom row when it is saved and followed", () => {
-        renderOpencodeWith(
-          { kind: "custom", path: "/opt/oc" },
-          true,
-          EXTRA_ROWS,
-        );
-        expect(checked()).toEqual([false, false, false, true]);
-        expect(screen.getByText(FOLLOW)).toBeDefined();
-      });
-
-      it("checks no row for a custom selection chats do not follow, and names its path", () => {
-        renderOpencodeWith(
-          { kind: "custom", path: "/opt/oc" },
-          undefined,
-          EXTRA_ROWS,
-        );
-        expect(checked()).toEqual([false, false, false, false]);
-        expect(
-          screen.getByText("New agents use /opt/oc until you pick one."),
-        ).toBeDefined();
-        expect(screen.queryByLabelText(CUSTOM_ROW)).not.toBeNull();
-      });
-    });
-
-    it("saves line 2 when the default row is clicked under a plain selection", () => {
-      renderOpencode({ kind: "bundled" }, undefined);
-      fireEvent.click(screen.getByLabelText("Select Managed 2.x"));
+      fireEvent.click(screen.getByLabelText(PATH_ROW));
       expect(mocks.setSelectionMutate).toHaveBeenCalledTimes(1);
       expect(mocks.setSelectionMutate.mock.calls[0]?.[0]).toEqual({
         providerId: "opencode",
-        selection: { kind: "bundled", line: 2 },
+        selection: { kind: "path" },
       });
+    });
+
+    it("checks only the custom row when it is saved and followed", () => {
+      renderOpencodeWith({ kind: "custom", path: "/opt/oc" }, true, EXTRA_ROWS);
+      expect(checked()).toEqual([false, false, false, true]);
+      expect(screen.getByText(FOLLOW)).toBeDefined();
+    });
+
+    it("checks no row for a custom selection chats do not follow, and names its path", () => {
+      renderOpencodeWith(
+        { kind: "custom", path: "/opt/oc" },
+        undefined,
+        EXTRA_ROWS,
+      );
+      expect(checked()).toEqual([false, false, false, false]);
+      expect(
+        screen.getByText("New agents use /opt/oc until you pick one."),
+      ).toBeDefined();
+      expect(screen.queryByLabelText(CUSTOM_ROW)).not.toBeNull();
     });
   });
 
-  describe("on a host at providers.setSelection 2.2", () => {
-    beforeEach(() => {
-      mocks.setSelectionVersion = { major: 2, minor: 2 };
-    });
-
-    it("checks the default row for a plain selection and shows the old caption", () => {
-      renderOpencode({ kind: "bundled" }, undefined);
-      expect(checked()).toEqual([true, false]);
-      expect(screen.getByText(NEW_CHATS_ONLY)).toBeDefined();
-      expect(screen.queryByText(/until you pick one/u)).toBeNull();
-    });
-
-    it("checks the named line even when chatsFollow is absent", () => {
-      renderOpencode({ kind: "bundled", line: 1 }, undefined);
-      expect(checked()).toEqual([false, true]);
+  it("saves line 2 when the default row is clicked under a plain selection", () => {
+    renderOpencode({ kind: "bundled" }, undefined);
+    fireEvent.click(screen.getByLabelText("Select Managed 2.x"));
+    expect(mocks.setSelectionMutate).toHaveBeenCalledTimes(1);
+    expect(mocks.setSelectionMutate.mock.calls[0]?.[0]).toEqual({
+      providerId: "opencode",
+      selection: { kind: "bundled", line: 2 },
     });
   });
 });
@@ -2106,7 +2041,7 @@ describe("ProviderCliCandidatesSection: Antigravity CLI picker (negotiated floor
         antigravityCliPicker: true,
         packId: "antigravity-cli",
         selected: { kind: "bundled" },
-        candidates: [bundledCandidate({ available: true, version: "1.5.23" })],
+        candidates: [bundledCandidate({ available: true, version: "1.5.31" })],
       }),
     );
 
@@ -2218,11 +2153,11 @@ describe("ProviderCliCandidatesSection: Antigravity CLI picker (negotiated floor
   });
 
   it.each([
-    ["path", "1.5.22", "Needs agy 1.5.23 or later. Run `agy update`."],
-    ["custom", "1.5.22", "Needs agy 1.5.23 or later. Run `agy update`."],
-    ["path", "1.5.23", null],
+    ["path", "1.5.30", "Needs agy 1.5.31 or later. Run `agy update`."],
+    ["custom", "1.5.30", "Needs agy 1.5.31 or later. Run `agy update`."],
+    ["path", "1.5.31", null],
     ["custom", "1.6.0", null],
-    ["bundled", "1.5.22", null],
+    ["bundled", "1.5.30", null],
   ] as const)(
     "explains an unavailable %s candidate at %s with %s",
     (kind, version, reason) => {
@@ -2273,7 +2208,7 @@ describe("ProviderCliCandidatesSection: a refused Antigravity custom path", () =
         antigravityCliPicker: true,
         packId: "antigravity-cli",
         selected: { kind: "bundled" },
-        candidates: [bundledCandidate({ available: true, version: "1.5.23" })],
+        candidates: [bundledCandidate({ available: true, version: "1.5.31" })],
       }),
     );
     fireEvent.click(screen.getByRole("button", { name: "Add custom path" }));

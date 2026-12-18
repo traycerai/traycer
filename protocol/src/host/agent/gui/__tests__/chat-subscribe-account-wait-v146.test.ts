@@ -258,10 +258,10 @@ describe("chat.subscribe@1.46 account wait", () => {
     },
   );
 
-  it("registers 1.46 below the 1.60 head with the 1.44 open request and client frames", () => {
+  it("registers 1.46 below the current head with the 1.44 open request and client frames", () => {
     const stream = hostStreamRpcRegistry["chat.subscribe"][1];
 
-    expect(stream.latestMinor).toBe(60);
+    expect(stream.latestMinor).toBe(64);
     expect(stream.versions[46].contract).toBe(chatSubscribeV146);
     expect(chatSubscribeV146.openRequestSchema).toBe(
       chatSubscribeV144.openRequestSchema,

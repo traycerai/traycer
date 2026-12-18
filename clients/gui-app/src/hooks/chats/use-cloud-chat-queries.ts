@@ -26,8 +26,11 @@ import {
   filterDeletedCloudChats,
   useCloudChatDeletions,
 } from "@/lib/chats/cloud-chat-deletions";
-import type { ListCloudChatsResponse } from "@traycer/protocol/host/epic/cloud-chat";
 import type { CloudChatIdentity } from "@traycer/protocol/host/epic/cloud-chat";
+import type {
+  CloudChatSummaryV13,
+  ListCloudChatsResponseV13,
+} from "@traycer/protocol/host/epic/cloud-chat-kind";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import { useHostQuery } from "@/hooks/host/use-host-query";
 import { useEnvironmentArmChats } from "@/hooks/environment/use-environment-arms";
@@ -44,6 +47,7 @@ import { cloudChatQueryKeys } from "@/lib/query-keys/cloud-chat-query-keys";
 import { cloudVerdictPreflight } from "@/lib/host/cloud-verdict-preflight";
 import {
   authorizesCloudCapability,
+  type AuthState,
   useAuthStore,
 } from "@/stores/auth/auth-store";
 import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
@@ -83,7 +87,16 @@ import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-r
  * is viewing" would eventually disagree with this one.
  */
 export function useCloudChatViewerId(): string {
-  return useAuthStore((state) => state.contextMetadata?.userId ?? "");
+  return useAuthStore(cloudChatViewerIdOf);
+}
+
+/** {@link useCloudChatViewerId} read once, outside a render. */
+export function readCloudChatViewerId(): string {
+  return cloudChatViewerIdOf(useAuthStore.getState());
+}
+
+function cloudChatViewerIdOf(state: AuthState): string {
+  return state.contextMetadata?.userId ?? "";
 }
 
 /**
@@ -144,8 +157,8 @@ export function useCloudChatList(
   const deletions = useCloudChatDeletions();
   const armChats = useEnvironmentArmChats(args.enabled ? args.taskId : "");
   const select = useCallback(
-    (data: ListCloudChatsResponse): ListCloudChatsResponse => {
-      const united = uniteTaskChats(data.chats, armChats);
+    (data: ListCloudChatsResponseV13): ListCloudChatsResponseV13 => {
+      const united = uniteTaskChats<CloudChatSummaryV13>(data.chats, armChats);
       const chats = filterDeletedCloudChats(united, deletions);
       return chats === data.chats ? data : { ...data, chats: [...chats] };
     },
@@ -197,7 +210,7 @@ export function useCloudChatList(
       return viewerList;
     }
     const withArm: QueryObserverRefetchErrorResult<
-      ListCloudChatsResponse,
+      ListCloudChatsResponseV13,
       HostRpcError
     > = {
       ...viewerList,

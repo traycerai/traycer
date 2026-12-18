@@ -1,0 +1,23 @@
+import { createContext } from "react";
+import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
+import type { ConnectorProviderId } from "@traycer/protocol/environment/connector-bindings";
+import type { BotConnectorViewer } from "@/hooks/bot-connectors/bot-connector-settings-read";
+
+export interface ConnectRequest {
+  readonly blockId: string;
+  readonly provider: ConnectorProviderId;
+  readonly environmentId: string;
+  readonly viewer: BotConnectorViewer;
+}
+
+export interface TriggerProposalSession {
+  readonly bot: ConnectorBotKey;
+  readonly hostId: string;
+  readonly canEdit: boolean;
+  readonly connecting: boolean;
+  readonly connect: (request: ConnectRequest) => void;
+  readonly confirmation: (request: ConnectRequest) => readonly string[] | null;
+}
+
+export const TriggerProposalContext =
+  createContext<TriggerProposalSession | null>(null);

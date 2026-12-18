@@ -9,7 +9,7 @@ import { hostRpcRegistry } from "@traycer/protocol/host/index";
 import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-floor";
 import {
   decodeResponsePayload,
-  prepareRequestPayload,
+  decodeResponsePayloadWithContext,
 } from "@traycer/protocol/host-transport/remote/rpc-codec";
 import {
   environmentConfigurationA2aScreeningPolicyGetV10,
@@ -37,7 +37,9 @@ import {
   environmentConfigurationSkillsSetPolicyV10,
   environmentConfigurationSkillsSetProvidersV10,
   environmentBuiltInSkillsListV10,
+  environmentBuiltInSkillsListV11,
   environmentBuiltInSkillsReadV10,
+  environmentBuiltInSkillsReadV11,
   environmentConfigurationSkillsUploadV10,
   environmentHistoryV10,
   environmentPlansListV10,
@@ -49,8 +51,6 @@ import {
   ENVIRONMENT_SKILL_ARCHIVE_MAX_BYTES,
 } from "@traycer/protocol/host/environment/configuration-contracts";
 import {
-  environmentHostBindV10,
-  environmentHostBindV11,
   environmentHostListV10,
   environmentHostListV11,
   environmentHostReadV10,
@@ -84,7 +84,6 @@ import {
   environmentMovePlanV12,
   environmentMoveStageV10,
   environmentMoveStartV10,
-  environmentMoveOutcomeV10,
   environmentMoveStopPreviewUpgradeV10ToV11,
   environmentMoveStopPreviewV10,
   environmentMoveStopPreviewV11,
@@ -159,7 +158,7 @@ describe("retired team provider profile methods", () => {
   });
 });
 
-describe("environment.host.read / .bind / .list protocol contracts", () => {
+describe("environment.host.read / .list protocol contracts", () => {
   it("answer the host id, its environment and whether the binding is explicit", () => {
     const unbound = {
       hostId: "host-1",
@@ -179,22 +178,10 @@ describe("environment.host.read / .bind / .list protocol contracts", () => {
     expect(environmentHostReadV10.responseSchema.parse(unbound)).toEqual(
       unbound,
     );
-    expect(
-      environmentHostBindV10.requestSchema.parse({
-        environmentId: TEAM.environmentId,
-      }),
-    ).toEqual({ environmentId: TEAM.environmentId });
-    expect(environmentHostBindV10.responseSchema.parse(bound)).toEqual(bound);
+    expect(environmentHostReadV10.responseSchema.parse(bound)).toEqual(bound);
   });
 
-  it("rejects a bind without an environment and a binding missing a field", () => {
-    expect(environmentHostBindV10.requestSchema.safeParse({}).success).toBe(
-      false,
-    );
-    expect(
-      environmentHostBindV10.requestSchema.safeParse({ environmentId: "" })
-        .success,
-    ).toBe(false);
+  it("rejects a binding missing a field", () => {
     const full = {
       hostId: "host-1",
       environment: PERSONAL,
@@ -284,55 +271,9 @@ describe("environment.host.read / .bind / .list protocol contracts", () => {
     });
   });
 
-  it("keeps both bind minors wire compatible while advertising team transfer on 1.1", () => {
-    const method = "environment.host.bind";
-    const registry = hostRpcRegistry[method];
-    validateVersionedRpcRegistry({ [method]: registry });
-    const params = { environmentId: TEAM.environmentId };
-    const binding = {
-      hostId: "host-1",
-      environment: TEAM,
-      explicit: true,
-      enrolledByUserId: null,
-      canUnbind: true,
-    };
-    for (const minor of [0, 1]) {
-      const version = { major: 1, minor };
-      const prepared = prepareRequestPayload(
-        registry,
-        { major: 1, minor: 1 },
-        version,
-        params,
-        "bind-request",
-        method,
-      );
-      expect(prepared).toEqual({
-        onWireVersion: version,
-        onWirePayload: params,
-      });
-      expect(
-        decodeResponsePayload(
-          registry,
-          { major: 1, minor: 1 },
-          version,
-          binding,
-          "bind-request",
-          method,
-        ),
-      ).toEqual(binding);
-    }
-    expect(environmentHostBindV11.requestSchema).toBe(
-      environmentHostBindV10.requestSchema,
-    );
-    expect(environmentHostBindV11.responseSchema).toBe(
-      environmentHostBindV10.responseSchema,
-    );
-  });
-
   it("register off the released floor with unsupported degrade", () => {
     for (const [method, contract] of [
       ["environment.host.read", environmentHostReadV10],
-      ["environment.host.bind", environmentHostBindV10],
       ["environment.host.list", environmentHostListV10],
       ["environment.members", environmentMembersV10],
     ] as const) {
@@ -342,7 +283,6 @@ describe("environment.host.read / .bind / .list protocol contracts", () => {
       expect(entry[1].versions[0].contract).toBe(contract);
     }
     expect(hostRpcRegistry["environment.host.read"][1].latestMinor).toBe(1);
-    expect(hostRpcRegistry["environment.host.bind"][1].latestMinor).toBe(1);
     expect(hostRpcRegistry["environment.host.list"][1].latestMinor).toBe(2);
     expect(hostRpcRegistry["environment.members"][1].latestMinor).toBe(2);
   });
@@ -931,14 +871,6 @@ const REDESIGN_WIRE_CASES: readonly RedesignWireCase[] = [
       attemptId: STAGED_MOVE.evidence.attemptId,
       acceptanceId: MOVE_ACCEPTANCE_ID,
     },
-  },
-  {
-    method: "environment.move.outcome",
-    contract: environmentMoveOutcomeV10,
-    request: { attemptId: "ended-attempt" },
-    badRequest: { attemptId: "" },
-    response: { state: "not_found", attemptId: "ended-attempt" },
-    badResponse: { state: "not_found", attemptId: "" },
   },
   {
     method: "environment.move.stopPreview",
@@ -1543,6 +1475,8 @@ describe("the environments redesign's new @1.0 methods", () => {
             : wire.method === "environment.configuration.mcpServers.put" ||
                 wire.method === "environment.configuration.guide.get" ||
                 wire.method === "environment.configuration.skills.list" ||
+                wire.method === "environment.builtInSkills.list" ||
+                wire.method === "environment.builtInSkills.read" ||
                 wire.method === "environment.plans.list" ||
                 wire.method === "environment.plans.unlink"
               ? 1
@@ -2253,5 +2187,134 @@ describe("environment.configuration.skills.list@1.1", () => {
       revision: null,
       skills: [row],
     });
+  });
+});
+
+describe("environment.builtInSkills.list@1.1", () => {
+  it("carries fixed ids and upgrades older responses using their names", () => {
+    const answer = {
+      outcome: "listed",
+      release: "1.4.0",
+      skills: [
+        {
+          id: "traycer-review",
+          name: "traycer-code-review",
+          description: "Review code",
+        },
+      ],
+    };
+    expect(
+      environmentBuiltInSkillsListV11.responseSchema.parse(answer),
+    ).toEqual(answer);
+    const older = {
+      outcome: "listed",
+      release: "1.3.0",
+      skills: [{ name: "traycer-review", description: "Review code" }],
+    };
+    expect(
+      decodeResponsePayloadWithContext(
+        hostRpcRegistry["environment.builtInSkills.list"],
+        { major: 1, minor: 1 },
+        { major: 1, minor: 0 },
+        older,
+        "list-request",
+        "environment.builtInSkills.list",
+        { environmentId: TEAM.environmentId },
+        "host-1",
+      ),
+    ).toEqual({
+      ...older,
+      skills: [{ ...older.skills[0], id: "traycer-review" }],
+    });
+  });
+});
+
+describe("environment.builtInSkills.read@1.1", () => {
+  const ONE_ZERO = { major: 1, minor: 0 } as const;
+  const ONE_ONE = { major: 1, minor: 1 } as const;
+  const method = "environment.builtInSkills.read";
+  const registry = hostRpcRegistry[method];
+  const request = {
+    environmentId: TEAM.environmentId,
+    name: "traycer-review",
+  };
+  const files = [{ path: "SKILL.md", content: SKILL_MD_BASE64 }];
+
+  function decodeFromOlderComputer(answer: unknown): unknown {
+    return decodeResponsePayloadWithContext(
+      registry,
+      ONE_ONE,
+      ONE_ZERO,
+      answer,
+      "read-request",
+      method,
+      request,
+      "host-1",
+    );
+  }
+
+  it("accepts a fixed id alongside the requested name", () => {
+    expect(
+      environmentBuiltInSkillsReadV11.requestSchema.parse({
+        ...request,
+        id: "traycer-review",
+      }),
+    ).toEqual({ ...request, id: "traycer-review" });
+    expect(
+      environmentBuiltInSkillsReadV11.requestSchema.parse(request),
+    ).toEqual(request);
+  });
+
+  it("answers the built-in's fixed id beside its release and files, and refuses a read without one", () => {
+    const answer = {
+      outcome: "read",
+      id: "traycer-first-name",
+      release: "1.4.0",
+      files,
+    };
+    expect(
+      environmentBuiltInSkillsReadV11.responseSchema.parse(answer),
+    ).toEqual(answer);
+    for (const bad of [
+      { outcome: "read", release: "1.4.0", files },
+      { ...answer, id: "" },
+    ]) {
+      expect(
+        environmentBuiltInSkillsReadV11.responseSchema.safeParse(bad).success,
+      ).toBe(false);
+    }
+  });
+
+  it("gives an @1.0 computer's read the name asked for as its id", () => {
+    const answer = environmentBuiltInSkillsReadV10.responseSchema.parse({
+      outcome: "read",
+      release: "1.4.0",
+      files,
+    });
+    const upgraded = decodeFromOlderComputer(answer);
+    expect(upgraded).toEqual({ ...answer, id: request.name });
+    expect(
+      environmentBuiltInSkillsReadV11.responseSchema.parse(upgraded),
+    ).toEqual(upgraded);
+  });
+
+  it.each([{ outcome: "not_found" }, { outcome: "not_served" }])(
+    "passes an @1.0 computer's $outcome answer through unchanged",
+    (answer) => {
+      expect(decodeFromOlderComputer(answer)).toEqual(answer);
+    },
+  );
+
+  it("refuses to upgrade an @1.0 read when the request it answers is not known", () => {
+    expect(() =>
+      decodeResponsePayload(
+        registry,
+        ONE_ONE,
+        ONE_ZERO,
+        { outcome: "read", release: "1.4.0", files },
+        "read-request",
+        method,
+      ),
+    ).toThrow(/require the request/);
   });
 });

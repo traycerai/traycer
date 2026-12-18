@@ -28,6 +28,7 @@ import type { LandingDraftWorkspaceSnapshot } from "@/stores/home/landing-draft-
 import { emptyLandingDraftWorkspaceSnapshot } from "@/stores/home/landing-draft-store";
 import type { SeedIntentOverride } from "@/lib/worktree/worktree-intent-seeding";
 import type { WorktreeStagingKey } from "@/stores/worktree/worktree-intent-staging-store";
+import type { SideConversation } from "@/lib/bots-in-tasks/start-thread";
 
 /**
  * Cross-host fork dialog: the reported bug was that picking a host called
@@ -59,6 +60,14 @@ interface ChatForkCreateInput {
   readonly settings: ChatRunSettings;
   readonly worktreeIntent: WorktreeIntent | null;
   readonly forkSource: ChatForkCreateSource;
+  readonly parentId: string | null;
+  readonly thread:
+    | {
+        readonly botChatId: string;
+        readonly anchorMessageId: null;
+        readonly anchorAt: null;
+      }
+    | undefined;
 }
 
 interface CreateVariables {
@@ -142,7 +151,21 @@ const dialogMocks = vi.hoisted(() => ({
   cloneOwnerCalls: [] as readonly unknown[],
   /** What `useCloneSourceOwnerUserId` resolves to for this render. */
   cloneOwnerReturn: null as string | null,
+  /** Where a fork of the source goes, as `sideConversationOf` answers it. */
+  sideConversation:
+    vi.fn<
+      (epicId: string, chatId: string, hostId: string) => SideConversation
+    >(),
+  openForkedThread: vi.fn<(input: { readonly chatId: string }) => void>(),
+  toastError: vi.fn<(message: string) => void>(),
 }));
+
+vi.mock("@/lib/bots-in-tasks/start-thread", async (importActual) => ({
+  ...(await importActual<typeof import("@/lib/bots-in-tasks/start-thread")>()),
+  forkDestinationOf: dialogMocks.sideConversation,
+  openForkedThread: dialogMocks.openForkedThread,
+}));
+vi.mock("sonner", () => ({ toast: { error: dialogMocks.toastError } }));
 
 // The cloud's Traycer catalog, read only for a Traycer pick sent to a sandbox.
 vi.mock("@/components/settings/host-scope/use-host-options", async () => {
@@ -766,6 +789,10 @@ function seedHostSlot(hostId: string, path: string): void {
 describe("ChatForkDialog cross-host routing", () => {
   beforeEach(() => {
     dialogMocks.createMutate.mockReset();
+    dialogMocks.sideConversation.mockReset();
+    dialogMocks.sideConversation.mockReturnValue({ kind: "fork" });
+    dialogMocks.openForkedThread.mockReset();
+    dialogMocks.toastError.mockReset();
     dialogMocks.selectById.mockReset();
     dialogMocks.lastCreateClient = null;
     dialogMocks.createPending = false;
@@ -831,6 +858,80 @@ describe("ChatForkDialog cross-host routing", () => {
     expect(dialogMocks.lastCreateClient).toBe(TAB_HOST_CLIENT);
     expect(dialogMocks.selectById).not.toHaveBeenCalled();
     expect(request.forkSource.sourceOwnerUserId).toBeNull();
+  });
+
+  describe("a fork of a bot's or a thread's chat", () => {
+    const BOT_CHAT_ID = "bot-chat-1";
+
+    it("on the bot's host is a thread of the bot, parented to it, beside the fork source, and opens as a thread", async () => {
+      dialogMocks.sideConversation.mockReturnValue({
+        kind: "thread",
+        botChatId: BOT_CHAT_ID,
+      });
+      const onOpenChange = vi.fn();
+      renderDialog(forkTarget({}), onOpenChange);
+
+      const request = await submitFork();
+
+      expect(dialogMocks.sideConversation).toHaveBeenCalledWith(
+        "epic-test",
+        "source-chat",
+        TAB_HOST_ID,
+      );
+      expect(request.parentId).toBe(BOT_CHAT_ID);
+      expect(request.thread).toEqual({
+        botChatId: BOT_CHAT_ID,
+        anchorMessageId: null,
+        anchorAt: null,
+      });
+      expect(request.forkSource.sourceChatId).toBe("source-chat");
+
+      act(() => {
+        dialogMocks.createMutate.mock.calls[0][1].onSuccess({
+          chatId: "forked-thread-1",
+        });
+      });
+      expect(dialogMocks.openForkedThread).toHaveBeenCalledWith(
+        expect.objectContaining({
+          taskId: "epic-test",
+          chatId: "forked-thread-1",
+          hostId: TAB_HOST_ID,
+          name: "Sibling fork",
+        }),
+      );
+      expect(onOpenChange).toHaveBeenCalledWith(false);
+    });
+
+    it("on another host asks where the fork goes for that host, and sends no thread when it is a plain fork", async () => {
+      renderDialog(forkTarget({}), ignoreOpenChange);
+      fireEvent.click(screen.getByTestId(`fork-host-${OTHER_HOST_ID}`));
+
+      const request = await submitFork();
+
+      expect(dialogMocks.sideConversation).toHaveBeenLastCalledWith(
+        "epic-test",
+        "source-chat",
+        OTHER_HOST_ID,
+      );
+      expect(request.thread).toBeUndefined();
+      expect(request.parentId).toBeNull();
+    });
+
+    it("refused shows the notice and creates nothing", () => {
+      dialogMocks.sideConversation.mockReturnValue({
+        kind: "refused",
+        message: "You can't write to this bot right now.",
+      });
+      renderDialog(forkTarget({}), ignoreOpenChange);
+
+      fillTitle();
+      fireEvent.click(forkButton());
+
+      expect(dialogMocks.toastError).toHaveBeenCalledWith(
+        "You can't write to this bot right now.",
+      );
+      expect(dialogMocks.createMutate).not.toHaveBeenCalled();
+    });
   });
 
   it("picking another host never calls directory.selectById and submits on that host's client", async () => {

@@ -157,7 +157,7 @@ describe("<HostIdentityCard /> a sandbox's state word against its health", () =>
       registryState: "released",
       updating: false,
       connectivity: "connectable",
-      expected: "Not running",
+      expected: "Stopping",
       expectedHealth: "reported-reachable",
     },
     {
@@ -165,7 +165,7 @@ describe("<HostIdentityCard /> a sandbox's state word against its health", () =>
       registryState: "released",
       updating: false,
       connectivity: "connectable",
-      expected: "Not running",
+      expected: "Starting",
       expectedHealth: "reported-reachable",
     },
     {

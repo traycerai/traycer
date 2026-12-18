@@ -118,6 +118,7 @@ export function buildAutomationHostScopeOptionFixture(input: {
         updating: input.updating,
       }),
     ],
+    sandboxListFailed: false,
     nowMs: 0,
   }).find((option) => option.hostId === hostId);
   if (host === undefined) throw new Error("The sandbox host was not built");

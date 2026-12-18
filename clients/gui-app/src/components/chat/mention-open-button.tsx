@@ -1,7 +1,6 @@
 import {
   use,
   useContext,
-  useRef,
   type ComponentProps,
   type MouseEvent,
   type ReactNode,
@@ -13,6 +12,7 @@ import type { HostClient } from "@traycer-clients/shared/host-client/host-client
 import type { ListedChatRow } from "@/components/chat/agent-reference-resolution";
 import type { MentionTarget } from "@/components/chat/mention-target";
 import { useTaskReference } from "@/components/chat/use-task-reference";
+import { useClickNotDrag } from "@/components/chat/use-click-not-drag";
 import { useListedChatRows } from "@/components/chat/use-listed-chat-rows";
 import { useMaybeBrowserSessionsContext } from "@/components/epic-canvas/renderers/browser-sessions-context";
 import { isLiveBrowserInventory } from "@/components/epic-canvas/sidebar/use-browser-list-model";
@@ -240,14 +240,9 @@ export function MentionOpenButton(
   }
 }
 
-/** How far a press may move and still be a click, not a drag. */
-const CLICK_SLOP_PX = 4;
-
 /**
  * The one button every kind draws, which acts on what the click resolves
- * to. A press takes no focus, so a tap selects no message for its actions,
- * while a key still reaches it. A drag that starts on it opens nothing, even
- * one released on it; a key's click has no press.
+ * to, with a mention's press rules (`useClickNotDrag`).
  */
 function ChipButton(
   props: ChipProps & {
@@ -256,19 +251,7 @@ function ChipButton(
 ): ReactNode {
   const { resolve, className, onClick, onMouseDown, ...rest } = props;
   const links = use(MarkdownLinkContext);
-  const press = useRef<{ readonly x: number; readonly y: number } | null>(null);
-  const act = (event: MouseEvent<HTMLButtonElement>): void => {
-    // A key's click (no pointer, `detail` 0) skips any press a drag released
-    // elsewhere left behind.
-    const start = event.detail === 0 ? null : press.current;
-    press.current = null;
-    if (
-      start !== null &&
-      (Math.abs(event.clientX - start.x) > CLICK_SLOP_PX ||
-        Math.abs(event.clientY - start.y) > CLICK_SLOP_PX)
-    ) {
-      return;
-    }
+  const press = useClickNotDrag((event) => {
     const opening = resolve();
     if (opening.kind === "open") {
       // File links take their own click token. A refused choice leaves the
@@ -277,7 +260,7 @@ function ChipButton(
       return;
     }
     toast.error(opening.notice);
-  };
+  });
   return (
     <button
       type="button"
@@ -288,16 +271,13 @@ function ChipButton(
       )}
       onMouseDown={(event) => {
         onMouseDown?.(event);
-        press.current = { x: event.clientX, y: event.clientY };
-        event.preventDefault();
+        press.onMouseDown(event);
       }}
       onClick={(event) => {
         onClick?.(event);
-        act(event);
+        press.onClick(event);
       }}
-      onAuxClick={(event) => {
-        if (event.button === 1) act(event);
-      }}
+      onAuxClick={press.onAuxClick}
     />
   );
 }

@@ -1,6 +1,14 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished } from "vitest";
 import { scopedPersistKey, STORE_KEYS } from "@/lib/persist";
+import { landingDocument } from "@/lib/drafts/__tests__/draft-listing-test-support";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import {
+  applyLandingHostDocument,
+  useLandingDraftStore,
+} from "@/stores/home/landing-draft-store";
+import {
+  completeLandingDraftDelete,
+  landingDraftIsRetired,
   pendingLandingDraftDeletesForHost,
   resetLandingDraftRetirementsForTests,
   retireLandingDraft,
@@ -64,5 +72,55 @@ describe("landing draft retirement: retract field", () => {
     expect(pendingLandingDraftDeletesForHost("host-c")).toEqual([
       { draftId, retract: true },
     ]);
+  });
+});
+
+describe("landing draft retirement: receipts written before they had an account", () => {
+  it("keeps the draft from coming back for any account, and offers its delete to each account until that account completes it", () => {
+    const draftId = "sent-before-the-update";
+    const host = "host-before-the-update";
+    const { contextMetadata } = useAuthStore.getState();
+    onTestFinished(() => {
+      useAuthStore.setState({ contextMetadata });
+      window.localStorage.clear();
+    });
+    const bindOwner = (userId: string): void =>
+      useAuthStore.setState({ contextMetadata: { userId, username: userId } });
+    const installs = (): boolean => {
+      const copy = landingDocument(draftId, 2, "sent text");
+      const applied = applyLandingHostDocument(copy, copy.portable.content);
+      return (
+        applied ||
+        useLandingDraftStore.getState().drafts.some(({ id }) => id === draftId)
+      );
+    };
+    writeOldShapeReceipt(draftId, {
+      hostId: host,
+      pendingDelete: true,
+      ownerResolved: true,
+    });
+
+    bindOwner("retirement-owner-a");
+    expect(landingDraftIsRetired(draftId)).toBe(true);
+    expect(installs()).toBe(false);
+    expect(pendingLandingDraftDeletesForHost(host)).toEqual([
+      { draftId, retract: false },
+    ]);
+
+    bindOwner("retirement-owner-b");
+    expect(landingDraftIsRetired(draftId)).toBe(true);
+    expect(installs()).toBe(false);
+
+    bindOwner("retirement-owner-a");
+    completeLandingDraftDelete(draftId);
+    expect(pendingLandingDraftDeletesForHost(host)).toEqual([]);
+    expect(landingDraftIsRetired(draftId)).toBe(true);
+    expect(installs()).toBe(false);
+
+    bindOwner("retirement-owner-b");
+    expect(pendingLandingDraftDeletesForHost(host)).toEqual([
+      { draftId, retract: false },
+    ]);
+    expect(installs()).toBe(false);
   });
 });

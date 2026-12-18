@@ -15,10 +15,12 @@ import { persistenceRecordRegistry } from "@traycer/protocol/persistence/registr
 import { CHAT_SYNC_SCHEMA_VERSION } from "@traycer/protocol/persistence/chat-sync/version";
 import type {
   CloudChatIdentity,
-  CloudChatSummary,
   ReadCloudChatPartResponse,
-  ResolveCloudChatHeadResponse,
 } from "@traycer/protocol/host/epic/cloud-chat";
+import type {
+  CloudChatSummaryV13,
+  ResolveCloudChatHeadResponseV13,
+} from "@traycer/protocol/host/epic/cloud-chat-kind";
 import {
   encodeBase64,
   utf8Bytes,
@@ -235,7 +237,7 @@ export type PublishedCloudChat = {
   readonly headSha256: string;
   readonly parts: readonly PublishedPart[];
   readonly bytesByDigest: ReadonlyMap<string, Uint8Array>;
-  readonly summary: CloudChatSummary;
+  readonly summary: CloudChatSummaryV13;
 };
 
 export type PublishOptions = {
@@ -440,7 +442,7 @@ export function withForgedPartsEnvelope(
   });
 }
 
-function summaryFor(headSha256: string | null): CloudChatSummary {
+function summaryFor(headSha256: string | null): CloudChatSummaryV13 {
   return {
     identity: IDENTITY,
     ownerHostId: "host-origin",
@@ -459,7 +461,7 @@ function summaryFor(headSha256: string | null): CloudChatSummary {
   };
 }
 
-export const UNPUBLISHED_SUMMARY: CloudChatSummary = summaryFor(null);
+export const UNPUBLISHED_SUMMARY: CloudChatSummaryV13 = summaryFor(null);
 
 // ---- The counting port -------------------------------------------------- //
 
@@ -471,7 +473,7 @@ export type RecordingPort = CloudChatReadPort & {
 };
 
 export type PortBehaviour = {
-  readonly resolve: () => ResolveCloudChatHeadResponse;
+  readonly resolve: () => ResolveCloudChatHeadResponseV13;
   /**
    * May return a promise, so a test can make one part settle after another and
    * drive completion order apart from head order - the only way to witness that

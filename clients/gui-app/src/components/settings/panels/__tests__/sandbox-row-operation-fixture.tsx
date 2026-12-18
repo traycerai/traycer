@@ -372,17 +372,18 @@ export function setup(
           fakeBinding.auth.listSandboxes(),
         );
         vi.spyOn(runtimeBinding.auth, "runSandboxVerb").mockImplementation(
-          (sandboxId, verb, gesture, timeoutMs) =>
-            fakeBinding.auth.runSandboxVerb(
-              sandboxId,
-              verb,
-              gesture,
-              timeoutMs,
-            ),
+          (...args) => fakeBinding.auth.runSandboxVerb(...args),
         );
         vi.spyOn(runtimeBinding.auth, "destroySandbox").mockImplementation(
-          (sandboxId, onlyIfIdle) =>
-            fakeBinding.auth.destroySandbox(sandboxId, onlyIfIdle),
+          (...args) => fakeBinding.auth.destroySandbox(...args),
+        );
+        vi.spyOn(
+          runtimeBinding.auth,
+          "supportsCapacityWait",
+        ).mockImplementation(() => fakeBinding.auth.supportsCapacityWait());
+        vi.spyOn(runtimeBinding.auth, "cancelSandboxWake").mockImplementation(
+          (sandboxId, operationId) =>
+            fakeBinding.auth.cancelSandboxWake(sandboxId, operationId),
         );
       }}
       onEnvironmentListRead={() => {

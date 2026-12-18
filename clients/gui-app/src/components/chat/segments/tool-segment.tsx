@@ -18,6 +18,7 @@ import type {
   ToolCallMcpAppStamp,
   ToolCallFeedbackDraftStamp,
   ToolCallSandboxCreated,
+  ToolCallSkillChange,
   ToolCallArtifactStamp,
 } from "@traycer/protocol/persistence/epic/content-blocks";
 import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
@@ -73,11 +74,16 @@ import { ImageGenerationCard } from "./image-generation-card";
 import { ManagedCommandRestartSegment } from "./managed-command-restart-segment";
 import { ManagedCommandStartSegment } from "./managed-command-start-segment";
 import { SandboxCreatedSegment } from "./sandbox-created-segment";
+import { SkillChangeCard } from "./skill-change-card";
 import { isTraycerBrowserReplToolName } from "@traycer/protocol/host/agent/gui/browser-tools";
 import { McpAppRow } from "./mcp-app-row";
 import { FeedbackDraftCard } from "./feedback-draft-card";
 import { ConnectorProposalLive } from "./connector-proposal-live";
-import type { ConnectorProposalStamp } from "@traycer/protocol/persistence/epic/connector-proposal";
+import { TriggerProposalLive } from "./trigger-proposal-live";
+import type {
+  ConnectorProposalStamp,
+  TriggerProposalStamp,
+} from "@traycer/protocol/persistence/epic/connector-proposal";
 import { ArtifactRow } from "./artifact-row";
 import { ToolImageGallery } from "./tool-image-gallery";
 import { genericToolRowName } from "./tool-row-display";
@@ -134,9 +140,13 @@ interface ToolSegmentProps {
   // A connector the host proposed on this call. Routes the call to that card.
   // Absent for every other call and from an older host.
   connectorProposal?: ConnectorProposalStamp;
+  triggerProposal?: TriggerProposalStamp;
   // The sandbox of a block the host wrote for one (null otherwise). Routes
   // the block to the sandbox card.
   sandbox: ToolCallSandboxCreated | null;
+  // The skill change of a block the host wrote for one (null otherwise).
+  // Routes the block to the skill card.
+  skillChange: ToolCallSkillChange | null;
   // The next steps a message to the person offers, drawn under its text in
   // the Detailed view. Absent for every other call.
   personNextSteps?: ReactNode;
@@ -301,6 +311,14 @@ function renderToolStreamingFooter(props: {
 }
 
 export function ToolSegment(props: ToolSegmentProps) {
+  if (props.triggerProposal !== undefined) {
+    return (
+      <TriggerProposalLive
+        blockId={props.id}
+        proposal={props.triggerProposal}
+      />
+    );
+  }
   if (props.connectorProposal !== undefined) {
     return (
       <ConnectorProposalLive
@@ -374,6 +392,17 @@ export function ToolSegment(props: ToolSegmentProps) {
       <SandboxCreatedSegment
         sandbox={props.sandbox}
         startedAt={props.startedAt}
+      />
+    );
+  }
+  // Keyed off the stamp, which only the host's own block for a changed skill
+  // carries: the agent's own call of the tool is not drawn at all.
+  if (props.skillChange !== null) {
+    return (
+      <SkillChangeCard
+        change={props.skillChange}
+        findUnitId={props.headerFindUnitId}
+        look="card"
       />
     );
   }

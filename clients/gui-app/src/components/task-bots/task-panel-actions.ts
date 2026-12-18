@@ -3,11 +3,9 @@ import { readNegotiatedMethodVersion } from "@/lib/host/read-negotiated-method-v
 import { startNewBot } from "./new-conversation-actions";
 
 /**
- * The plus beside "Bots" and in the hover card's header: a new bot, `true`
- * when it focused an open, unused one instead ({@link startNewBot}). `null`
- * hides it everywhere it would appear.
+ * The plus beside "Bots" and in the hover card's header opens a draft.
  */
-export const addBotAction: ((taskId: string) => boolean) | null = startNewBot;
+export const addBotAction: ((taskId: string) => void) | null = startNewBot;
 
 /**
  * Whether a bot's fresh-thread plus shows: the host that serves the bot's

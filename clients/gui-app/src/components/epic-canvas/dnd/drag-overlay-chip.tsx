@@ -21,6 +21,7 @@ import {
   Lock,
   Smartphone,
   Trash2,
+  ArrowLeftRight,
 } from "lucide-react";
 import { LeftPanelRailIcon } from "@/components/epic-canvas/sidebar/left-panel-rail-icon";
 import { LEFT_PANEL_RAIL_TILE_CLASS } from "@/components/epic-canvas/sidebar/left-panel-rail-tile";
@@ -60,6 +61,7 @@ import {
   isBrowserSessionTileRef,
   isCommGraphTileRef,
   isDeletedArtifactsTileRef,
+  isAgentConversationTileRef,
   isPublishedChatTileRef,
   isDiffTileRef,
   isGitDiffTileRef,
@@ -319,6 +321,21 @@ function EpicCanvasNodeDragOverlay(props: {
     return (
       <m.div {...CHIP_MOTION} className={cn(CHIP_CLASS)}>
         <CommGraphTileIcon className="size-3.5" />
+        <span className="min-w-0 truncate font-medium">{props.node.name}</span>
+      </m.div>
+    );
+  }
+  if (props.node.type === "chat-draft") {
+    return (
+      <m.div {...CHIP_MOTION} className={cn(CHIP_CLASS)}>
+        {props.node.name}
+      </m.div>
+    );
+  }
+  if (isAgentConversationTileRef(props.node)) {
+    return (
+      <m.div {...CHIP_MOTION} className={cn(CHIP_CLASS)}>
+        <ArrowLeftRight className="size-3.5 shrink-0 text-muted-foreground" />
         <span className="min-w-0 truncate font-medium">{props.node.name}</span>
       </m.div>
     );

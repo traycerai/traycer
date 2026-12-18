@@ -5,10 +5,8 @@ import {
   botDeleteBlock,
   botDeletePlan,
 } from "@/lib/task-bots/bot-delete-guard";
-import type {
-  EpicStreamClientFactory,
-  OpenEpicState,
-} from "@/stores/epics/open-epic/store";
+import type { OpenEpicState } from "@/stores/epics/open-epic/store";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import {
   openStoreForTest,
   type OpenedStoreForTest,
@@ -20,15 +18,6 @@ const OTHER_BOT = "guard-other-bot";
 const THREAD = "guard-thread";
 const WORKER = "guard-worker";
 const DIRECT_WORKER = "guard-direct-worker";
-
-const streamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
 
 const opened: OpenedStoreForTest[] = [];
 
@@ -60,7 +49,7 @@ function stateOf(
   const handle = openStoreForTest({
     epicId: "guard-task",
     userId: null,
-    factories: { streamClientFactory, laneSelection: null },
+    factories: silentLaneFactories(),
     writeCommand: null,
   });
   opened.push(handle);

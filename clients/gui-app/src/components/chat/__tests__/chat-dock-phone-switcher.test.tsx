@@ -56,6 +56,13 @@ import {
 import { useWorkerListOpen } from "@/stores/task-bots/working-agents-open-store";
 
 const viewport = vi.hoisted(() => ({ mobile: true }));
+vi.mock("@/components/courier/worker-models", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/components/courier/worker-models")
+  >()),
+  WorkerModelsReader: () => null,
+}));
+
 vi.mock("@/hooks/ui/use-mobile-viewport", () => ({
   useIsMobileViewport: () => viewport.mobile,
 }));
@@ -173,6 +180,7 @@ function PhoneDockHarness(props: PhoneDockHarnessProps) {
                 epicId={EPIC_ID}
                 chatId={CHAT_ID}
                 self={SAMPLE_SELF_AGENT}
+                surface="dock"
                 list={shownWorkerList}
                 listId={workerListId}
                 workers={workers[shownWorkerList]}
@@ -242,18 +250,15 @@ function PhoneDockHarness(props: PhoneDockHarnessProps) {
                     backgroundSessionStopPending={false}
                     activeTurnStatus={null}
                     canAct
-                    queueResumeRequested={false}
-                    queueKeepPausedRequested={false}
                     readOnly={false}
                     editingQueueItemId={null}
                     topSpacing="normal"
                     scrollRegionMaxHeightClass="max-h-96"
-                    onQueuePause={() => null}
-                    onQueueResume={() => null}
                     onQueueEdit={() => undefined}
                     onQueueCancel={() => undefined}
                     onQueueAbortSteer={() => undefined}
                     onQueueReorder={() => undefined}
+                    onQueueLegacyResume={null}
                     onQueueSteerNow={() => undefined}
                     onBackgroundItemClick={() => undefined}
                     onBackgroundItemStop={() => null}

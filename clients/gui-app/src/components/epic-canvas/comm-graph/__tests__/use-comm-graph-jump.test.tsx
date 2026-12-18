@@ -7,7 +7,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
-import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
+import type { CompatibleChatRecordSummary } from "@traycer/protocol/host/epic/chat-records";
 import type { TileOpenIntent } from "@/lib/canvas/tile-open/intent";
 import type { NestedFocusProvenance } from "@/lib/epic-nested-focus-navigation";
 import type { NestedFocusTarget } from "@/lib/epic-nested-focus-route";
@@ -174,8 +174,12 @@ describe("useCommGraphJump", () => {
     const epicId = "epic-1";
     const chatId = "b";
     hostDirectory.entries.set("host-a", localHost("dialable"));
-    const session = newEmptyEpicSessionForUser(epicId, "host-a", "user-1");
-    const pendingRow: ChatRecordSummaryV17 = {
+    const session = newEmptyEpicSessionForUser(
+      epicId,
+      "host-a",
+      "user-1",
+    ).handle;
+    const pendingRow: CompatibleChatRecordSummary = {
       chatId,
       ownerUserId: "user-1",
       originHostId: "host-a",
@@ -193,6 +197,7 @@ describe("useCommGraphJump", () => {
       docResident: false,
       evicted: false,
       pendingMove: true,
+      ownerEpoch: 0,
     };
     session.store.getState().applyChatRecords([pendingRow], null);
     tileNavigation.openTile.mockImplementation((intent, provenance) =>

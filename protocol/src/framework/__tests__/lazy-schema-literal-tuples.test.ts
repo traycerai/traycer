@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import { isPostV1GuiHarnessId } from "@traycer/protocol/host/agent/post-v1-gui-harnesses";
 import { PENDING_FALLBACK_STATE_VALUES } from "@traycer/protocol/host/agent/gui/subscribe";
 import { PROVIDER_ID_VALUES } from "@traycer/protocol/host/provider-ids";
 import { CHAT_EVENT_TYPES } from "@traycer/protocol/persistence/epic/chat-events";
@@ -172,45 +171,5 @@ describe("lazySchema literal tuples match the pre-rewrite enum lists", () => {
       "model_verification",
       "safety_buffering",
     ]);
-  });
-});
-
-describe("isPostV1GuiHarnessId", () => {
-  it("is true for the post-v1 ids, false for the v1.0 freeze and null", () => {
-    // Frozen v1.0 wire list: `guiHarnessIdSchemaV10` at 4a00b08be.
-    const guiHarnessIdsV10 = [
-      "claude",
-      "codex",
-      "opencode",
-      "traycer",
-      "cursor",
-    ] as const;
-    // Live `guiHarnessIdSchema` at 4a00b08be minus that freeze. Written out
-    // rather than recomputed from live `.options`.
-    const postV1GuiHarnessIds = [
-      "grok",
-      "qwen",
-      "kiro",
-      "droid",
-      "kimi",
-      "copilot",
-      "kilocode",
-      "openrouter",
-      "amp",
-      "devin",
-      "pi",
-      "hermes",
-      "omp",
-      "huggingface",
-      "reasonix",
-      "antigravity",
-    ] as const;
-    for (const harnessId of postV1GuiHarnessIds) {
-      expect(isPostV1GuiHarnessId(harnessId)).toBe(true);
-    }
-    for (const harnessId of guiHarnessIdsV10) {
-      expect(isPostV1GuiHarnessId(harnessId)).toBe(false);
-    }
-    expect(isPostV1GuiHarnessId(null)).toBe(false);
   });
 });

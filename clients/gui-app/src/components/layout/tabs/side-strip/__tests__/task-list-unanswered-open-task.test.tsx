@@ -113,24 +113,19 @@ function sectionKeysOfOpenTask(
     facts: facts.byId,
     localHostById: facts.localHostById,
     introDrafts: [],
+    newTaskTeamId: null,
     activeItemId: null,
     environments,
-    tickedIds: new Set(environments.map((environment) => environment.id)),
     viewerId: USER_ID,
   });
   const model = groupTaskList({
     rows,
     environments,
     viewerId: USER_ID,
-    tickedIds: new Set(environments.map((environment) => environment.id)),
-    openTaskId: TASK_ID,
+    groupBy: "none",
   });
-  return model.sections
-    .filter((section) =>
-      [...section.factories, ...section.tasks].some(
-        (row) => row.id === TASK_ID,
-      ),
-    )
+  return model.environmentSections
+    .filter((section) => section.rows.some((row) => row.id === TASK_ID))
     .map((section) => section.key);
 }
 

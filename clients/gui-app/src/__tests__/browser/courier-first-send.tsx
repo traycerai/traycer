@@ -53,13 +53,13 @@ import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { ThemeProvider } from "@/providers/theme-provider";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
-import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import {
   registerInitialChatHandoff,
   useInitialChatHandoffStore,
 } from "@/stores/epics/initial-chat-handoff-store";
 import { startNewBotInView } from "@/stores/courier/courier-detailed-view-store";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import "@/lib/theme-applier";
 import "@/index.css";
 
@@ -270,6 +270,9 @@ function sendSnapshot(callbacks: ChatStreamCallbacks, running: boolean): void {
         pinnedUserProviderHandle: null,
       },
       access: { role: "owner", ownerUserId: OWNER_ID, canAct: true },
+      chatRole: { kind: "bot" },
+      accessVerdict: { kind: "allowed" },
+      publication: { kind: "published" },
       queue: { status: "idle", items: [] },
       runStatus: running ? "running" : "idle",
       turnInProgress: running,
@@ -325,6 +328,7 @@ __setChatStreamClientFactoryForTests((_epicId, _chatId, callbacks) => {
     sendAction: () => undefined,
     sameTurnSteeringProtocolSupported: () => true,
     queuedWorktreeIntentProtocolSupported: () => true,
+    accessPublicationProtocolSupported: () => true,
     draftBlobBridgeSupported: () => false,
     requestTranscriptRange: () => undefined,
     requestResnapshot: () => undefined,
@@ -333,28 +337,19 @@ __setChatStreamClientFactoryForTests((_epicId, _chatId, callbacks) => {
   };
 });
 
-const noopEpicStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
-
 const SESSION = openStoreForTest({
   epicId: EPIC_ID,
   userId: OWNER_ID,
-  factories: {
-    streamClientFactory: noopEpicStreamClientFactory,
-    laneSelection: null,
-  },
+  factories: silentLaneFactories(),
   writeCommand: null,
 });
 handleHostIds.set(SESSION, HOST_ID);
 getOpenEpicRegistry().acquire(EPIC_ID, () => SESSION);
 
-const BOT_KIND = { chatKind: "bot" } as const;
+const BOT_KIND = {
+  chatKind: "bot",
+  oldHistory: { version: 1, state: "new" },
+} as const;
 
 function applyBotRecord(): void {
   const record = {
@@ -376,6 +371,7 @@ function applyBotRecord(): void {
     head: null,
     evicted: false,
     pendingMove: false,
+    ownerEpoch: 0,
   };
   SESSION.store.getState().applyChatRecords([{ ...record, ...BOT_KIND }], null);
 }

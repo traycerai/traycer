@@ -244,8 +244,8 @@ vi.mock("@/hooks/sandboxes/use-sandbox-list-query", async (importOriginal) => {
     >();
   return {
     ...original,
-    useSandboxList: () => {
-      const query = original.useSandboxList();
+    useSandboxList: (...args: Parameters<typeof original.useSandboxList>) => {
+      const query = original.useSandboxList(...args);
       return mocks.binding === null
         ? {
             ...query,
@@ -440,10 +440,8 @@ import {
   __resetTabSyncCoordinatorForTesting,
   installTabSyncCoordinator,
 } from "@/lib/tab-sync/tab-sync-coordinator";
-import {
-  LANDING_DRAFT_PERSIST_KEY,
-  useLandingDraftStore,
-} from "@/stores/home/landing-draft-store";
+import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
+import { browserLandingDraftKey } from "@/stores/home/__tests__/browser-draft-storage.fixture";
 import { SandboxSetupOffer } from "@/components/sandbox-setup/sandbox-setup-offer";
 import { tabItemId } from "@/stores/tabs/layout";
 import { useTabsStore } from "@/stores/tabs/store";
@@ -1793,8 +1791,8 @@ describe("<SandboxesSettingsPanel />", () => {
       );
       await waitFor(() =>
         expect(binding.auth.destroySandbox.mock.calls).toEqual([
-          [first.id, true],
-          [second.id, true],
+          [first.id, true, true],
+          [second.id, true, true],
         ]),
       );
     });
@@ -1832,7 +1830,7 @@ describe("<SandboxesSettingsPanel />", () => {
       );
       await waitFor(() =>
         expect(binding.auth.destroySandbox.mock.calls).toEqual([
-          [kept.id, true],
+          [kept.id, true, true],
         ]),
       );
     });
@@ -1858,7 +1856,7 @@ describe("<SandboxesSettingsPanel />", () => {
       fireEvent.click(confirm);
       await waitFor(() =>
         expect(binding.auth.destroySandbox.mock.calls).toEqual([
-          [first.id, true],
+          [first.id, true, true],
         ]),
       );
     });
@@ -1878,6 +1876,7 @@ describe("<SandboxesSettingsPanel />", () => {
       await waitFor(() =>
         expect(binding.auth.destroySandbox).toHaveBeenCalledWith(
           first.id,
+          true,
           true,
         ),
       );
@@ -1906,7 +1905,7 @@ describe("<SandboxesSettingsPanel />", () => {
         "idle-changed · no longer available to destroy, left as it is",
       );
       expect(binding.auth.destroySandbox.mock.calls).toEqual([
-        [first.id, true],
+        [first.id, true, true],
       ]);
     });
 
@@ -1956,9 +1955,9 @@ describe("<SandboxesSettingsPanel />", () => {
       fireEvent.click(within(dialog).getByRole("button", { name: "Retry" }));
       await waitFor(() =>
         expect(binding.auth.destroySandbox.mock.calls).toEqual([
-          [first.id, true],
-          [second.id, true],
-          [second.id, true],
+          [first.id, true, true],
+          [second.id, true, true],
+          [second.id, true, true],
         ]),
       );
     });
@@ -1991,7 +1990,7 @@ describe("<SandboxesSettingsPanel />", () => {
           expect(dialog.textContent).toContain(`idle-a · ${message}`),
         );
         expect(binding.auth.destroySandbox.mock.calls).toEqual([
-          [first.id, true],
+          [first.id, true, true],
         ]);
         expect(
           within(dialog)
@@ -2072,7 +2071,7 @@ describe("<SandboxesSettingsPanel />", () => {
         expect(rowOf(first.id).textContent).toContain("Skipped idle-a"),
       );
       expect(binding.auth.destroySandbox.mock.calls).toEqual([
-        [first.id, true],
+        [first.id, true, true],
       ]);
     });
   });
@@ -2340,7 +2339,7 @@ describe("<SandboxesSettingsPanel />", () => {
     expect(readDraft()?.sandboxSetupOrigin).toEqual(draft.sandboxSetupOrigin);
 
     const persisted: unknown = JSON.parse(
-      localStorage.getItem(LANDING_DRAFT_PERSIST_KEY) ?? "null",
+      localStorage.getItem(browserLandingDraftKey()) ?? "null",
     );
     expect(persisted).toHaveProperty("state.drafts[0].id", draftId);
     expect(persisted).toHaveProperty(

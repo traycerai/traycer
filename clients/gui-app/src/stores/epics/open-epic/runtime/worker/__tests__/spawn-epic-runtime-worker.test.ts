@@ -29,18 +29,9 @@ import {
   type SpawnEpicRuntimeWorkerOptions,
 } from "../spawn-epic-runtime-worker";
 import { buildProxiedRuntimeFactories } from "../install-epic-runtime-core";
-import {
-  readEpicAdapterVerdict,
-  type EpicAdapterVerdict,
-} from "../../epic-adapter-selection";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import type { StreamMethodSupportSource } from "@traycer-clients/shared/host-transport/host-stream-client";
 import type { StreamMethodSupport } from "@traycer-clients/shared/host-transport/ws-stream-client";
-import {
-  recordNegotiatedHostManifest,
-  resetNegotiatedManifests,
-} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
-import type { ConnectionManifest } from "@traycer/protocol/framework/ws-protocol";
 
 /**
  * Projection handlers that accept nothing, for tests that are not about
@@ -603,34 +594,6 @@ describe("spawnEpicRuntimeWorker — the projection path", () => {
   });
 });
 
-/**
- * A host that serves the chat record list, at the minor that carries the
- * doc remainder.
- */
-const RECORD_SERVING_MANIFEST: ConnectionManifest = {
-  "epic.listChatRecords": { major: 1, minor: 7 },
-};
-
-/**
- * The negotiated manifest actually crosses, and a host that upgrades under an
- * open tab moves the arm.
- *
- * `stream/manifest` was declared by the protocol and consumed by the worker
- * host, and NOTHING on main ever emitted one. That is not a missing
- * optimisation. `support(method)` answers `"unknown"` against a null manifest,
- * `"unknown"` is deliberately not a selection, and the fail-closed default is
- * the legacy `@1` arm - so every worker-hosted runtime held legacy for its
- * whole life, on lane-serving hosts included. The capability PROBE masks the
- * cold case (the status lane's own subscribe settles a connection's verdict),
- * which is exactly why this went unnoticed; the manifest also carries support changes
- * without waiting for another probe.
- *
- * The chain is pinned END TO END rather than at the emit: main emits, the REAL
- * worker host applies, the PRODUCTION support reader reads what it applied, and
- * the PRODUCTION verdict function turns that into an arm. A pin that stopped at
- * "an event was posted" would have passed against a payload no reader could
- * use.
- */
 describe("the negotiated manifest crossing to the worker", () => {
   function supportController(): {
     readonly source: StreamMethodSupportSource<HostStreamRpcRegistry>;
@@ -655,14 +618,7 @@ describe("the negotiated manifest crossing to the worker", () => {
     };
   }
 
-  /** The production reader and the production decision, over a real host. */
-  function armOf(host: EpicRuntimeWorkerHost): EpicAdapterVerdict {
-    const lanes = buildProxiedRuntimeFactories(host).laneSelection;
-    if (lanes === null) throw new Error("the proxied factories built no lanes");
-    return readEpicAdapterVerdict(lanes.support);
-  }
-
-  it("upgrades a live session from legacy to lanes when support resolves", () => {
+  it("forwards each change in negotiated lane support to the worker", async () => {
     const fixture = createFixture(true);
     const host = fixture.host;
     if (host === null) throw new Error("the fixture built no worker host");
@@ -675,108 +631,94 @@ describe("the negotiated manifest crossing to the worker", () => {
       ),
     );
 
-    // The INITIAL push, which `subscribeMethodSupport` alone cannot deliver:
-    // it reports movement, not state, so a worker spawned onto a transport
-    // whose handshake already resolved would otherwise wait for an edge that
-    // has been and gone. `"unknown"` is not a selection, so the verdict is
-    // undecided rather than legacy - which is the distinction the probe
-    // depends on.
-    expect(armOf(host)).toBe("undecided");
+    const { support: readSupport, subscribeSupport } =
+      buildProxiedRuntimeFactories(host).laneSelection;
+    expect(readSupport("epic.status.subscribe")).toBe("unknown");
 
+    const seen: StreamMethodSupport[] = [];
+    const { promise: allChanges, resolve: onAllChanges } =
+      Promise.withResolvers<void>();
+    const stop = subscribeSupport(() => {
+      seen.push(readSupport("epic.status.subscribe"));
+      if (seen.length === 3) onAllChanges();
+    });
     support.set("supported");
-    expect(armOf(host)).toBe("lanes");
-
-    // And back through unknown, because a reconnect CLEARS the support map and
-    // re-probes - the window every healthy reconnect on a lane host passes
-    // through, and the one a raw digest would read as a manifest change.
     support.set("unknown");
-    expect(armOf(host)).toBe("undecided");
-
     support.set("unsupported");
-    expect(armOf(host)).toBe("legacy");
+    await allChanges;
+    expect(seen).toEqual(["supported", "unknown", "unsupported"]);
 
+    stop();
     handle.dispose();
     host.shutdown();
   });
 
-  /**
-   * The `docArm` half, which has a DIFFERENT source from the other two fields
-   * and therefore a different edge.
-   *
-   * `methodSupport` is the stream client's learned support; `docArm` comes off
-   * the negotiated-UNARY registry. Subscribing only to the first was right for
-   * a reconnect - one re-handshake rewrites both - and wrong for the ordinary
-   * case of the first unary handshake completing after this worker spawned,
-   * which is the usual order on a warm tab. The worker then held the
-   * fail-closed doc arm against a host that serves the record-list methods, so
-   * it went on unioning a live root row with a poll row and a newer rename
-   * stayed hidden behind the older poll value.
-   *
-   * The stimulus is deliberately a registry write with NO support movement -
-   * `methodSupport` here is the default frozen `"unknown"` source with a no-op
-   * listener, which is also literally what a relay gives - so the only thing
-   * that can carry the new arm across is the registry subscription.
-   */
-  it("re-emits the manifest when the negotiated UNARY registry moves, with no stream-support edge at all", () => {
-    resetNegotiatedManifests();
+  it("forwards a local stream's detailed terminal refusal before the support notification from the same handshake", async () => {
     const fixture = createFixture(true);
     const host = fixture.host;
     if (host === null) throw new Error("the fixture built no worker host");
-
+    const support = supportController();
+    const streams = createRecordingStreamClient();
     const handle = spawnEpicRuntimeWorker(
       spawnOptions(
         { createWorker: () => fixture.worker, projection: SILENT_PROJECTION },
-        {},
+        { methodSupport: support.source, streams: streams.client },
       ),
     );
-
-    // Fail-closed before any handshake: the doc is still the chat record
-    // source, which is what `readEpicDocRecordArms(null-ish)` answers.
-    expect(host.streams.manifest()?.docArm).toEqual({
-      chats: true,
-    });
-
-    // The first unary handshake with `host-1` completes. Nothing about STREAM
-    // support changed, and nothing here could tell the worker if this were not
-    // subscribed - the spawn fixture's `subscribeMethodSupport` is `() => () =>
-    // {}`.
-    recordNegotiatedHostManifest("host-1", RECORD_SERVING_MANIFEST);
-
-    expect(host.streams.manifest()?.docArm).toEqual({
-      chats: false,
-    });
-
-    handle.dispose();
-    host.shutdown();
-    resetNegotiatedManifests();
+    try {
+      const lanes = buildProxiedRuntimeFactories(host).laneSelection;
+      const events: string[] = [];
+      const { promise: manifestDelivered, resolve: onManifestDelivered } =
+        Promise.withResolvers<void>();
+      const stop = lanes.subscribeSupport(() => {
+        events.push("manifest");
+        onManifestDelivered();
+      });
+      const upgradeGuidance = {
+        clientShouldUpgrade: false,
+        hostShouldUpgrade: true,
+      };
+      const lane = lanes.statusStreamClientFactory("epic-fixture", {
+        onSnapshot: () => {},
+        onTransition: () => {},
+        onConnectionStatus: (status, reason) => {
+          expect(status).toBe("closed");
+          expect(reason).toMatchObject({
+            kind: "fatalError",
+            details: { code: "INCOMPATIBLE", upgradeGuidance },
+          });
+          events.push("typed refusal");
+        },
+      });
+      try {
+        const session = streams.opened().at(0);
+        if (session === undefined)
+          throw new Error("expected the local status stream");
+        // WsStreamClient publishes the manifest before closing the stream.
+        support.set("unsupported");
+        session.emitStatus("closed", {
+          kind: "fatalError",
+          signInVerdict: null,
+          details: {
+            code: "INCOMPATIBLE",
+            reason: "The host is missing epic.status.subscribe",
+            incompatibleMethods: null,
+            upgradeGuidance,
+          },
+        });
+        await manifestDelivered;
+        expect(events).toEqual(["typed refusal", "manifest"]);
+      } finally {
+        lane.close();
+        stop();
+      }
+    } finally {
+      handle.dispose();
+      host.shutdown();
+    }
   });
 
-  it("stops listening to the negotiated registry once the handle is disposed", () => {
-    resetNegotiatedManifests();
-    const fixture = createFixture(true);
-    const host = fixture.host;
-    if (host === null) throw new Error("the fixture built no worker host");
-
-    const handle = spawnEpicRuntimeWorker(
-      spawnOptions(
-        { createWorker: () => fixture.worker, projection: SILENT_PROJECTION },
-        {},
-      ),
-    );
-    handle.dispose();
-
-    // The registry is module-scoped and PROCESS-wide, so a listener leaked
-    // there outlives not just this transport but every session on it - and it
-    // would emit onto a disposed bridge on every later host's handshake.
-    const before = host.streams.manifest()?.docArm;
-    recordNegotiatedHostManifest("host-1", RECORD_SERVING_MANIFEST);
-    expect(host.streams.manifest()?.docArm).toEqual(before);
-
-    host.shutdown();
-    resetNegotiatedManifests();
-  });
-
-  it("stops pushing once the handle is disposed", () => {
+  it("stops pushing once the handle is disposed", async () => {
     const fixture = createFixture(true);
     const host = fixture.host;
     if (host === null) throw new Error("the fixture built no worker host");
@@ -788,15 +730,19 @@ describe("the negotiated manifest crossing to the worker", () => {
         { methodSupport: support.source },
       ),
     );
+    support.set("unsupported");
     handle.dispose();
 
     // The TRANSPORT outlives this worker on the retained-buffer path, so a
     // listener left behind would emit onto a disposed bridge every time that
     // connection re-handshakes. Observed through the reader rather than by
     // counting posts: what matters is that the worker's view stopped moving.
-    const before = armOf(host);
+    const { support: readSupport } =
+      buildProxiedRuntimeFactories(host).laneSelection;
+    const before = readSupport("epic.status.subscribe");
     support.set("supported");
-    expect(armOf(host)).toBe(before);
+    await Promise.resolve();
+    expect(readSupport("epic.status.subscribe")).toBe(before);
 
     host.shutdown();
   });

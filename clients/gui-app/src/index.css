@@ -281,23 +281,11 @@
   --dock-chip-ring-inset: inset;
 }
 
-/* The side strip's meter: a running agent's pip breathes. The component sets
-   `data-breathing` only while motion is enabled, so reduced motion and the
-   app's animation switch leave the pip static at full strength. */
-@keyframes side-strip-pip-breathe {
-  0%,
-  100% {
-    opacity: 0.35;
-  }
-  50% {
-    opacity: 1;
-  }
-}
-
-[data-pip][data-breathing="true"] {
-  animation: side-strip-pip-breathe 1.6s ease-in-out infinite;
-  animation-delay: var(--pip-delay);
-}
+/* The side strip's meter: `SideTabMeter` drives `[data-pip][data-breathing="true"]`
+   opacity at 20 Hz from `lib/animation/status-animation-clock.ts` rather than
+   a compositor CSS animation, which otherwise submits every display refresh
+   and holds a one-frame-behind Viz state after a long main-thread task. Do not
+   add `animation:` back to `[data-pip]`. */
 
 /* A task going into waiting: its row or tile rings out twice in the warning
    role, 1.2s in total, then stays still. Set only on the transition, and
@@ -360,6 +348,33 @@
 
 @media (prefers-reduced-motion: reduce) {
   .pending-card-highlight {
+    animation: none;
+  }
+}
+
+/* A skill row just added by hand: a success tint that holds, then fades.
+   `useJustAddedSkillStore` takes the class away once it has faded; with no
+   motion the tint shows until then. */
+@keyframes skill-row-added {
+  from {
+    background-color: color-mix(in srgb, var(--color-success) 15%, transparent);
+  }
+  to {
+    background-color: transparent;
+  }
+}
+
+.skill-row-added {
+  background-color: color-mix(in srgb, var(--color-success) 15%, transparent);
+  animation: skill-row-added 2.4s ease-out 1.6s forwards;
+}
+
+:root[data-reduce-panel-motion] .skill-row-added {
+  animation: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .skill-row-added {
     animation: none;
   }
 }
@@ -1523,6 +1538,17 @@ html[data-chips-as-twins]
   --safe-area-width: calc(
     100dvw - var(--safe-area-inset-left) - var(--safe-area-inset-right)
   );
+
+  /*
+   * The edge a surface that floats over the viewport actually wants: its own
+   * 1rem gutter, or the device inset where that is larger. `max()` and not a
+   * sum, so an inset is never stacked on top of a gutter that already clears
+   * it - and off-device every one of these is exactly the 1rem it replaces.
+   */
+  --safe-area-gutter-top: max(1rem, var(--safe-area-inset-top));
+  --safe-area-gutter-right: max(1rem, var(--safe-area-inset-right));
+  --safe-area-gutter-bottom: max(1rem, var(--safe-area-inset-bottom));
+  --safe-area-gutter-left: max(1rem, var(--safe-area-inset-left));
 }
 
 /*
@@ -1592,16 +1618,10 @@ html[data-chips-as-twins]
   --spacing-safe-bottom: var(--safe-area-inset-bottom);
   --spacing-safe-left: var(--safe-area-inset-left);
 
-  /*
-   * The edge a surface that floats over the viewport actually wants: its own
-   * 1rem gutter, or the device inset where that is larger. `max()` and not a
-   * sum, so an inset is never stacked on top of a gutter that already clears
-   * it - and off-device every one of these is exactly the 1rem it replaces.
-   */
-  --spacing-safe-top-gutter: max(1rem, var(--safe-area-inset-top));
-  --spacing-safe-right-gutter: max(1rem, var(--safe-area-inset-right));
-  --spacing-safe-bottom-gutter: max(1rem, var(--safe-area-inset-bottom));
-  --spacing-safe-left-gutter: max(1rem, var(--safe-area-inset-left));
+  --spacing-safe-top-gutter: var(--safe-area-gutter-top);
+  --spacing-safe-right-gutter: var(--safe-area-gutter-right);
+  --spacing-safe-bottom-gutter: var(--safe-area-gutter-bottom);
+  --spacing-safe-left-gutter: var(--safe-area-gutter-left);
 
   /*
    * Viewport heights measured from BELOW the reserved strip - the replacements

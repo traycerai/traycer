@@ -1265,7 +1265,7 @@ vi.mock("@/components/ui/dropdown-menu", async () => ({
 
 // These broad panel cases cover provider settings, not the separate Details
 // drawer. Its subject gate is exercised with a real team environment in the
-// TeamProviders suite; keep this host-scoped harness from issuing an unrelated
+// EnvironmentProviderSource suite; keep this host-scoped harness from issuing an unrelated
 // environment lookup for every selected profile.
 vi.mock(
   "@/components/settings/details/use-provider-row-details-subject",
@@ -1520,19 +1520,19 @@ vi.mock(
     }),
   }),
 );
-// The team page has its own suite (`team-providers.test.tsx`); here it only
-// shows where a Providers link landed, and whether it was ever drawn: drawn,
-// it would take the link.
-const teamPage = vi.hoisted(() => ({ drawn: false }));
+// The environment page has its own suites (`team-providers.test.tsx` and
+// beside it); here it only shows where a Providers link landed, and whether it
+// was ever drawn: drawn, it would take the link.
+const environmentPage = vi.hoisted(() => ({ drawn: false }));
 vi.mock(
-  "@/components/settings/environment/team-providers",
+  "@/components/settings/environment/environment-provider-source",
   async (importOriginal) => ({
     ...(await importOriginal<
-      typeof import("@/components/settings/environment/team-providers")
+      typeof import("@/components/settings/environment/environment-provider-source")
     >()),
-    TeamProviders: () => {
-      teamPage.drawn = true;
-      return <div data-testid="team-providers-page" />;
+    EnvironmentProviderSource: () => {
+      environmentPage.drawn = true;
+      return <div data-testid="environment-providers-page" />;
     },
   }),
 );
@@ -1540,7 +1540,6 @@ vi.mock(
 import {
   McpServersSettingsPanel,
   ProvidersSettingsPanel,
-  SkillsSettingsPanel,
 } from "@/components/settings/panels/providers-settings-panel";
 import {
   PROVIDER_SETTINGS_RESET_CONSENT,
@@ -2420,7 +2419,7 @@ beforeEach(() => {
 afterEach(() => {
   useSettingsEnvironmentPickStore.setState({ pick: null });
   useSettingsHostScopeStore.getState().reset();
-  teamPage.drawn = false;
+  environmentPage.drawn = false;
 });
 
 describe("<ProvidersSettingsPanel />", () => {
@@ -4041,7 +4040,7 @@ describe("<ProvidersSettingsPanel />", () => {
       hostId: "host-a",
       hostName: "host-a",
     });
-    expect(screen.queryByTestId("team-providers-page")).toBeNull();
+    expect(screen.queryByTestId("environment-providers-page")).toBeNull();
     await waitFor(() => {
       expect(providerMocks.startLoginMutate).toHaveBeenCalledWith(
         {
@@ -4125,7 +4124,7 @@ describe("<ProvidersSettingsPanel />", () => {
     expect(railProviderRow(/^Cursor/, false).getAttribute("aria-current")).toBe(
       "true",
     );
-    expect(teamPage.drawn).toBe(false);
+    expect(environmentPage.drawn).toBe(false);
   });
 
   /** host-a's status read: the read before the link fails, then `later`. */
@@ -4216,7 +4215,7 @@ describe("<ProvidersSettingsPanel />", () => {
       </QueryClientProvider>,
     );
 
-    await screen.findByTestId("team-providers-page");
+    await screen.findByTestId("environment-providers-page");
     expect(status.reads()).toBe(2);
     expect(useSettingsHostScopeStore.getState().pendingHostId).toBeNull();
     expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
@@ -5133,6 +5132,58 @@ describe("<ProvidersSettingsPanel />", () => {
     ).toBeDefined();
     expect(
       screen.getByRole("button", { name: "Add custom path" }),
+    ).toBeDefined();
+  });
+
+  it("offers the pack's version menu on the computer's own CLI & Args", () => {
+    providerMocks.listResult.data = {
+      providers: [
+        {
+          ...providerState({
+            providerId: "claude-code",
+            selected: { kind: "bundled" },
+            candidates: [
+              {
+                kind: "bundled",
+                path: "/opt/traycer/bin/claude",
+                version: "1.0.0",
+                available: true,
+                versionPending: false,
+              },
+            ],
+            envOverrides: [],
+            nativeCapabilities: {
+              supportedTabs: ["general", "env"],
+              mcp: null,
+              plugins: null,
+              skills: null,
+              modelProviders: null,
+            },
+          }),
+          packId: "claude-pack",
+          managedVersions: {
+            autoDownload: true,
+            pinnedVersion: null,
+            updateAvailable: null,
+            sharedWithProviders: [],
+            totalSizeBytes: null,
+            available: [],
+          },
+        },
+      ],
+    };
+
+    render(
+      <RunnerHostContext.Provider value={createRunnerHost()}>
+        <TooltipProvider>
+          <ProvidersSettingsPanel />
+        </TooltipProvider>
+      </RunnerHostContext.Provider>,
+    );
+    selectTab("CLI & Args");
+
+    expect(
+      screen.getByRole("button", { name: "claude-pack CLI version" }),
     ).toBeDefined();
   });
 
@@ -12226,7 +12277,7 @@ describe("<ProvidersSettingsPanel />", () => {
     expect(screen.queryByRole("tab", { name: "Permissions" })).toBeNull();
   });
 
-  describe("MCP servers and Skills pages (the Providers rail, narrowed to one tab)", () => {
+  describe("MCP servers page (the Providers rail, narrowed to one tab)", () => {
     beforeEach(() => {
       // Opencode and Cursor advertise MCP and Skills; Amp advertises Env only.
       providerMocks.listResult.data = {
@@ -12287,34 +12338,6 @@ describe("<ProvidersSettingsPanel />", () => {
       expect(screen.queryByRole("tab", { name: "Skills" })).toBeNull();
     });
 
-    it("draws the Skills page with only the providers that have Skills, on the Skills tab alone", () => {
-      render(
-        <TooltipProvider>
-          <SkillsSettingsPanel />
-        </TooltipProvider>,
-      );
-
-      expect(screen.getByRole("heading", { name: "Skills" })).toBeDefined();
-      expect(
-        screen.getByText(
-          "The skills each coding agent can use. Yours follow you to every host; one added on this computer stays here.",
-        ),
-      ).toBeDefined();
-      const names = railProviderNames();
-      expect(names.some((name) => /OpenCode/.test(name))).toBe(true);
-      expect(names.some((name) => /Cursor/.test(name))).toBe(true);
-      expect(names.some((name) => /Amp/.test(name))).toBe(false);
-      expect(
-        screen.getByRole("textbox", { name: "Search skills" }),
-      ).toBeDefined();
-      expect(screen.getAllByRole("tab")).toHaveLength(1);
-      expect(
-        screen.getByRole("tab", { name: "Skills" }).getAttribute("data-state"),
-      ).toBe("active");
-      expect(screen.queryByRole("tab", { name: "MCP" })).toBeNull();
-      expect(screen.queryByTestId("provider-mcp-tab")).toBeNull();
-    });
-
     it("opens the MCP tab for a deep link to one provider's MCP tab", () => {
       useProvidersFocusStore.getState().setFocusHarnessId("cursor");
       useProvidersFocusStore.getState().setFocusTab("mcp");
@@ -12333,7 +12356,7 @@ describe("<ProvidersSettingsPanel />", () => {
       expect(useProvidersFocusStore.getState().focusTab).toBeNull();
     });
 
-    it("says no provider supports MCP servers or skills when none of them has the tab", () => {
+    it("says no provider supports MCP servers when none of them has the tab", () => {
       providerMocks.listResult.data = {
         providers: [
           providerState({
@@ -12346,7 +12369,7 @@ describe("<ProvidersSettingsPanel />", () => {
         ],
       };
 
-      const mcp = render(
+      render(
         <TooltipProvider>
           <McpServersSettingsPanel />
         </TooltipProvider>,
@@ -12355,16 +12378,6 @@ describe("<ProvidersSettingsPanel />", () => {
         screen.getByText("No provider on this host supports MCP servers."),
       ).toBeDefined();
       expect(screen.queryAllByRole("tab")).toEqual([]);
-      mcp.unmount();
-
-      render(
-        <TooltipProvider>
-          <SkillsSettingsPanel />
-        </TooltipProvider>,
-      );
-      expect(
-        screen.getByText("No provider on this host supports skills."),
-      ).toBeDefined();
     });
 
     it("keeps the Providers page's own copy and rail on every provider", () => {

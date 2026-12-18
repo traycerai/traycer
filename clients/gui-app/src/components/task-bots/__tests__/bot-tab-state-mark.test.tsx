@@ -644,7 +644,7 @@ describe("bot tab state marks", () => {
     expect(screen.getByTestId("bot-tab-state-mark")).not.toBeNull();
   });
 
-  it("a known viewer session hides a working bot mark and owner access restores it", () => {
+  it("a settled viewer verdict hides a working bot mark, pending verdict ignores stale state.access, and allowed restores it", () => {
     __setAgentActivityStateForTests(
       { [EPIC]: { working: ["chat"], turn: ["chat"] } },
       "local",
@@ -666,15 +666,42 @@ describe("bot tab state marks", () => {
       "host-a",
     );
     if (session === null) throw new Error("chat session was not registered");
+    // While effectiveChatAccessVerdict is pending, stale `state.access` does not hide the mark.
     act(() =>
       session.store.setState({
         access: { role: "viewer", ownerUserId: "owner-b", canAct: false },
       }),
     );
-    expect(screen.queryByTestId("bot-tab-state-mark")).toBeNull();
+    expect(
+      screen.getByTestId("bot-tab-state-mark").getAttribute("data-mark"),
+    ).toBe("working");
+
+    const epoch = session.store.getState().connectionEpoch;
     act(() =>
       session.store.setState({
-        access: { role: "owner", ownerUserId: "owner-a", canAct: true },
+        chatRole: { kind: "bot" },
+        accessVerdict: { kind: "refused", code: "not-owner" },
+        publication: { kind: "published" },
+        accessVerdictEpoch: epoch,
+      }),
+    );
+    expect(screen.queryByTestId("bot-tab-state-mark")).toBeNull();
+
+    // Advancing connectionEpoch resets effectiveChatAccessVerdict to pending;
+    // stale `state.access` still must not hide the mark.
+    act(() =>
+      session.store.setState({
+        connectionEpoch: epoch + 1,
+      }),
+    );
+    expect(
+      screen.getByTestId("bot-tab-state-mark").getAttribute("data-mark"),
+    ).toBe("working");
+
+    act(() =>
+      session.store.setState({
+        accessVerdict: { kind: "allowed" },
+        accessVerdictEpoch: epoch + 1,
       }),
     );
     expect(
@@ -702,11 +729,18 @@ describe("bot tab state marks", () => {
   });
 
   it.each([
-    { readOnlyPool: false, mark: "working" },
-    { readOnlyPool: true, mark: null },
+    { accessVerdict: { kind: "allowed" }, mark: "working" },
+    {
+      accessVerdict: { kind: "refused", code: "read-only-pool" },
+      mark: null,
+    },
+    {
+      accessVerdict: { kind: "refused", code: "not-owner" },
+      mark: null,
+    },
   ] as const)(
-    "a bot turn has a mark only when its held session is writable",
-    ({ readOnlyPool, mark }) => {
+    "a bot turn has a mark only when its held session access verdict is allowed",
+    ({ accessVerdict, mark }) => {
       __setAgentActivityStateForTests(
         { [EPIC]: { working: ["chat"], turn: ["chat"] } },
         "local",
@@ -717,7 +751,7 @@ describe("bot tab state marks", () => {
         chatId: "chat",
         connectionStatus: "open",
         pendingApprovals: [],
-        readOnlyPool,
+        accessVerdict,
       });
       renderWithReader("bot", {});
       if (mark === null) {

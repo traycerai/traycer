@@ -11,8 +11,8 @@ import {
 import {
   useMutationStateOf,
   selectMutationVariables,
-  selectMutationContext,
 } from "@/hooks/use-mutation-state-of";
+import { invalidateEpicListPinned } from "@/hooks/epic/use-epic-list-pinned-query";
 import { useHostMutation } from "@/hooks/host/use-host-query";
 import {
   useHostBinding,
@@ -32,7 +32,7 @@ import {
   setEpicPinnedInCloudTaskCaches,
   setEpicPinnedInTaskContextsCaches,
 } from "@/lib/cloud-epic-tasks-query/cache";
-import { cloudQueryKeys, epicMutationKeys } from "@/lib/query-keys";
+import { epicMutationKeys } from "@/lib/query-keys";
 import {
   resetCloudEpicTasksPagesForScope,
   setCloudEpicTasksPagePinned,
@@ -41,6 +41,7 @@ import { historyPinUnavailableTooltip } from "@/components/epics/history-pin-ava
 import { negotiatedSetPinnedServesLocalHome } from "@/lib/epic-pin-admission";
 import { readNegotiatedMethodVersion } from "@/lib/host/read-negotiated-method-version";
 import { noteHistoryConfirmedWrite } from "@/lib/view-replica/history-replica";
+import { notePinnedConfirmedWrite } from "@/lib/view-replica/pinned-replica";
 import {
   authorizesCloudCapability,
   useAuthStore,
@@ -218,9 +219,10 @@ export function useEpicSetPinned() {
       ) => {
         if (ctx.hostId === null || ctx.userId === null) return;
         const scope = { hostId: ctx.hostId, userId: ctx.userId };
-        // A cached History page from before this pin would put the old bit
-        // back on the next cold open.
+        // A cached History or Pinned page from before this pin would put the
+        // old bit back on the next cold open.
         noteHistoryConfirmedWrite(ctx.userId);
+        notePinnedConfirmedWrite(ctx.userId);
         // A computer pin patches `epic.getTaskContexts` instead of
         // invalidating it: a refetch there is a cloud batch of up to 50 ids. A
         // read that was issued before the write and lands after it would put
@@ -279,7 +281,13 @@ export function useEpicSetPinned() {
             variables.pinned,
           );
         }
-        await reconcilePinPages(queryClient, scope);
+        await Promise.all([
+          reconcilePinPages(queryClient, scope),
+          invalidateEpicListPinned(
+            queryClient,
+            followingClient.getActiveHostId() ?? ctx.hostId,
+          ),
+        ]);
       },
       onError: async (error, variables, ctx) => {
         if (error.message === EPIC_PIN_UNAUTHORIZED_MESSAGE) {
@@ -306,6 +314,10 @@ export function useEpicSetPinned() {
             await queryClient.cancelQueries(contexts.filters, { revert: true });
           await Promise.all([
             reconcilePinPages(queryClient, scope),
+            invalidateEpicListPinned(
+              queryClient,
+              followingClient.getActiveHostId() ?? ctx.hostId,
+            ),
             contexts === null
               ? null
               : queryClient.invalidateQueries(contexts.filters),
@@ -349,21 +361,13 @@ function windowComputerPinContexts(
   };
 }
 
-async function reconcilePinPages(
+export async function reconcilePinPages(
   queryClient: QueryClient,
   scope: CloudEpicTasksCacheScope & { readonly hostId: string },
 ): Promise<void> {
-  const pinTailScope = cloudQueryKeys.currentTasksPinTailScope(
-    scope.hostId,
-    scope.userId,
-  );
   const matchesPage = (query: Query): boolean =>
     cloudEpicTasksQueryKeyMatchesScope(query.queryKey, scope) ||
     epicPinReadingQueryKeyMatchesScope(query.queryKey, scope);
-  await queryClient.cancelQueries(
-    { queryKey: pinTailScope },
-    { revert: false },
-  );
   if (scope.hostId === POOL_HOST_ID)
     await queryClient.cancelQueries(
       { predicate: matchesPage },
@@ -384,9 +388,6 @@ async function reconcilePinPages(
   await queryClient.invalidateQueries({
     type: "active",
     predicate: matchesPage,
-  });
-  await queryClient.invalidateQueries({
-    queryKey: pinTailScope,
   });
 }
 
@@ -592,36 +593,29 @@ export function usePendingSetPinnedEpicIds(): ReadonlySet<string> {
   );
 }
 
-export function useHasPendingSetPinnedForScope(
-  hostId: string | null,
-  userId: string | null,
-): boolean {
-  const pendingContexts = useMutationStateOf(
+/**
+ * In-flight `epic.setPinned` writes on this device, keyed by epic id to the
+ * requested `pinned` bit. The Pinned block applies these on top of the read so
+ * pin and unpin move a row on the click.
+ */
+export function usePendingSetPinnedChanges(): ReadonlyMap<string, boolean> {
+  const pendingVariables = useMutationStateOf(
     {
       mutationKey: epicMutationKeys.setPinned(),
       status: "pending",
     },
-    selectMutationContext,
+    selectMutationVariables,
   );
-  if (hostId === null || userId === null) return false;
-  return pendingContexts.some(
-    (context) =>
-      isSetEpicPinnedMutationContext(context) &&
-      context.hostId === hostId &&
-      context.userId === userId,
-  );
-}
 
-function isSetEpicPinnedMutationContext(
-  value: unknown,
-): value is SetEpicPinnedMutationContext {
-  if (value === null || typeof value !== "object") return false;
-  return (
-    "hostId" in value &&
-    (typeof value.hostId === "string" || value.hostId === null) &&
-    "userId" in value &&
-    (typeof value.userId === "string" || value.userId === null)
-  );
+  return useMemo(() => {
+    const changes = new Map<string, boolean>();
+    for (const variables of pendingVariables) {
+      if (isSetEpicPinnedVariables(variables)) {
+        changes.set(variables.epicId, variables.pinned);
+      }
+    }
+    return changes;
+  }, [pendingVariables]);
 }
 
 /**

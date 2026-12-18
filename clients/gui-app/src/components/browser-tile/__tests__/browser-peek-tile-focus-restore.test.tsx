@@ -1,4 +1,5 @@
 import "../../../../__tests__/test-browser-apis";
+import { getMobileAppPlatform, setMobileAppPlatform } from "@/lib/mobile-app";
 import { act, cleanup, fireEvent, screen } from "@testing-library/react";
 import type { BrowserViewportState } from "@traycer/protocol/host/browser/viewport";
 import {
@@ -311,6 +312,20 @@ describe("BrowserPeekTile focus restore", () => {
 
     expect(armFrames(stream)).toHaveLength(1);
     expect(claimCount()).toBe(0);
+  });
+
+  it("re-arms a still focused Android keyboard when the stream alone reconnects", () => {
+    const platform = getMobileAppPlatform();
+    try {
+      setMobileAppPlatform("android");
+      const { stream, ime } = armThenRelease();
+      act(() => stream.emitStatus("reconnecting"));
+      act(() => stream.emitStatus("open"));
+      expect(document.activeElement).toBe(ime);
+      expect(armFrames(stream)).toHaveLength(2);
+    } finally {
+      setMobileAppPlatform(platform);
+    }
   });
 
   it("does not arm or claim Fit when the stream reopens after the document hid and showed again", () => {

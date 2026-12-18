@@ -11,6 +11,10 @@ import type { NestedFocusProvenance } from "@/lib/epic-nested-focus-navigation";
 import type { AuthenticatedUser } from "@traycer/protocol/auth";
 import type { TaskHostRow } from "@traycer/protocol/host/task-host-summary";
 import type { DraftsPutBlobResponseV12 } from "@traycer/protocol/host/drafts/schemas";
+import {
+  sandboxSettingsEvidence,
+  sandboxSettingsFailed,
+} from "@traycer/protocol/host/sandbox-settings";
 import { useSyncExternalStore } from "react";
 import { installLegendListTestClock } from "@/components/chat/__tests__/legend-list-test-environment";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
@@ -65,10 +69,7 @@ import type {
   PendingChatMutationInput,
 } from "@/hooks/epic/use-epic-chat-mutations";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
-import type {
-  EpicStreamClientFactory,
-  OpenEpicStoreHandle,
-} from "@/stores/epics/open-epic/store";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import { RunnerHostContext } from "@/providers/runner-host-context";
 import { createFakeRunnerHost } from "../../../../__tests__/create-fake-runner-host";
@@ -136,6 +137,7 @@ import { PaneOpener } from "@/components/epic-canvas/canvas/pane-opener";
 import type { KeybindingRouter } from "@/lib/keybindings/dispatch";
 
 import type { HostOptions } from "@/components/settings/host-scope/use-host-options";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 // The canvas's modules extend dnd-kit's sensors when they load, so the
 // module keeps its real exports and only the hooks are replaced.
@@ -424,6 +426,14 @@ const mocks = vi.hoisted(() => ({
       gesture: SandboxVerbGesture,
     ) => Promise<SandboxWakeOutcome | null>
   >(),
+  /** Route `startSandboxWake` to the real implementation, over `runSandboxVerb`. */
+  realWake: false,
+  /** What reached the control plane's lifecycle route, in order. */
+  runSandboxVerb: vi.fn<StagedSandboxRunDeps["auth"]["runSandboxVerb"]>(() =>
+    Promise.reject(new Error("Unexpected sandbox lifecycle request")),
+  ),
+  /** Whether this client may ask a lifecycle route to wait for capacity. */
+  capacityWaitSupported: false,
   /** What reached the sandbox's client, in order: puts, then the create. */
   wire: [] as string[],
   filePuts: [] as Array<{
@@ -860,8 +870,7 @@ const hostBinding = vi.hoisted(() => {
         environmentId: "env-acme",
       }),
     listSandboxes: mocks.listSandboxes,
-    runSandboxVerb: () =>
-      Promise.reject(new Error("Unexpected sandbox lifecycle request")),
+    runSandboxVerb: mocks.runSandboxVerb,
   } satisfies StagedSandboxRunDeps["auth"];
 
   return {
@@ -876,6 +885,7 @@ const hostBinding = vi.hoisted(() => {
       signInCurrent: (chosen: ChosenSignIn): boolean =>
         chosen.identityGeneration === sandboxSession.generation &&
         chosen.accountGeneration === sandboxSession.generation,
+      supportsCapacityWait: (): boolean => mocks.capacityWaitSupported,
       environmentCloud: () => ({ onOriginSignIn: () => true }),
       readSandboxSetupBuildLog: mocks.readSetupLog,
     },
@@ -971,14 +981,23 @@ vi.mock("@/hooks/host/use-host-directory-entry", () => ({
   useHostDirectoryEntry: () => null,
 }));
 
-vi.mock("@/lib/sandboxes/sandbox-wake", () => ({
-  startSandboxWake: (
-    _queryClient: unknown,
-    _binding: unknown,
-    hostId: string,
-    gesture: SandboxVerbGesture,
-  ) => mocks.wake(hostId, gesture),
-}));
+vi.mock("@/lib/sandboxes/sandbox-wake", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/lib/sandboxes/sandbox-wake")>();
+  return {
+    ...actual,
+    // `realWake` runs the real wake, so what it sends is `runSandboxVerb`'s.
+    startSandboxWake: (
+      queryClient: Parameters<typeof actual.startSandboxWake>[0],
+      binding: Parameters<typeof actual.startSandboxWake>[1],
+      hostId: string,
+      gesture: SandboxVerbGesture,
+    ) =>
+      mocks.realWake
+        ? actual.startSandboxWake(queryClient, binding, hostId, gesture)
+        : mocks.wake(hostId, gesture),
+  };
+});
 
 vi.mock("@/hooks/auth/use-auth-user-query", () => ({
   useAuthUser: () => ({ data: mocks.authUser }),
@@ -1070,10 +1089,19 @@ vi.mock("@/lib/links/open-link", () => ({
 // The isolated fixtures read the host's settings as ready; a settings hold is
 // exercised by its own test, not by every send.
 vi.mock("@/hooks/sandboxes/use-sandbox-settings-status", () => ({
-  useSandboxSettingsStatus: () => ({
+  useSandboxSettingsStatus: (row: SandboxSummary | null) => ({
     // A failed item keeps the host's settings unready, as the real read does.
     ready: mocks.settingsStatus === undefined,
+    readyNow: () => mocks.settingsStatus === undefined,
     data: mocks.settingsStatus,
+    failure:
+      row?.guestConfigured === false ||
+      sandboxSettingsFailed(mocks.settingsStatus?.items ?? [])
+        ? sandboxSettingsEvidence(
+            mocks.settingsStatus?.items ?? [],
+            row?.guestConfigured ?? null,
+          )
+        : null,
   }),
 }));
 
@@ -1741,6 +1769,12 @@ beforeEach(() => {
   mocks.harnessRefetches = 0;
   mocks.wake.mockReset();
   mocks.wake.mockResolvedValue({ kind: "awake" });
+  mocks.realWake = false;
+  mocks.capacityWaitSupported = false;
+  mocks.runSandboxVerb.mockReset();
+  mocks.runSandboxVerb.mockImplementation(() =>
+    Promise.reject(new Error("Unexpected sandbox lifecycle request")),
+  );
   resetNegotiatedManifests();
   // The sandbox's host is a known older build: it serves forks and has no
   // environment.status, which the staged run reads as an unsupported method (an
@@ -1914,15 +1948,6 @@ export async function reloadPendingSandboxStores(): Promise<void> {
   await usePendingSandboxSendStore.persist.rehydrate();
 }
 
-const noopStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
-
 /** The task's real open-epic store, its snapshot loaded or not, holding `chatIds`. */
 export function openTask(
   snapshotLoaded: boolean,
@@ -1932,10 +1957,7 @@ export function openTask(
     openStoreForTest({
       epicId: "epic-1",
       userId: null,
-      factories: {
-        streamClientFactory: noopStreamClientFactory,
-        laneSelection: null,
-      },
+      factories: silentLaneFactories(),
       writeCommand: null,
     }),
   );

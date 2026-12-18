@@ -118,8 +118,8 @@ import {
   permissionRequest,
   questionInput,
 } from "@/stores/chats/__tests__/request-test-support";
-import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import "@/lib/theme-applier";
 import "@/index.css";
 import "@/components/layout/shell/mobile-shell-touch-targets.css";
@@ -600,6 +600,9 @@ function seedOpenRequests(count: number): void {
     snapshotLoaded: true,
     connectionStatus: "open",
     access: { role: "owner", canAct: true, ownerUserId: "owner-lower-dock" },
+    chatRole: { kind: "bot" },
+    accessVerdict: { kind: "allowed" },
+    publication: { kind: "published" },
     requestsProtocolSupported: true,
     pendingRequests: [...openQuestionRequests(count)],
   });
@@ -661,6 +664,9 @@ function seedChildRequests(count: number): void {
     snapshotLoaded: true,
     connectionStatus: "open",
     access: { role: "owner", canAct: true, ownerUserId: "owner-lower-dock" },
+    chatRole: { kind: "bot" },
+    accessVerdict: { kind: "allowed" },
+    publication: { kind: "published" },
     requestsProtocolSupported: true,
     pendingRequests: requests,
   });
@@ -705,6 +711,8 @@ function surfaceProps(state: DockState): ChatLowerInteractionSurfacesProps {
       canAct: true,
       readOnlyNotice: null,
       messageInput: true,
+      accessPending: false,
+      onRetryAccess: undefined,
     },
     turn: {
       activeTurnStatus: running ? "running" : null,
@@ -756,10 +764,6 @@ function surfaceProps(state: DockState): ChatLowerInteractionSurfacesProps {
         status: "running",
         items: state.queue ? [QUEUED_PROMPT] : [],
       },
-      resumeRequested: false,
-      keepPausedRequested: false,
-      onPause: () => null,
-      onResume: () => null,
       onEdit: sampleNoop,
       onCancel: sampleNoop,
       onAbortSteer: sampleNoop,
@@ -768,6 +772,7 @@ function surfaceProps(state: DockState): ChatLowerInteractionSurfacesProps {
       onStopAllBackgroundItems: () => null,
       onStopBackgroundSession: () => null,
       onReorder: sampleNoop,
+      onLegacyResume: null,
       onSteerNow: sampleNoop,
     },
     composer: {
@@ -980,6 +985,7 @@ export function LowerDockRowFixture(): ReactElement {
           workers={rowWorkers[rowShownList]}
           stopTargets={[]}
           self={BOT_AGENT}
+          surface="dock"
         />
       ),
   };
@@ -1213,22 +1219,10 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
     },
   });
 
-const noopEpicStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
-
 const EPIC_SESSION = openStoreForTest({
   epicId: EPIC_ID,
   userId: null,
-  factories: {
-    streamClientFactory: noopEpicStreamClientFactory,
-    laneSelection: null,
-  },
+  factories: silentLaneFactories(),
   writeCommand: null,
 });
 getOpenEpicRegistry().acquire(EPIC_ID, () => EPIC_SESSION);

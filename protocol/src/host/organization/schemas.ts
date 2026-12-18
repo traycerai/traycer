@@ -1,4 +1,5 @@
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
+import { organizationVersionSchema } from "./version-schema";
 import {
   taskFiltersSchema,
   listTasksRequestSchema,
@@ -10,16 +11,7 @@ import {
 } from "@traycer/protocol/host/epic/unary-schemas";
 import { z } from "zod";
 
-// Decimal strings preserve all signed BIGINT values through JSON.
-export const organizationVersionSchema = lazySchema(() =>
-  z
-    .string()
-    .regex(/^(0|[1-9][0-9]{0,18})$/)
-    .refine(
-      (value) => BigInt(value) <= BigInt("9223372036854775807"),
-      "Version is too large",
-    ),
-);
+export { organizationVersionSchema };
 const id = lazySchema(() => z.string().min(1).max(36));
 export const labelNameSchema = lazySchema(() =>
   z.string().trim().min(1).max(80),

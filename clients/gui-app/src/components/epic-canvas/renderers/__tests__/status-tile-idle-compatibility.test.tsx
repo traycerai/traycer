@@ -6,13 +6,16 @@ import {
   screen,
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import * as Y from "yjs";
 import type { EpicNodeRef } from "@/stores/epics/canvas/types";
 import type { OpenedStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
-import { createArtifactInDocForTests } from "@/stores/epics/open-epic/__tests__/projection-helpers-test-shims";
-import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
-import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
+import {
+  answeringWorkspaceContext,
+  createLaneSessionDriver,
+  emptyWorkspaceContext,
+  laneArtifactRecord,
+  laneTask,
+} from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 const mocks = vi.hoisted(() => ({
   handle: { current: null as OpenedStoreForTest | null },
@@ -45,58 +48,39 @@ import { TicketTile } from "../ticket-tile";
 
 const EPIC_ID = "epic-status-idle-compatibility";
 
-function encodeBase64(bytes: Uint8Array): string {
-  return btoa(String.fromCharCode(...bytes));
-}
-
-function openHandle(): OpenedStoreForTest {
-  const callbacks: { current: EpicStreamCallbacks | null } = { current: null };
-  const streamClientFactory: EpicStreamClientFactory = (_epicId, next) => {
-    callbacks.current = next;
-    return {
-      applyUpdate: () => undefined,
-      awareness: () => undefined,
-      applyArtifactRoomUpdate: () => undefined,
-      artifactRoomAwareness: () => undefined,
-      retryMigration: () => undefined,
-      close: () => undefined,
-    };
-  };
+function openHandle(
+  artifacts: readonly (readonly [string, "ticket" | "story"])[],
+): OpenedStoreForTest {
+  const driver = createLaneSessionDriver({
+    unaries: answeringWorkspaceContext(
+      emptyWorkspaceContext({
+        epicId: EPIC_ID,
+        title: "Test task",
+        permissionRole: "editor",
+      }),
+    ),
+    onLanesOpened: null,
+  });
   const handle = openStoreForTest({
     epicId: EPIC_ID,
     userId: null,
-    factories: { streamClientFactory, laneSelection: null },
+    factories: driver.factories,
     writeCommand: () => new Promise<{ readonly hostId: string }>(() => {}),
   });
-  if (callbacks.current === null)
-    throw new Error("stream factory did not open");
-  callbacks.current.onConnectionStatus("open", null, false, null);
-  callbacks.current.onSnapshot(
-    {
-      schemaVersion: "1.0",
-      epicLight: {
-        id: EPIC_ID,
-        title: "Test task",
-        initialUserPrompt: "",
-        ticketCount: 0,
-        specCount: 0,
-        storyCount: 0,
-        reviewCount: 0,
-        status: "open",
-        createdAt: 0,
-        updatedAt: 0,
-        createdBy: "test-user",
-        version: "1",
-      },
-      permissionRole: "editor",
-      repos: [],
-      workspaces: [],
-      repoMapping: [],
-      workspaceFolders: [],
-      unresolvedRepos: [],
-      hostStateVectorBase64: encodeBase64(Y.encodeStateVector(new Y.Doc())),
-    },
-    Y.encodeStateAsUpdate(new Y.Doc()),
+  driver.serve(
+    laneTask({
+      title: "Test task",
+      artifactRecords: artifacts.map(([id, kind]) =>
+        laneArtifactRecord({
+          id,
+          kind,
+          title: "Test artifact",
+          parentId: null,
+          revision: 1,
+          status: 0,
+        }),
+      ),
+    }),
   );
   mocks.handle.current = handle;
   return handle;
@@ -128,17 +112,12 @@ describe("idle artifact status controls without snapshot metadata", () => {
   it.each(["ticket", "story"] as const)(
     "%s stays enabled without snapshot metadata and submits picks by pointer and keyboard",
     async (kind) => {
-      const handle = openHandle();
-      const pointerArtifactId = createArtifactInDocForTests(
-        handle.doc,
-        kind,
-        null,
-      );
-      const keyboardArtifactId = createArtifactInDocForTests(
-        handle.doc,
-        kind,
-        null,
-      );
+      const pointerArtifactId = `${kind}-pointer-artifact`;
+      const keyboardArtifactId = `${kind}-keyboard-artifact`;
+      const handle = openHandle([
+        [pointerArtifactId, kind],
+        [keyboardArtifactId, kind],
+      ]);
       const Tile = kind === "ticket" ? TicketTile : StoryTile;
       render(
         <>
@@ -201,8 +180,8 @@ describe("idle artifact status controls without snapshot metadata", () => {
 
 describe("occupied artifact status controls", () => {
   it("blocks pointer and keyboard menu entry while the status field is occupied", async () => {
-    const handle = openHandle();
-    const artifactId = createArtifactInDocForTests(handle.doc, "ticket", null);
+    const artifactId = "busy-ticket-artifact";
+    const handle = openHandle([[artifactId, "ticket"]]);
     mocks.snapshotMeta = { epicLight: { id: EPIC_ID } };
     handle.store.setState({
       occupiedWriteFields: { [`status:${artifactId}`]: true },
@@ -247,8 +226,8 @@ describe("occupied artifact status controls", () => {
   });
 
   it("disables an already-open menu item before a pick can submit", async () => {
-    const handle = openHandle();
-    const artifactId = createArtifactInDocForTests(handle.doc, "story", null);
+    const artifactId = "open-story-artifact";
+    const handle = openHandle([[artifactId, "story"]]);
     mocks.snapshotMeta = { epicLight: { id: EPIC_ID } };
     const node = {
       id: artifactId,
@@ -292,8 +271,8 @@ describe("read-only artifact status controls", () => {
   it.each(["ticket", "story"] as const)(
     "%s keeps a non-interactive status presentation",
     (kind) => {
-      const handle = openHandle();
-      const artifactId = createArtifactInDocForTests(handle.doc, kind, null);
+      const artifactId = `readonly-${kind}-artifact`;
+      const handle = openHandle([[artifactId, kind]]);
       mocks.permissionRole = "viewer";
       const Tile = kind === "ticket" ? TicketTile : StoryTile;
       render(

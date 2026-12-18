@@ -3,14 +3,22 @@ import {
   CHAT_SUBSCRIBE_CONNECTOR_PROPOSAL_MINOR,
   CHAT_SUBSCRIBE_REPLY_NEXT_STEPS_MINOR,
   CHAT_SUBSCRIBE_SKILL_CHANGE_MINOR,
+  CHAT_SUBSCRIBE_TRIGGER_PROPOSAL_MINOR,
+  CHAT_SUBSCRIBE_HISTORY_FACT_MINOR,
 } from "./chat-subscribe-connector-minors";
 export {
   CHAT_SUBSCRIBE_EXTERNAL_MESSAGE_MINOR,
   CHAT_SUBSCRIBE_CONNECTOR_PROPOSAL_MINOR,
   CHAT_SUBSCRIBE_REPLY_NEXT_STEPS_MINOR,
   CHAT_SUBSCRIBE_SKILL_CHANGE_MINOR,
+  CHAT_SUBSCRIBE_TRIGGER_PROPOSAL_MINOR,
+  CHAT_SUBSCRIBE_HISTORY_FACT_MINOR,
 } from "./chat-subscribe-connector-minors";
 import { chatSubscribeSupportsHeldRecords } from "./chat-subscribe-held-records";
+export {
+  CHAT_SUBSCRIBE_ACCESS_PUBLICATION_MINOR,
+  chatSubscribeSupportsAccessPublication,
+} from "./chat-subscribe-access-publication";
 /**
  * Version-aware projections for the `chat.subscribe` stream that both ends
  * need and neither owns alone.
@@ -1935,6 +1943,15 @@ export function chatSubscribeSupportsPersonWrite(
     negotiated.minor >= CHAT_SUBSCRIBE_PERSON_WRITE_MINOR
   );
 }
+export function chatSubscribeSupportsHistoryFact(
+  negotiated: SchemaVersion | null,
+): boolean {
+  return (
+    negotiated !== null &&
+    negotiated.major === 1 &&
+    negotiated.minor >= CHAT_SUBSCRIBE_HISTORY_FACT_MINOR
+  );
+}
 
 /**
  * Older peers receive no request an agent raised: no `request` stamp on a
@@ -2092,6 +2109,14 @@ export function projectChatClientFrameForVersion(
   frame: ChatSubscribeClientFrame,
   negotiated: SchemaVersion | null,
 ): ProjectedChatSubscribeClientFrame {
+  if (
+    frame.kind === "retryHistoryBackfill" &&
+    !chatSubscribeSupportsHistoryFact(negotiated)
+  ) {
+    throw new Error(
+      `retryHistoryBackfill requires chat.subscribe@1.${CHAT_SUBSCRIBE_HISTORY_FACT_MINOR} or newer`,
+    );
+  }
   let projected = projectChatClientFrameBeforeUltracode(frame, negotiated);
   // A null choice is "unchanged" and leaves a lower line's bytes as they were;
   // a real choice cannot be carried there, and dropping it would run the
@@ -2400,6 +2425,22 @@ function projectToolCallStampsFrame(
   });
 }
 
+function projectHistoryFactFrame(
+  frame: ProjectedChatSubscribeServerFrame,
+  negotiated: SchemaVersion | null,
+): ProjectedChatSubscribeServerFrame {
+  if (chatSubscribeSupportsHistoryFact(negotiated)) return frame;
+  if (
+    frame.kind === "snapshot" &&
+    isRecord(frame.snapshot) &&
+    "history" in frame.snapshot
+  ) {
+    const { history: _history, ...snapshot } = frame.snapshot;
+    return { ...frame, snapshot };
+  }
+  return frame;
+}
+
 export function projectChatServerFrameForVersion(
   frame: ProjectedChatSubscribeServerFrame,
   negotiated: SchemaVersion | null,
@@ -2413,8 +2454,11 @@ export function projectChatServerFrameForVersion(
               projectSandboxFrame(
                 projectRemoteShellsFrame(
                   projectToolCallStampsFrame(
-                    projectSkillChangeFrame(
-                      projectHeldRecordsFrame(frame, negotiated),
+                    projectHostCardFrame(
+                      projectHeldRecordsFrame(
+                        projectHistoryFactFrame(frame, negotiated),
+                        negotiated,
+                      ),
                       negotiated,
                     ),
                     negotiated,
@@ -2576,40 +2620,44 @@ function projectSandboxFrame(
   return projectTranscriptRows(frame, projectSandboxBlocks);
 }
 
-// A changed skill's card is a block the host writes itself, as a created
-// sandbox's is: a peer that cannot draw it is sent none of it, since stripped
-// of its stamp it would draw as a second row of the agent's own call.
-function dropSkillChangeBlocks(row: unknown): unknown {
-  if (!isRecord(row) || row.role !== "assistant" || !Array.isArray(row.blocks))
-    return row;
-  const original = row.blocks;
-  const blocks = original.filter(
-    (block) => !isRecord(block) || block.skillChange === undefined,
-  );
-  return blocks.length === original.length ? row : { ...row, blocks };
-}
-
-function projectSkillChangeFrame(
+// These host-written cards would draw as a second row of the agent's call
+// without their stamps. Drop the whole block for peers that cannot draw it.
+function projectHostCardFrame(
   frame: ProjectedChatSubscribeServerFrame,
   negotiated: SchemaVersion | null,
 ): ProjectedChatSubscribeServerFrame {
-  if (
-    negotiated?.major === 1 &&
-    negotiated.minor >= CHAT_SUBSCRIBE_SKILL_CHANGE_MINOR
-  )
-    return frame;
-  // The host drops a stamped completion for such a peer before this
-  // projection (it cannot return no frame); this only keeps an unknown key
-  // off the wire if one gets here.
-  if (
-    frame.kind === "blockDelta" &&
-    isRecord(frame.event) &&
-    "skillChange" in frame.event
-  ) {
-    const { skillChange: _stamp, ...event } = frame.event;
-    return { ...frame, event };
+  const minor = negotiated?.major === 1 ? negotiated.minor : -1;
+  const hideSkill = minor < CHAT_SUBSCRIBE_SKILL_CHANGE_MINOR;
+  const hideTrigger = minor < CHAT_SUBSCRIBE_TRIGGER_PROPOSAL_MINOR;
+  if (!hideSkill && !hideTrigger) return frame;
+  // The host drops the completion before projection. Keep an unknown key
+  // off the wire even if one gets here.
+  if (frame.kind === "blockDelta" && isRecord(frame.event)) {
+    if (hideSkill && "skillChange" in frame.event) {
+      const { skillChange: _stamp, ...event } = frame.event;
+      return { ...frame, event };
+    }
+    if (hideTrigger && "triggerProposal" in frame.event) {
+      const { triggerProposal: _stamp, ...event } = frame.event;
+      return { ...frame, event };
+    }
   }
-  return projectTranscriptRows(frame, dropSkillChangeBlocks);
+  return projectTranscriptRows(frame, (row) => {
+    if (
+      !isRecord(row) ||
+      row.role !== "assistant" ||
+      !Array.isArray(row.blocks)
+    )
+      return row;
+    const original: unknown[] = row.blocks;
+    const blocks = original.filter(
+      (block) =>
+        !isRecord(block) ||
+        ((!hideSkill || block.skillChange === undefined) &&
+          (!hideTrigger || block.triggerProposal === undefined)),
+    );
+    return blocks.length === original.length ? row : { ...row, blocks };
+  });
 }
 
 /** The first `chat.subscribe` minor that carries a shell on another host. */

@@ -517,6 +517,12 @@ function compareLegacyProjectedRows(
 ): number {
   const pinned = Number(right.item.isPinned) - Number(left.item.isPinned);
   if (pinned !== 0) return pinned;
+  if (left.item.isPinned) {
+    return (
+      Number(left.item.isLocalHome === true) -
+      Number(right.item.isLocalHome === true)
+    );
+  }
   const stamped =
     Number(right.stampAt !== null) - Number(left.stampAt !== null);
   if (stamped !== 0) return stamped;

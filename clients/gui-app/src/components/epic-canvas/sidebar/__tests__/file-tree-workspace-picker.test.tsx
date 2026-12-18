@@ -17,7 +17,12 @@ import { useSurfaceHostSelectionStore } from "@/stores/host/surface-host-selecti
 const selectById = vi.fn();
 const refreshDirectory = vi.fn(() => Promise.resolve([]));
 const hostBinding = {
-  directory: { refresh: refreshDirectory, selectById },
+  directory: {
+    refresh: refreshDirectory,
+    selectById,
+    isRefreshing: () => false,
+    onRefreshStateChange: () => ({ dispose: () => undefined }),
+  },
 };
 
 interface ListQueryStub {

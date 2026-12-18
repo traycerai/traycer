@@ -474,6 +474,22 @@ export function isMcpAppToolCall(call: {
   return call.mcpApp !== null;
 }
 
+/**
+ * A card the host wrote itself rather than a call the agent made: a proposal,
+ * a created sandbox (whose card is where its state is read for the rest of its
+ * life) or a changed skill (whose card is the change's only mark). None folds
+ * into "Used N tools".
+ */
+function isHostMadeCard(segment: ToolSegment): boolean {
+  return (
+    segment.connectorProposal !== undefined ||
+    segment.triggerProposal !== undefined ||
+    segment.sandboxSetupProposal !== undefined ||
+    segment.sandbox !== undefined ||
+    segment.skillChange !== undefined
+  );
+}
+
 function shouldPromoteToolSegment(
   segment: ToolSegment,
   promotedToolBlockIds: ReadonlySet<string>,
@@ -484,17 +500,10 @@ function shouldPromoteToolSegment(
   if (isMcpAppToolCall(segment)) return true;
   // A feedback draft waits on the reader: its card stands on its own.
   if (segment.feedbackDraft !== null) return true;
-  if (segment.connectorProposal !== undefined) return true;
-  if (segment.sandboxSetupProposal !== undefined) return true;
+  if (isHostMadeCard(segment)) return true;
   // So does a question the agent raised.
   if (segment.request !== undefined) return true;
-  // A sandbox outlives the turn that created it: its card is where its state
-  // is read for the rest of its life, so it never folds into "Used N tools".
-  if (segment.sandbox !== undefined) return true;
   if (segment.agentMessageSend !== null) return true;
-  // So is the bot's reaction to one of their messages: a plain line of its
-  // own, never folded into "Used N tools".
-  if (segment.personReaction !== undefined) return true;
   // A shell the agent ran or restarted (`traycer_run_shell` /
   // `traycer_restart_shell`, host-stamped) is a background process that
   // outlives the turn, exactly what the backgrounded-command rule below is for:

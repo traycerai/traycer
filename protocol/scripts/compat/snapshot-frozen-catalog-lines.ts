@@ -48,14 +48,8 @@ import {
   listGuiHarnessesResponseSchema,
 } from "../../src/host/agent/gui/unary-schemas";
 import {
-  getChatRunSettingsResponseSchema,
-  getChatRunSettingsResponseSchemaV10,
-  getChatRunSettingsResponseSchemaV20,
-  getChatRunSettingsResponseSchemaV30,
-  getChatRunSettingsResponseSchemaV41,
-  getChatRunSettingsBatchResponseSchema,
-  getChatRunSettingsBatchResponseSchemaV10,
-  getChatRunSettingsBatchResponseSchemaV21,
+  getChatRunSettingsResponseSchemaV42,
+  getChatRunSettingsBatchResponseSchemaV22,
 } from "../../src/host/epic/chat-records";
 import {
   providersListRequestSchema,
@@ -290,28 +284,15 @@ const FIXTURES = {
   // test stayed green while it silently absorbed `reasonix`. Only the tag-based
   // `protocol-compat` gate caught it.
   //
-  // These rows are what make that class fail locally from now on. `1.0`, `2.0`
-  // and `3.0` are all FROZEN released lines - `2.0` stopped being the live one
-  // when `auto` opened `3.0`, and `3.0` when the first harness id after 1.5.0
-  // opened `4.0` - and `4.0` dumps LIVE, so the next growth attempt goes red
-  // here first. The batch method follows the same split: `1.0` frozen, `2.0`
-  // live. Regenerate the live row when a growth is intended;
-  // never regenerate a frozen one, which is the mistake this comment previously
-  // invited by naming `2.0` as the live dump. The lesson generalizes - "the
-  // three id-carrying methods" was never the real boundary; grep RESPONSES for
-  // id enums.
-  "epic.getChatRunSettings@1.0": dump(getChatRunSettingsResponseSchemaV10),
-  "epic.getChatRunSettings@2.0": dump(getChatRunSettingsResponseSchemaV20),
-  "epic.getChatRunSettings@3.0": dump(getChatRunSettingsResponseSchemaV30),
-  "epic.getChatRunSettings@4.0": dump(getChatRunSettingsResponseSchema),
-  "epic.getChatRunSettings@4.1": dump(getChatRunSettingsResponseSchemaV41),
-  "epic.getChatRunSettingsBatch@1.0": dump(
-    getChatRunSettingsBatchResponseSchemaV10,
+  // These rows are what make that class fail locally from now on. Both dump
+  // the LIVE line, so the next growth attempt goes red here first. Regenerate
+  // them when a growth is intended; once a tag ships a line, freeze it here
+  // and open the next major. The lesson generalizes - "the three id-carrying
+  // methods" was never the real boundary; grep RESPONSES for id enums.
+  "epic.getChatRunSettings@4.2": dump(getChatRunSettingsResponseSchemaV42),
+  "epic.getChatRunSettingsBatch@2.2": dump(
+    getChatRunSettingsBatchResponseSchemaV22,
   ),
-  "epic.getChatRunSettingsBatch@2.0": dump(
-    getChatRunSettingsBatchResponseSchema,
-  ),
-  "epic.getChatRunSettingsBatch@2.1": dump(getChatRunSettingsBatchResponseSchemaV21),
   "providers.list@1.0..6.0 request": dump(providersListRequestSchemaBeforeV70),
   // This row DOES get regenerated when a provider id is added, and it is the
   // one row here where that is the right answer rather than the forbidden one.

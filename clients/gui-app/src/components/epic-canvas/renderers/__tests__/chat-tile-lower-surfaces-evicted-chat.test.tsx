@@ -362,8 +362,13 @@ function render(ui: ReactElement) {
 
 /** `access` for an ordinary chat, which takes a message input unless it says not. */
 function props(
-  access: Omit<ChatLowerAccessState, "messageInput"> & {
+  access: Omit<
+    ChatLowerAccessState,
+    "messageInput" | "accessPending" | "onRetryAccess"
+  > & {
     readonly messageInput?: boolean;
+    readonly accessPending?: boolean;
+    readonly onRetryAccess?: (() => void) | undefined;
   },
 ): ChatLowerInteractionSurfacesProps {
   const interview = interviewState();
@@ -375,7 +380,12 @@ function props(
     // This component receives the loaded chat projection. T8's task-session
     // readiness and T10's chat transport are tested together in ChatTile.
     runtime: { snapshotLoaded: true },
-    access: { messageInput: true, ...access },
+    access: {
+      messageInput: true,
+      accessPending: false,
+      onRetryAccess: undefined,
+      ...access,
+    },
     turn: {
       activeTurnStatus: null,
       steerCapable: false,
@@ -409,10 +419,6 @@ function props(
       editChangesWorkspace: false,
       editFoldersBlocked: false,
       value: { status: "idle", items: [] },
-      resumeRequested: false,
-      keepPausedRequested: false,
-      onPause: () => null,
-      onResume: () => null,
       onEdit: () => undefined,
       onCancel: () => undefined,
       onAbortSteer: () => undefined,
@@ -421,6 +427,7 @@ function props(
       onStopAllBackgroundItems: () => null,
       onStopBackgroundSession: () => null,
       onReorder: () => undefined,
+      onLegacyResume: null,
       onSteerNow: () => undefined,
     },
     composer: {

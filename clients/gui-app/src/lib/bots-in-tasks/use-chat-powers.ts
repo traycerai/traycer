@@ -2,7 +2,6 @@ import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import {
   chatPowers,
-  exemptKindOf,
   type ChatPowers,
   type ChatPowersFacts,
 } from "@/lib/bots-in-tasks/chat-powers";
@@ -27,15 +26,20 @@ import type {
 } from "@/stores/epics/open-epic/store";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 
+interface ChatPowersAddress {
+  readonly chatId: string;
+  readonly hostId: string | null;
+  readonly ownerUserId?: string | null;
+}
+
 /**
  * The powers of the task's chat `chatId` on `hostId`, the host the caller
  * reads it on, from its row and the chat migration's current result on the
  * status lane bound to `laneHostId`.
  *
  * The task's rows hold one chat per id, so a chat with the same id on another
- * host can hold that slot; its kind and reason are not this chat's. A row with
- * no host (a legacy one, or one carried while the session re-points) is read
- * as this chat's.
+ * host can hold that slot; its kind and reason are not this chat's. Nor are a
+ * row's that states no host: it names no chat on `hostId`.
  *
  * A new task's first chat this window made on that host in this task
  * (`new-task-bot.ts`) has no row yet and counts as created here until its row
@@ -43,20 +47,21 @@ import type { ChatProjection } from "@/stores/epics/open-epic/types";
  */
 export function chatPowersIn(
   state: Pick<OpenEpicState, "epicId" | "chats" | "chatMigration">,
-  chat: { readonly chatId: string; readonly hostId: string | null },
+  chat: ChatPowersAddress,
   laneHostId: string | null,
   facts: ChatPowersFacts,
 ): ChatPowers {
   const { chatId, hostId } = chat;
-  const row = chatRowOn(state, chatId, hostId);
+  const row = chatRowOn(state, chat);
+  const ownerUserId = chat.ownerUserId ?? row?.userId ?? null;
   const record =
-    row === null
+    row === null && ownerUserId === null
       ? null
       : {
           chatId,
-          ownerUserId: row.userId,
-          chatKind: row.chatKind ?? null,
-          threadOf: row.threadOf ?? null,
+          ownerUserId,
+          chatKind: row?.chatKind ?? null,
+          threadOf: row?.threadOf ?? null,
         };
   const newTaskBot =
     row === null && isNewTaskBotPending(hostId, state.epicId, chatId);
@@ -68,35 +73,35 @@ export function chatPowersIn(
 }
 
 /**
- * The task's row of `chatId` as the chat on `hostId`: a row on that host, or
- * one with no host. A chat with the same id on another host is not this chat.
+ * The task's row of `chatId` as the chat on `hostId`: a row on that host. A
+ * chat with the same id on another host is not this chat.
  */
 function chatRowOn(
   state: Pick<OpenEpicState, "chats">,
-  chatId: string,
-  hostId: string | null,
+  chat: ChatPowersAddress,
 ): ChatProjection | null {
+  const { chatId, hostId, ownerUserId } = chat;
+  if (hostId === null) return null;
   const chats = state.chats.byId;
   if (!Object.hasOwn(chats, chatId)) return null;
   const row = chats[chatId];
-  return row.hostId === hostId || row.hostId === null ? row : null;
+  if (row.hostId !== hostId) return null;
+  if (
+    ownerUserId !== undefined &&
+    ownerUserId !== null &&
+    row.userId !== ownerUserId
+  ) {
+    return null;
+  }
+  return row;
 }
 
-/**
- * The kind the chat states, `null` when it states none: its row's on its own
- * host, or, for a chat of the lane's host whose row states none, the kind the
- * lane's result names it exempt with (a held file stores no kind).
- */
 export function statedKindOn(
-  state: Pick<OpenEpicState, "chats" | "chatMigration">,
-  chat: { readonly chatId: string; readonly hostId: string | null },
-  laneHostId: string | null,
+  state: Pick<OpenEpicState, "chats">,
+  chat: ChatPowersAddress,
+  _laneHostId: string | null,
 ): ChatKind | null {
-  const { chatId, hostId } = chat;
-  const row = chatRowOn(state, chatId, hostId);
-  const kind = row?.chatKind ?? null;
-  if (kind !== null || hostId === null || hostId !== laneHostId) return kind;
-  return exemptKindOf(state.chatMigration.result, chatId, row?.userId ?? null);
+  return chatRowOn(state, chat)?.chatKind ?? null;
 }
 
 /** The facts {@link chatPowersIn} takes, read now. */
@@ -121,6 +126,11 @@ export function useChatPowers(
   chatId: string,
   hostId: string | null,
 ): ChatPowers {
+  return useChatPowersForAddress({ chatId, hostId });
+}
+
+export function useChatPowersForAddress(chat: ChatPowersAddress): ChatPowers {
+  const { chatId, hostId } = chat;
   const laneHostId = useEpicSessionHostId();
   const createdHere = useChatCreatedHere(chatId);
   useNewTaskBotsVersion();
@@ -132,7 +142,7 @@ export function useChatPowers(
     laneHostRunsOlder: laneHostId !== null && laneHostRunsOlder,
   };
   return useMaybeEpicStore(
-    (state) => chatPowersIn(state, { chatId, hostId }, laneHostId, facts),
+    (state) => chatPowersIn(state, chat, laneHostId, facts),
     chatPowersWithNoTask(chatId, hostId, facts),
   );
 }
@@ -178,10 +188,18 @@ export function readChatPowers(
   chatId: string,
   hostId: string | null,
 ): ChatPowers {
+  return readChatPowersForAddress(handle, { chatId, hostId });
+}
+
+export function readChatPowersForAddress(
+  handle: OpenEpicStoreHandle,
+  chat: ChatPowersAddress,
+): ChatPowers {
+  const { chatId, hostId } = chat;
   const laneHostId = getEpicSessionHandleHostId(handle);
   return chatPowersIn(
     handle.store.getState(),
-    { chatId, hostId },
+    chat,
     laneHostId,
     readChatPowersFacts(chatId, hostId, laneHostId),
   );

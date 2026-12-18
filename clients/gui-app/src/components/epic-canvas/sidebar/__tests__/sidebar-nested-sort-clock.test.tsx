@@ -1,16 +1,7 @@
 import "../../../../../__tests__/test-browser-apis";
-import { cleanup, renderHook } from "@testing-library/react";
-import type { ReactNode } from "react";
-import { afterEach, describe, expect, it } from "vitest";
-import * as Y from "yjs";
-import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
-import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
+import { describe, expect, it } from "vitest";
 import { collectVisibleSidebarTreeIds } from "@/components/epic-canvas/sidebar/epic-sidebar-selection";
-import {
-  SidebarSortClockContext,
-  SidebarSortContext,
-  useFilteredPanelChildIds,
-} from "@/components/epic-canvas/sidebar/epic-sidebar-filter";
+import { filterPanelChildIds } from "@/components/epic-canvas/sidebar/epic-sidebar-filter";
 import {
   makeNodeComparator,
   SORT_DIRECTION,
@@ -19,11 +10,15 @@ import {
   type NodeComparator,
   type NodeSortClock,
 } from "@/lib/epic-sort";
-import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
+import { type OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import {
-  type EpicStreamClientFactory,
-  type OpenEpicStoreHandle,
-} from "@/stores/epics/open-epic/store";
+  answeringWorkspaceContext,
+  createLaneSessionDriver,
+  emptyWorkspaceContext,
+  laneTask,
+  listChatRecords,
+  listedChatRecord,
+} from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 
 const CHATS_TREE_FILTER = (type: string | null | undefined): boolean =>
@@ -36,10 +31,10 @@ const CHATS_TREE_FILTER = (type: string | null | undefined): boolean =>
  * visits, so a foreign child's publication clock has to move it under its
  * parent the same way a foreign root's clock moves it among its siblings.
  * This file pins that at both the pure-selector level
- * (`collectVisibleSidebarTreeIds`) and the hook level
- * (`useFilteredPanelChildIds` + `SidebarSortClockContext`), since the two are
- * meant to agree - the flat-list selector and the rendered panel walk the
- * same clock through the same comparator.
+ * (`collectVisibleSidebarTreeIds`) and the panel level
+ * (`filterPanelChildIds`, which the panel's flat row list draws its children
+ * through), since the two are meant to agree - the flat-list selector and the
+ * rendered panel walk the same clock through the same comparator.
  */
 
 const EPIC_ID = "epic-nested-sort-clock";
@@ -53,52 +48,25 @@ const OLD_UPDATED_AT = 100;
 const NEW_UPDATED_AT = 200;
 const OLD_PUBLISHED_AT = 900;
 
-function makeMeta(): SnapshotMetaEpic {
-  return {
-    schemaVersion: "1.0",
-    epicLight: {
-      id: EPIC_ID,
-      title: "Nested sort clock",
-      initialUserPrompt: "",
-      ticketCount: 0,
-      specCount: 0,
-      storyCount: 0,
-      reviewCount: 0,
-      status: "open",
-      createdAt: 0,
-      updatedAt: 0,
-      createdBy: "user",
-      version: "1",
-    },
-    permissionRole: "editor",
-    repos: [],
-    workspaces: [],
-    repoMapping: [],
-    workspaceFolders: [],
-    unresolvedRepos: [],
-    hostStateVectorBase64: "AA==",
-  };
-}
-
-/** A doc chat entry, with the `hostId` / `userId` a foreign row needs. */
+/** A listed chat row, with the host and owner a foreign row needs. */
 function chat(args: {
   readonly id: string;
   readonly parentId: string | null;
   readonly hostId: string;
-  readonly userId: string | null;
   readonly updatedAt: number;
-}): Y.Map<unknown> {
-  const entry = new Y.Map<unknown>();
-  entry.set("id", args.id);
-  entry.set("title", args.id);
-  entry.set("parentId", args.parentId);
-  entry.set("createdAt", 1);
-  entry.set("updatedAt", args.updatedAt);
-  entry.set("hostId", args.hostId);
-  entry.set("userId", args.userId);
-  entry.set("archivedAt", null);
-  entry.set("messages", new Y.Array<unknown>());
-  return entry;
+}) {
+  return {
+    ...listedChatRecord({
+      chatId: args.id,
+      title: args.id,
+      parentChatId: args.parentId,
+      ownerUserId: OWNER_USER_ID,
+      originHostId: args.hostId,
+      docResident: true,
+    }),
+    createdAt: 1,
+    updatedAt: args.updatedAt,
+  };
 }
 
 /**
@@ -107,76 +75,52 @@ function chat(args: {
  * projector's own default order under the parent - most-recent first - is
  * NEW, OLD until a clock says OLD was published later.
  */
-function seedDoc(doc: Y.Doc): void {
-  const chats = new Y.Map<unknown>();
-  chats.set(
-    PARENT_ID,
-    chat({
-      id: PARENT_ID,
-      parentId: null,
-      hostId: SESSION_HOST_ID,
-      userId: null,
-      updatedAt: 1,
-    }),
-  );
-  chats.set(
-    OLD_ID,
-    chat({
-      id: OLD_ID,
-      parentId: PARENT_ID,
-      hostId: FOREIGN_HOST_ID,
-      userId: OWNER_USER_ID,
-      updatedAt: OLD_UPDATED_AT,
-    }),
-  );
-  chats.set(
-    NEW_ID,
-    chat({
-      id: NEW_ID,
-      parentId: PARENT_ID,
-      hostId: FOREIGN_HOST_ID,
-      userId: OWNER_USER_ID,
-      updatedAt: NEW_UPDATED_AT,
-    }),
-  );
-  const epic = doc.getMap("epic");
-  epic.set("title", "Nested sort clock");
-  epic.set("artifacts", new Y.Map<unknown>());
-  epic.set("chats", chats);
-}
+const CHATS = [
+  chat({
+    id: PARENT_ID,
+    parentId: null,
+    hostId: SESSION_HOST_ID,
+    updatedAt: 1,
+  }),
+  chat({
+    id: OLD_ID,
+    parentId: PARENT_ID,
+    hostId: FOREIGN_HOST_ID,
+    updatedAt: OLD_UPDATED_AT,
+  }),
+  chat({
+    id: NEW_ID,
+    parentId: PARENT_ID,
+    hostId: FOREIGN_HOST_ID,
+    updatedAt: NEW_UPDATED_AT,
+  }),
+];
 
-function createSession(): OpenEpicStoreHandle {
-  const captured: { value: EpicStreamCallbacks | null } = { value: null };
-  const factory: EpicStreamClientFactory = (_epicId, callbacks) => {
-    captured.value = callbacks;
-    return {
-      applyUpdate: () => undefined,
-      awareness: () => undefined,
-      applyArtifactRoomUpdate: () => undefined,
-      artifactRoomAwareness: () => undefined,
-      retryMigration: () => undefined,
-      close: () => undefined,
-    };
-  };
+async function createSession(): Promise<OpenEpicStoreHandle> {
+  const lanes = createLaneSessionDriver({
+    onLanesOpened: null,
+    unaries: answeringWorkspaceContext(
+      emptyWorkspaceContext({
+        epicId: EPIC_ID,
+        title: "Nested sort clock",
+        permissionRole: "editor",
+      }),
+    ),
+  });
   const handle = openStoreForTest({
     epicId: EPIC_ID,
     // `null`: this test's assertions are about ordering, not about the
     // owner-visibility filter the record slice applies to RECORD rows.
     userId: null,
-    // The factories go to the COMPOSITION now, not the store - see
-    // `chat-records-union.test.ts`'s `newSession`.
-    factories: {
-      streamClientFactory: factory,
-      laneSelection: null,
-    },
+    factories: lanes.factories,
     // Explicit: this suite never writes.
     writeCommand: null,
   });
-  if (captured.value === null) throw new Error("stream factory not invoked");
-  const donor = new Y.Doc();
-  seedDoc(donor);
-  captured.value.onSnapshot(makeMeta(), Y.encodeStateAsUpdate(donor));
-  donor.destroy();
+  lanes.serve(
+    laneTask({ title: "Nested sort clock", permissionRole: "editor" }),
+  );
+  listChatRecords(handle, CHATS);
+  await handle.flush();
   return handle;
 }
 
@@ -199,30 +143,9 @@ function walk(
   });
 }
 
-function Providers(props: {
-  readonly handle: OpenEpicStoreHandle;
-  readonly comparator: NodeComparator | null;
-  readonly clock: NodeSortClock | null;
-  readonly children: ReactNode;
-}): ReactNode {
-  return (
-    <EpicSessionContext.Provider value={props.handle}>
-      <SidebarSortContext.Provider value={props.comparator}>
-        <SidebarSortClockContext.Provider value={props.clock}>
-          {props.children}
-        </SidebarSortClockContext.Provider>
-      </SidebarSortContext.Provider>
-    </EpicSessionContext.Provider>
-  );
-}
-
-afterEach(() => {
-  cleanup();
-});
-
 describe("nested sidebar rows reorder by the clock of what their owners published", () => {
-  it("collectVisibleSidebarTreeIds moves the child whose clock advanced, in default and explicit-activity modes", () => {
-    const handle = createSession();
+  it("collectVisibleSidebarTreeIds moves the child whose clock advanced, in default and explicit-activity modes", async () => {
+    const handle = await createSession();
     try {
       // Sanity: the projector's own default order (most-recent first) has
       // NEW before OLD - the claim this whole test is built on.
@@ -268,12 +191,12 @@ describe("nested sidebar rows reorder by the clock of what their owners publishe
     }
   });
 
-  it("the bulk-selection traversal re-sorts the roots it is handed with the clock, so a foreign root whose clock advanced leads", () => {
+  it("the bulk-selection traversal re-sorts the roots it is handed with the clock, so a foreign root whose clock advanced leads", async () => {
     // The panel's `selectableIds` selector: roots arrive unclocked from
     // `useChatRootIds` and are sorted with the clock before the walk. Here the
     // two siblings stand in for two roots - the traversal visits roots in
     // the order given, so the sort is what decides which comes first.
-    const handle = createSession();
+    const handle = await createSession();
     try {
       const walkRoots = (
         comparator: NodeComparator | null,
@@ -305,61 +228,35 @@ describe("nested sidebar rows reorder by the clock of what their owners publishe
     }
   });
 
-  it("useFilteredPanelChildIds sorts by the same clock through SidebarSortClockContext", () => {
-    const handle = createSession();
+  it("filterPanelChildIds sorts a parent's children by the same clock", async () => {
+    const handle = await createSession();
     try {
-      const withClock = renderHook(
-        () => useFilteredPanelChildIds(PARENT_ID, CHATS_TREE_FILTER),
-        {
-          wrapper: (props: { readonly children: ReactNode }) => (
-            <Providers handle={handle} comparator={null} clock={OLD_PUBLISHED}>
-              {props.children}
-            </Providers>
-          ),
-        },
-      );
+      const { childrenByParent, nodeById } = handle.store.getState().tree;
+      const childIdsOf = (
+        comparator: NodeComparator | null,
+        withClock: NodeSortClock | null,
+      ): readonly string[] =>
+        filterPanelChildIds(childrenByParent[PARENT_ID], nodeById, {
+          treeFilter: CHATS_TREE_FILTER,
+          visibleIds: null,
+          comparator,
+          clock: withClock,
+        });
+
       // The parent never appears in its own child list, and the two children
       // are exactly OLD and NEW, OLD first now that its clock is the later
       // publication.
-      expect(withClock.result.current).toEqual([OLD_ID, NEW_ID]);
-      expect(withClock.result.current).not.toContain(PARENT_ID);
-      expect(withClock.result.current).toHaveLength(2);
+      expect(childIdsOf(null, OLD_PUBLISHED)).toEqual([OLD_ID, NEW_ID]);
 
       const ascending = makeNodeComparator({
         field: SORT_FIELD.Updated,
         direction: SORT_DIRECTION.Asc,
       });
-      const ascendingWithClock = renderHook(
-        () => useFilteredPanelChildIds(PARENT_ID, CHATS_TREE_FILTER),
-        {
-          wrapper: (props: { readonly children: ReactNode }) => (
-            <Providers
-              handle={handle}
-              comparator={ascending}
-              clock={OLD_PUBLISHED}
-            >
-              {props.children}
-            </Providers>
-          ),
-        },
-      );
-      expect(ascendingWithClock.result.current).toEqual([NEW_ID, OLD_ID]);
+      expect(childIdsOf(ascending, OLD_PUBLISHED)).toEqual([NEW_ID, OLD_ID]);
 
-      // CONTROL: no `SidebarSortClockContext.Provider` in the tree at all, so
-      // the hook reads its default (`null`) clock - the child order stays the
+      // CONTROL: with the clock withheld the child order stays the
       // projector's own default, NEW then OLD.
-      const withoutClockWrapper = (props: {
-        readonly children: ReactNode;
-      }): ReactNode => (
-        <EpicSessionContext.Provider value={handle}>
-          {props.children}
-        </EpicSessionContext.Provider>
-      );
-      const withoutClock = renderHook(
-        () => useFilteredPanelChildIds(PARENT_ID, CHATS_TREE_FILTER),
-        { wrapper: withoutClockWrapper },
-      );
-      expect(withoutClock.result.current).toEqual([NEW_ID, OLD_ID]);
+      expect(childIdsOf(null, null)).toEqual([NEW_ID, OLD_ID]);
     } finally {
       handle.dispose();
     }

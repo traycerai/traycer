@@ -105,7 +105,8 @@ function render(ui: ReactElement) {
 }
 
 function props(
-  access: ChatLowerAccessState,
+  access: Omit<ChatLowerAccessState, "accessPending" | "onRetryAccess"> &
+    Partial<Pick<ChatLowerAccessState, "accessPending" | "onRetryAccess">>,
   editingItem: OpenChatQueuedPromptItem | null,
 ): ChatLowerInteractionSurfacesProps {
   const interview = interviewState({});
@@ -115,7 +116,11 @@ function props(
     chatId: "chat-1",
     hostId: "host-1",
     runtime: { snapshotLoaded: true },
-    access,
+    access: {
+      accessPending: false,
+      onRetryAccess: undefined,
+      ...access,
+    },
     turn: {
       activeTurnStatus: null,
       steerCapable: false,
@@ -150,10 +155,6 @@ function props(
       editChangesWorkspace: false,
       editFoldersBlocked: false,
       value: { status: "idle", items: [] },
-      resumeRequested: false,
-      keepPausedRequested: false,
-      onPause: () => null,
-      onResume: () => null,
       onEdit: () => undefined,
       onCancel: () => undefined,
       onAbortSteer: () => undefined,
@@ -162,6 +163,7 @@ function props(
       onStopAllBackgroundItems: () => null,
       onStopBackgroundSession: () => null,
       onReorder: () => undefined,
+      onLegacyResume: null,
       onSteerNow: () => undefined,
     },
     composer: {

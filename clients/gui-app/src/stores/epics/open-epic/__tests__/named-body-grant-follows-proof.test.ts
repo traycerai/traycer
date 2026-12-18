@@ -448,9 +448,6 @@ function createRig(): Rig {
     epicId: "epic-grant-follows-proof",
     userId: null,
     factories: {
-      streamClientFactory: () => {
-        throw new Error("the legacy stream must not open on the lane arm");
-      },
       laneSelection,
     },
     writeCommand: null,

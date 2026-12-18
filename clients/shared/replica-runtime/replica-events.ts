@@ -14,13 +14,14 @@
  */
 import type { BarrierRef, LaneCursor } from "./lane-cursor";
 import type { SeedTrust } from "./freshness";
-import type { EpicCloudSyncDurability } from "@traycer-clients/shared/host-transport/epic-stream-client";
+import type { EpicCloudSyncDurability } from "@traycer-clients/shared/epic/epic-status";
 import type { ArtifactSeedCoverage } from "@traycer/protocol/host/epic/artifact-subscribe";
 import type {
+  ChatCreateReadiness,
   EpicChatMigrationChat,
-  EpicChatMigrationExemptChat,
   EpicChatMigrationOutcome,
   EpicChatMigrationReason,
+  EpicChatMigrationUncheckedChat,
 } from "@traycer/protocol/host/epic/status-subscribe";
 
 // ─── Records ──────────────────────────────────────────────────────────────
@@ -716,8 +717,8 @@ export interface ChatMigrationFrame {
   readonly outcome: EpicChatMigrationOutcome;
   readonly reason: EpicChatMigrationReason | null;
   readonly kindlessAreUpdating: boolean;
-  readonly exemptChatIds: readonly EpicChatMigrationExemptChat[];
-  readonly uncheckedChatIds: readonly EpicChatMigrationChat[];
+  readonly chatCreateReadiness: ChatCreateReadiness;
+  readonly uncheckedChatIds: readonly EpicChatMigrationUncheckedChat[];
   readonly setAsideChatIds: readonly EpicChatMigrationChat[];
   readonly counts: {
     readonly labelled: number;
@@ -725,8 +726,6 @@ export interface ChatMigrationFrame {
     readonly setAside: number;
     readonly waiting: number;
   };
-  /** `false`: this host never labels its chats; absent reads as `true`. */
-  readonly sortsChats?: boolean;
   /** How many of the task's old chats are updated, of how many; absent or `null`: not known. */
   readonly progress?: { readonly done: number; readonly total: number } | null;
 }

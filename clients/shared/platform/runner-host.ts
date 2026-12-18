@@ -69,6 +69,7 @@ import type {
   SandboxFetchResult,
   SandboxCreateFetchResult,
   SandboxListFetchResult,
+  SandboxCancelWakeFetchResult,
   SandboxLifecycleVerbFetchResult,
   SandboxVerbFetchResult,
   SandboxVersionPolicyFetchResult,
@@ -594,8 +595,8 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
   ): Promise<BotConnectorSettingsResult>;
   /**
    * `POST /api/skills/<route>` with `body` as JSON: the Skills settings page's
-   * one call to the team's skill store. The shell checks `route` against the
-   * six it knows and never takes an address from the window. Never throws.
+   * one call to the team's skill store. The shell checks `route` against
+   * `SKILLS_ROUTES` and never takes an address from the window. Never throws.
    */
   skillsRequest(
     bearerToken: string,
@@ -668,6 +669,7 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
     bearerToken: string,
     sandboxId: string,
     onlyIfIdle: boolean,
+    answerOnceRecorded: boolean | void,
   ): Promise<SandboxVerbFetchResult>;
   patchSandbox(
     bearerToken: string,
@@ -694,7 +696,15 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
     verb: SandboxLifecycleVerb,
     gesture: SandboxVerbGesture | null,
     timeoutMs: number,
+    waitForCapacity: boolean | void,
+    answerOnceRecorded: boolean | void,
   ): Promise<SandboxLifecycleVerbFetchResult>;
+  supportsCapacityWait?(): boolean;
+  cancelSandboxWake?(
+    bearerToken: string,
+    sandboxId: string,
+    operationId: string,
+  ): Promise<SandboxCancelWakeFetchResult>;
   getSandboxAutomation(
     bearerToken: string,
     environmentId: string | null,

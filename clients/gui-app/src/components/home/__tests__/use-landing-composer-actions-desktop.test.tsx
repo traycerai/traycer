@@ -600,13 +600,6 @@ describe("useLandingComposerActions", () => {
       openDraftTab(draftId);
       useLandingDraftStore.getState().setDraftIntro(draftId, {
         kind: "task",
-        environment: {
-          id: "env-acme",
-          bucket: "team",
-          ownerId: "team-acme",
-          hostId: null,
-        },
-        provisional: true,
         badgeColor: null,
         openedAt: 7,
         accountId: "user-landing",
@@ -673,18 +666,13 @@ describe("useLandingComposerActions", () => {
         }
         return Promise.resolve({});
       });
-      const atPlacement: Array<{
-        readonly task: unknown;
-        readonly environment: string | undefined;
-      }> = [];
+      const syncingAtPlacement: unknown[] = [];
       landingMocks.navigate.mockImplementation(() => {
-        const epicId = createdEpicIdFromRequests();
-        atPlacement.push({
-          task: useHostLocalTasksStore.getState().syncingTasks.get(epicId),
-          environment: useHostLocalTasksStore
+        syncingAtPlacement.push(
+          useHostLocalTasksStore
             .getState()
-            .teamEnvironmentIds.get("team-acme"),
-        });
+            .syncingTasks.get(createdEpicIdFromRequests()),
+        );
       });
       useFirstTaskGuideStore.getState().activate();
       onTestFinished(() =>
@@ -770,12 +758,7 @@ describe("useLandingComposerActions", () => {
           hostId: TEST_HOST_ID,
           teamId: "team-acme",
         });
-        expect(atPlacement).toEqual([
-          {
-            task: expectedTask,
-            environment: "env-acme",
-          },
-        ]);
+        expect(syncingAtPlacement).toEqual([expectedTask]);
         expect(toast.error).not.toHaveBeenCalled();
         // A task the lookup confirmed completes the first-task guide.
         expect(useFirstTaskGuideStore.getState().status).toBe("finished");
@@ -926,12 +909,6 @@ describe("useLandingComposerActions", () => {
         const initial = jsonContentForPrompt(SUBMITTED_PROMPT);
         const intro = {
           kind: "task" as const,
-          environment: {
-            id: "personal",
-            bucket: "personal" as const,
-            ownerId: null,
-            hostId: null,
-          },
           badgeColor: null,
           openedAt: 7,
           accountId: "user-landing",

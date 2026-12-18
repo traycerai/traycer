@@ -242,7 +242,7 @@ function laneUpdating(): void {
           outcome: "done",
           reason: null,
           kindlessAreUpdating: true,
-          exemptChatIds: [],
+          chatCreateReadiness: "ready",
           uncheckedChatIds: [],
           setAsideChatIds: [],
           counts: { labelled: 0, unchecked: 0, setAside: 0, waiting: 0 },
@@ -290,11 +290,10 @@ describe("a bubble in the bot's own conversation", () => {
 
 /**
  * The bubble's thread button, told apart by its icon: a touch screen shows no
- * tooltip, so Create thread and Open thread must not draw the same mark. Open
- * thread wears the thread's own mark, which its tab wears too; Create thread
- * draws that mark with a plus.
+ * tooltip. The bubble only ever offers Create thread, drawn with the thread
+ * mark and a plus; the threads already started at it show as chips.
  */
-const THREAD_MARK = ".lucide-messages-square";
+const THREAD_MARK = ".lucide-thread-spool";
 const NEW_THREAD_MARK = ".lucide-message-square-plus";
 
 describe("a bubble's thread button", () => {
@@ -308,14 +307,13 @@ describe("a bubble's thread button", () => {
     expect(button.querySelector(THREAD_MARK)).toBeNull();
   });
 
-  it("draws Open thread with the thread's own mark, without the plus", () => {
-    // The same bubble, once the viewer's thread is anchored at it.
+  it("still draws Create thread, never Open thread, once the viewer's thread is anchored at the bubble", () => {
     renderBubbleOf(BOT, true, { chatKind: "bot" }, { anchorMessageId: "m-1" });
 
-    const button = screen.getByRole("button", { name: "Open thread" });
+    const button = screen.getByRole("button", { name: "Create thread" });
 
-    expect(button.querySelector(THREAD_MARK)).not.toBeNull();
-    expect(button.querySelector(NEW_THREAD_MARK)).toBeNull();
-    expect(screen.queryByRole("button", { name: "Create thread" })).toBeNull();
+    expect(button.querySelector(NEW_THREAD_MARK)).not.toBeNull();
+    expect(button.querySelector(THREAD_MARK)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Open thread" })).toBeNull();
   });
 });

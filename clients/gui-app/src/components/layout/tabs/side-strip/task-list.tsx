@@ -9,21 +9,59 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
+import {
+  closestCenter,
+  DndContext,
+  PointerSensor,
+  useSensor,
+  useSensors,
+  type DragEndEvent,
+} from "@dnd-kit/core";
+import {
+  arrayMove,
+  SortableContext,
+  useSortable,
+  verticalListSortingStrategy,
+} from "@dnd-kit/sortable";
+import { CSS } from "@dnd-kit/utilities";
 import { ChevronRight } from "lucide-react";
+import { toast } from "sonner";
 import { useShallow } from "zustand/react/shallow";
+import type {
+  ListPinnedTasksResponse,
+  ListTaskLight,
+} from "@traycer/protocol/host/epic/unary-schemas";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import { readProcessHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { useActiveHeaderTab } from "@/components/epic-canvas/dnd/dnd-store";
 import { VERTICAL_STRIP_AXIS } from "@/components/epic-canvas/dnd/strip-axis";
 import { useOpenIntroDrafts } from "@/components/task-bots/intro-drafts";
-import { useNewConversationTargets } from "@/components/task-bots/intro-draft-list";
+import {
+  useNewConversationTargets,
+  useNewTaskTeamId,
+} from "@/components/task-bots/intro-draft-list";
 import { NewConversationActionsHost } from "@/components/task-bots/new-conversation-actions-host";
+import {
+  useEpicListPinned,
+  useEpicListPinnedPeerId,
+} from "@/hooks/epic/use-epic-list-pinned-query";
+import { useEpicReorderPinned } from "@/hooks/epic/use-epic-reorder-pinned-mutation";
+import {
+  epicPinDispatchAdmitted,
+  useEpicSetPinned,
+  usePendingSetPinnedChanges,
+} from "@/hooks/epic/use-epic-set-pinned-mutation";
+import { useOrganizationTasks } from "@/hooks/organization/organization-context";
+import { useHostClient } from "@/lib/host";
 import { TaskCardDialogsHost } from "./task-card-status";
 import { HostLocalTasksProbes } from "./host-local-tasks-probe";
 import {
-  TaskListLoneSectionHostWord,
-  TaskListSectionHeading,
-} from "./task-list-section-heading";
-import { TaskListSectionNew } from "./task-list-section-new";
-import { useTaskListLoneSectionStore } from "./task-list-lone-section";
+  PinnedTaskRow,
+  SortablePinnedTaskRow,
+  type ClosedPinnedUnpinInput,
+} from "./pinned-task-row";
+import { TaskListHeader } from "./task-list-header";
+import { TaskListSectionHeading } from "./task-list-section-heading";
 import { showTaskPanel } from "@/components/task-bots/task-panel/task-panel-open";
 import {
   botsForPane,
@@ -61,8 +99,9 @@ import { useHeaderStripItems } from "@/stores/tabs/use-header-tabs";
 import { HEADER_STRIP_SCROLL_TEST_ID } from "../header-strip-geometry";
 import { rowDropSide, stripDropLine } from "../strip-drop-line";
 import type { TabStripController } from "../tab-strip-controller";
+import type { TaskListPinOverride } from "../tab-strip-context-menu";
 import { stripRowsOf } from "../tab-strip-rows";
-import { useStripScroller } from "../use-strip-scroller";
+import { revealSelectedMember, useStripScroller } from "../use-strip-scroller";
 import {
   dropIndicatorOf,
   type DropIndicator,
@@ -75,16 +114,19 @@ import {
   TASK_LIST_SECTION_ROWS_CLASS,
 } from "./side-strip-tokens";
 import {
+  groupInputFromTask,
   groupTaskList,
-  tickedEnvironmentIds,
-  type TaskListModel,
+  TASK_LIST_PINNED_KEY,
+  type TaskListEnvironmentOption,
+  type TaskListGroupInput,
+  type TaskListHeading,
   type TaskListSection,
 } from "./task-list-grouping";
 import { useTaskListInDrawer } from "./task-list-in-drawer";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { TaskListFoldMark, TaskListFoldMarkWords } from "./task-list-row";
 import { TaskListChatIndicatorScope } from "./task-summary-bots";
-import { TaskListTabItem } from "./task-list-tab-item";
+import { TaskListTabItem, type TaskListPinnedSlot } from "./task-list-tab-item";
 import { useTaskListRows, type TaskListTabRow } from "./task-list-tab-rows";
 import { useTaskListEnvironments } from "./use-task-list-environments";
 import { taskChatCensus } from "@/lib/bots-in-tasks/task-chat-census";
@@ -101,22 +143,40 @@ interface RowContext {
   readonly memberOffsets: ReadonlyMap<string, number>;
   /** The computer the list was read from, which serves a task it opens. */
   readonly listHostId: string | null;
+  /** The peer that answered `epic.listPinned`, for Unpin and local-home reads. */
+  readonly pinnedPeerId: string | null;
+  /** Whether Pinned has data (from a read or saved copy). */
+  readonly pinnedKnown: boolean;
+  /** Pinned entries keyed by task id, so duplicate tabs below still offer Unpin. */
+  readonly pinnedEntryById: ReadonlyMap<string, PinnedEntry>;
+  /** Unpins a closed Pinned row through the mounted list's mutation observer. */
+  readonly onUnpinClosedRow: (input: ClosedPinnedUnpinInput) => void;
   readonly panelExpanded: boolean;
   readonly onTogglePanel: (() => void) | null;
   readonly draggedItemId: string | null;
+  /**
+   * The rows that carry the people icon below Pinned: a team's task or one
+   * shared with the person, while no environment heading says so.
+   */
+  readonly peopleMarkedIds: ReadonlySet<string>;
+  /** All rows that carry the people icon, including under Environment (for Pinned). */
+  readonly allPeopleMarkedIds: ReadonlySet<string>;
+  /** The environment each row's hover card names below Pinned, where it names one. */
+  readonly environmentNames: ReadonlyMap<string, string>;
+  /** Each row's environment name regardless of grouping (for Pinned). */
+  readonly allEnvironmentNames: ReadonlyMap<string, string>;
 }
 
 /**
- * The window's open tabs as the task list: each tab a row, in a section for
- * the environment its task is in, the section's factories first and then its
- * tasks, each in the strip's own order. Closing a tab removes its row; a
- * task opened anywhere else gets one.
+ * The window's open tabs as the task list, under its "Tasks" line: each tab a
+ * row, one flat list by default, or under a heading for each environment or
+ * for whose tasks they are, as the person groups it, in the strip's own order.
+ * Closing a tab removes its row; a task opened anywhere else gets one.
  *
- * A section's factories and its tasks are each a lane of the strip's drag: a
- * row reorders among the rows of its kind in its section, and the strip order
- * it writes is the one every other tab presentation reads. The drawn order is
- * published for the tab-number and next/previous shortcuts, and numbers the
- * Alt-digit badges.
+ * Each section's rows form one lane of the strip's drag: a row reorders among
+ * its section's rows, and the strip order it writes is the one every other tab
+ * presentation reads. The drawn order is published for the tab-number and
+ * next/previous shortcuts, and numbers the Alt-digit badges.
  */
 export function TaskList(props: {
   readonly controller: TabStripController;
@@ -124,15 +184,9 @@ export function TaskList(props: {
 }): ReactNode {
   const { controller, edge } = props;
   const environments = useTaskListEnvironments();
-  const excludedEnvironmentIds = useSideTabStripStore(
-    (state) => state.excludedEnvironmentIds,
-  );
+  const groupBy = useSideTabStripStore((state) => state.groupBy);
   const foldedSectionKeys = useSideTabStripStore(
     (state) => state.foldedSectionKeys,
-  );
-  const tickedIds = useMemo(
-    () => tickedEnvironmentIds(environments, excludedEnvironmentIds),
-    [environments, excludedEnvironmentIds],
   );
   const items = useHeaderStripItems();
   const stripRows = useMemo(
@@ -140,30 +194,120 @@ export function TaskList(props: {
     [controller.headerItemIds, controller.layoutItems],
   );
   const introDrafts = useOpenIntroDrafts();
+  const newTaskTeamId = useNewTaskTeamId();
   const { rows, facts } = useTaskListRows({
     tabs: controller.tabs,
     stripRows,
     items,
     introDrafts,
+    newTaskTeamId,
     environments,
-    tickedIds,
     activeItemId: controller.activeItemId,
   });
   const openEpicIds = facts.openEpicIds;
-  const activeRow =
-    rows.find((row) => row.itemId === controller.activeItemId) ?? null;
+  const pinnedQuery = useEpicListPinned();
+  const pinnedPeerId = useEpicListPinnedPeerId();
+  const reorderPinned = useEpicReorderPinned();
+  const onUnpinClosedRow = useUnpinClosedPinnedRow();
+  const pendingPinChanges = usePendingSetPinnedChanges();
+  const pinnedData = pinnedQuery.data;
+  const pinnedKnown = pinnedData !== undefined;
+  const openLoneRowById = useMemo(() => {
+    const map = new Map<string, TaskListTabRow>();
+    for (const row of rows) {
+      if (row.split || row.tab.kind !== "epic") continue;
+      const existing = map.get(row.id);
+      if (existing === undefined || row.itemId === controller.activeItemId) {
+        map.set(row.id, row);
+      }
+    }
+    return map;
+  }, [controller.activeItemId, rows]);
+  const pinnedEntries = useMemo(
+    () =>
+      buildPinnedEntries({
+        pinnedData,
+        openLoneRowById,
+        pendingPinChanges,
+        pinnedPeerId,
+      }),
+    [openLoneRowById, pendingPinChanges, pinnedData, pinnedPeerId],
+  );
+  const pinnedOpenItemIds = useMemo(
+    () =>
+      new Set(
+        pinnedEntries.flatMap((entry) =>
+          entry.kind === "open" ? [entry.row.itemId] : [],
+        ),
+      ),
+    [pinnedEntries],
+  );
+  const pinnedEntryById = useMemo(
+    () => new Map(pinnedEntries.map((entry) => [entry.id, entry])),
+    [pinnedEntries],
+  );
+  const closedPinnedRows = useMemo(
+    () =>
+      pinnedEntries.flatMap((entry) =>
+        entry.kind === "closed" ? [entry.row] : [],
+      ),
+    [pinnedEntries],
+  );
+  const closedCloudPinnedIds = useMemo(
+    () =>
+      pinnedEntries.flatMap((entry) =>
+        entry.kind === "closed" &&
+        entry.row.taskType === "epic" &&
+        !entry.isLocal
+          ? [entry.id]
+          : [],
+      ),
+    [pinnedEntries],
+  );
+  useOrganizationTasks(closedCloudPinnedIds);
   const model = useMemo(
     () =>
       groupTaskList({
         rows,
         environments,
         viewerId: facts.viewerId,
-        tickedIds,
-        openTaskId: activeRow?.id ?? null,
+        groupBy,
+        pinnedOpenItemIds,
+        pinnedRows: closedPinnedRows,
       }),
-    [activeRow?.id, environments, facts.viewerId, rows, tickedIds],
+    [
+      closedPinnedRows,
+      environments,
+      facts.viewerId,
+      groupBy,
+      pinnedOpenItemIds,
+      rows,
+    ],
   );
-  const newTargets = useNewConversationTargets(model);
+  const newTargets = useNewConversationTargets(model.environmentSections);
+  // With no viewer known every row the list files by its own say is under
+  // "Shared", which says nothing about whose it is, so none is marked.
+  const allPeopleMarkedIds = useMemo(
+    () =>
+      facts.viewerId === null
+        ? NO_ROW_IDS
+        : peopleMarkedIdsOf(model.environmentSections),
+    [facts.viewerId, model.environmentSections],
+  );
+  const peopleMarkedIds =
+    groupBy === "environment" ? NO_ROW_IDS : allPeopleMarkedIds;
+  // A card names its task's environment only where that tells the person
+  // something: they have more than one, and no heading of the list says it.
+  // Pinned rows always carry it because no environment heading names them there.
+  const allEnvironmentNames = useMemo(
+    () =>
+      hasSeveralEnvironments(environments)
+        ? environmentNamesOf(model.environmentSections)
+        : NO_ENVIRONMENT_NAMES,
+    [environments, model.environmentSections],
+  );
+  const environmentNames =
+    groupBy === "environment" ? NO_ENVIRONMENT_NAMES : allEnvironmentNames;
   const needsYouPrompts = useNeedsYouPrompts(null);
   const activeEpicId = useActiveEpicId();
   const ancestries = useOpenTaskAncestries(openEpicIds);
@@ -183,12 +327,21 @@ export function TaskList(props: {
     });
     return map;
   }, [openEpicIds, workingCounts]);
-  const drawn = useMemo(
-    () => drawnSections(model, foldedSectionKeys, controller.activeItemId),
-    [controller.activeItemId, foldedSectionKeys, model],
+  const pinnedFolded = foldedSectionKeys.includes(TASK_LIST_PINNED_KEY);
+  const drawnPinned = useMemo(
+    () =>
+      drawnPinnedSection(pinnedEntries, pinnedFolded, controller.activeItemId),
+    [controller.activeItemId, pinnedEntries, pinnedFolded],
   );
-  const { keys, offsets } = useMemo(() => visualOrderOf(drawn), [drawn]);
-  useLoneSectionPublished(drawn);
+  const drawn = useMemo(
+    () =>
+      drawnSections(model.sections, foldedSectionKeys, controller.activeItemId),
+    [controller.activeItemId, foldedSectionKeys, model.sections],
+  );
+  const { keys, offsets } = useMemo(
+    () => visualOrderOf(drawnPinned.entries, drawn),
+    [drawn, drawnPinned.entries],
+  );
   useEffect(() => {
     useTabVisualOrderStore.setState({ keys });
     return () => {
@@ -204,17 +357,18 @@ export function TaskList(props: {
   // Below the width a task draws its column at (`EpicSurface`), its panel is
   // the phone's drawer, which opens on the task's bots, whichever view it
   // showed last: in the phone's own drawer, and in a narrow desktop window
-  // that keeps its menu row and so this list. The desktop column comes back
-  // on the panel it had open.
+  // that keeps its menu row and so this list. Only there does the selected
+  // row carry a toggle: where the column is drawn, its own rail and the left
+  // panel's shortcut open and shut it.
   const columnDrawn = !useIsMobileViewport() && !inDrawer;
   const onTogglePanel = useCallback(() => {
     if (activeTabId === null) return;
-    if (!columnDrawn && !panelShown && activeEpicId !== null) {
+    if (!panelShown && activeEpicId !== null) {
       showTaskPanel(activeEpicId, "bots", null);
       return;
     }
     useLeftPanelStore.getState().toggleMainCollapsed(activeTabId);
-  }, [activeEpicId, activeTabId, columnDrawn, panelShown]);
+  }, [activeEpicId, activeTabId, panelShown]);
   const handlers = useSideStripHandlers(controller);
   const [listNode, setListNode] = useState<HTMLDivElement | null>(null);
   const setScrollerNode = useStripScroller({
@@ -223,8 +377,20 @@ export function TaskList(props: {
     itemCount: controller.headerItemIds.length,
     extraRef: setListNode,
   });
-  useSectionFocusKept(listNode, drawn);
+  // A new grouping draws every row under new sections, which can carry the
+  // selected row out of view while it stays the selected one.
+  useLayoutEffect(() => {
+    if (listNode !== null) revealSelectedMember(listNode, VERTICAL_STRIP_AXIS);
+  }, [groupBy, listNode]);
+  useSectionFocusKept(listNode, drawn, drawnPinned.entries);
   const draggedItemId = useActiveHeaderTab()?.stripItemId ?? null;
+  const drawnCount =
+    pinnedEntries.length +
+    model.sections.reduce(
+      (total, section) =>
+        total + section.rows.filter((row) => !row.draft).length,
+      0,
+    );
   const context: RowContext = {
     controller,
     handlers,
@@ -233,148 +399,171 @@ export function TaskList(props: {
     workingById,
     memberOffsets: offsets,
     listHostId: facts.listHostId,
+    pinnedPeerId,
+    pinnedKnown,
+    pinnedEntryById,
+    onUnpinClosedRow,
     panelExpanded: activeTabId !== null && panelShown,
-    onTogglePanel: activeTabId === null ? null : onTogglePanel,
+    onTogglePanel: activeTabId === null || columnDrawn ? null : onTogglePanel,
     draggedItemId,
+    peopleMarkedIds,
+    allPeopleMarkedIds,
+    environmentNames,
+    allEnvironmentNames,
   };
   return (
-    <div
-      ref={setScrollerNode}
-      role="tablist"
-      aria-label="Open tabs"
-      aria-orientation="vertical"
-      // The task rows are non-editable chrome and dim while a layout session
-      // is live; the session's own row carries the marker that keeps it lit.
-      data-layout-passive-members
-      data-testid={HEADER_STRIP_SCROLL_TEST_ID}
-      data-strip-axis="y"
-      data-strip-edge={edge}
-      // Out of the Tab order: focus lands on its tabs, and the arrows move it.
-      tabIndex={-1}
-      onKeyDown={moveFocusByArrow}
-      className={cn(
-        SIDE_STRIP_LIST_CLASS.expanded,
-        "no-scrollbar min-h-0 flex-[0_1_auto] overflow-y-auto overscroll-y-contain [-webkit-app-region:no-drag]",
-      )}
-    >
-      <TaskListChatIndicatorScope epicIds={openEpicIds}>
-        {drawn.map((section, index) => (
-          <TaskListSectionBlock
-            key={section.key}
-            section={section}
-            first={index === 0}
-            headed={drawn.length > 1}
-            context={context}
-          />
-        ))}
-      </TaskListChatIndicatorScope>
-      <NewConversationActionsHost targets={newTargets} />
-      <TaskCardDialogsHost />
-      <HostLocalTasksProbes
-        taskIdsByHost={facts.unkindedIdsByHost}
-        userId={facts.viewerId}
-      />
-    </div>
+    <>
+      <TaskListHeader count={drawnCount} onNewTask={controller.onNewTab} />
+      <div
+        ref={setScrollerNode}
+        role="tablist"
+        aria-label="Open tabs"
+        aria-orientation="vertical"
+        // The task rows are non-editable chrome and dim while a layout session
+        // is live; the session's own row carries the marker that keeps it lit.
+        data-layout-passive-members
+        data-testid={HEADER_STRIP_SCROLL_TEST_ID}
+        data-strip-axis="y"
+        data-strip-edge={edge}
+        // Out of the Tab order: focus lands on its tabs, and the arrows move it.
+        tabIndex={-1}
+        onKeyDown={moveFocusByArrow}
+        className={cn(
+          SIDE_STRIP_LIST_CLASS.expanded,
+          "no-scrollbar min-h-0 flex-[0_1_auto] overflow-y-auto overscroll-y-contain [-webkit-app-region:no-drag]",
+        )}
+      >
+        <TaskListChatIndicatorScope epicIds={openEpicIds}>
+          {pinnedEntries.length > 0 && pinnedData !== undefined ? (
+            <PinnedSectionBlock
+              drawn={drawnPinned}
+              pinnedData={pinnedData}
+              reorderPending={reorderPinned.isPending}
+              onReorder={reorderPinned.mutate}
+              context={context}
+            />
+          ) : null}
+          {drawn.map((section, index) => (
+            <TaskListSectionBlock
+              key={section.key}
+              section={section}
+              first={index === 0 && pinnedEntries.length === 0}
+              context={context}
+            />
+          ))}
+        </TaskListChatIndicatorScope>
+        <NewConversationActionsHost targets={newTargets} />
+        <TaskCardDialogsHost />
+        <HostLocalTasksProbes
+          taskIdsByHost={facts.unkindedIdsByHost}
+          userId={facts.viewerId}
+        />
+      </div>
+    </>
+  );
+}
+
+const NO_ROW_IDS: ReadonlySet<string> = new Set();
+
+/** The rows under a team's environment or "Shared". */
+function peopleMarkedIdsOf(
+  environmentSections: readonly TaskListSection[],
+): ReadonlySet<string> {
+  const ids = new Set<string>();
+  for (const section of environmentSections) {
+    const kind = section.heading?.kind;
+    if (kind !== "team" && kind !== "shared") continue;
+    for (const row of section.rows) ids.add(row.id);
+  }
+  return ids;
+}
+
+const NO_ENVIRONMENT_NAMES: ReadonlyMap<string, string> = new Map();
+
+/** Whether the person has more than one environment: Personal and a team at least. */
+function hasSeveralEnvironments(
+  environments: readonly TaskListEnvironmentOption[],
+): boolean {
+  return (
+    environments.filter((environment) => environment.bucket !== "local")
+      .length > 1
   );
 }
 
 /**
+ * Each row's environment, by the heading Group by Environment gives it; a
+ * row under "Shared" has none of the person's to name.
+ */
+function environmentNamesOf(
+  environmentSections: readonly TaskListSection[],
+): ReadonlyMap<string, string> {
+  const names = new Map<string, string>();
+  for (const section of environmentSections) {
+    const heading = section.heading;
+    if (heading === null || heading.kind === "shared") continue;
+    for (const row of section.rows) {
+      names.set(row.id, heading.title);
+    }
+  }
+  return names;
+}
+
+/**
  * A section as the list draws it: folded, only the active tab's row, so the
- * person still sees where they are. The only section is never folded: it has
- * no heading to unfold it by. Its stored fold is kept, and applies again once
- * a second section is drawn.
+ * person still sees where they are. A run under no heading is never folded:
+ * it has no heading to unfold it by.
  */
 interface DrawnSection {
   readonly key: string;
-  readonly heading: string;
-  readonly bucket: TaskListSection["bucket"];
-  readonly hostId: string | null;
+  readonly heading: TaskListHeading | null;
   readonly folded: boolean;
-  /** How many rows the section holds, drawn or not. */
+  /** How many rows the section holds, drawn or not, the draft not counted. */
   readonly count: number;
-  readonly factories: readonly TaskListTabRow[];
-  readonly tasks: readonly TaskListTabRow[];
+  readonly rows: readonly TaskListTabRow[];
   /** The rows the fold hides, which the header's mark stands for. */
   readonly hidden: readonly TaskListTabRow[];
 }
 
 function drawnSections(
-  model: TaskListModel<TaskListTabRow>,
+  sections: readonly TaskListSection<TaskListTabRow>[],
   foldedKeys: readonly string[],
   activeItemId: string | null,
 ): readonly DrawnSection[] {
-  const lone = model.sections.length === 1;
-  return model.sections.map((section) => {
-    const folded = !lone && foldedKeys.includes(section.key);
-    const shown = (rows: readonly TaskListTabRow[]) =>
-      folded ? rows.filter((row) => row.itemId === activeItemId) : rows;
-    const factories = shown(section.factories);
-    const tasks = shown(section.tasks);
+  return sections.map((section) => {
+    const folded = section.heading !== null && foldedKeys.includes(section.key);
+    const rows = folded
+      ? section.rows.filter((row) => row.itemId === activeItemId)
+      : section.rows;
     return {
       key: section.key,
       heading: section.heading,
-      bucket: section.bucket,
-      hostId: section.hostId,
       folded,
-      count: section.factories.length + section.tasks.length,
-      factories,
-      tasks,
-      hidden: folded
-        ? [...section.factories, ...section.tasks].filter(
-            (row) => !factories.includes(row) && !tasks.includes(row),
-          )
-        : [],
+      count: section.rows.filter((row) => !row.draft).length,
+      rows,
+      hidden: folded ? section.rows.filter((row) => !rows.includes(row)) : [],
     };
   });
 }
 
-/**
- * Publishes the list's only section, for the environment switcher's row to
- * draw its "+"; `null` while the list draws none or several, and once the list
- * is gone.
- */
-function useLoneSectionPublished(drawn: readonly DrawnSection[]): void {
-  const lone = drawn.length === 1 ? (drawn[0] ?? null) : null;
-  const key = lone?.key ?? null;
-  const heading = lone?.heading ?? null;
-  const bucket = lone?.bucket ?? null;
-  const hostId = lone?.hostId ?? null;
-  // In a layout effect, so the switcher's row draws the "+" (or drops it) in
-  // the same frame as the list draws or drops the heading.
-  useLayoutEffect(() => {
-    const section =
-      key === null || heading === null || bucket === null
-        ? null
-        : { key, heading, bucket, hostId };
-    useTaskListLoneSectionStore.setState({ section });
-    return () => {
-      if (useTaskListLoneSectionStore.getState().section === section) {
-        useTaskListLoneSectionStore.setState({ section: null });
-      }
-    };
-  }, [bucket, heading, hostId, key]);
-}
-
-/** A control of the list's sections that had focus: a "+", a fold, or a row. */
+/** A control of the list's sections that had focus: a fold, or a row. */
 interface FocusedSectionControl {
   readonly element: HTMLElement;
-  readonly kind: "new" | "fold" | "row";
+  readonly kind: "fold" | "row";
   /** The section it belongs to. */
   readonly key: string;
 }
 
 /**
- * Keeps keyboard focus in the list's controls as its sections come and go.
- * With one section its "+" is beside the switcher and it has no fold; with
- * two, each has both under its heading; and a fold that applies again can
- * hide a row. When the control that had focus goes with such a change, focus
- * moves to its section's nearest control that is drawn: the "+" for a "+" or
- * a fold, the fold for a row, else the switcher. Focus anywhere else, or
- * still on a drawn control, is left alone.
+ * Keeps keyboard focus in the list's controls as its sections come and go: a
+ * change of grouping takes the headings away or brings others, and a fold
+ * hides rows. When the control that had focus goes with such a change, focus
+ * moves to its section's fold when that is drawn, else to the "Tasks" line's
+ * plus. Focus anywhere else, or still on a drawn control, is left alone.
  */
 function useSectionFocusKept(
   list: HTMLElement | null,
   drawn: readonly DrawnSection[],
+  drawnPinnedEntries: readonly PinnedEntry[],
 ): void {
   const last = useRef<FocusedSectionControl | null>(null);
   useEffect(() => {
@@ -393,9 +582,8 @@ function useSectionFocusKept(
   }, [list]);
   useLayoutEffect(() => {
     if (list === null) return;
-    // After the switcher's row has drawn this change too: it reads the only
-    // section from a store the list sets in a layout effect, which React
-    // renders before the task ends.
+    // Once every layout effect of this change has run, as the old focus is
+    // dropped.
     queueMicrotask(() => {
       const control = last.current;
       if (control === null || control.element.isConnected) return;
@@ -404,10 +592,10 @@ function useSectionFocusKept(
       last.current = null;
       replacementOf(focusRootOf(list), control)?.focus();
     });
-  }, [list, drawn]);
+  }, [list, drawn, drawnPinnedEntries]);
 }
 
-/** What holds the list and the switcher's row: the strip, or the phone's drawer. */
+/** What holds the list and its "Tasks" line: the strip, or the phone's drawer. */
 function focusRootOf(list: HTMLElement): HTMLElement {
   return (
     list.closest<HTMLElement>(
@@ -419,10 +607,6 @@ function focusRootOf(list: HTMLElement): HTMLElement {
 function focusedSectionControlOf(
   element: HTMLElement,
 ): FocusedSectionControl | null {
-  const add = element.closest<HTMLElement>("[data-section-new]");
-  if (add?.dataset.sectionNew !== undefined) {
-    return { element, kind: "new", key: add.dataset.sectionNew };
-  }
   const fold = element.closest<HTMLElement>("[data-section-fold]");
   if (fold?.dataset.sectionFold !== undefined) {
     return { element, kind: "fold", key: fold.dataset.sectionFold };
@@ -438,35 +622,32 @@ function replacementOf(
   root: HTMLElement,
   control: FocusedSectionControl,
 ): HTMLElement | null {
-  const ofSection = (attribute: "sectionNew" | "sectionFold") =>
-    Array.from(
-      root.querySelectorAll<HTMLElement>(
-        attribute === "sectionNew"
-          ? "[data-section-new]"
-          : "[data-section-fold]",
-      ),
-    ).find((element) => element.dataset[attribute] === control.key) ?? null;
-  const order =
-    control.kind === "row"
-      ? [ofSection("sectionFold"), ofSection("sectionNew")]
-      : [ofSection("sectionNew"), ofSection("sectionFold")];
+  const fold = Array.from(
+    root.querySelectorAll<HTMLElement>("[data-section-fold]"),
+  ).find((element) => element.dataset.sectionFold === control.key);
   return (
-    order.find((element) => element !== null) ??
-    root.querySelector<HTMLElement>(
-      '[data-testid="task-list-environment-switcher"]',
-    )
+    fold ??
+    root.querySelector<HTMLElement>('[data-testid="task-list-new-task"]')
   );
 }
 
 /** The drawn tabs' keys in order, and the tabs drawn before each item. */
-function visualOrderOf(sections: readonly DrawnSection[]): {
+function visualOrderOf(
+  pinnedEntries: readonly PinnedEntry[],
+  sections: readonly DrawnSection[],
+): {
   readonly keys: ReadonlyArray<string>;
   readonly offsets: ReadonlyMap<string, number>;
 } {
   const keys: string[] = [];
   const offsets = new Map<string, number>();
+  for (const entry of pinnedEntries) {
+    if (entry.kind !== "open") continue;
+    offsets.set(entry.row.itemId, keys.length);
+    keys.push(...entry.row.memberTabs.map((tab) => tabRefKey(tab)));
+  }
   for (const section of sections) {
-    for (const row of [...section.factories, ...section.tasks]) {
+    for (const row of section.rows) {
       offsets.set(row.itemId, keys.length);
       keys.push(...row.memberTabs.map((tab) => tabRefKey(tab)));
     }
@@ -474,17 +655,438 @@ function visualOrderOf(sections: readonly DrawnSection[]): {
   return { keys, offsets };
 }
 
+type PinnedEntry =
+  | {
+      readonly kind: "open";
+      readonly id: string;
+      readonly row: TaskListTabRow;
+      readonly isLocal: boolean;
+      readonly draggable: boolean;
+    }
+  | {
+      readonly kind: "closed";
+      readonly id: string;
+      readonly task: ListTaskLight;
+      readonly row: TaskListGroupInput;
+      readonly isLocal: boolean;
+      readonly draggable: boolean;
+    };
+
+interface DrawnPinnedSection {
+  readonly folded: boolean;
+  readonly count: number;
+  readonly entries: readonly PinnedEntry[];
+  readonly hiddenOpenRows: readonly TaskListTabRow[];
+}
+
+const PINNED_HEADING: TaskListHeading = {
+  title: "Pinned",
+  kind: "pinned",
+  hostId: null,
+};
+
+function buildPinnedEntries(input: {
+  readonly pinnedData: ListPinnedTasksResponse | undefined;
+  readonly openLoneRowById: ReadonlyMap<string, TaskListTabRow>;
+  readonly pendingPinChanges: ReadonlyMap<string, boolean>;
+  readonly pinnedPeerId: string | null;
+}): readonly PinnedEntry[] {
+  const { pinnedData, openLoneRowById, pendingPinChanges, pinnedPeerId } =
+    input;
+  if (pinnedData === undefined) return [];
+  const cloudEntries: PinnedEntry[] = [];
+  const pendingCloudEntries: PinnedEntry[] = [];
+  const localEntries: PinnedEntry[] = [];
+  const seen = new Set<string>();
+  for (const task of pinnedData.tasks) {
+    const parsed = groupInputFromTask(task);
+    if (parsed === null || seen.has(parsed.id)) continue;
+    if (pendingPinChanges.get(parsed.id) === false) continue;
+    seen.add(parsed.id);
+    const isLocal = task.home === "local";
+    const openRow = openLoneRowById.get(parsed.id);
+    const entry: PinnedEntry =
+      openRow !== undefined
+        ? {
+            kind: "open",
+            id: parsed.id,
+            row: openRow,
+            isLocal,
+            draggable: !isLocal,
+          }
+        : {
+            kind: "closed",
+            id: parsed.id,
+            task,
+            row: withLocalHostId(parsed, isLocal, pinnedPeerId),
+            isLocal,
+            draggable: !isLocal,
+          };
+    if (isLocal) localEntries.push(entry);
+    else cloudEntries.push(entry);
+  }
+  for (const [epicId, pinned] of pendingPinChanges) {
+    if (!pinned || seen.has(epicId)) continue;
+    const openRow = openLoneRowById.get(epicId);
+    if (openRow === undefined) continue;
+    seen.add(epicId);
+    const entry: PinnedEntry = {
+      kind: "open",
+      id: epicId,
+      row: openRow,
+      isLocal: openRow.homeLocal,
+      draggable: false,
+    };
+    if (openRow.homeLocal) localEntries.push(entry);
+    else pendingCloudEntries.push(entry);
+  }
+  return [...cloudEntries, ...pendingCloudEntries, ...localEntries];
+}
+
+function withLocalHostId(
+  row: TaskListGroupInput,
+  isLocal: boolean,
+  pinnedPeerId: string | null,
+): TaskListGroupInput {
+  if (!isLocal || pinnedPeerId === null || pinnedPeerId === POOL_HOST_ID) {
+    return row;
+  }
+  return { ...row, localHostId: pinnedPeerId };
+}
+
+function drawnPinnedSection(
+  entries: readonly PinnedEntry[],
+  folded: boolean,
+  activeItemId: string | null,
+): DrawnPinnedSection {
+  if (!folded) {
+    return {
+      folded: false,
+      count: entries.length,
+      entries,
+      hiddenOpenRows: [],
+    };
+  }
+  const visible: PinnedEntry[] = [];
+  const hiddenOpenRows: TaskListTabRow[] = [];
+  for (const entry of entries) {
+    if (entry.kind === "open" && entry.row.itemId === activeItemId) {
+      visible.push(entry);
+    } else if (entry.kind === "open") {
+      hiddenOpenRows.push(entry.row);
+    }
+  }
+  return {
+    folded: true,
+    count: entries.length,
+    entries: visible,
+    hiddenOpenRows,
+  };
+}
+
+function listTaskIdOf(task: ListTaskLight): string {
+  return task.epic?.light?.id ?? task.phase?.light?.id ?? "";
+}
+
+function pinnedRowHostId(
+  isLocal: boolean,
+  pinnedPeerId: string | null,
+): string | null {
+  return isLocal || readProcessHostRpcTierPlan().pool !== null
+    ? pinnedPeerId
+    : null;
+}
+
 /**
- * One environment's section, as the task sidebar draws its stacked
- * sections: a header that folds it and starts something in it, then its
- * factories and its tasks, each a drag lane of its own. A line parts it from
- * the section above. The only section has no header (`headed` false): its
- * "+" is in the environment switcher's row.
+ * Unpins a closed pinned row from the mounted `TaskList` so the mutation
+ * observer stays subscribed after the row (and on the last pin, the entire
+ * Pinned block) unmounts on the click, letting the confirmation toast and Undo
+ * action fire when the write succeeds.
+ */
+function useUnpinClosedPinnedRow(): (input: ClosedPinnedUnpinInput) => void {
+  const hostClient = useHostClient();
+  const { mutate: setEpicPinned } = useEpicSetPinned();
+  return useCallback(
+    (input) => {
+      const variables = {
+        epicId: input.epicId,
+        pinned: false,
+        isLocalHome: input.isLocalHome,
+        hostId: input.dispatchHostId,
+      };
+      if (!epicPinDispatchAdmitted(variables, hostClient.getActiveHostId())) {
+        return;
+      }
+      setEpicPinned(variables, {
+        onSuccess: () => {
+          toast.success(`Unpinned “${input.title}”`, {
+            action: {
+              label: "Undo",
+              onClick: () => {
+                const undo = {
+                  epicId: input.epicId,
+                  pinned: true,
+                  isLocalHome: input.isLocalHome,
+                  hostId: input.dispatchHostId,
+                };
+                if (
+                  !epicPinDispatchAdmitted(undo, hostClient.getActiveHostId())
+                ) {
+                  return;
+                }
+                setEpicPinned(undo);
+              },
+            },
+          });
+        },
+      });
+    },
+    [hostClient, setEpicPinned],
+  );
+}
+
+/**
+ * The Pinned section at the top of the task list. Owns a pointer-only
+ * `DndContext` and `SortableContext` over confirmed cloud pinned rows so
+ * dragging inside Pinned only reorders and never enters the strip's drag.
+ * Pending pins and not-yet-uploaded local pins render after the sortable
+ * context so nothing can be dropped below them.
+ */
+function PinnedSectionBlock(props: {
+  readonly drawn: DrawnPinnedSection;
+  readonly pinnedData: ListPinnedTasksResponse;
+  readonly reorderPending: boolean;
+  readonly onReorder: (variables: {
+    readonly taskIds: readonly string[];
+    readonly expectedVersion: string;
+    readonly optimisticTasks: readonly ListTaskLight[];
+  }) => void;
+  readonly context: RowContext;
+}): ReactNode {
+  const { drawn, pinnedData, reorderPending, onReorder, context } = props;
+  const [anyDragging, setAnyDragging] = useState(false);
+  const sensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
+  );
+  const sortableEntries = drawn.entries.filter((entry) => entry.draggable);
+  const fixedEntries = drawn.entries.filter((entry) => !entry.draggable);
+  const sortableIds = useMemo(
+    () => sortableEntries.map((entry) => entry.id),
+    [sortableEntries],
+  );
+  const handleDragStart = (): void => {
+    setAnyDragging(true);
+  };
+  const handleDragCancel = (): void => {
+    setAnyDragging(false);
+  };
+  const handleDragEnd = (event: DragEndEvent): void => {
+    setAnyDragging(false);
+    if (reorderPending) return;
+    const { active, over } = event;
+    if (over === null || active.id === over.id) return;
+    const cloudTasks = pinnedData.tasks.filter((task) => task.home !== "local");
+    const localTasks = pinnedData.tasks.filter((task) => task.home === "local");
+    const cloudIds = cloudTasks.map(listTaskIdOf);
+    const from = cloudIds.indexOf(String(active.id));
+    const to = cloudIds.indexOf(String(over.id));
+    if (from < 0 || to < 0 || from === to) return;
+    const movedCloud = arrayMove(cloudTasks, from, to);
+    const movedCloudIds = movedCloud
+      .map(listTaskIdOf)
+      .filter((id) => id.length > 0);
+    if (movedCloudIds.length === 0) return;
+    onReorder({
+      taskIds: movedCloudIds,
+      expectedVersion: pinnedData.version,
+      optimisticTasks: [...movedCloud, ...localTasks],
+    });
+  };
+  return (
+    <div
+      data-task-list-section={TASK_LIST_PINNED_KEY}
+      className="flex flex-col gap-0.5"
+    >
+      <TaskListSectionHeader
+        section={{
+          key: TASK_LIST_PINNED_KEY,
+          heading: PINNED_HEADING,
+          folded: drawn.folded,
+          count: drawn.count,
+          hidden: drawn.hiddenOpenRows,
+        }}
+        context={context}
+      />
+      {drawn.entries.length > 0 ? (
+        <div data-strip-section className={TASK_LIST_SECTION_ROWS_CLASS}>
+          <DndContext
+            sensors={sensors}
+            collisionDetection={closestCenter}
+            onDragStart={handleDragStart}
+            onDragEnd={handleDragEnd}
+            onDragCancel={handleDragCancel}
+          >
+            <SortableContext
+              items={sortableIds}
+              strategy={verticalListSortingStrategy}
+              disabled={reorderPending}
+            >
+              {sortableEntries.map((entry) => (
+                <PinnedEntryItem
+                  key={entry.id}
+                  entry={entry}
+                  sortable
+                  dragDisabled={reorderPending}
+                  anyDragging={anyDragging}
+                  context={context}
+                />
+              ))}
+            </SortableContext>
+          </DndContext>
+          {fixedEntries.map((entry) => (
+            <PinnedEntryItem
+              key={entry.id}
+              entry={entry}
+              sortable={false}
+              dragDisabled
+              anyDragging={anyDragging}
+              context={context}
+            />
+          ))}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function PinnedEntryItem(props: {
+  readonly entry: PinnedEntry;
+  readonly sortable: boolean;
+  readonly dragDisabled: boolean;
+  readonly anyDragging: boolean;
+  readonly context: RowContext;
+}): ReactNode {
+  const { entry, sortable, dragDisabled, anyDragging, context } = props;
+  if (entry.kind === "closed") {
+    const shared = {
+      task: entry.task,
+      row: entry.row,
+      listHostId: context.listHostId,
+      answeringPeerId: context.pinnedPeerId,
+      peopleMark: context.allPeopleMarkedIds.has(entry.id),
+      environmentName: context.allEnvironmentNames.get(entry.id) ?? null,
+      anyDragging,
+      onUnpin: context.onUnpinClosedRow,
+    };
+    return sortable ? (
+      <SortablePinnedTaskRow {...shared} dragDisabled={dragDisabled} />
+    ) : (
+      <PinnedTaskRow {...shared} dragSlot={null} />
+    );
+  }
+  return sortable ? (
+    <SortablePinnedTabItem
+      row={entry.row}
+      isLocal={entry.isLocal}
+      dragDisabled={dragDisabled}
+      anyDragging={anyDragging}
+      context={context}
+    />
+  ) : (
+    <PinnedTabItem
+      row={entry.row}
+      isLocal={entry.isLocal}
+      pinnedSlot={{
+        listeners: undefined,
+        setNodeRef: null,
+        transform: undefined,
+        transition: undefined,
+        isDragging: false,
+        anyDragging,
+      }}
+      context={context}
+    />
+  );
+}
+
+function SortablePinnedTabItem(props: {
+  readonly row: TaskListTabRow;
+  readonly isLocal: boolean;
+  readonly dragDisabled: boolean;
+  readonly anyDragging: boolean;
+  readonly context: RowContext;
+}): ReactNode {
+  const { listeners, setNodeRef, transform, transition, isDragging } =
+    useSortable({ id: props.row.id, disabled: props.dragDisabled });
+  return (
+    <PinnedTabItem
+      row={props.row}
+      isLocal={props.isLocal}
+      pinnedSlot={{
+        listeners,
+        setNodeRef,
+        transform: CSS.Transform.toString(transform),
+        transition: transition ?? undefined,
+        isDragging,
+        anyDragging: props.anyDragging,
+      }}
+      context={props.context}
+    />
+  );
+}
+
+function PinnedTabItem(props: {
+  readonly row: TaskListTabRow;
+  readonly isLocal: boolean;
+  readonly pinnedSlot: TaskListPinnedSlot;
+  readonly context: RowContext;
+}): ReactNode {
+  const { row, isLocal, pinnedSlot, context } = props;
+  const { controller } = context;
+  const isActive = row.itemId === controller.activeItemId;
+  const offset = controller.offsets.get(row.itemId) ?? 0;
+  const memberOffset = context.memberOffsets.get(row.itemId) ?? 0;
+  const taskListPin: TaskListPinOverride = {
+    pinned: true,
+    pinnedRow: {
+      home: isLocal ? "local" : "cloud",
+      hostId: pinnedRowHostId(isLocal, context.pinnedPeerId),
+    },
+  };
+  return (
+    <TaskListTabItem
+      row={row}
+      stripIndex={row.stripIndex}
+      offset={offset}
+      memberOffset={memberOffset}
+      isActive={isActive}
+      dropIndicator={null}
+      lane={TASK_LIST_PINNED_KEY}
+      handlers={context.handlers}
+      needsYouCount={
+        context.needsYouUncounted.has(row.id)
+          ? null
+          : (context.needsYouByEpic.get(row.id) ?? 0)
+      }
+      panelExpanded={isActive ? context.panelExpanded : false}
+      onTogglePanel={isActive ? context.onTogglePanel : null}
+      listHostId={context.listHostId}
+      peopleMark={context.allPeopleMarkedIds.has(row.id)}
+      environmentName={context.allEnvironmentNames.get(row.id) ?? null}
+      pinnedSlot={pinnedSlot}
+      taskListPin={taskListPin}
+    />
+  );
+}
+
+/**
+ * One run of the list's rows, as the task sidebar draws its stacked
+ * sections: a header that folds it, unless it is drawn under no heading, then
+ * its rows as one drag lane. A line parts it from the section above.
  */
 function TaskListSectionBlock(props: {
   readonly section: DrawnSection;
   readonly first: boolean;
-  readonly headed: boolean;
   readonly context: RowContext;
 }): ReactNode {
   const { section, context } = props;
@@ -494,33 +1096,46 @@ function TaskListSectionBlock(props: {
       className={cn(
         "flex flex-col gap-0.5",
         !props.first && "mt-1 border-t border-border/60",
+        // A run with no heading (the draft below the environments) keeps the
+        // room a heading's row gives the others below the line.
+        !props.first && section.heading === null && "pt-1.5",
       )}
     >
-      {props.headed ? (
-        <TaskListSectionHeader section={section} context={context} />
-      ) : (
-        <TaskListLoneSectionHostWord hostId={section.hostId} />
+      {section.heading === null ? null : (
+        <TaskListSectionHeader
+          section={{
+            key: section.key,
+            heading: section.heading,
+            folded: section.folded,
+            count: section.count,
+            hidden: section.hidden,
+          }}
+          context={context}
+        />
       )}
       <TaskListLaneRows
-        rows={section.factories}
-        lane={`${section.key}:factory`}
-        context={context}
-      />
-      <TaskListLaneRows
-        rows={section.tasks}
-        lane={`${section.key}:task`}
+        rows={section.rows}
+        lane={section.key}
         context={context}
       />
     </div>
   );
 }
 
+interface SectionHeaderModel {
+  readonly key: string;
+  readonly heading: TaskListHeading;
+  readonly folded: boolean;
+  readonly count: number;
+  readonly hidden: readonly TaskListTabRow[];
+}
+
 /**
- * A section's header: its fold, which carries its name and count, its mark
- * while folded, and its "+".
+ * A section's header: its fold, which carries its name and count, and its
+ * mark while folded.
  */
 function TaskListSectionHeader(props: {
-  readonly section: DrawnSection;
+  readonly section: SectionHeaderModel;
   readonly context: RowContext;
 }): ReactNode {
   const { section, context } = props;
@@ -534,12 +1149,10 @@ function TaskListSectionHeader(props: {
   // Folded, the header's mark stands for its rows, and describes the toggle.
   const marked = needsYou || working;
   const box = useTaskListInDrawer()
-    ? DRAWER_SECTION_HEADER_BOX
-    : STRIP_SECTION_HEADER_BOX;
+    ? DRAWER_SECTION_HEADER_CLASS
+    : STRIP_SECTION_HEADER_CLASS;
   return (
-    <div
-      className={cn("flex shrink-0 items-center gap-1 ps-1.5 pe-1", box.row)}
-    >
+    <div className={cn("flex shrink-0 items-center gap-1 ps-1.5 pe-1", box)}>
       <button
         type="button"
         className="flex h-full min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-sm text-start outline-none focus-visible:ring-2 focus-visible:ring-ring"
@@ -563,8 +1176,6 @@ function TaskListSectionHeader(props: {
         </span>
         <TaskListSectionHeading
           heading={section.heading}
-          bucket={section.bucket}
-          hostId={section.hostId}
           count={section.count}
         />
       </button>
@@ -578,35 +1189,18 @@ function TaskListSectionHeader(props: {
           />
         </span>
       ) : null}
-      <TaskListSectionNew section={section} buttonClassName={box.add} />
     </div>
   );
 }
 
-/** A section header's classes: on its row, and on its "+". */
-interface SectionHeaderBox {
-  readonly row: string;
-  readonly add: string;
-}
-
-const STRIP_SECTION_HEADER_BOX: SectionHeaderBox = {
-  row: "h-9",
-  add: "size-6",
-};
-/**
- * In the phone's drawer, a 34px row 6px below what is above it, its "+"
- * 30px so it stays inside the row's line.
- */
-const DRAWER_SECTION_HEADER_BOX: SectionHeaderBox = {
-  row: "mt-1.5 h-8.5",
-  add: "size-7.5",
-};
+/** A section header's row. In the phone's drawer, 34px, 6px below what is above it. */
+const STRIP_SECTION_HEADER_CLASS = "h-9";
+const DRAWER_SECTION_HEADER_CLASS = "mt-1.5 h-8.5";
 
 /**
- * One lane's rows: a section's factories, or its tasks. A tab dragged inside
- * the lane reorders among the rows it draws, so its drop line counts them and
- * no other lane shows one; any other drag (a tile dropped on the list) lands
- * by strip index.
+ * One section's rows. A tab dragged inside the lane reorders among the rows it
+ * draws, so its drop line counts them and no other lane shows one; any other
+ * drag (a tile dropped on the list) lands by strip index.
  */
 function TaskListLaneRows(props: {
   readonly rows: readonly TaskListTabRow[];
@@ -696,8 +1290,29 @@ function TaskListRowItem(props: {
       panelExpanded={isActive ? context.panelExpanded : false}
       onTogglePanel={isActive ? context.onTogglePanel : null}
       listHostId={context.listHostId}
+      peopleMark={context.peopleMarkedIds.has(row.id)}
+      environmentName={context.environmentNames.get(row.id) ?? null}
+      pinnedSlot={null}
+      taskListPin={taskListPinForBelowRow(row.id, context)}
     />
   );
+}
+
+function taskListPinForBelowRow(
+  rowId: string,
+  context: RowContext,
+): TaskListPinOverride | null {
+  const pinnedEntry = context.pinnedEntryById.get(rowId);
+  if (pinnedEntry !== undefined) {
+    return {
+      pinned: true,
+      pinnedRow: {
+        home: pinnedEntry.isLocal ? "local" : "cloud",
+        hostId: pinnedRowHostId(pinnedEntry.isLocal, context.pinnedPeerId),
+      },
+    };
+  }
+  return context.pinnedKnown ? { pinned: false, pinnedRow: null } : null;
 }
 
 /** A task's chats: what a request's conversation is found from. */

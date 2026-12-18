@@ -456,7 +456,7 @@ describe("host method poll policy table", () => {
     expect(intervalMs).toBeLessThan(30_000);
   });
 
-  it("polls a running move through environment.status and never polls move.outcome", () => {
+  it("polls a running move through environment.status", () => {
     const statusPolicy = HOST_METHOD_POLL_TABLE["environment.status"].poll;
     expect(
       statusPolicy.classify(
@@ -474,7 +474,6 @@ describe("host method poll policy table", () => {
       initialDelayMs: 500,
       maxDelayMs: 2_000,
     });
-    expect(HOST_METHOD_POLL_TABLE["environment.move.outcome"].poll).toBeNull();
   });
 
   // `host.getInstallationInfo` used to have no cadence at all. It is now

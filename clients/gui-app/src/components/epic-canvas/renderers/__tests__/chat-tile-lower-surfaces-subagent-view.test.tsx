@@ -121,6 +121,8 @@ function props(
       canAct,
       readOnlyNotice: null,
       messageInput: true,
+      accessPending: false,
+      onRetryAccess: undefined,
     },
     turn: {
       activeTurnStatus: null,
@@ -156,10 +158,6 @@ function props(
       editChangesWorkspace: false,
       editFoldersBlocked: false,
       value: { status: "idle", items: [] },
-      resumeRequested: false,
-      keepPausedRequested: false,
-      onPause: () => null,
-      onResume: () => null,
       onEdit: () => undefined,
       onCancel: () => undefined,
       onAbortSteer: () => undefined,
@@ -168,6 +166,7 @@ function props(
       onStopAllBackgroundItems: () => null,
       onStopBackgroundSession: () => null,
       onReorder: () => undefined,
+      onLegacyResume: null,
       onSteerNow: () => undefined,
     },
     composer: {
@@ -470,6 +469,8 @@ describe("subagent view lower surface", () => {
           canAct: false,
           readOnlyNotice: null,
           messageInput: true,
+          accessPending: false,
+          onRetryAccess: undefined,
         }}
       />,
     );

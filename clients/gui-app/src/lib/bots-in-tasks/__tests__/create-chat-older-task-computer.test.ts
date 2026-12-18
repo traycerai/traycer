@@ -60,7 +60,7 @@ const createChatCallers = ROOT_SOURCES.flatMap(({ files }) => files).flatMap(
 );
 
 describe("every chat this app starts", () => {
-  it("is found where it is sent, in every package that sends for the app: the create mutation, a subagent continued as a chat, and the task panel's bots and threads", () => {
+  it("is found where it is sent, in every package that sends for the app: the create mutation, and a subagent continued as a chat (the first Send of a draft goes through the create mutation)", () => {
     for (const { root, files } of ROOT_SOURCES)
       expect(files, root).not.toEqual([]);
     expect(createChatCallers.map(({ file }) => file).sort()).toEqual([
@@ -78,7 +78,6 @@ describe("every chat this app starts", () => {
         "epic",
         "use-epic-continue-subagent-mutation.ts",
       ),
-      path.join("gui-app", "src", "lib", "bots-in-tasks", "start-thread.ts"),
     ]);
   });
 

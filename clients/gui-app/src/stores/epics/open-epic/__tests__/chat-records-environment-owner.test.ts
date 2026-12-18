@@ -10,24 +10,26 @@
  * retirement.
  */
 import { afterEach, describe, expect, it } from "vitest";
-import * as Y from "yjs";
 import type {
   ChatRecordOrigin,
+  ChatRecordSummaryStreamV112,
   ChatRecordSummaryV18,
   ChatRecordSummaryV17,
-  ChatRecordSummaryV112,
+  ChatRecordSummaryV113,
 } from "@traycer/protocol/host/epic/chat-records";
 import {
-  chatRecordSummaryStreamV111Schema,
+  chatRecordSummaryStreamV112Schema,
   chatRecordSummaryStreamV19Schema,
-  chatRecordSummaryV112Schema,
-  listChatRecordsResponseV18Schema,
-  listChatRecordsResponseV112Schema,
+  chatRecordSummaryV113Schema,
+  listChatRecordsResponseV113Schema,
 } from "@traycer/protocol/host/epic/chat-records";
-import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
-import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { type EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
+import {
+  answeringWorkspaceContext,
+  createLaneSessionDriver,
+  emptyWorkspaceContext,
+  laneTask,
+} from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import { isChatVisibleToUser } from "@/stores/epics/open-epic/projection-helpers";
 import {
   openStoreForTest,
@@ -42,37 +44,6 @@ const POOL_CHAT_ID = "same-id-echo";
 /** An `issuedAtSeq` no delta in these tests has reached. */
 const LATER_THAN_ANY_DELTA = 1_000_000;
 
-function encodeBase64(bytes: Uint8Array): string {
-  return btoa(String.fromCharCode(...bytes));
-}
-
-function makeMeta(): SnapshotMetaEpic {
-  return {
-    schemaVersion: "1.0",
-    epicLight: {
-      id: "epic-test",
-      title: "Epic test",
-      initialUserPrompt: "",
-      ticketCount: 0,
-      specCount: 0,
-      storyCount: 0,
-      reviewCount: 0,
-      status: "open",
-      createdAt: 0,
-      updatedAt: 0,
-      createdBy: "u",
-      version: "1",
-    },
-    permissionRole: "editor",
-    repos: [],
-    workspaces: [],
-    repoMapping: [],
-    workspaceFolders: [],
-    unresolvedRepos: [],
-    hostStateVectorBase64: encodeBase64(Y.encodeStateVector(new Y.Doc())),
-  };
-}
-
 function newSession(): OpenedStoreForTest {
   return openSession(openStoreForTest);
 }
@@ -84,32 +55,30 @@ function newQueuedSession(): OpenedStoreForTest {
 function openSession(
   create: (options: OpenStoreForTestOptions) => OpenedStoreForTest,
 ): OpenedStoreForTest {
-  const captured: { value: EpicStreamCallbacks | null } = { value: null };
-  const factory: EpicStreamClientFactory = (_id, callbacks) => {
-    captured.value = callbacks;
-    return {
-      applyUpdate: () => undefined,
-      awareness: () => undefined,
-      applyArtifactRoomUpdate: () => undefined,
-      artifactRoomAwareness: () => undefined,
-      retryMigration: () => undefined,
-      close: () => undefined,
-    };
-  };
+  const lanes = createLaneSessionDriver({
+    unaries: answeringWorkspaceContext(
+      emptyWorkspaceContext({
+        epicId: "epic-test",
+        title: "Epic test",
+        permissionRole: "editor",
+      }),
+    ),
+    onLanesOpened: null,
+  });
   const handle = create({
     epicId: "epic-test",
     userId: null,
-    factories: { streamClientFactory: factory, laneSelection: null },
+    factories: lanes.factories,
     writeCommand: null,
   });
-  if (captured.value === null) throw new Error("factory not invoked");
-  captured.value.onSnapshot(makeMeta(), Y.encodeStateAsUpdate(new Y.Doc()));
+  lanes.serve(laneTask({ title: "Epic test" }));
   return handle;
 }
 
-function record(
-  overrides: Partial<ChatRecordSummaryV17>,
-): ChatRecordSummaryV17 {
+type ListedRow = ChatRecordSummaryV17 &
+  Pick<ChatRecordSummaryStreamV112, "publicId" | "ownerEpoch">;
+
+function record(overrides: Partial<ListedRow>): ListedRow {
   return {
     chatId: "chat-1",
     ownerUserId: "user-b",
@@ -128,34 +97,34 @@ function record(
     docResident: false,
     evicted: false,
     pendingMove: false,
+    publicId: null,
+    ownerEpoch: 0,
     ...overrides,
   };
 }
 
 /** The row a team host serves to an admitted member. */
-function envRecord(
-  overrides: Partial<ChatRecordSummaryV17>,
-): ChatRecordSummaryV17 {
+function envRecord(overrides: Partial<ListedRow>): ListedRow {
   return record({ ownerUserId: ENV, ...overrides });
 }
 
 function currentListRecord(
-  overrides: Partial<ChatRecordSummaryV112>,
-): ChatRecordSummaryV112 {
-  return chatRecordSummaryV112Schema.parse({
+  overrides: Partial<ChatRecordSummaryV113>,
+): ChatRecordSummaryV113 {
+  return chatRecordSummaryV113Schema.parse({
     ...record({}),
-    publicId: null,
     ...overrides,
   });
 }
 
 function currentStreamRecord(
-  listed: ChatRecordSummaryV112,
-  overrides: Partial<ChatRecordSummaryV112>,
-) {
+  listed: ChatRecordSummaryV113,
+  overrides: Partial<ChatRecordSummaryStreamV112>,
+): ChatRecordSummaryStreamV112 {
   const { docResident: _docResident, evicted: _evicted, ...row } = listed;
-  return chatRecordSummaryStreamV111Schema.parse({
+  return chatRecordSummaryStreamV112Schema.parse({
     ...row,
+    ownerEpoch: row.ownerEpoch ?? 0,
     head: null,
     ...overrides,
   });
@@ -207,11 +176,11 @@ const CAPTURED_POOL_LIST_1_9 = {
 
 function parseCapturedPoolListRow(
   captured: ChatRecordSummaryV18,
-): ChatRecordSummaryV18 {
-  const response = listChatRecordsResponseV18Schema.parse({
+): ChatRecordSummaryV113 {
+  const response = listChatRecordsResponseV113Schema.parse({
     kind: "snapshot",
     listStamp: null,
-    chats: [captured],
+    chats: [{ ...captured, ownerEpoch: 0 }],
     publicationRedirectRevision: null,
   });
   if (response.kind !== "snapshot") {
@@ -428,7 +397,7 @@ describe("an environment-owned `own` row, through the record table", () => {
         title: "Release discussion updated",
         url: "https://app.slack.com/archives/C123/p789",
       } as const;
-      const response = listChatRecordsResponseV112Schema.parse({
+      const response = listChatRecordsResponseV113Schema.parse({
         kind: "snapshot",
         listStamp: null,
         chats: [
@@ -481,6 +450,7 @@ describe("an environment-owned `own` row, through the record table", () => {
         epicId: "epic-test",
         record: {
           ...streamRow,
+          ownerEpoch: streamRow.ownerEpoch ?? 0,
           revision: 2,
           head: null,
           external: nextExternal,
@@ -610,12 +580,15 @@ describe("an environment-owned `own` row, through the record table", () => {
       });
       handle.store.getState().applyChatRecords([listed], null);
 
-      const newerOldShape = chatRecordSummaryStreamV19Schema.parse(
-        currentStreamRecord(listed, {
-          revision: 5,
-          title: "Newer title",
-        }),
-      );
+      const newerOldShape: ChatRecordSummaryStreamV112 = {
+        ...chatRecordSummaryStreamV19Schema.parse(
+          currentStreamRecord(listed, {
+            revision: 5,
+            title: "Newer title",
+          }),
+        ),
+        ownerEpoch: 0,
+      };
       handle.store.getState().applyChatRecordDelta({
         kind: "upsert",
         epicId: "epic-test",
@@ -671,12 +644,15 @@ describe("an environment-owned `own` row, through the record table", () => {
       });
       handle.store.getState().applyChatRecords([listed], null);
 
-      const movedOldShape = chatRecordSummaryStreamV19Schema.parse(
-        currentStreamRecord(listed, {
-          revision: 2,
-          originHostId: "host-origin-b",
-        }),
-      );
+      const movedOldShape: ChatRecordSummaryStreamV112 = {
+        ...chatRecordSummaryStreamV19Schema.parse(
+          currentStreamRecord(listed, {
+            revision: 2,
+            originHostId: "host-origin-b",
+          }),
+        ),
+        ownerEpoch: 1,
+      };
       handle.store.getState().applyChatRecordDelta({
         kind: "upsert",
         epicId: "epic-test",
@@ -705,7 +681,7 @@ describe("an environment-owned `own` row, through the record table", () => {
   } as const;
   const incompatibleExternalCarryCases: ReadonlyArray<{
     readonly name: string;
-    readonly target: Partial<ChatRecordSummaryV112>;
+    readonly target: Partial<ChatRecordSummaryV113>;
   }> = [
     {
       name: "a changed parent with omitted thread identity",
@@ -750,7 +726,7 @@ describe("an environment-owned `own` row, through the record table", () => {
   /** Both ways a row says "unknown": the field is omitted, or it is null. */
   const unknownExternalShapes: ReadonlyArray<{
     readonly label: string;
-    readonly fields: Partial<ChatRecordSummaryV112>;
+    readonly fields: Partial<ChatRecordSummaryV113>;
   }> = [
     { label: "an omitted external", fields: {} },
     { label: "a null external", fields: { external: null } },
@@ -835,7 +811,7 @@ describe("an environment-owned `own` row, through the record table", () => {
   );
 
   /** A held linked thread and the row each transport can carry for it. */
-  function heldExternalThread(): ChatRecordSummaryV112 {
+  function heldExternalThread(): ChatRecordSummaryV113 {
     return currentListRecord({
       chatId: "external-thread",
       revision: 4,
@@ -850,7 +826,7 @@ describe("an environment-owned `own` row, through the record table", () => {
   function applyThroughTransport(
     handle: OpenedStoreForTest,
     transport: "snapshot" | "delta",
-    row: ChatRecordSummaryV112,
+    row: ChatRecordSummaryV113,
   ): void {
     if (transport === "snapshot") {
       handle.store.getState().applyChatRecords([row], null);
@@ -1008,6 +984,7 @@ describe("an environment-owned `own` row, through the record table", () => {
 
       handle.store.getState().applyChatRecords(
         [
+          held,
           currentListRecord({
             ...heldExternalThread(),
             originHostId: "host-origin-b",
@@ -1045,6 +1022,7 @@ describe("an environment-owned `own` row, through the record table", () => {
         record: currentStreamRecord(held, {
           revision: 5,
           originHostId: "host-origin-b",
+          ownerEpoch: 1,
           external: null,
         }),
       });
@@ -1097,19 +1075,16 @@ describe("an environment-owned `own` row, through the record table", () => {
     signedInAs("user-b");
     const handle = newSession();
     try {
+      const heldOnA = record({
+        chatId: "same-host-kind",
+        originHostId: "host-a",
+        revision: 4,
+        title: "Held kind-less row",
+      });
+      handle.store.getState().applyChatRecords([heldOnA], null);
       handle.store.getState().applyChatRecords(
         [
-          record({
-            chatId: "same-host-kind",
-            originHostId: "host-a",
-            revision: 4,
-            title: "Held kind-less row",
-          }),
-        ],
-        null,
-      );
-      handle.store.getState().applyChatRecords(
-        [
+          heldOnA,
           currentListRecord({
             chatId: "same-host-kind",
             originHostId: "host-b",
@@ -2067,7 +2042,7 @@ describe("external record metadata across a viewer switch", () => {
       handle.store.getState().applyChatRecordDelta({
         kind: "upsert",
         epicId: "epic-test",
-        record: racedUpsert,
+        record: { ...racedUpsert, ownerEpoch: 0 },
       });
       const currentExternal = {
         ...oldExternal,
@@ -2438,6 +2413,7 @@ describe("external record metadata across a viewer switch", () => {
       ).toEqual(aExternal);
 
       signedInAs("user-b");
+      const firstBListSeq = handle.store.getState().peekChatIngestSeq();
       const bH1 = currentStreamRecord(
         currentListRecord({
           ...aH1,
@@ -2473,7 +2449,6 @@ describe("external record metadata across a viewer switch", () => {
         chatId: "environment-thread",
       });
 
-      const firstBListSeq = handle.store.getState().peekChatIngestSeq();
       handle.store.getState().applyChatRecords([h2Tombstone], firstBListSeq);
       expect(
         handle.store.getState().chats.byId["environment-thread"],

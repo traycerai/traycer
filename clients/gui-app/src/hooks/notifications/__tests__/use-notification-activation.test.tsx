@@ -87,7 +87,7 @@ import {
 } from "@/hooks/notifications/use-notification-activation";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { makeOpenableNodeRef } from "@/stores/epics/canvas/types";
-import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
+import type { CompatibleChatRecordSummary } from "@traycer/protocol/host/epic/chat-records";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import { newEmptyEpicSession } from "@/stores/epics/open-epic/test-support/empty-epic-session";
 import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
@@ -649,8 +649,8 @@ describe("useNotificationActivation", () => {
   it("does not restore a closed chat tile after its row becomes pending", () => {
     const epicId = "epic-pending-notification";
     const chatId = "chat-pending-notification";
-    const session = newEmptyEpicSession(epicId, "stub-host");
-    const row: ChatRecordSummaryV17 = {
+    const session = newEmptyEpicSession(epicId, "stub-host").handle;
+    const row: CompatibleChatRecordSummary = {
       chatId,
       ownerUserId: "user-test",
       originHostId: "stub-host",
@@ -668,6 +668,7 @@ describe("useNotificationActivation", () => {
       docResident: false,
       evicted: false,
       pendingMove: true,
+      ownerEpoch: 0,
     };
     session.store.getState().applyChatRecords([row], null);
 
@@ -722,8 +723,8 @@ describe("useNotificationActivation", () => {
   it("does not focus an open pending chat or park its jump before the fresh route hits the open gate", () => {
     const epicId = "epic-open-pending-notification";
     const chatId = "chat-open-pending-notification";
-    const session = newEmptyEpicSession(epicId, "stub-host");
-    const row: ChatRecordSummaryV17 = {
+    const session = newEmptyEpicSession(epicId, "stub-host").handle;
+    const row: CompatibleChatRecordSummary = {
       chatId,
       ownerUserId: "user-test",
       originHostId: "stub-host",
@@ -741,6 +742,7 @@ describe("useNotificationActivation", () => {
       docResident: false,
       evicted: false,
       pendingMove: true,
+      ownerEpoch: 0,
     };
     session.store.getState().applyChatRecords([row], null);
 

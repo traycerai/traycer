@@ -53,7 +53,7 @@ import { closeBotSettings } from "../../bot-settings-dialog-store";
 import { TaskPanelDrawerContext } from "../task-panel-drawer-context";
 import { TeammateTaskBotsContext } from "../use-teammate-task-bots";
 import type { TeammateTaskBot } from "../teammate-task-chats";
-import { useOpenTaskBots } from "../use-task-bots";
+import { useFrontBotChatId, useOpenTaskBots } from "../use-task-bots";
 import { useAgentActivityStore } from "@/stores/agent-activity-store";
 import { taskPanelLayout } from "@/components/task-bots/task-panel/__tests__/task-panel-virtual-layout";
 import { TaskPanelScrollerContext } from "../task-rail-context";
@@ -134,6 +134,7 @@ function indicators() {
 
 function Panel(): ReactNode {
   const bots = useOpenTaskBots(EPIC_ID);
+  const frontBotId = useFrontBotChatId(botsListState.tabId);
   return (
     <TeammateTaskBotsContext value={botsListState.teammates}>
       <TaskPanelDrawerContext
@@ -144,7 +145,7 @@ function Panel(): ReactNode {
           tabId={botsListState.tabId}
           sessionHostId={HOST}
           bots={bots}
-          frontBotId={null}
+          frontBotId={frontBotId}
         />
       </TaskPanelDrawerContext>
     </TeammateTaskBotsContext>
@@ -188,7 +189,7 @@ export function mountBotsList(chats: ChatProjection[]): MountedPanel {
     permissionRole: "editor",
     chatRecordStarters: Object.fromEntries(
       Object.entries(botsListState.starters).map(([chatId, starter]) => [
-        chatRecordKey(OWNER, chatId),
+        chatRecordKey(OWNER, HOST, chatId),
         starter,
       ]),
     ),

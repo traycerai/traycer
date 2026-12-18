@@ -7,7 +7,7 @@ import {
   isOpenLandingDraft,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
-import { openIntroDraft, type IntroDraftEnvironment } from "../intro-drafts";
+import { openIntroDraft } from "../intro-drafts";
 
 const world = vi.hoisted(() => ({
   mobileApp: true,
@@ -48,18 +48,12 @@ vi.mock("@/lib/tab-navigation", async (importOriginal) => ({
 
 const navigate: UseNavigateResult<string> = vi.fn();
 
-const PERSONAL: IntroDraftEnvironment = {
-  id: "personal",
-  bucket: "personal",
-  ownerId: null,
-  hostId: null,
-};
-
-const TEAM: IntroDraftEnvironment = {
-  id: "env-acme",
-  bucket: "team",
-  ownerId: "org-acme",
-  hostId: null,
+const TASK_INTRO = {
+  kind: "task" as const,
+  badgeColor: null,
+  openedAt: 1,
+  accountId: "user-1",
+  hostId: "host-a",
 };
 
 const HELLO: JsonContent = {
@@ -67,22 +61,15 @@ const HELLO: JsonContent = {
   content: [{ type: "paragraph", content: [{ type: "text", text: "Hello" }] }],
 };
 
-/** A Personal new task, open. */
+/** A new task, open. */
 function openDraft(): string {
   const draftId = useLandingDraftStore.getState().createDraft(null);
-  useLandingDraftStore.getState().setDraftIntro(draftId, {
-    kind: "task",
-    environment: PERSONAL,
-    badgeColor: null,
-    openedAt: 1,
-    accountId: "user-1",
-    hostId: "host-a",
-  });
+  useLandingDraftStore.getState().setDraftIntro(draftId, TASK_INTRO);
   return draftId;
 }
 
-function pressNew(environment: IntroDraftEnvironment) {
-  openIntroDraft(navigate, { environment }, undefined, false);
+function pressNew() {
+  openIntroDraft(navigate, undefined);
 }
 
 /** Lets the held new-draft navigation through, as its commit does. */
@@ -119,60 +106,41 @@ afterEach(() => {
   useAuthStore.getState().setSignedOut();
 });
 
-describe("on the installed phone, a + under another environment resumes the one draft", () => {
-  it("keeps a task draft's environment and text when its edit has not been stored yet", () => {
+describe("on the installed phone, New task resumes the one draft", () => {
+  it("keeps a task draft and its text when its edit has not been stored yet", () => {
     const draftId = openDraft();
     const runtime = draftRuntimeRegistry.attach(draftId);
     if (runtime === null) throw new Error("expected the draft's runtime");
     runtime.setSnapshot(HELLO, null);
 
-    pressNew(TEAM);
+    pressNew();
     vi.advanceTimersByTime(300);
 
     expect(useLandingDraftStore.getState().drafts).toHaveLength(1);
-    expect(row(draftId)?.intro).toMatchObject({
-      kind: "task",
-      environment: { id: PERSONAL.id },
-    });
+    expect(row(draftId)?.intro).toEqual(TASK_INTRO);
     expect(JSON.stringify(row(draftId)?.content)).toContain("Hello");
     draftRuntimeRegistry.detach(draftId);
   });
 
-  it("keeps a task draft's environment while an upload or a dictation holds it, though its document is empty", () => {
+  it("keeps a task draft while an upload or a dictation holds it, though its document is empty", () => {
     const draftId = openDraft();
     const runtime = draftRuntimeRegistry.attach(draftId);
     if (runtime === null) throw new Error("expected the draft's runtime");
     const release = runtime.beginWork();
 
-    pressNew(TEAM);
+    pressNew();
     release();
     vi.advanceTimersByTime(300);
 
-    expect(row(draftId)?.intro).toMatchObject({
-      kind: "task",
-      environment: { id: PERSONAL.id },
-    });
-    draftRuntimeRegistry.detach(draftId);
-  });
-
-  it("still switches the environment of a draft nothing has touched", () => {
-    const draftId = openDraft();
-    draftRuntimeRegistry.attach(draftId);
-
-    pressNew(TEAM);
-
-    expect(row(draftId)?.intro).toMatchObject({
-      kind: "task",
-      environment: { id: TEAM.id },
-    });
     expect(useLandingDraftStore.getState().drafts).toHaveLength(1);
+    expect(row(draftId)?.intro).toEqual(TASK_INTRO);
     draftRuntimeRegistry.detach(draftId);
   });
 
-  it("does not take a draft made later for the + it refused to apply", () => {
+  it("does not take a draft made later for the press it refused to apply", () => {
     const draftId = openDraft();
     useLandingDraftStore.getState().setDraftContent(draftId, HELLO, null);
-    pressNew(TEAM);
+    pressNew();
 
     vi.advanceTimersByTime(1_000);
     const later = useLandingDraftStore.getState().createDraft(null);
@@ -183,9 +151,9 @@ describe("on the installed phone, a + under another environment resumes the one 
   });
 });
 
-describe("on the installed phone, the draft a + resumes is restored while its navigation waits", () => {
+describe("on the installed phone, the draft New task resumes is restored while its navigation waits", () => {
   /**
-   * A Personal draft that the + does not see: it is not in the
+   * A new task that the press does not see: it is not in the
    * drafts when the + runs, and comes back during the queued navigation, as a
    * restore of the one draft does. `held` makes it an empty document with an
    * upload on its way; otherwise it holds text.
@@ -204,7 +172,7 @@ describe("on the installed phone, the draft a + resumes is restored while its na
     if (restored === undefined) throw new Error("expected the draft");
     useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
     world.queued = true;
-    pressNew(TEAM);
+    pressNew();
     return {
       draftId,
       restore: () => {
@@ -218,7 +186,7 @@ describe("on the installed phone, the draft a + resumes is restored while its na
   }
 
   it.each(["text", "upload"] as const)(
-    "keeps a task draft in Personal when it comes back with %s in it",
+    "keeps a task draft as it was when it comes back with %s in it",
     (work) => {
       const { draftId, restore } = pressWhileAbsent(work);
 
@@ -226,10 +194,7 @@ describe("on the installed phone, the draft a + resumes is restored while its na
       vi.advanceTimersByTime(1_000);
 
       expect(useLandingDraftStore.getState().drafts).toHaveLength(1);
-      expect(row(draftId)?.intro).toMatchObject({
-        kind: "task",
-        environment: { id: PERSONAL.id },
-      });
+      expect(row(draftId)?.intro).toEqual(TASK_INTRO);
       if (work === "text") {
         expect(JSON.stringify(row(draftId)?.content)).toContain("Hello");
       }
@@ -239,14 +204,11 @@ describe("on the installed phone, the draft a + resumes is restored while its na
 
   it("still marks a draft the navigation minted new and empty", () => {
     world.queued = true;
-    pressNew(TEAM);
+    pressNew();
 
     runQueuedNavigation();
 
     const minted = useLandingDraftStore.getState().drafts.at(0);
-    expect(minted?.intro).toMatchObject({
-      kind: "task",
-      environment: { id: TEAM.id },
-    });
+    expect(minted?.intro).toMatchObject({ kind: "task" });
   });
 });

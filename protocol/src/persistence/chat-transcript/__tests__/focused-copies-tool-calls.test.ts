@@ -32,6 +32,24 @@ const EMPTY_ARTIFACT_MARKER = {
   originChatId: "-",
 };
 
+const SKILL_CHANGE_STAMP = {
+  operation: "create",
+  environmentId: "env-1",
+  skillId: "skill-1",
+  version: "v1",
+  name: "MARKER-SKILL-NAME",
+  waiting: true,
+};
+
+const SKILL_CHANGE_MARKER = {
+  operation: "update",
+  environmentId: "-",
+  skillId: "-",
+  version: "-",
+  name: "-",
+  waiting: false,
+};
+
 function sliceModelFor(blocks: readonly OpenContentBlock[]): FocusedSliceModel {
   const result = focusedTurnSlices({
     slices: [
@@ -695,6 +713,54 @@ describe("focused-copies tool calls", () => {
     expect(JSON.stringify(copyReqArt)).not.toContain(
       "MARKER-NESTED-HIDDEN-ARTIFACT",
     );
+  });
+
+  it("keeps a skill change as the call's card, and leaves only a marker where a request takes the card", () => {
+    const skillCall = parseTool({
+      blockId: "t-skill",
+      toolName: "traycer_save_skill",
+      skillChange: SKILL_CHANGE_STAMP,
+    });
+    expect(toolCallCopy(skillCall).skillChange).toEqual(SKILL_CHANGE_STAMP);
+    expect(neutralToolCallCopy(skillCall).skillChange).toBeUndefined();
+
+    const displaced = toolCallCopy(
+      parseTool({
+        blockId: "t-skill-req",
+        toolName: "Ask",
+        request: INPUT_REQUEST_STAMP,
+        skillChange: SKILL_CHANGE_STAMP,
+      }),
+    );
+    expect(displaced.skillChange).toEqual(SKILL_CHANGE_MARKER);
+    expect(JSON.stringify(displaced)).not.toContain("MARKER-SKILL-NAME");
+  });
+
+  it("draws a skill change call top-level and lifts one out of a card, as the copy of it does", () => {
+    const plain = parseTool({ blockId: "t-plain", toolName: "Read" });
+    const card = parseTool({ blockId: "card-subagent", toolName: "Agent" });
+    const topLevel = parseTool({
+      blockId: "t-skill-top",
+      toolName: "traycer_save_skill",
+      skillChange: SKILL_CHANGE_STAMP,
+    });
+    const nested = parseTool({
+      blockId: "t-skill-nested",
+      parentBlockId: card.blockId,
+      toolName: "traycer_delete_skill",
+      skillChange: SKILL_CHANGE_STAMP,
+    });
+
+    const original = sliceModelFor([plain, topLevel, card, nested]);
+    const copied = sliceModelFor([
+      plain,
+      toolCallCopy(topLevel),
+      card,
+      toolCallCopy(nested),
+    ]);
+
+    expect(original.drawnIds).toEqual(["t-skill-top", "t-skill-nested"]);
+    expect(copied.drawnIds).toEqual(original.drawnIds);
   });
 
   it("emits only the exact allowed top-level keys", () => {

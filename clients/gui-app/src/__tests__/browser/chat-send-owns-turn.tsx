@@ -39,7 +39,6 @@ import {
   getOpenEpicRegistry,
 } from "@/lib/registries/epic-session-registry";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
-import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import { ChatDockCompactStripProvider } from "@/components/chat/chat-dock-compact-strip";
 import { ChatDiffTargetContext } from "@/components/chat/chat-diff-target";
@@ -75,6 +74,7 @@ import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
 import { queueWithDrainingPrompts } from "@/stores/chats/chat-send-state";
 import { useRenderedMessages } from "@/stores/chats/rendered-messages";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import "@/lib/theme-applier";
 import "@/index.css";
 
@@ -263,6 +263,9 @@ function open(kind: ScenarioKind): void {
     snapshot: {
       chat: chatRecord(busy),
       access: { role: "owner", ownerUserId: OWNER_ID, canAct: true },
+      chatRole: { kind: "bot" },
+      accessVerdict: { kind: "allowed" },
+      publication: { kind: "published" },
       queue: { status: "idle", items: [] },
       runStatus: kind === "idle" ? "idle" : "running",
       turnInProgress: busy,
@@ -480,23 +483,11 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
     handlers: {},
   });
 
-const noopEpicStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
-
 /** The epic the composer reads its title and attachments from. */
 const EPIC_SESSION = openStoreForTest({
   epicId: EPIC_ID,
   userId: null,
-  factories: {
-    streamClientFactory: noopEpicStreamClientFactory,
-    laneSelection: null,
-  },
+  factories: silentLaneFactories(),
   writeCommand: null,
 });
 getOpenEpicRegistry().acquire(EPIC_ID, () => EPIC_SESSION);
@@ -661,18 +652,15 @@ export function Fixture(): ReactElement {
               backgroundSessionStopPending={false}
               activeTurnStatus={composerStatus}
               canAct
-              queueResumeRequested={false}
-              queueKeepPausedRequested={false}
               readOnly={false}
               editingQueueItemId={null}
               topSpacing="normal"
               scrollRegionMaxHeightClass="max-h-[min(24dvh,12rem)]"
-              onQueuePause={() => null}
-              onQueueResume={() => null}
               onQueueEdit={sampleNoop}
               onQueueCancel={sampleNoop}
               onQueueAbortSteer={sampleNoop}
               onQueueReorder={sampleNoop}
+              onQueueLegacyResume={null}
               onQueueSteerNow={sampleNoop}
               onBackgroundItemClick={sampleNoop}
               onBackgroundItemStop={sampleNoopAction}

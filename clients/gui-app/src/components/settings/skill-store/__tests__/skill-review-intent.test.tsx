@@ -19,12 +19,18 @@ import {
   useSettingsOpenIntentStore,
 } from "@/stores/tabs/settings-open-intent-store";
 import {
+  BY_TRAYCER,
   SIGNED_IN_USER,
   byBot,
+  byPerson,
+  deletedSkill,
   findListRow,
+  historyVersion,
   listedSkill,
+  minutesAgo,
   mountSkillsPage,
   mountSkillsPageWithHandlers,
+  shippedSkillsHandlers,
   SkillStoreShell,
   unmountSkillsPage,
   waitingChange,
@@ -181,7 +187,6 @@ function skillWith(waiting: ListedSkill["waiting"]): ListedSkill {
       description: null,
       places: [{ kind: "environment" }],
       changedAt: 1_000,
-      usedInstead: null,
     },
     waiting,
   });
@@ -212,7 +217,6 @@ function draftWith(waiting: ListedSkill["waiting"]): ListedSkill {
       description: null,
       places: [{ kind: "environment" }],
       changedAt: 500,
-      usedInstead: null,
     },
     waiting,
   });
@@ -230,7 +234,7 @@ function answeredList(skills: readonly ListedSkill[]): SkillsRequestResult {
   return {
     kind: "answered",
     status: 200,
-    text: JSON.stringify({ skills }),
+    text: JSON.stringify({ newSkillsFrozen: false, skills }),
   };
 }
 
@@ -279,13 +283,13 @@ function armNotes(): void {
   armSkillReviewOpenIntent({
     environmentId: ENVIRONMENT_ID,
     skillId: "notes",
-    version: "w1",
+    opens: { kind: "review", version: "w1" },
   });
 }
 
 async function openDeleted(user: UserEvent): Promise<void> {
   await user.click(screen.getByRole("tab", { name: "Deleted" }));
-  expect(await screen.findByText("Nothing deleted.")).toBeTruthy();
+  expect(await screen.findByText("Nothing removed.")).toBeTruthy();
 }
 
 afterEach(() => {
@@ -441,6 +445,7 @@ describe("a review opened from the bell onto the Skills page", () => {
       if (displayed === undefined || displayed === null)
         throw new Error("the Skills page did not load its displayed list");
       reviewConfirmation.answer = skillListSchema.parse({
+        newSkillsFrozen: false,
         skills: [skillWith([CHANGE])],
       });
 
@@ -511,7 +516,6 @@ describe("a review opened from the bell onto the Skills page", () => {
         description: "Another skill.",
         places: [{ kind: "environment" }],
         changedAt: 1_000,
-        usedInstead: null,
       },
     });
     shell.skills = [skillWith([CHANGE]), otherSkill];
@@ -565,7 +569,6 @@ describe("a review opened from the bell onto the Skills page", () => {
         description: "Another skill.",
         places: [{ kind: "environment" }],
         changedAt: 1_000,
-        usedInstead: null,
       },
       waiting: [otherChange],
     });
@@ -796,11 +799,16 @@ describe("a review opened from the bell onto the Skills page", () => {
         outcome: "listed",
         release: "app-v1",
         skills: [
-          { name: "traycer-review", description: "Review instructions." },
+          {
+            id: "traycer-review",
+            name: "traycer-review",
+            description: "Review instructions.",
+          },
         ],
       }),
       "environment.builtInSkills.read": ({ name }) => ({
         outcome: "read",
+        id: name,
         release: "app-v1",
         files: [
           {
@@ -826,7 +834,7 @@ describe("a review opened from the bell onto the Skills page", () => {
       armSkillReviewOpenIntent({
         environmentId: ENVIRONMENT_ID,
         skillId: "traycer-review",
-        version: "built-in-w1",
+        opens: { kind: "review", version: "built-in-w1" },
       }),
     );
     await requestArrived;
@@ -837,7 +845,7 @@ describe("a review opened from the bell onto the Skills page", () => {
     await waitFor(() => {
       expect(
         screen
-          .getByRole("tab", { name: "Built-in", hidden: true })
+          .getByRole("tab", { name: /^Skills/, hidden: true })
           .getAttribute("aria-selected"),
       ).toBe("true");
     });
@@ -849,7 +857,7 @@ describe("a review opened from the bell onto the Skills page", () => {
 
     expect(
       screen
-        .getByRole("tab", { name: "Built-in", hidden: true })
+        .getByRole("tab", { name: /^Skills/, hidden: true })
         .getAttribute("aria-selected"),
     ).toBe("true");
     expect(screen.getByRole("dialog", { name: "traycer-review" })).toBe(detail);
@@ -906,6 +914,486 @@ describe("a review opened from the bell onto the Skills page", () => {
     await confirmationRead;
 
     expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByText(CHANGED)).toBeNull();
+  });
+});
+
+/** The environment's copy of the built-in traycer-review while it follows the app. */
+function followingReview(): ListedSkill {
+  return listedSkill({
+    skillId: "traycer-review",
+    builtIn: { name: "traycer-review", settled: "app-v0" },
+    shared: "app-v0",
+    inUse: null,
+    waiting: [],
+  });
+}
+
+/** A computer that ships traycer-review, whose built-in list answers once `listed` settles. */
+function reviewShippedBy(
+  listed: Promise<void>,
+): Parameters<typeof mountSkillsPageWithHandlers>[3] {
+  return {
+    "environment.host.list": () => ({ hosts: [reachableHost] }),
+    "environment.builtInSkills.list": async () => {
+      await listed;
+      return {
+        outcome: "listed",
+        release: "app-v1",
+        skills: [
+          {
+            id: "traycer-review",
+            name: "traycer-review",
+            description: "Review instructions.",
+          },
+        ],
+      };
+    },
+    "environment.builtInSkills.read": ({ name }) => ({
+      outcome: "read",
+      id: name,
+      release: "app-v1",
+      files: [
+        {
+          path: "SKILL.md",
+          content: btoa(
+            `---\nname: ${name}\ndescription: Review instructions.\n---\nShipped instructions.\n`,
+          ),
+        },
+      ],
+    }),
+  };
+}
+
+describe("a skill opened from a chat's skill card onto the Skills page", () => {
+  it("opens the skill itself, with no version asked, when the confirmed list holds it though the page's list predates it", async () => {
+    const shell = shellWith([]);
+    shell.skills = [draftWith([])];
+    mountSkillsPage(shell, "team", "admin");
+    await screen.findByRole("searchbox", { name: "Search skills" });
+    shell.skills = [draftWith([]), skillWith([])];
+
+    act(() =>
+      armSkillReviewOpenIntent({
+        environmentId: ENVIRONMENT_ID,
+        skillId: "notes",
+        opens: { kind: "skill" },
+      }),
+    );
+
+    expect(await screen.findByRole("dialog", { name: "notes" })).toBeTruthy();
+    expect(screen.queryByText(CHANGED)).toBeNull();
+  });
+
+  it("says it changed, and opens nothing, when the skill is not in the list", async () => {
+    mountSkillsPage(shellWith([]), "team", "admin");
+    await screen.findByRole("searchbox", { name: "Search skills" });
+
+    act(() =>
+      armSkillReviewOpenIntent({
+        environmentId: ENVIRONMENT_ID,
+        skillId: "never-listed",
+        opens: { kind: "skill" },
+      }),
+    );
+
+    expect(await screen.findByText(CHANGED)).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("opens a built-in that follows the app, with nothing waiting, as the shipped built-in on the Skills tab", async () => {
+    const shell = shellWith([]);
+    shell.skills = [skillWith([]), followingReview()];
+    mountSkillsPageWithHandlers(
+      shell,
+      "team",
+      "admin",
+      reviewShippedBy(Promise.resolve()),
+    );
+    await screen.findByRole("searchbox", { name: "Search skills" });
+
+    act(() =>
+      armSkillReviewOpenIntent({
+        environmentId: ENVIRONMENT_ID,
+        skillId: "traycer-review",
+        opens: { kind: "skill" },
+      }),
+    );
+
+    const detail = await screen.findByRole("dialog", {
+      name: "traycer-review",
+    });
+    expect(await within(detail).findByText("Built-in")).toBeTruthy();
+    expect(within(detail).queryByText("Customized")).toBeNull();
+    expect(
+      screen
+        .getByRole("tab", { name: /^Skills/, hidden: true })
+        .getAttribute("aria-selected"),
+    ).toBe("true");
+    expect(screen.queryByText(CHANGED)).toBeNull();
+  });
+
+  it("keeps a built-in asked for by name open until the computer's built-in list answers, then opens it as shipped", async () => {
+    const shell = shellWith([]);
+    shell.skills = [skillWith([]), followingReview()];
+    const shippedAnswer = Promise.withResolvers<void>();
+    mountSkillsPageWithHandlers(
+      shell,
+      "team",
+      "admin",
+      reviewShippedBy(shippedAnswer.promise),
+    );
+    await screen.findByRole("searchbox", { name: "Search skills" });
+    const confirmation = Promise.withResolvers<SkillListAnswer | undefined>();
+    reviewConfirmation.onConfirmation = confirmation.resolve;
+
+    act(() =>
+      armSkillReviewOpenIntent({
+        environmentId: ENVIRONMENT_ID,
+        skillId: "traycer-review",
+        opens: { kind: "skill" },
+      }),
+    );
+    await act(async () => {
+      await confirmation.promise;
+    });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    act(() => shippedAnswer.resolve());
+
+    const detail = await screen.findByRole("dialog", {
+      name: "traycer-review",
+    });
+    expect(await within(detail).findByText("Built-in")).toBeTruthy();
+    expect(within(detail).queryByText("Customized")).toBeNull();
+  });
+
+  it("opens a removed built-in with a waiting restore as that change's comparison, the one the Needs approval strip opens, and does not say it changed", async () => {
+    const user = userEvent.setup();
+    const restore = waitingChange({
+      version: "restore-v1",
+      name: "traycer-removed",
+      by: byBot("Scribe"),
+    });
+    const shell = shellWith([]);
+    shell.skills = [
+      skillWith([]),
+      listedSkill({
+        skillId: "copy-removed",
+        builtIn: { name: "traycer-removed", settled: "marker-v1" },
+        shared: "gone-v1",
+        inUse: null,
+        waiting: [restore],
+      }),
+    ];
+    shell.addVersion(
+      "gone-v1",
+      { "SKILL.md": "The deleted built-in copy.\n" },
+      { name: "traycer-removed", gone: true },
+    );
+    shell.addVersion(
+      "restore-v1",
+      { "SKILL.md": "The restored built-in copy.\n" },
+      { name: "traycer-removed" },
+    );
+    const removed = deletedSkill({
+      skillId: "copy-removed",
+      name: "traycer-removed",
+      builtIn: true,
+    });
+    shell.deleted = [
+      {
+        ...removed,
+        deleted: { ...removed.deleted, version: "gone-v1" },
+        restore: "marker-v1",
+      },
+    ];
+    // The catalog no longer ships the removed built-in, so it has no entry to open by name.
+    mountSkillsPageWithHandlers(
+      shell,
+      "team",
+      "admin",
+      shippedSkillsHandlers([
+        { name: "traycer-review", description: "Review instructions." },
+      ]),
+    );
+    await screen.findByRole("region", { name: "Needs approval" });
+
+    act(() =>
+      armSkillReviewOpenIntent({
+        environmentId: ENVIRONMENT_ID,
+        skillId: "copy-removed",
+        opens: { kind: "skill" },
+      }),
+    );
+
+    // The decision on Scribe's restore, as the strip's name opens it.
+    const comparison = await screen.findByRole("dialog", {
+      name: "traycer-removed",
+    });
+    expect(within(comparison).getByText(/Change from Scribe/)).toBeTruthy();
+    expect(
+      within(comparison).getByRole("button", { name: "Accept" }),
+    ).toBeTruthy();
+    expect(
+      within(comparison).getByRole("button", { name: "Decline" }),
+    ).toBeTruthy();
+    expect(
+      screen
+        .getByRole("tab", { name: /^Skills/, hidden: true })
+        .getAttribute("aria-selected"),
+    ).toBe("true");
+    expect(screen.queryByText(CHANGED)).toBeNull();
+
+    await user.click(within(comparison).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    await user.click(
+      within(strip).getByRole("button", { name: "traycer-removed" }),
+    );
+    const fromStrip = await screen.findByRole("dialog", {
+      name: "traycer-removed",
+    });
+    expect(within(fromStrip).getByText(/Change from Scribe/)).toBeTruthy();
+    expect(
+      within(fromStrip).getByRole("button", { name: "Accept" }),
+    ).toBeTruthy();
+    expect(
+      within(fromStrip).getByRole("button", { name: "Decline" }),
+    ).toBeTruthy();
+  });
+});
+
+describe("a skill's History opened from a chat's skill card onto the Skills page", () => {
+  /**
+   * `notes` was removed by Dana (`notes-gone`) and sits under Deleted; v1 is
+   * what Restore brings back. Another skill keeps the list from being empty.
+   */
+  function shellWithNotesRemoved(
+    skillsListed: readonly ListedSkill[],
+    restore: string | null,
+  ): SkillStoreShell {
+    const shell = new SkillStoreShell();
+    shell.skills = [draftWith([]), ...skillsListed];
+    shell.deleted = [
+      deletedSkill({
+        skillId: "notes",
+        deleted: {
+          version: "notes-gone",
+          by: byPerson("Dana"),
+          at: minutesAgo(3 * 60),
+        },
+        restore,
+      }),
+    ];
+    shell.histories.set("notes", [
+      historyVersion({
+        version: "v1",
+        reason: "First draft",
+        at: minutesAgo(5 * 60),
+      }),
+      historyVersion({
+        version: "notes-gone",
+        reason: "Removed",
+        gone: true,
+        at: minutesAgo(3 * 60),
+      }),
+    ]);
+    shell.addVersion("v1", { "SKILL.md": "first line\n" }, { name: "notes" });
+    shell.addVersion(
+      "notes-gone",
+      { "SKILL.md": "first line\n" },
+      { name: "notes", gone: true },
+    );
+    return shell;
+  }
+
+  function askHistoryOf(skillId: string, version: string): void {
+    act(() =>
+      armSkillReviewOpenIntent({
+        environmentId: ENVIRONMENT_ID,
+        skillId,
+        opens: { kind: "history", version },
+      }),
+    );
+  }
+
+  it.each([
+    { asked: "v1", chosen: /First draft/ },
+    { asked: "notes-gone", chosen: /Removed/ },
+  ])(
+    "opens a skill under Deleted as the removed skill on its History, with the entry for $asked chosen",
+    async ({ asked, chosen }) => {
+      mountSkillsPage(shellWithNotesRemoved([], "v1"), "team", "admin");
+      await screen.findByRole("searchbox", { name: "Search skills" });
+
+      askHistoryOf("notes", asked);
+
+      const dialog = await screen.findByRole("dialog", { name: "notes" });
+      expect(
+        within(dialog).getByText(
+          "Removed by Dana · 3h. Agents no longer use it.",
+        ),
+      ).toBeTruthy();
+      expect(
+        within(dialog)
+          .getByRole("tab", { name: "History" })
+          .getAttribute("aria-selected"),
+      ).toBe("true");
+      await waitFor(() =>
+        expect(
+          within(dialog)
+            .getByRole("button", { name: chosen })
+            .getAttribute("aria-pressed"),
+        ).toBe("true"),
+      );
+      expect(screen.queryByText(CHANGED)).toBeNull();
+    },
+  );
+
+  it("opens a skill under Deleted that the list still holds for a change waiting on its restore", async () => {
+    const restoreWaits = listedSkill({
+      skillId: "notes",
+      shared: "notes-gone",
+      inUse: null,
+      waiting: [waitingChange({ version: "restore-w1", name: "notes" })],
+    });
+    mountSkillsPage(
+      shellWithNotesRemoved([restoreWaits], null),
+      "team",
+      "admin",
+    );
+    await screen.findByRole("searchbox", { name: "Search skills" });
+
+    askHistoryOf("notes", "notes-gone");
+
+    const dialog = await screen.findByRole("dialog", { name: "notes" });
+    expect(
+      within(dialog).getByText(
+        "Removed by Dana · 3h. Agents no longer use it.",
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByText(CHANGED)).toBeNull();
+  });
+
+  it("waits for the Deleted read before saying it changed, then opens the skill it holds", async () => {
+    const shell = shellWithNotesRemoved([], "v1");
+    const releaseDeleted = shell.hold("deleted");
+    const mounted = mountSkillsPage(shell, "team", "admin");
+    const confirmationRead = waitForConfirmationRead(
+      mounted.harness.queryClient,
+      useSettingsOpenIntentStore.getState().lastId + 1,
+    );
+
+    askHistoryOf("notes", "notes-gone");
+    await act(async () => {
+      await confirmationRead;
+    });
+
+    // The list, read again for the ask, has no such skill; Deleted may.
+    expect(screen.queryByText(CHANGED)).toBeNull();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    releaseDeleted();
+    expect(await screen.findByRole("dialog", { name: "notes" })).toBeTruthy();
+    expect(screen.queryByText(CHANGED)).toBeNull();
+  });
+
+  it("says it changed, and opens nothing, once Deleted is read and holds no such skill either", async () => {
+    const shell = shellWithNotesRemoved([], "v1");
+    shell.deleted = [];
+    mountSkillsPage(shell, "team", "admin");
+    await screen.findByRole("searchbox", { name: "Search skills" });
+
+    askHistoryOf("notes", "notes-gone");
+
+    expect(await screen.findByText(CHANGED)).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("reads Deleted again for the ask, so a skill removed since the page last read it opens as removed", async () => {
+    const shell = shellWithNotesRemoved([], "v1");
+    const removedLater = shell.deleted;
+    shell.deleted = [];
+    mountSkillsPage(shell, "team", "admin");
+    await screen.findByRole("searchbox", { name: "Search skills" });
+    shell.deleted = removedLater;
+
+    askHistoryOf("notes", "notes-gone");
+
+    expect(await screen.findByRole("dialog", { name: "notes" })).toBeTruthy();
+    expect(screen.queryByText(CHANGED)).toBeNull();
+  });
+
+  it("opens a built-in that follows the app on its History, with the change asked for chosen", async () => {
+    const shell = shellWith([]);
+    shell.skills = [skillWith([]), followingReview()];
+    shell.histories.set("traycer-review", [
+      historyVersion({
+        version: "ours-v1",
+        by: byPerson("Dana"),
+        reason: "Customized steps",
+        at: minutesAgo(5 * 60),
+      }),
+      historyVersion({
+        version: "app-v0",
+        by: BY_TRAYCER,
+        reason: "Back to Traycer's text",
+        at: minutesAgo(60),
+      }),
+    ]);
+    for (const version of ["ours-v1", "app-v0"])
+      shell.addVersion(version, { "SKILL.md": `${version} text\n` }, {});
+    mountSkillsPageWithHandlers(
+      shell,
+      "team",
+      "admin",
+      reviewShippedBy(Promise.resolve()),
+    );
+    await screen.findByRole("searchbox", { name: "Search skills" });
+
+    askHistoryOf("traycer-review", "ours-v1");
+
+    const detail = await screen.findByRole("dialog", {
+      name: "traycer-review",
+    });
+    expect(
+      within(detail)
+        .getByRole("tab", { name: "History" })
+        .getAttribute("aria-selected"),
+    ).toBe("true");
+    await waitFor(() =>
+      expect(
+        within(detail)
+          .getByRole("button", { name: /Customized steps/ })
+          .getAttribute("aria-pressed"),
+      ).toBe("true"),
+    );
+  });
+
+  it("opens the dialog of a skill that is already open afresh, on the version a second card asks of it", async () => {
+    const user = userEvent.setup();
+    const shell = shellWith([]);
+    shell.histories.set("notes", [
+      historyVersion({ version: "v1", reason: "First draft" }),
+      historyVersion({ version: "v2", reason: "Second draft" }),
+    ]);
+    shell.addVersion("v2", { "SKILL.md": "second line\n" }, { name: "notes" });
+    mountSkillsPage(shell, "team", "admin");
+    await screen.findByRole("searchbox", { name: "Search skills" });
+    const chosenEntry = (name: RegExp): string | null =>
+      within(screen.getByRole("dialog", { name: "notes" }))
+        .getByRole("button", { name })
+        .getAttribute("aria-pressed");
+    askHistoryOf("notes", "v1");
+    const dialog = await screen.findByRole("dialog", { name: "notes" });
+    await user.click(
+      await within(dialog).findByRole("button", { name: /Second draft/ }),
+    );
+    expect(chosenEntry(/Second draft/)).toBe("true");
+
+    askHistoryOf("notes", "v1");
+
+    await waitFor(() => expect(chosenEntry(/First draft/)).toBe("true"));
+    expect(chosenEntry(/Second draft/)).toBe("false");
     expect(screen.queryByText(CHANGED)).toBeNull();
   });
 });

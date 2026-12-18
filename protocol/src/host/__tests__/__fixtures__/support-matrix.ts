@@ -3,7 +3,8 @@ import type { ConnectionManifest } from "@traycer/protocol/framework/index";
 /**
  * One historically-released, still-supported app/host version's frozen
  * `ConnectionManifest` - the per-method `{ major, minor }` canonical it
- * advertised at that version - plus a human-readable label.
+ * advertised at that version - plus its client compatibility epoch and a
+ * human-readable label.
  *
  * Complementary to `released-method-names.ts` (which freezes only the
  * method-NAME set for the same `host-v1.0.0` baseline): this captures the
@@ -13,6 +14,7 @@ import type { ConnectionManifest } from "@traycer/protocol/framework/index";
  */
 export type SupportMatrixEntry = {
   readonly version: string;
+  readonly clientEpoch: number;
   readonly manifest: ConnectionManifest;
 };
 
@@ -61,6 +63,7 @@ export type SupportMatrixEntry = {
 export const supportMatrix: readonly SupportMatrixEntry[] = [
   {
     version: "host-v1.0.0",
+    clientEpoch: 1,
     manifest: {
       "agent.create": { major: 1, minor: 0 },
       "agent.getTranscript": { major: 1, minor: 0 },

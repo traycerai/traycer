@@ -1,3 +1,15 @@
+import { createChatRequestSchemaV16 } from "@traycer/protocol/host/epic/unary-schemas";
+import {
+  acceptedCreateOpenAck,
+  createQueuedEpicRequesterForIdentity,
+  writeOpen,
+} from "@/hooks/epic/__tests__/queued-epic-create-fixture";
+import {
+  HostRequestAbortedError,
+  mayHaveReachedHost,
+} from "@traycer-clients/shared/host-transport/host-messenger";
+import type { CloudChatTranscriptState } from "@/hooks/chats/use-cloud-chat-transcript";
+import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import {
   act,
   cleanup,
@@ -18,11 +30,18 @@ import {
   vi,
   type MockInstance,
 } from "vitest";
-import { useLayoutEffect, type ReactNode } from "react";
+import { useLayoutEffect, type ComponentProps, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import type { HostRpcRegistry } from "@traycer/protocol/host";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import type { IHostDirectoryService } from "@traycer-clients/shared/host-client/host-runtime";
+import { listedCloneComputer } from "../renderers/__tests__/listed-clone-wire-test-support";
+import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
+import {
+  bindAccountPreferences,
+  boundAccountPreferences,
+} from "@/lib/persist/preference-storage";
 import {
   recordNegotiatedHostMethods,
   resetNegotiatedManifests,
@@ -184,6 +203,26 @@ vi.mock("@/hooks/terminal/use-epic-terminal-authority", () => ({
 }));
 
 const VIEW_TAB_ID = "view-tab-1";
+let canvasCloneWire: {
+  readonly spine: HostClient<HostRpcRegistry>;
+  readonly directory: IHostDirectoryService;
+  readonly hostId: string;
+} | null = null;
+
+let canvasPublishedRead: CloudChatTranscriptState | null = null;
+
+vi.mock("@/hooks/chats/use-cloud-chat-transcript", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/hooks/chats/use-cloud-chat-transcript")
+    >();
+  return {
+    ...actual,
+    useCloudChatTranscript: (
+      args: Parameters<typeof actual.useCloudChatTranscript>[0],
+    ) => canvasPublishedRead ?? actual.useCloudChatTranscript(args),
+  };
+});
 
 // The `use-cloud-chat-queries` mock below spreads `...actual`, so
 // `useCloudChatHasCloudAuthorization` / `cloudChatListAuthorizesRecordSweep` /
@@ -268,7 +307,15 @@ interface TestState {
    * chats answer `null` - no removal delta seen - which is every pre-existing
    * fixture in this file.
    */
-  readonly chatRetractionByChatId: Map<string, "deleted" | "revoked">;
+  readonly chatRetractionByChatId: Map<
+    string,
+    Readonly<
+      Record<
+        string,
+        "deleted" | "revoked" | Readonly<Record<string, "deleted" | "revoked">>
+      >
+    >
+  >;
   /** Directory rows the `useHostDirectoryEntry` mock answers; unlisted hosts
    * answer `null`, as a suite with no host runtime has always seen. */
   readonly directoryEntries: Map<string, HostDirectoryEntry>;
@@ -385,9 +432,103 @@ vi.mock("@/components/epic-canvas/canvas/browser-tab-presentation", () => ({
 
 // TabItem resolves the tab's bound-host client for terminal renames; these
 // tests render outside a <HostRuntimeProvider>, so stub the host seam.
-vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
-  useHostClientForHostId: () => null,
-}));
+vi.mock("@/hooks/host/use-host-client-for-host-id", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/hooks/host/use-host-client-for-host-id")
+    >();
+  return {
+    ...actual,
+    useHostClientForHostId: (hostId: string | null) =>
+      canvasCloneWire === null || hostId === null
+        ? null
+        : canvasCloneWire.spine.createRequesterForHostId(hostId),
+    useHostDirectoryEntryForHostId: (hostId: string | null) =>
+      canvasPublishedRead === null
+        ? actual.useHostDirectoryEntryForHostId(hostId)
+        : (testState.directoryEntries.get(hostId ?? "") ?? null),
+  };
+});
+
+vi.mock("@/lib/host", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/host")>();
+  return {
+    ...actual,
+    useHostBinding: () =>
+      canvasCloneWire === null
+        ? actual.useHostBinding()
+        : {
+            directory: canvasCloneWire.directory,
+            hostClient: canvasCloneWire.spine,
+          },
+    useHostDirectory: () =>
+      canvasCloneWire === null
+        ? actual.useHostDirectory()
+        : canvasCloneWire.directory,
+  };
+});
+
+vi.mock("@/hooks/host/use-effective-host-id", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/hooks/host/use-effective-host-id")>();
+  return {
+    ...actual,
+    useEffectiveHostId: () =>
+      canvasCloneWire === null
+        ? actual.useEffectiveHostId()
+        : canvasCloneWire.hostId,
+    useDerivedEffectiveHostId: () =>
+      canvasCloneWire === null
+        ? actual.useDerivedEffectiveHostId()
+        : canvasCloneWire.hostId,
+  };
+});
+
+vi.mock(
+  "@/hooks/epic/use-epic-nested-focus-navigation",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@/hooks/epic/use-epic-nested-focus-navigation")
+      >();
+    return {
+      ...actual,
+      useEpicNestedFocusNavigation: () =>
+        canvasCloneWire === null
+          ? actual.useEpicNestedFocusNavigation()
+          : vi.fn(),
+    };
+  },
+);
+vi.mock("@/hooks/epic/use-epic-tile-navigation", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/hooks/epic/use-epic-tile-navigation")
+    >();
+  return {
+    ...actual,
+    useEpicTileNavigation: () =>
+      canvasCloneWire === null
+        ? actual.useEpicTileNavigation()
+        : { openTile: vi.fn() },
+  };
+});
+
+vi.mock("@/hooks/sandboxes/use-chat-sandbox-state", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/hooks/sandboxes/use-chat-sandbox-state")
+    >();
+  return {
+    ...actual,
+    useChatSandboxState: (
+      ...args: Parameters<typeof actual.useChatSandboxState>
+    ) =>
+      canvasCloneWire === null
+        ? actual.useChatSandboxState(...args)
+        : { kind: "none" },
+  };
+});
 
 vi.mock("@/hooks/terminal/use-terminal-rename-for-mutation", () => ({
   useTerminalRenameFor: () => ({ mutate: () => undefined }),
@@ -411,6 +552,7 @@ vi.mock(
 );
 
 vi.mock("@/lib/epic-selectors", () => ({
+  useChatById: () => null,
   // `userId` present so the published-copy fallback can derive the chat's
   // owner from the projection, the way the live store shape provides it.
   useEpicArtifact: (id: string) => {
@@ -424,10 +566,21 @@ vi.mock("@/lib/epic-selectors", () => ({
           hostId: CHAT.hostId,
         };
   },
-  useEpicChatRetraction: (chatId: string | null) =>
-    chatId === null
-      ? null
-      : (testState.chatRetractionByChatId.get(chatId) ?? null),
+  useEpicChatRetraction: (
+    chatId: string | null,
+    hostId: string,
+    ownerUserId: string | null,
+  ) => {
+    if (chatId === null) return null;
+    const entry = testState.chatRetractionByChatId.get(chatId)?.[hostId];
+    if (entry === undefined) return null;
+    if (typeof entry === "string") return entry;
+    if (ownerUserId !== null) {
+      return Object.hasOwn(entry, ownerUserId) ? entry[ownerUserId] : null;
+    }
+    const reasons = Object.values(entry);
+    return reasons.length === 1 ? reasons[0] : null;
+  },
   useEpicTabDisplayTitle: (node: { readonly name: string }) => ({
     display: node.name,
     saveable: node.name,
@@ -526,7 +679,10 @@ vi.mock("@/lib/chats/chat-owner-pool-state", async (importOriginal) => {
 // ActiveTabBody's published-copy fallback reads reachability and the canvas host
 // through these two hook seams. Stubbed at the hook boundary (not their query
 // internals) so this provider-less suite can flip a bound host dead per test.
-vi.mock("@/hooks/agent/use-host-reachability", () => ({
+vi.mock("@/hooks/agent/use-host-reachability", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/agent/use-host-reachability")
+  >()),
   useHostReachability: (hostId: string) => ({
     status: testState.unreachableHostIds.has(hostId)
       ? "unreachable"
@@ -636,33 +792,49 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
 // whose real module graph needs the chat session registry + host runtime this
 // render-focused suite deliberately does not provide (the EpicNodeTile mock
 // used to sever that edge). Stub just the banner container at the same seam.
-vi.mock("@/components/epic-canvas/renderers/chat-tile", () => ({
-  ChatDeadTileBannerContainer: (props: {
-    readonly testId: string;
-    readonly reason: string;
-    readonly sourceOwnerUserId?: string;
-  }) => (
-    <div
-      data-testid={props.testId}
-      data-reason={props.reason}
-      // Surfaced so the substitution arm's owner threading is assertable:
-      // the banner must receive the owner the OPENING ROW resolved, not be
-      // left to re-derive it from a second cloud lookup.
-      data-source-owner={props.sourceOwnerUserId}
-    />
-  ),
-  // Whether a sandbox's own line replaces it is the chat tile's suite's to
-  // pin; here the substitution only has to mount it.
-  SubstitutedCatchingUpBanner: (props: {
-    readonly testId: string;
-    readonly reason: string;
-  }) => <div data-testid={props.testId} data-reason={props.reason} />,
-}));
+vi.mock(
+  "@/components/epic-canvas/renderers/chat-tile",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@/components/epic-canvas/renderers/chat-tile")
+      >();
+    return {
+      ChatDeadTileBannerContainer: (
+        props: {
+          readonly testId: string;
+          readonly reason: string;
+          readonly sourceOwnerUserId?: string;
+        } & ComponentProps<typeof actual.ChatDeadTileBannerContainer>,
+      ) =>
+        canvasCloneWire !== null ? (
+          <actual.ChatDeadTileBannerContainer {...props} />
+        ) : (
+          <div
+            data-testid={props.testId}
+            data-reason={props.reason}
+            // Surfaced so the substitution arm's owner threading is assertable:
+            // the banner must receive the owner the OPENING ROW resolved, not be
+            // left to re-derive it from a second cloud lookup.
+            data-source-owner={props.sourceOwnerUserId}
+          />
+        ),
+      // Whether a sandbox's own line replaces it is the chat tile's suite's to
+      // pin; here the substitution only has to mount it.
+      SubstitutedCatchingUpBanner: (props: {
+        readonly testId: string;
+        readonly reason: string;
+      }) => <div data-testid={props.testId} data-reason={props.reason} />,
+    };
+  },
+);
 
 vi.mock("@/components/epic-canvas/renderers/epic-node-tile", async () => {
   const React = await import("react");
   const { usePaneCloseAutoFocusGuard } =
     await import("@/components/epic-tabs/pane-visibility-context");
+  const { PublishedChatTile } =
+    await import("@/components/epic-canvas/renderers/published-chat-tile");
   function MockTile(props: { readonly id: string }) {
     const closeAutoFocusGuard = usePaneCloseAutoFocusGuard(undefined);
     React.useEffect(() => {
@@ -719,8 +891,19 @@ vi.mock("@/components/epic-canvas/renderers/epic-node-tile", async () => {
 
   function MockEpicNodeTile(props: {
     readonly node: EpicCanvasTileRef;
+    readonly epicId: string;
+    readonly viewTabId: string;
+    readonly tileId: string;
+    readonly isActive: boolean;
   }): ReactNode {
     testState.renderedTileRefs.set(props.node.id, props.node);
+    if (canvasPublishedRead !== null && props.node.type === "published-chat") {
+      return (
+        <TabHostContext value={props.node.hostId}>
+          <PublishedChatTile {...props} node={props.node} />
+        </TabHostContext>
+      );
+    }
     return <MockTile id={props.node.id} />;
   }
 
@@ -2158,6 +2341,311 @@ describe("<TabGroupView /> published-copy fallback for an unreachable bound host
 
   const PUBLISHED_COPY_TILE_ID = "published-chat:epic-1:user-1:chat-1";
 
+  function setCloneCloudVerdict(authorized: boolean) {
+    const profile = { userId: "user-1", userName: "U", email: "u@example.com" };
+    const metadata = { userId: "user-1", username: "U" };
+    const auth = useAuthStore.getState();
+    if (authorized) auth.setSignedIn(profile, metadata, []);
+    else auth.setUnverifiedSession(profile, metadata);
+  }
+
+  function createCloneTransport() {
+    const transport = createQueuedEpicRequesterForIdentity({
+      hostId: "destination-host",
+      userId: "user-1",
+      retryPolicy: null,
+    });
+    onTestFinished(() => {
+      for (const socket of transport.sockets()) socket.drop();
+      transport.releaseIdle();
+    });
+    return transport;
+  }
+
+  function renderCloneBanner(input: {
+    readonly taskHostId: string;
+    readonly listedTaskId: string;
+    readonly headOnly: boolean;
+    readonly omitPublishedTitle?: boolean;
+  }) {
+    const target = listedCloneComputer("destination-host", "user-1");
+    const previous = boundAccountPreferences();
+    canvasCloneWire = { ...target, hostId: "destination-host" };
+    onTestFinished(() => {
+      canvasCloneWire = null;
+      canvasPublishedRead = null;
+      testState.sessionHostClient = null;
+      testState.retainedCloudRows = null;
+      testState.otherCloudRows.length = 0;
+      testState.tileSessionAddresses.delete(CHAT.instanceId);
+      testState.ownerPoolState = null;
+      target.spine.dispose();
+      bindAccountPreferences(previous);
+    });
+    setCloneCloudVerdict(true);
+    bindAccountPreferences({ accountId: "user-1", legacyEmail: null });
+    useComposerRunSettingsStore.getState().setGlobalRunSettings(
+      "destination-host",
+      {
+        harnessId: "traycer",
+        model: "target-model",
+        permissionMode: "supervised",
+        profileId: null,
+        profileBinding: undefined,
+        reasoningEffort: null,
+        serviceTier: null,
+        agentMode: "regular",
+        ultracode: false,
+      },
+      Date.now(),
+    );
+    const listed = {
+      ...cloudRow(CHAT.id, "user-1", CHAT.hostId, true),
+      identity: {
+        taskId: input.listedTaskId,
+        chatId: CHAT.id,
+        ownerUserId: "user-1",
+      },
+      runSettingsSummary: "traycer",
+      title: input.omitPublishedTitle === true ? null : "Published team title",
+    };
+    if (input.headOnly) {
+      canvasPublishedRead = {
+        kind: "refused",
+        read: {
+          chat: listed,
+          outcome: {
+            kind: "corrupt",
+            reason: "part-missing",
+            message: "The transcript part is missing.",
+            diagnostic: "missing test part",
+          },
+        },
+      };
+    } else {
+      testState.retainedCloudRows = [listed];
+      testState.otherCloudRows.push(listed);
+    }
+    testState.missingArtifactIds.add(CHAT.id);
+    testState.tileSessionAddresses.set(CHAT.instanceId, CHAT.id);
+    testState.ownerPoolState = "ready";
+    testState.fatalCloseCodeByChatId.set(CHAT.id, "CHAT_NOT_VISIBLE");
+    testState.sessionHostId = input.taskHostId;
+    testState.sessionHostClient = target.requester;
+    const openedChat = { ...CHAT, ownerUserId: "user-1" };
+    seedCanvas([openedChat], CHAT.instanceId);
+    render(groupView([openedChat], CHAT.instanceId, true));
+    return target;
+  }
+
+  it.each([
+    ["same-host retained list", CHAT.hostId, "epic-1", false],
+    ["cross-host retained list", "host-B", "epic-1", false],
+    [
+      "cross-host retained list for a different task",
+      "host-B",
+      "other-epic",
+      false,
+    ],
+    ["matching published head only", "host-B", "epic-1", true],
+    ["published head for a different task", "host-B", "other-epic", true],
+  ] as const)(
+    "clones through the substituted banner with %s",
+    async (_scenario, taskHostId, listedTaskId, headOnly) => {
+      const target = renderCloneBanner({ taskHostId, listedTaskId, headOnly });
+      fireEvent.click(await screen.findByRole("button", { name: "Clone" }));
+      await target.retried;
+      expect(target.requests).toHaveLength(2);
+      expect(target.requests[0].settings).toBeNull();
+      if (listedTaskId === "epic-1") {
+        expect(target.requests[1].settings).toMatchObject({
+          harnessId: "traycer",
+          model: "target-model",
+        });
+        expect(target.requests[1].title).toContain("Published team title");
+      } else {
+        expect(target.requests[1].settings).toBeNull();
+        expect(target.requests[1].title).not.toContain("Published team title");
+      }
+    },
+  );
+
+  it.each([false, true])(
+    "drops a cloud-only listing withdrawn while the target catalog is held, with reauthorization %s",
+    async (reauthorized) => {
+      const target = renderCloneBanner({
+        taskHostId: "host-B",
+        listedTaskId: "epic-1",
+        headOnly: true,
+      });
+      const catalog = target.holdCatalog();
+      onTestFinished(catalog.release);
+      fireEvent.click(await screen.findByRole("button", { name: "Clone" }));
+      await catalog.asked;
+      expect(target.requests).toHaveLength(1);
+      act(() => {
+        setCloneCloudVerdict(false);
+        if (reauthorized) setCloneCloudVerdict(true);
+      });
+      catalog.release();
+      await target.retried;
+
+      expect(target.requests).toHaveLength(2);
+      expect(target.requests[0].forkSource?.sourceOwnerUserId).toBe("user-1");
+      expect(target.requests[1]).toMatchObject({ settings: null, title: "" });
+    },
+  );
+
+  it.each(["queued", "committed", "closed"] as const)(
+    "fences a cloud listing when the settings-only create is %s",
+    async (phase) => {
+      resetNegotiatedManifests();
+      onTestFinished(resetNegotiatedManifests);
+      const target = renderCloneBanner({
+        taskHostId: "host-B",
+        listedTaskId: "epic-1",
+        headOnly: true,
+      });
+      const queued = createCloneTransport();
+      target.useRetryTransport(queued.messenger);
+      const clone = await screen.findByRole("button", { name: "Clone" });
+      fireEvent.click(clone);
+      const first = await queued.nextRequest("epic.createChat");
+      const firstOutcome = first.completion.catch((error: unknown) => error);
+      const socket = await queued.nextSocket();
+      await writeOpen(socket);
+      expect(
+        socket.sentFrames.filter((frame) => frame.kind === "request"),
+      ).toEqual([]);
+      if (phase === "closed") {
+        cleanup();
+        socket.fireMessage(acceptedCreateOpenAck());
+        const unsent = await firstOutcome;
+        expect(unsent).toBeInstanceOf(HostRequestAbortedError);
+        expect(mayHaveReachedHost(unsent)).toBe(false);
+        expect(
+          socket.sentFrames.filter((frame) => frame.kind === "request"),
+        ).toEqual([]);
+        expect(queued.requestCompletions()).toHaveLength(1);
+        return;
+      }
+      const written = socket.nextSend();
+      if (phase === "queued") act(() => setCloneCloudVerdict(false));
+      socket.fireMessage(acceptedCreateOpenAck());
+      const frame = await written;
+      if (frame.kind !== "request")
+        throw new Error("expected a settings-only create frame");
+      expect(frame.method).toBe("epic.createChat");
+      const { hostId, chatId, settings, title, forkSource } =
+        createChatRequestSchemaV16.parse(frame.params);
+      expect(hostId).toBe("destination-host");
+      expect(forkSource ?? null).toBeNull();
+
+      if (phase === "queued") {
+        expect(settings).toBeNull();
+        expect(title).toBe("");
+        const unsent = await firstOutcome;
+        expect(unsent).toBeInstanceOf(HostRequestAbortedError);
+        expect(mayHaveReachedHost(unsent)).toBe(false);
+        const firstRequest = createChatRequestSchemaV16.parse(first.params);
+        expect(firstRequest.chatId).toBe(chatId);
+        expect(firstRequest.settings?.harnessId).toBe("traycer");
+        socket.fireMessage({
+          kind: "response",
+          requestId: frame.requestId,
+          method: frame.method,
+          schemaVersion: frame.schemaVersion,
+          result: { chatId },
+          error: null,
+        });
+      } else {
+        expect(settings?.harnessId).toBe("traycer");
+        expect(title).toContain("Published team title");
+        act(() => setCloneCloudVerdict(false));
+        socket.drop();
+        expect(mayHaveReachedHost(await firstOutcome)).toBe(true);
+      }
+
+      await waitFor(() => expect(clone).toHaveProperty("disabled", false));
+      expect(
+        queued
+          .sockets()
+          .flatMap((item) => item.sentFrames)
+          .filter((sent) => sent.kind === "request"),
+      ).toEqual([frame]);
+      expect(queued.requestCompletions()).toHaveLength(
+        phase === "queued" ? 2 : 1,
+      );
+      expect(target.requests).toHaveLength(1);
+    },
+  );
+
+  it.each([
+    "initial",
+    "initial without a published title",
+    "replacement",
+  ] as const)(
+    "blocks the %s stripped create when the source closes before dispatch",
+    async (phase) => {
+      resetNegotiatedManifests();
+      onTestFinished(resetNegotiatedManifests);
+      const target = renderCloneBanner({
+        taskHostId: "host-B",
+        listedTaskId: "epic-1",
+        headOnly: true,
+        omitPublishedTitle: phase === "initial without a published title",
+      });
+      const stripped = createCloneTransport();
+      const original = phase === "replacement" ? createCloneTransport() : null;
+      const catalog = original === null ? target.holdCatalog() : null;
+      target.useRetryTransport(original?.messenger ?? stripped.messenger);
+      fireEvent.click(await screen.findByRole("button", { name: "Clone" }));
+
+      if (catalog !== null) {
+        await catalog.asked;
+        act(() => setCloneCloudVerdict(false));
+        catalog.release();
+      }
+      let originalChatId: string | null = null;
+      if (original !== null) {
+        const attempt = await original.nextRequest("epic.createChat");
+        const result = attempt.completion.catch((error: unknown) => error);
+        const socket = await original.nextSocket();
+        await writeOpen(socket);
+        originalChatId = createChatRequestSchemaV16.parse(
+          attempt.params,
+        ).chatId;
+        target.useRetryTransport(stripped.messenger);
+        act(() => setCloneCloudVerdict(false));
+        socket.fireMessage(acceptedCreateOpenAck());
+        const unsent = await result;
+        expect(unsent).toBeInstanceOf(HostRequestAbortedError);
+        expect(mayHaveReachedHost(unsent)).toBe(false);
+        expect(socket.sentFrames.map((frame) => frame.kind)).toEqual(["open"]);
+      }
+
+      const attempt = await stripped.nextRequest("epic.createChat");
+      const request = createChatRequestSchemaV16.parse(attempt.params);
+      expect(request.settings).toBeNull();
+      expect(request.title).toBe("");
+      if (originalChatId !== null) expect(request.chatId).toBe(originalChatId);
+      const socket = await stripped.nextSocket();
+      await writeOpen(socket);
+      const outcome = Promise.race([
+        attempt.completion.catch((error: unknown) => error),
+        socket.nextSend(),
+      ]);
+      cleanup();
+      socket.fireMessage(acceptedCreateOpenAck());
+      const unsent = await outcome;
+
+      expect(unsent).toBeInstanceOf(HostRequestAbortedError);
+      expect(mayHaveReachedHost(unsent)).toBe(false);
+      expect(socket.sentFrames.map((frame) => frame.kind)).toEqual(["open"]);
+      expect(stripped.requestCompletions()).toHaveLength(1);
+    },
+  );
+
   it("renders the published copy instead of the live chat body, and leaves the offline-host banner to the copy tile", async () => {
     testState.unreachableHostIds.add(CHAT.hostId);
     testState.sessionHostId = "host-B";
@@ -2377,6 +2865,7 @@ describe("<TabGroupView /> published-copy fallback for a confirmed-absent chat o
     testState.unreachableHostIds.clear();
     testState.fatalCloseCodeByChatId.clear();
     testState.cloudKnownChatIds.clear();
+    testState.otherCloudRows.length = 0;
     testState.collaboratorChatHostById.clear();
     testState.chatRetractionByChatId.clear();
     testState.sessionHostId = null;
@@ -3530,7 +4019,7 @@ describe("<TabGroupView /> open-tab retraction from the record plane", () => {
       ).not.toBeNull();
     });
 
-    testState.chatRetractionByChatId.set(CHAT.id, "deleted");
+    testState.chatRetractionByChatId.set(CHAT.id, { [CHAT.hostId]: "deleted" });
     rerender(groupView([CHAT], CHAT.instanceId, true));
 
     await waitFor(() => {
@@ -3572,7 +4061,7 @@ describe("<TabGroupView /> open-tab retraction from the record plane", () => {
       ).not.toBeNull();
     });
 
-    testState.chatRetractionByChatId.set(CHAT.id, "revoked");
+    testState.chatRetractionByChatId.set(CHAT.id, { [CHAT.hostId]: "revoked" });
     rerender(groupView([CHAT], CHAT.instanceId, true));
 
     const banner = await waitFor(() => {
@@ -3610,7 +4099,7 @@ describe("<TabGroupView /> open-tab retraction from the record plane", () => {
     testState.missingArtifactIds.add(CHAT.id);
     testState.sessionHostId = "host-B";
     testState.unreachableHostIds.add(CHAT.hostId);
-    testState.chatRetractionByChatId.set(CHAT.id, "revoked");
+    testState.chatRetractionByChatId.set(CHAT.id, { [CHAT.hostId]: "revoked" });
     seedCanvas([CHAT], CHAT.instanceId);
     const { container } = render(groupView([CHAT], CHAT.instanceId, true));
 
@@ -3630,9 +4119,58 @@ describe("<TabGroupView /> open-tab retraction from the record plane", () => {
     testState.sessionHostId = CHAT.hostId;
     testState.cloudKnownChatIds.add(CHAT.id);
     // A retraction for a DIFFERENT chat must not reach this tab.
-    testState.chatRetractionByChatId.set("chat-other", "deleted");
+    testState.chatRetractionByChatId.set("chat-other", {
+      [CHAT.hostId]: "deleted",
+    });
     seedCanvas([CHAT], CHAT.instanceId);
     const { container } = render(groupView([CHAT], CHAT.instanceId, true));
+
+    await waitFor(() => {
+      expect(
+        container.querySelector(`[data-testid="tile-${CHAT.id}"]`),
+      ).not.toBeNull();
+    });
+    expect(
+      container.querySelector('[data-testid="deleted-node-body"]'),
+    ).toBeNull();
+    expect(
+      container.querySelector(`[data-testid="chat-dead-tile-${CHAT.id}"]`),
+    ).toBeNull();
+  });
+
+  it("changes nothing when the same chat ID is retracted on another host", async () => {
+    testState.missingArtifactIds.add(CHAT.id);
+    testState.sessionHostId = CHAT.hostId;
+    testState.cloudKnownChatIds.add(CHAT.id);
+    testState.chatRetractionByChatId.set(CHAT.id, { "host-B": "deleted" });
+    seedCanvas([CHAT], CHAT.instanceId);
+    const { container } = render(groupView([CHAT], CHAT.instanceId, true));
+
+    await waitFor(() => {
+      expect(
+        container.querySelector(`[data-testid="tile-${CHAT.id}"]`),
+      ).not.toBeNull();
+    });
+    expect(
+      container.querySelector('[data-testid="deleted-node-body"]'),
+    ).toBeNull();
+    expect(
+      container.querySelector(`[data-testid="chat-dead-tile-${CHAT.id}"]`),
+    ).toBeNull();
+  });
+
+  it("changes nothing when another owner's same-ID chat is retracted on the same host", async () => {
+    const taggedTab = { ...CHAT, ownerUserId: "user-b" };
+    testState.missingArtifactIds.add(CHAT.id);
+    testState.sessionHostId = CHAT.hostId;
+    testState.cloudKnownChatIds.add(CHAT.id);
+    testState.chatRetractionByChatId.set(CHAT.id, {
+      [CHAT.hostId]: { "user-a": "revoked" },
+    });
+    seedCanvas([taggedTab], taggedTab.instanceId);
+    const { container } = render(
+      groupView([taggedTab], taggedTab.instanceId, true),
+    );
 
     await waitFor(() => {
       expect(
@@ -3996,7 +4534,13 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
     expect(revealItem()).toBeNull();
   });
 
-  it("offers no Reveal in Sidebar for a thread nobody has written in or branched from a message", () => {
+  it.each([
+    ["a thread with an empty title", {}],
+    [
+      "an untitled thread that branched from a message",
+      { anchorMessageId: "message-1" },
+    ],
+  ])("offers Reveal in Sidebar for %s", (_name, extra) => {
     renderTabMenu(
       [
         BOT,
@@ -4004,29 +4548,9 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
           chatKind: "thread",
           threadOf: BOT.id,
           title: "",
-          userId: "user-1",
-        }),
-      ],
-      CHAT,
-    );
-
-    expect(revealItem()).toBeNull();
-    expect(
-      useSidebarNodeRevealStore.getState().requestsByViewTabId[VIEW_TAB_ID],
-    ).toBeUndefined();
-  });
-
-  it("offers Reveal in Sidebar for an untitled thread that branched from a message", () => {
-    renderTabMenu(
-      [
-        BOT,
-        chatProjection(CHAT.id, {
-          chatKind: "thread",
-          threadOf: BOT.id,
-          title: "",
-          anchorMessageId: "message-1",
           hostId: CHAT.hostId,
           userId: "user-1",
+          ...extra,
         }),
       ],
       CHAT,
@@ -4075,7 +4599,7 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
             outcome: "done",
             reason: null,
             kindlessAreUpdating: false,
-            exemptChatIds: [],
+            chatCreateReadiness: "ready",
             uncheckedChatIds: [],
             setAsideChatIds: [{ ownerUserId: "user-1", chatId: CHAT.id }],
             counts: { labelled: 0, unchecked: 0, setAside: 1, waiting: 0 },

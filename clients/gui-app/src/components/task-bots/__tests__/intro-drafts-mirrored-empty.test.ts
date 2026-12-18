@@ -26,6 +26,7 @@ import {
   installTabSyncCoordinator,
 } from "@/lib/tab-sync/tab-sync-coordinator";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { landingDraftKey } from "@/lib/persist";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { EMPTY_LANDING_DRAFT_CONTENT } from "@/stores/home/landing-draft-content";
 import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
@@ -34,31 +35,17 @@ import {
   applyLandingHostDocuments,
   collectLandingDirtyWrites,
   isOpenLandingDraft,
-  LANDING_DRAFT_PERSIST_KEY,
   resumableLandingDraftId,
   useLandingDraftStore,
   type LandingDraftTab,
 } from "@/stores/home/landing-draft-store";
 import { flattenLayoutRefs, tabItemId } from "@/stores/tabs/layout";
 import { useTabsStore } from "@/stores/tabs/store";
-import {
-  confirmProvisionalNewTasks,
-  introDraftAdmission,
-  introDraftOwnerNow,
-  openIntroDraft,
-  type IntroDraftSpec,
-} from "../intro-drafts";
+import { openIntroDraft } from "../intro-drafts";
 
 const HOST = "host-owner";
+const LANDING_DRAFT_PERSIST_KEY = landingDraftKey("user-1");
 const ADOPTED = "adopted-empty";
-const TEAM_SPEC: IntroDraftSpec = {
-  environment: {
-    id: "team-1",
-    bucket: "team",
-    ownerId: "team-1",
-    hostId: null,
-  },
-};
 
 const PENDING_FILE = {
   type: "doc" as const,
@@ -164,7 +151,7 @@ function openAdoptedAsResume(
 }
 
 function press(): void {
-  openIntroDraft(navigate, TEAM_SPEC, undefined, false);
+  openIntroDraft(navigate, undefined);
 }
 
 function resetStores(): void {
@@ -189,7 +176,7 @@ beforeEach(async () => {
   useAuthStore
     .getState()
     .setSignedIn(
-      { userId: "user-1", userName: "U", email: "u@example.com" },
+      { userId: "user-1", userName: "U", email: "" },
       { userId: "user-1", username: "U" },
       [],
     );
@@ -218,7 +205,6 @@ describe("New task over an empty synced draft on the mobile app", () => {
     if (fresh === undefined) throw new Error("expected a marked draft");
     expect(fresh.id).not.toBe(ADOPTED);
     expect(fresh.intro?.kind).toBe("task");
-    expect(fresh.intro?.environment).toEqual(TEAM_SPEC.environment);
     expect(rowOf(ADOPTED)?.intro).toBeUndefined();
     expect(rowOf(ADOPTED)?.closedOnThisDevice).toBe(true);
     expect(openIds()).toEqual([fresh.id]);
@@ -397,27 +383,10 @@ describe("what the press still does as before", () => {
   });
 });
 
-describe("Personal's New task pressed over an older synced Team draft", () => {
-  const TEAM = { teamId: "t1", slug: "acme", avatarUrl: null };
-  const teamEnvironment = {
-    id: "t1",
-    bucket: "team" as const,
-    ownerId: "t1",
-    hostId: null,
-  };
-  const PERSONAL_SPEC: IntroDraftSpec = {
-    environment: {
-      id: "personal",
-      bucket: "personal",
-      ownerId: null,
-      hostId: null,
-    },
-  };
-
-  function markAsTeam(id: string): void {
+describe("New task pressed over an older marked draft the mirror holds", () => {
+  function markAsTask(id: string): void {
     useLandingDraftStore.getState().setDraftIntro(id, {
       kind: "task",
-      environment: teamEnvironment,
       badgeColor: null,
       openedAt: 1,
       accountId: "user-1",
@@ -441,51 +410,23 @@ describe("Personal's New task pressed over an older synced Team draft", () => {
     await useLandingDraftStore.persist.rehydrate();
   }
 
-  function pressPersonal(): void {
-    openIntroDraft(navigate, PERSONAL_SPEC, undefined, false);
-  }
-
-  beforeEach(() => {
-    useAuthStore.setState({ shareableTeams: [TEAM] });
-  });
-
-  it("opens a fresh Personal draft and leaves the synced Team one to the mirror", async () => {
+  it("opens a fresh draft and leaves the synced one to the mirror", async () => {
     openAdoptedAsResume(hostDocument(ADOPTED, 3, {}));
-    markAsTeam(ADOPTED);
+    markAsTask(ADOPTED);
     await rehydrate();
     const before = rowOf(ADOPTED);
-    expect(before?.intro?.environment.id).toBe("t1");
     expect(before?.adoption.state).toBe("adopted");
 
-    pressPersonal();
+    press();
 
     const active = useLandingDraftStore.getState().activeDraftId;
     if (active === null) throw new Error("expected an active draft");
-    // (a)
     expect(active).not.toBe(ADOPTED);
     expect(rowOf(active)?.intro?.kind).toBe("task");
-    expect(rowOf(active)?.intro?.environment.id).toBe("personal");
-    // (b)
-    expect(
-      introDraftOwnerNow(active, { teamId: "t1", slug: "acme" }),
-    ).toBeNull();
-    expect(
-      introDraftAdmission({
-        draftId: active,
-        host: {
-          hostId: "h-team",
-          owner: { kind: "team", id: "t1", name: "acme" },
-          isThisComputer: true,
-        },
-        sandbox: null,
-      }),
-    ).toBe("This computer belongs to acme. Pick one of your own computers.");
-    // (c)
     expect(rowOf(ADOPTED)?.content).toEqual(before?.content);
     expect(rowOf(ADOPTED)?.adoption.state).toBe("adopted");
     expect(rowOf(ADOPTED)?.closedOnThisDevice).toBe(true);
     expect(openIds()).toEqual([active]);
-    // (d)
     const listed = [
       ...listDraftInventory({
         scope: { surface: "landing", activeDraftId: active },
@@ -501,10 +442,11 @@ describe("Personal's New task pressed over an older synced Team draft", () => {
   });
 
   it.each(["an unwritten edit", "an upload hold"] as const)(
-    "reopens a synced Team draft with %s in place",
+    "reopens a synced marked draft with %s in place",
     (work) => {
       openAdoptedAsResume(hostDocument(ADOPTED, 3, {}));
-      markAsTeam(ADOPTED);
+      markAsTask(ADOPTED);
+      const marker = rowOf(ADOPTED)?.intro;
       const runtime = draftRuntimeRegistry.getOrHydrate(ADOPTED);
       if (runtime === null) throw new Error("expected a runtime");
       const release =
@@ -512,78 +454,17 @@ describe("Personal's New task pressed over an older synced Team draft", () => {
       if (work === "an unwritten edit") runtime.setSnapshot(TYPED, null);
       const idsBefore = rows().map(({ id }) => id);
 
-      pressPersonal();
+      press();
 
       expect(rows().map(({ id }) => id)).toEqual(idsBefore);
       expect(openIds()).toEqual([ADOPTED]);
-      expect(rowOf(ADOPTED)?.intro?.environment.id).toBe("t1");
+      expect(rowOf(ADOPTED)?.intro).toEqual(marker);
       release();
-    },
-  );
-
-  it("still moves a never-synced Team draft to Personal in place", () => {
-    const id = useLandingDraftStore.getState().createDraft(null);
-    markAsTeam(id);
-
-    pressPersonal();
-
-    expect(rows().map((draft) => draft.id)).toEqual([id]);
-    expect(rowOf(id)?.intro?.kind).toBe("task");
-    expect(rowOf(id)?.intro?.environment.id).toBe("personal");
-  });
-
-  it.each(["stored text", "an unwritten edit", "an upload hold"] as const)(
-    "confirms a provisional Personal new task with %s on a Personal + press before the directory answers with a team",
-    (variant) => {
-      openIntroDraft(navigate, PERSONAL_SPEC, undefined, true);
-      const draftId = useLandingDraftStore.getState().activeDraftId;
-      if (draftId === null) throw new Error("expected an active draft");
-      expect(rowOf(draftId)?.intro?.provisional).toBe(true);
-
-      let release: () => void = () => undefined;
-      if (variant === "stored text") {
-        useLandingDraftStore.getState().setDraftContent(draftId, TYPED, null);
-      } else {
-        const runtime = draftRuntimeRegistry.getOrHydrate(draftId);
-        if (runtime === null) throw new Error("expected a runtime");
-        if (variant === "an unwritten edit") {
-          runtime.setSnapshot(TYPED, null);
-        } else {
-          release = runtime.beginWork();
-        }
-      }
-
-      pressPersonal();
-      confirmProvisionalNewTasks({ environment: teamEnvironment });
-      if (variant === "an unwritten edit") {
-        draftRuntimeRegistry.flushAll();
-      }
-      release();
-
-      expect(rowOf(draftId)?.intro?.environment.id).toBe("personal");
-      expect(rowOf(draftId)?.intro?.provisional).toBeUndefined();
-      expect(
-        introDraftOwnerNow(draftId, { teamId: "t1", slug: "acme" }),
-      ).toBeNull();
-      expect(
-        introDraftAdmission({
-          draftId,
-          host: {
-            hostId: "h-team",
-            owner: { kind: "team", id: "t1", name: "acme" },
-            isThisComputer: true,
-          },
-          sandbox: null,
-        }),
-      ).toBe("This computer belongs to acme. Pick one of your own computers.");
-      if (variant !== "an upload hold") {
-        expect(rowOf(draftId)?.content).toEqual(TYPED);
-      }
     },
   );
 
   it("lands back on a typed new task after returning from an opened synced draft and releasing its upload hold", async () => {
-    openIntroDraft(navigate, PERSONAL_SPEC, undefined, false);
+    openIntroDraft(navigate, undefined);
     const taskId = useLandingDraftStore.getState().activeDraftId;
     if (taskId === null) throw new Error("expected an active draft");
     useLandingDraftStore.getState().setDraftContent(taskId, TYPED, null);
@@ -602,7 +483,7 @@ describe("Personal's New task pressed over an older synced Team draft", () => {
     });
     const idsBefore = rows().map(({ id }) => id);
 
-    pressPersonal();
+    press();
 
     expect(useLandingDraftStore.getState().activeDraftId).toBe(taskId);
     expect(rows().map(({ id }) => id)).toEqual(idsBefore);

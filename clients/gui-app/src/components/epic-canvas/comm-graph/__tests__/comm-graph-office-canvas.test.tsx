@@ -3357,6 +3357,68 @@ describe("CommGraphOfficeCanvas", () => {
     expect(afterAgent?.width).toBeCloseTo(1040 / 1.25);
   });
 
+  it.each([
+    ["no model", null, null],
+    ["a large model", "claude-opus-4-5", "· large model"],
+    ["a model no size marker names", "house-model-7", "· medium model"],
+  ])(
+    "reads the hovered agent's size class from %s",
+    (_label, model, modelWord) => {
+      vi.mocked(AgentHoverTooltip).mockImplementation((props) => (
+        <>
+          {props.trigger}
+          {props.extraContent}
+        </>
+      ));
+      try {
+        const { step } = installCanvas();
+        const frames = vi.spyOn(OfficeScene.prototype, "frame");
+        render(
+          withQueryClient(
+            officeElement(
+              new Set([ORCHESTRATOR.id, REVIEWER.id]),
+              STATIC_OFFICE,
+              {
+                agents: [{ ...ORCHESTRATOR, model }, REVIEWER],
+                view: { ...OFFICE_VIEW, x: 1 },
+              },
+            ),
+          ),
+        );
+        setIntersecting(true);
+        step();
+        const hit = lastHitRegions(frames).find(
+          (r) => r.agentId === ORCHESTRATOR.id,
+        );
+        if (hit === undefined) throw new Error("no real agent hit region");
+        fireEvent.pointerMove(
+          screen.getByRole("img", {
+            name: "Office view of the communication graph",
+          }),
+          {
+            clientX: hit.rect.x + hit.rect.width / 2 + 1,
+            clientY: hit.rect.y + hit.rect.height / 2,
+          },
+        );
+        fireEvent.focus(
+          screen.getByTestId(
+            `comm-graph-office-hover-trigger-${ORCHESTRATOR.id}`,
+          ),
+        );
+
+        const line = screen.getByTestId(
+          "comm-graph-office-hover-supplement",
+        ).textContent;
+        if (modelWord === null) expect(line).not.toContain("model");
+        else expect(line).toContain(modelWord);
+      } finally {
+        vi.mocked(AgentHoverTooltip).mockImplementation(
+          AGENT_HOVER_TOOLTIP_TRIGGER_ONLY,
+        );
+      }
+    },
+  );
+
   /**
    * Double-clicks empty floor and the agent hit target from the SAME starting
    * camera, in two SEPARATE renders - never the same one, one after another.

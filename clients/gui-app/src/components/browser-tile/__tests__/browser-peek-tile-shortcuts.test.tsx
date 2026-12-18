@@ -365,7 +365,6 @@ describe("BrowserPeekTile shortcuts and paste", () => {
 
     expect(document.activeElement).toBe(addressInput());
     expect(document.activeElement).not.toBe(imeInput());
-    expect(screen.getByText("Controlling")).not.toBeNull();
     expect(useScreencastArmedStore.getState().owners.has(PEEK_OWNER_ID)).toBe(
       true,
     );
@@ -799,29 +798,6 @@ describe("BrowserPeekTile shortcuts and paste", () => {
     expect(useScreencastArmedStore.getState().owners.size).toBe(0);
   });
 
-  it("clears the armed flag when Release control is clicked", () => {
-    renderPeekTile(
-      <BrowserPeekTile
-        scope={{ kind: "epic", epicId: "epic-1" }}
-        visible={hookState.visible}
-        onConvertToPip={() => {}}
-        onRequestNewTab={null}
-        onRequestCloseTab={null}
-        node={PEEK_NODE}
-        completeMeans="ended"
-      />,
-    );
-    const stream = liveStream();
-    armPeekTile(stream);
-    expect(useScreencastArmedStore.getState().owners.has(PEEK_OWNER_ID)).toBe(
-      true,
-    );
-
-    fireEvent.click(screen.getByRole("button", { name: "Release control" }));
-
-    expect(useScreencastArmedStore.getState().owners.size).toBe(0);
-  });
-
   it("keeps control across a blur out of the tile", () => {
     renderPeekTile(
       <BrowserPeekTile
@@ -842,14 +818,12 @@ describe("BrowserPeekTile shortcuts and paste", () => {
 
     fireEvent.blur(imeInput(), { relatedTarget: document.body });
 
-    // Focus is not ownership: release is explicit (the Release button above),
-    // or a steal, a hidden tile, or a dead transport - never a click away.
+    // Focus is not ownership: it ends on a steal, a hidden tile, or a dead
+    // transport - never a click away.
     expect(useScreencastArmedStore.getState().owners.has(PEEK_OWNER_ID)).toBe(
       true,
     );
     expect(framesOfKind(stream, "disarm")).toEqual([]);
-    // The badge reads arm state, not focus state.
-    expect(screen.getByText("Controlling")).not.toBeNull();
   });
 
   it("does not preventDefault the V keydown of a paste chord", () => {
@@ -1157,7 +1131,6 @@ describe("BrowserPeekTile shortcuts and paste", () => {
     expect(useScreencastArmedStore.getState().owners.has(PEEK_OWNER_ID)).toBe(
       true,
     );
-    expect(screen.getByText("Controlling")).not.toBeNull();
   });
 });
 

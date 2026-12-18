@@ -7,7 +7,7 @@ import {
   vi,
   type Mock,
 } from "vitest";
-import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
+import type { CompatibleChatRecordSummary } from "@traycer/protocol/host/epic/chat-records";
 import { cloudChatListQueryKey } from "@/lib/chats/cloud-chat-list-cache";
 import { routeNotificationForHost } from "@/lib/notifications/payload";
 import { rowFromCloudFeedRow } from "@/stores/notifications/merged-notifications";
@@ -605,7 +605,7 @@ describe("chat notifications with a durable host, a chat with no tile here", () 
   }
 
   function holdChat(chat: ChatProjection): void {
-    const session = newEmptyEpicSession("epic-1", "host-A");
+    const session = newEmptyEpicSession("epic-1", "host-A").handle;
     session.store.setState({
       chats: { allIds: [chat.id], byId: { [chat.id]: chat } },
     });
@@ -781,7 +781,7 @@ describe("open-chat notification routing, a closed tile with no record in the se
   it("does not reopen a proven-dead closed chat tile, and discards the stale payload", () => {
     const { tabId, closedAgent } = closeAgentTile();
 
-    const session = newEmptyEpicSession("epic-1", "host-open");
+    const session = newEmptyEpicSession("epic-1", "host-open").handle;
     session.store.getState().markChatRecordListAuthoritative();
     useAuthStore.setState({
       contextMetadata: { userId: "viewer-a", username: "viewer-a" },
@@ -809,14 +809,14 @@ describe("open-chat notification routing, a closed tile with no record in the se
 
   it("reopens a closed chat tile while its record list has not answered", () => {
     const { tabId, closedAgent } = closeAgentTile();
-    newEmptyEpicSession("epic-1", "host-open");
+    newEmptyEpicSession("epic-1", "host-open").handle;
 
     expect(routeAgentNotification()).toBe(true);
     expect(requirePane(tabId).previewTabId).toBe(closedAgent.instanceId);
   });
 });
 
-const CONVERTED_CHAT_RECORD: ChatRecordSummaryV17 = {
+const CONVERTED_CHAT_RECORD: CompatibleChatRecordSummary = {
   chatId: "chat-1",
   ownerUserId: "user-test",
   originHostId: "host-1",
@@ -834,6 +834,7 @@ const CONVERTED_CHAT_RECORD: ChatRecordSummaryV17 = {
   docResident: false,
   evicted: false,
   pendingMove: false,
+  ownerEpoch: 0,
 };
 
 function terminalRow(
@@ -960,7 +961,7 @@ describe("a terminal notification whose id is a converted chat", () => {
       hostId: "host-1",
     });
     seedCanvasWithTiles([filler]);
-    const session = newEmptyEpicSession("epic-1", "host-1");
+    const session = newEmptyEpicSession("epic-1", "host-1").handle;
     session.store.getState().applyChatRecords([CONVERTED_CHAT_RECORD], null);
     const navigate = vi.fn();
 
@@ -1008,7 +1009,7 @@ describe("a terminal notification whose id is a converted chat", () => {
       hostId: "host-1",
     });
     seedCanvasWithTiles([filler]);
-    const session = newEmptyEpicSession("epic-1", "host-1");
+    const session = newEmptyEpicSession("epic-1", "host-1").handle;
     expect(session.store.getState().chatRecordListAuthoritative).toBe(false);
     const navigate = vi.fn();
 
@@ -1033,7 +1034,7 @@ describe("a terminal notification whose id is a converted chat", () => {
       hostId: "host-1",
     });
     seedCanvasWithTiles([filler]);
-    const session = newEmptyEpicSession("epic-1", "host-1");
+    const session = newEmptyEpicSession("epic-1", "host-1").handle;
     session.store.getState().markChatRecordListAuthoritative();
     const navigate = vi.fn();
 
@@ -1126,7 +1127,7 @@ describe("a team's review decision for a terminal agent", () => {
     const tabId = store.openEpicTab("epic-1", "Epic 1");
     for (const tile of tiles) store.openTileInTab(tabId, tile);
     if (chatList !== "no-session") {
-      const session = newEmptyEpicSession("epic-1", "host-A");
+      const session = newEmptyEpicSession("epic-1", "host-A").handle;
       if (chatList === "authoritative") {
         session.store.getState().markChatRecordListAuthoritative();
       }
@@ -1199,7 +1200,7 @@ describe("a team's review decision for a terminal agent", () => {
 
   it("opens the chat on its bound host when the open Task already holds the converted chat", () => {
     const tabId = openTask([], "no-session");
-    const session = newEmptyEpicSession("epic-1", "host-A");
+    const session = newEmptyEpicSession("epic-1", "host-A").handle;
     session.store
       .getState()
       .applyChatRecords(
@@ -1248,7 +1249,7 @@ describe("a team's review decision for a terminal agent", () => {
 
   it("takes the Task fallback, not the chat route, when the chat list holds the id only on another host", () => {
     const tabId = openTask([], "no-session");
-    const session = newEmptyEpicSession("epic-1", "host-A");
+    const session = newEmptyEpicSession("epic-1", "host-A").handle;
     session.store
       .getState()
       .applyChatRecords(
@@ -1336,7 +1337,7 @@ describe("a team's review decision for a terminal agent", () => {
     it("opens the converted chat for a terminal notice whose chat is held on its host, though a stale terminal tile is open there", () => {
       const stale = terminalTile("host-B");
       const tabId = openTask([stale], "no-session");
-      const session = newEmptyEpicSession("epic-1", "host-A");
+      const session = newEmptyEpicSession("epic-1", "host-A").handle;
       session.store
         .getState()
         .applyChatRecords(
@@ -1406,7 +1407,7 @@ describe("a team's review decision for a terminal agent", () => {
     it("leaves the whole canvas as it was, and reports not routed, while the chat is pending its move", () => {
       const stale = terminalTile("host-B");
       const tabId = openTask([stale], "no-session");
-      const session = newEmptyEpicSession("epic-1", "host-A");
+      const session = newEmptyEpicSession("epic-1", "host-A").handle;
       session.store.getState().applyChatRecords(
         [
           {
@@ -1447,7 +1448,7 @@ describe("a team's review decision for a terminal agent", () => {
 
     it("opens the chat on its host while the same id is pending its move on another host", () => {
       const tabId = openTask([], "no-session");
-      const session = newEmptyEpicSession("epic-1", "host-A");
+      const session = newEmptyEpicSession("epic-1", "host-A").handle;
       session.store.getState().applyChatRecords(
         [
           {
@@ -1477,7 +1478,7 @@ describe("a team's review decision for a terminal agent", () => {
 
     it("opens a pending-move chat's tile only for the host the record is on", () => {
       openTask([], "no-session");
-      const session = newEmptyEpicSession("epic-1", "host-A");
+      const session = newEmptyEpicSession("epic-1", "host-A").handle;
       session.store.getState().applyChatRecords(
         [
           {

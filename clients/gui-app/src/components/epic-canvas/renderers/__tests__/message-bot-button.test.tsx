@@ -305,8 +305,14 @@ describe("Message <bot>", () => {
             outcome: "done",
             reason: null,
             kindlessAreUpdating: false,
-            exemptChatIds: [],
-            uncheckedChatIds: [{ chatId: RELEASE_ID, ownerUserId: "owner-1" }],
+            chatCreateReadiness: "ready",
+            uncheckedChatIds: [
+              {
+                chatId: RELEASE_ID,
+                ownerUserId: "owner-1",
+                reason: "no-evidence",
+              },
+            ],
             setAsideChatIds: [],
             counts: { labelled: 0, unchecked: 1, setAside: 0, waiting: 0 },
           },

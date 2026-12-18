@@ -278,6 +278,24 @@ export function managedUnavailable(canRetry: boolean): CliError {
   });
 }
 
+/**
+ * A request the managed door let through, so the account was confirmed, whose
+ * answer did not come back in time. The model list is a read and safe to
+ * repeat; any other call may still be carried out, so it is not offered as a
+ * plain retry.
+ */
+export function managedAnswerLate(method: string): CliError {
+  return cliError({
+    code: CLI_ERROR_CODES.HOST_REQUEST_OUTCOME_UNKNOWN,
+    message:
+      method === "agent.listHarnessModels"
+        ? "The model list is taking longer than expected. Try again in a moment."
+        : "The host is taking longer than expected to answer. The request was sent and may still be carried out; check before sending it again.",
+    details: null,
+    exitCode: 1,
+  });
+}
+
 export function managedWaiting(): CliError {
   return cliError({
     code: CLI_ERROR_CODES.HOST_UNREACHABLE,

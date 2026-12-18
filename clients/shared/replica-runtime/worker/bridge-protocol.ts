@@ -193,9 +193,12 @@ import type { ChatRecordDelta } from "../../host-transport/chat-records-stream-c
  *
  * Version 28 adds `retry-chat-migration` and its `main/lane-unary` request. A
  * v27 worker throws on the unknown command, which is fatal for the runtime.
- * (It was 26 until main took 26 and 27.)
+ *
+ * Version 29 removes the root-state transfer calls and direct root mutations,
+ * scopes endpoint-change refresh requests to refused task lanes, and carries
+ * the status stream's own handshake evidence.
  */
-export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 28;
+export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 29;
 
 /**
  * The runtime facts main's books read between settlements.
@@ -610,7 +613,7 @@ export type WorkerToMainEvent =
  * have ZERO production callers on either side of the boundary - minting them
  * would be dead wire with a test-only reader.
  */
-/** Renderer-confirmed results; separate from the host stream's coarser deltas. */
+/** Renderer-confirmed results of this person's own writes, apart from the host stream's deltas. */
 export type ConfirmedChatMutation =
   | { readonly kind: "upsert"; readonly record: CompatibleChatRecordSummary }
   | {
@@ -678,7 +681,7 @@ export interface RuntimeCommandMap {
     readonly previousBinding?: WriteBinding;
     readonly nextBinding?: WriteBinding;
   };
-  "request-fresh-snapshot": Record<string, never>;
+  "request-fresh-snapshot": { readonly hostChanged?: true };
   "retry-migration": Record<string, never>;
   "retry-chat-migration": Record<string, never>;
   "retry-artifact-body": {
@@ -704,10 +707,7 @@ export interface RuntimeCommandMap {
    * the UI renders. A response would be a second, weaker copy of a channel
    * that already exists.
    *
-   * Ordering rides the pipe: commands apply in arrival order relative to
-   * calls, so a later `root/encode` - the window-repoint read - observes the
-   * detached, quiesced state. Idempotent at the far end, which is the worker's
-   * own latch rather than bookkeeping added for this.
+   * The worker closes the transport once, even if a caller detaches twice.
    */
   "detach-transport": Record<string, never>;
 }
@@ -781,22 +781,6 @@ export const RUNTIME_COMMAND_KINDS: readonly RuntimeCommandKind[] = Object.keys(
  * during render, so crossing them is a call-shape change and nothing more.
  */
 export interface EpicMutationMap {
-  "rename-artifact": {
-    request: { readonly artifactId: string; readonly title: string };
-    /** Whether the doc actually changed. Drives the caller's follow-on write. */
-    response: { readonly changed: boolean };
-  };
-  "delete-artifact": {
-    request: { readonly artifactId: string };
-    response: { readonly changed: boolean };
-  };
-  "reparent-artifact": {
-    request: {
-      readonly artifactId: string;
-      readonly newParentId: string | null;
-    };
-    response: { readonly changed: boolean };
-  };
   "begin-rename": {
     request: { readonly nodeId: string; readonly title: string };
     /** `null` when nothing was stamped - the caller skips its retire. */
@@ -872,10 +856,6 @@ export function inertMutationResult(
   mutation: EpicMutation,
 ): EpicMutationResult {
   switch (mutation.kind) {
-    case "rename-artifact":
-    case "delete-artifact":
-    case "reparent-artifact":
-      return { kind: mutation.kind, value: { changed: false } };
     case "begin-rename":
     case "begin-epic-title":
     case "begin-reparent":
@@ -890,9 +870,6 @@ export function inertMutationResult(
 const EPIC_MUTATION_KIND_COVERAGE: {
   readonly [K in EpicMutationKind]: true;
 } = {
-  "rename-artifact": true,
-  "delete-artifact": true,
-  "reparent-artifact": true,
   "begin-rename": true,
   "begin-epic-title": true,
   "begin-reparent": true,
@@ -1060,38 +1037,6 @@ export interface RuntimeWorkerCallMap {
     request: Record<string, never>;
     response: { readonly creations: readonly unknown[] };
   };
-  /**
-   * The root replica's encoded state, for a transfer into another session.
-   *
-   * The two callers are the merge sites - the provider's replacement path and
-   * the registry's transfer - and both read from one session and apply into
-   * another. Post-relocation that is one worker's doc going to a different
-   * one, so the bytes have to cross main to get there.
-   */
-  "root/encode": {
-    request: Record<string, never>;
-    response: { readonly update: Uint8Array };
-  };
-  /**
-   * Take a root state in.
-   *
-   * `applied` is a CALL's answer and not a push's silence because it is a
-   * data-loss guard: `INERT_ROOT_STATE_PORT`'s own comment says a fixture
-   * claiming `true` "would let a retention decision retire the only copy of a
-   * document". The caller uses it to decide whether the source's edits are
-   * safely in the replacement.
-   *
-   * `asLocalEdit` is load-bearing: it decides whether the applied update is
-   * attributed to this client (and so re-sent) or treated as remote.
-   */
-  "root/apply": {
-    request: {
-      readonly update: Uint8Array;
-      readonly asLocalEdit: boolean;
-    };
-    response: { readonly applied: boolean };
-  };
-
   /**
    * Enqueue one epic write command on the runtime's queue.
    *
@@ -1886,8 +1831,6 @@ const RUNTIME_WORKER_CALL_COVERAGE: {
   "command/enqueue": true,
   "command/adopt-replacement": true,
   "chat-creations/read": true,
-  "root/encode": true,
-  "root/apply": true,
   "attachment/await": true,
   "attachment/cancel": true,
 };
@@ -1968,8 +1911,6 @@ const CALL_BUILDERS: {
     kind: "chat-creations/read",
     request,
   }),
-  "root/encode": (request) => ({ kind: "root/encode", request }),
-  "root/apply": (request) => ({ kind: "root/apply", request }),
   "attachment/await": (request) => ({ kind: "attachment/await", request }),
   "attachment/cancel": (request) => ({
     kind: "attachment/cancel",
@@ -2162,16 +2103,6 @@ export const CALL_RESPONSE_PARSERS: {
     const creations: unknown = value.creations;
     return Array.isArray(creations) ? { creations } : null;
   },
-  "root/encode": (value) => {
-    if (!isRecord(value)) return null;
-    return isUint8Array(value.update) ? { update: value.update } : null;
-  },
-  "root/apply": (value) => {
-    if (!isRecord(value)) return null;
-    return typeof value.applied === "boolean"
-      ? { applied: value.applied }
-      : null;
-  },
   "command/adopt-replacement": (value) => {
     if (!isRecord(value)) return null;
     return typeof value.accepted === "boolean"
@@ -2190,19 +2121,6 @@ export const CALL_RESPONSE_PARSERS: {
     if (!isRecord(value)) return null;
     const { kind, value: answer } = value;
     if (typeof kind !== "string" || !isRecord(answer)) return null;
-    // Validated per kind against the SAME map the types come from, so a
-    // response whose shape does not match its kind is rejected rather than
-    // handed on as a widened record. The three answer shapes are the three
-    // this vocabulary has; a fourth arrives with its own line.
-    if (
-      kind === "rename-artifact" ||
-      kind === "delete-artifact" ||
-      kind === "reparent-artifact"
-    ) {
-      return typeof answer.changed === "boolean"
-        ? { kind, value: { changed: answer.changed } }
-        : null;
-    }
     if (
       kind === "begin-rename" ||
       kind === "begin-epic-title" ||

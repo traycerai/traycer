@@ -72,8 +72,7 @@ import { QueryClient } from "@tanstack/react-query";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import type { HostRpcRegistry } from "@/lib/host";
-import * as Y from "yjs";
-import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
+import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
@@ -225,13 +224,8 @@ const messengerFactory = createFixtureMessengerFactory({
   extra: TERMINAL_HANDLERS,
 });
 
-function encodeBase64(bytes: Uint8Array): string {
-  return btoa(String.fromCharCode(...bytes));
-}
-
-function makeMeta(): SnapshotMetaEpic {
+function makeMeta(): EarlyMetaEpic {
   return {
-    schemaVersion: "1.0",
     epicLight: {
       id: EPIC_ID,
       title: "Task",
@@ -252,7 +246,6 @@ function makeMeta(): SnapshotMetaEpic {
     repoMapping: [],
     workspaceFolders: [],
     unresolvedRepos: [],
-    hostStateVectorBase64: encodeBase64(Y.encodeStateVector(new Y.Doc())),
   };
 }
 
@@ -260,8 +253,7 @@ const SESSION = openFixtureSessionAtHost(
   {
     epicId: EPIC_ID,
     userId: null,
-    meta: makeMeta(),
-    seedDoc: Y.encodeStateAsUpdate(new Y.Doc()),
+    context: makeMeta(),
   },
   HOST_ID,
 );
@@ -328,12 +320,15 @@ const BOT_ID = "task-drag-bot";
 const OTHER_BOT_ID = "task-drag-other-bot";
 const OTHER_BOT_NAME = "Build runner";
 
+const NEW_HISTORY = { version: 1, state: "new" } as const;
+
 const CHATS = [
   chatProjection(BOT_ID, {
     title: "Release helper",
     hostId: HOST_ID,
     userId: OWNER_ID,
     chatKind: "bot",
+    oldHistory: NEW_HISTORY,
     createdAt: NOW - 120_000,
     updatedAt: NOW - 60_000,
   }),
@@ -342,6 +337,7 @@ const CHATS = [
     hostId: HOST_ID,
     userId: OWNER_ID,
     chatKind: "bot",
+    oldHistory: NEW_HISTORY,
     createdAt: NOW - 110_000,
     updatedAt: NOW - 55_000,
   }),
@@ -351,6 +347,7 @@ const CHATS = [
     hostId: HOST_ID,
     userId: OWNER_ID,
     chatKind: "agent",
+    oldHistory: NEW_HISTORY,
     parentId: OTHER_BOT_ID,
     createdAt: NOW - 105_000,
     updatedAt: NOW - 52_000,
@@ -360,6 +357,7 @@ const CHATS = [
     hostId: HOST_ID,
     userId: OWNER_ID,
     chatKind: "thread",
+    oldHistory: NEW_HISTORY,
     threadOf: BOT_ID,
     createdAt: NOW - 100_000,
     updatedAt: NOW - 50_000,
@@ -457,7 +455,7 @@ function setThreadSetAside(setAside: boolean): void {
             outcome: "done",
             reason: null,
             kindlessAreUpdating: false,
-            exemptChatIds: [],
+            chatCreateReadiness: "ready",
             uncheckedChatIds: [],
             setAsideChatIds: [
               { ownerUserId: OWNER_ID, chatId: "task-drag-thread" },
@@ -880,6 +878,9 @@ function makeChatSession(chatId: string, title: string): ChatSession {
         snapshot: {
           chat: chatRecord(chatId, title),
           access: { role: "owner", ownerUserId: OWNER_ID, canAct: true },
+          chatRole: { kind: "bot" },
+          accessVerdict: { kind: "allowed" },
+          publication: { kind: "published" },
           queue: { status: "idle", items: [] },
           runStatus: "idle",
           turnInProgress: false,

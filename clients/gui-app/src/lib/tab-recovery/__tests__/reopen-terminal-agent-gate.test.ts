@@ -134,7 +134,7 @@ afterEach(() => {
 describe("reopening a closed tab holding a chat with no record", () => {
   it("keeps the chat tile while its record list has not answered", async () => {
     signIn();
-    newEmptyEpicSession(EPIC_ID, HOST_ID);
+    newEmptyEpicSession(EPIC_ID, HOST_ID).handle;
     const tabId = closeTabHoldingTheChat();
 
     await reopenClosedTab(router);
@@ -147,7 +147,7 @@ describe("reopening a closed tab holding a chat with no record", () => {
 
   it("keeps the chat tile when the record list is authoritative and the cloud list has not answered", async () => {
     signIn();
-    const session = newEmptyEpicSession(EPIC_ID, HOST_ID);
+    const session = newEmptyEpicSession(EPIC_ID, HOST_ID).handle;
     session.store.getState().markChatRecordListAuthoritative();
     const tabId = closeTabHoldingTheChat();
 
@@ -161,7 +161,7 @@ describe("reopening a closed tab holding a chat with no record", () => {
 
   it("leaves the chat tile out once the record list is authoritative and the cloud list answered without it", async () => {
     signIn();
-    const session = newEmptyEpicSession(EPIC_ID, HOST_ID);
+    const session = newEmptyEpicSession(EPIC_ID, HOST_ID).handle;
     session.store.getState().markChatRecordListAuthoritative();
     seedEmptyCloudChatList();
     const tabId = closeTabHoldingTheChat();

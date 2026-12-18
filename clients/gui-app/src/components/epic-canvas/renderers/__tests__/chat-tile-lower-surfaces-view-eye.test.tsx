@@ -193,7 +193,13 @@ function render(
   chatKind: "bot" | "agent",
   outside: (inner: ReactNode) => ReactNode,
 ) {
-  warmEpic(EPIC_ID, [chatProjection(CHAT, { hostId: HOST, chatKind })]);
+  warmEpic(EPIC_ID, [
+    chatProjection(CHAT, {
+      hostId: HOST,
+      chatKind,
+      oldHistory: { version: 1, state: "new" },
+    }),
+  ]);
   const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
   if (handle === null) throw new Error("the task is not warm");
   handleHostIds.set(handle, HOST);
@@ -242,6 +248,8 @@ function props(
       canAct: true,
       readOnlyNotice: null,
       messageInput: true,
+      accessPending: false,
+      onRetryAccess: undefined,
       ...access,
     },
     turn: {
@@ -287,10 +295,6 @@ function props(
       editChangesWorkspace: false,
       editFoldersBlocked: false,
       value: { status: "idle", items: [] },
-      resumeRequested: false,
-      keepPausedRequested: false,
-      onPause: () => null,
-      onResume: () => null,
       onEdit: () => undefined,
       onCancel: () => undefined,
       onAbortSteer: () => undefined,
@@ -299,6 +303,7 @@ function props(
       onStopAllBackgroundItems: () => null,
       onStopBackgroundSession: () => null,
       onReorder: () => undefined,
+      onLegacyResume: null,
       onSteerNow: () => undefined,
     },
     composer: {

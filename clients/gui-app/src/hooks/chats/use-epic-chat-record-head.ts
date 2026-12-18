@@ -10,8 +10,9 @@ import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
  *
  * ## Keyed on the record IDENTITY, read off the head plane
  *
- * `(ownerUserId, chatId)`, never `chatId` alone: the id is host-minted and a
- * collaborator can hold the same one under this task. And it reads
+ * `(ownerUserId, originHostId, chatId)`, never `chatId` alone: the id is
+ * host-minted and a collaborator or second origin host can hold the same one
+ * under this task. And it reads
  * `chatRecordHeads` rather than `chats.byId` because the projection is
  * filtered to the signed-in owner while the published-copy tile is opened
  * for a collaborator's chat precisely as often as for the viewer's own.
@@ -35,15 +36,19 @@ import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
 export function useEpicChatRecordHead(
   epicId: string,
   ownerUserId: string | null,
+  originHostId: string | null,
   chatId: string,
 ): ChatRecordHeadStamp | null {
   const handle = use(EpicSessionContext);
   const store =
     handle !== null && handle.epicId === epicId ? handle.store : null;
   const key =
-    ownerUserId === null || ownerUserId.length === 0
+    ownerUserId === null ||
+    ownerUserId.length === 0 ||
+    originHostId === null ||
+    originHostId.length === 0
       ? null
-      : chatRecordKey(ownerUserId, chatId);
+      : chatRecordKey(ownerUserId, originHostId, chatId);
   const subscribe = useCallback(
     (onChange: () => void) =>
       store === null ? () => undefined : store.subscribe(onChange),

@@ -96,13 +96,13 @@ describe("History routes its loader, hook, and retained pages through one answer
         undefined,
       );
       recordNegotiatedHostManifest(TEAM_HOST_ID, {
-        "epic.listTasks": { major: 1, minor: 6 },
+        "epic.listTasks": { major: 1, minor: 11 },
         "epic.localHistory.read": { major: 1, minor: 0 },
         "epic.batchDelete": { major: 1, minor: 1 },
         "worktree.listAllForHost": { major: 1, minor: 7 },
       });
       recordNegotiatedHostManifest(POOL_HOST_ID, {
-        "epic.listTasks": { major: 1, minor: 9 },
+        "epic.listTasks": { major: 1, minor: 11 },
         "epic.batchDelete": { major: 1, minor: 1 },
       });
       await mountServingPeer(
@@ -223,13 +223,13 @@ describe("History routes its loader, hook, and retained pages through one answer
         undefined,
       );
       recordNegotiatedHostManifest(TEAM_HOST_ID, {
-        "epic.listTasks": { major: 1, minor: 6 },
+        "epic.listTasks": { major: 1, minor: 11 },
         "epic.localHistory.read": { major: 1, minor: 0 },
         "epic.batchDelete": { major: 1, minor: 1 },
         "worktree.listAllForHost": { major: 1, minor: 7 },
       });
       recordNegotiatedHostManifest(POOL_HOST_ID, {
-        "epic.listTasks": { major: 1, minor: 9 },
+        "epic.listTasks": { major: 1, minor: 11 },
         "epic.batchDelete": { major: 1, minor: 1 },
       });
       await mountServingPeer(
@@ -359,7 +359,7 @@ describe("History routes its loader, hook, and retained pages through one answer
       "epic.batchDelete": { major: 1, minor: 1 },
     });
     recordNegotiatedHostManifest(POOL_HOST_ID, {
-      "epic.listTasks": { major: 1, minor: 6 },
+      "epic.listTasks": { major: 1, minor: 11 },
       "epic.batchDelete": { major: 1, minor: 1 },
     });
     await mountServingPeer(
@@ -484,13 +484,13 @@ describe("History routes its loader, hook, and retained pages through one answer
       undefined,
     );
     recordNegotiatedHostManifest(TEAM_HOST_ID, {
-      "epic.listTasks": { major: 1, minor: 6 },
+      "epic.listTasks": { major: 1, minor: 11 },
       "epic.localHistory.read": { major: 1, minor: 0 },
       "epic.batchDelete": { major: 1, minor: 1 },
       "worktree.listAllForHost": { major: 1, minor: 7 },
     });
     recordNegotiatedHostManifest(POOL_HOST_ID, {
-      "epic.listTasks": { major: 1, minor: 6 },
+      "epic.listTasks": { major: 1, minor: 11 },
       // This released-floor method is advertised even when an older pool has
       // no resolver for it and answers the RPC with E_HOST_UNSUPPORTED.
       "epic.batchDelete": { major: 1, minor: 1 },
@@ -588,13 +588,13 @@ describe("History routes its loader, hook, and retained pages through one answer
       undefined,
     );
     recordNegotiatedHostManifest(TEAM_HOST_ID, {
-      "epic.listTasks": { major: 1, minor: 6 },
+      "epic.listTasks": { major: 1, minor: 11 },
       "epic.localHistory.read": { major: 1, minor: 0 },
       "epic.batchDelete": { major: 1, minor: 1 },
       "worktree.listAllForHost": { major: 1, minor: 7 },
     });
     recordNegotiatedHostManifest(POOL_HOST_ID, {
-      "epic.listTasks": { major: 1, minor: 9 },
+      "epic.listTasks": { major: 1, minor: 11 },
       "epic.batchDelete": { major: 1, minor: 1 },
     });
     await mountServingPeer(
@@ -723,15 +723,15 @@ describe("History routes its loader, hook, and retained pages through one answer
       undefined,
     );
     recordNegotiatedHostManifest(TEAM_HOST_ID, {
-      "epic.listTasks": { major: 1, minor: 6 },
+      "epic.listTasks": { major: 1, minor: 11 },
       "epic.localHistory.read": { major: 1, minor: 0 },
-      "epic.getTaskContexts": { major: 1, minor: 4 },
+      "epic.getTaskContexts": { major: 1, minor: 5 },
       "worktree.listAllForHost": { major: 1, minor: 7 },
       "epic.setPinned": { major: 1, minor: 1 },
       "epic.batchDelete": { major: 1, minor: 1 },
     });
     recordNegotiatedHostManifest(POOL_HOST_ID, {
-      "epic.listTasks": { major: 1, minor: 6 },
+      "epic.listTasks": { major: 1, minor: 11 },
       "epic.batchDelete": { major: 1, minor: 1 },
     });
     await mountServingPeer(
@@ -834,14 +834,14 @@ describe("History routes its loader, hook, and retained pages through one answer
       undefined,
     );
     recordNegotiatedHostManifest(TEAM_HOST_ID, {
-      "epic.listTasks": { major: 1, minor: 6 },
+      "epic.listTasks": { major: 1, minor: 11 },
       "epic.localHistory.read": { major: 1, minor: 0 },
-      "epic.getTaskContexts": { major: 1, minor: 4 },
+      "epic.getTaskContexts": { major: 1, minor: 5 },
       "worktree.listAllForHost": { major: 1, minor: 7 },
       "epic.batchDelete": { major: 1, minor: 1 },
     });
     recordNegotiatedHostManifest(POOL_HOST_ID, {
-      "epic.listTasks": { major: 1, minor: 6 },
+      "epic.listTasks": { major: 1, minor: 11 },
       "epic.batchDelete": { major: 1, minor: 1 },
     });
     const authority = await mountServingPeer(
@@ -940,14 +940,14 @@ describe("History routes its loader, hook, and retained pages through one answer
       undefined,
     );
     recordNegotiatedHostManifest(TEAM_HOST_ID, {
-      "epic.listTasks": { major: 1, minor: 6 },
+      "epic.listTasks": { major: 1, minor: 11 },
       "epic.localHistory.read": { major: 1, minor: 0 },
-      "epic.getTaskContexts": { major: 1, minor: 4 },
+      "epic.getTaskContexts": { major: 1, minor: 5 },
       "worktree.listAllForHost": { major: 1, minor: 7 },
       "epic.batchDelete": { major: 1, minor: 1 },
     });
     recordNegotiatedHostManifest(POOL_HOST_ID, {
-      "epic.listTasks": { major: 1, minor: 6 },
+      "epic.listTasks": { major: 1, minor: 11 },
       "epic.batchDelete": { major: 1, minor: 1 },
     });
     const authority = await mountServingPeer(

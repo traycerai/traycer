@@ -22,6 +22,7 @@ export {
   type CanvasPage,
   type ScreenArea,
 } from "@/lib/canvas-page";
+export { setNativeClipboardTextRead } from "@/lib/native-clipboard";
 export { setNativeCompositionEnd } from "@/lib/native-composition";
 export {
   hostRpcRegistry,

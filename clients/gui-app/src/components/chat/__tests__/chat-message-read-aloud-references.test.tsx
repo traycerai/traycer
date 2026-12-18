@@ -56,7 +56,6 @@ vi.mock("@/lib/epic-selectors", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/epic-selectors")>()),
   useEpicArtifactRecords: () => epic.records,
   useOpenEpicId: () => "epic-1",
-  useEpicChatHarnessId: () => null,
 }));
 
 import { AssistantMessageBody } from "@/components/chat/chat-message-assistant-body";

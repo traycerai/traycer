@@ -24,6 +24,14 @@ type CliRun = {
 };
 
 function runCli(home: string, args: readonly string[]): Promise<CliRun> {
+  return runCliWithEnv(home, args, {});
+}
+
+function runCliWithEnv(
+  home: string,
+  args: readonly string[],
+  extraEnv: Readonly<Record<string, string>>,
+): Promise<CliRun> {
   // `BUN_RUNTIME_TRANSPILER_CACHE_PATH=0`: Bun's own transpiler cache would
   // otherwise land under the temp HOME (Library/Caches/bun) - the runtime's
   // write, not Traycer's, and it would hide a real one in the tree diff.
@@ -32,9 +40,13 @@ function runCli(home: string, args: readonly string[]): Promise<CliRun> {
     HOME: home,
     USERPROFILE: home,
     BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
+    ...extraEnv,
   };
   delete env.TRAYCER_DATA_DIR;
   delete env.TRAYCER_AGENT_CLI_SURFACE;
+  // A runner that is itself a sandbox carries the mark, and the mark ends the
+  // client's lookup before it reads the location record.
+  delete env.TRAYCER_SANDBOX;
   return new Promise((resolve, reject) => {
     const child = spawn("bun", [INDEX_PATH, ...args], {
       env,
@@ -159,7 +171,9 @@ describe.skipIf(SKIP)(
       writeFileSync(join(bootstrap, "location.json"), "{ not valid json");
       const before = listTree(home);
 
-      const result = await runCli(home, ["data", "status", "--json"]);
+      const result = await runCliWithEnv(home, ["data", "status", "--json"], {
+        TRAYCER_CLI_SENTRY_DSN: "https://public@sentry.invalid/1",
+      });
 
       expect(result.code, result.stderr).toBe(0);
       const envelope = singleEnvelope(result.stdout);

@@ -28,3 +28,4 @@ export * from "./status-subscribe";
 export * from "./artifact-subscribe";
 export * from "./canvas-subscribe";
 export * from "./lane-unaries";
+export * from "./create-intent-subscribe";

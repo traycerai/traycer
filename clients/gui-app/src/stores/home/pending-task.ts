@@ -1,4 +1,5 @@
 import type { AccountContext } from "@traycer/protocol/common/schemas";
+import type { EpicCreateIntentStep } from "@traycer/protocol/host/epic/unary-schemas";
 import type { RequestOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { NewChatLaunch } from "@/lib/epics/new-chat-prestart";
 import type { EpicExistenceVerdict } from "@/lib/epics/epic-existence-poll";
@@ -649,8 +650,40 @@ export class PendingTask {
     this.issued = null;
   }
 
+  /**
+   * The host accepted a durable create intent that is still waiting on a
+   * service, commit, or sign-in: keep the issued IDs and request intact for
+   * Retry without marking anything unmade.
+   */
+  pendingIntent(attempt: DraftSubmissionAttempt, message: string): void {
+    if (this.attempt !== attempt) return;
+    this.view.setState({ deliveryError: message });
+  }
+
+  /**
+   * A durable create intent ended before committing a task and chat
+   * (`task-refused` or `abandoned`): nothing exists under these IDs.
+   */
+  terminalIntentFailure(
+    attempt: DraftSubmissionAttempt,
+    step: Extract<EpicCreateIntentStep, { kind: "task-refused" | "abandoned" }>,
+  ): void {
+    if (this.attempt !== attempt) return;
+    this.madeNothing(attempt);
+    this.view.setState({ deliveryError: step.message });
+  }
+
   refused(attempt: DraftSubmissionAttempt, kind: string): void {
     if (this.attempt !== attempt) return;
+    if (kind === "mismatch") {
+      // These IDs belong to the original. Return follow-ups without making
+      // the edited request eligible for Retry or another automatic handoff.
+      this.issued = null;
+      this.giveBack(false);
+      this.unmade = null;
+      this.hide();
+      return;
+    }
     this.madeNothing(attempt);
     if (kind === "missing-attachment-bytes")
       this.view.setState({ imageError: "Couldn’t deliver the images." });

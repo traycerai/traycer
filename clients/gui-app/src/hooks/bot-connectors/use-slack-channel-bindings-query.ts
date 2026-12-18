@@ -1,52 +1,56 @@
+import { useLayoutEffect, useRef } from "react";
 import {
-  queryOptions,
   useQuery,
+  useQueryClient,
   type UseQueryResult,
 } from "@tanstack/react-query";
 import type {
-  ConnectorBindingRead,
+  ConnectorBindingDetails,
   ConnectorBotKey,
 } from "@traycer/protocol/environment/connector-bot-settings";
 import {
-  retryBotConnectorRead,
-  sendBotConnectorRead,
+  BotConnectorSettingsError,
+  refreshBotConnectorReads,
   useBotConnectorViewer,
-  type BotConnectorViewer,
-} from "@/hooks/bot-connectors/bot-connector-settings-read";
-import { signInReadMeta } from "@/lib/auth/sign-in-moves";
-import { botConnectorQueryKeys } from "@/lib/query-keys";
-
-function botBindingsQueryOptions(
-  viewer: BotConnectorViewer,
-  bot: ConnectorBotKey,
-  enabled: boolean,
-) {
-  const { userId } = viewer;
-  return queryOptions<ReadonlyArray<ConnectorBindingRead>>({
-    queryKey: botConnectorQueryKeys.bindings(viewer, bot),
-    meta: signInReadMeta(userId, null),
-    queryFn: async () =>
-      (await sendBotConnectorRead(viewer, { op: "bindings.list", bot }))
-        .bindings,
-    enabled: enabled && viewer.ready,
-    retry: retryBotConnectorRead,
-  });
-}
+} from "./bot-connector-settings-read";
+import { botBindingsQueryOptions } from "@/hooks/bot-triggers/use-bot-connector-bindings";
 
 /**
  * The bot's Slack channel bindings, read while Slack is connected. The query
  * holds the bot's whole binding list under the key Triggers shares, so a
  * write on either section refreshes both; this view selects the Slack rows.
- * The server answers only the environment's current install's rows, so a
- * row of an install that has been replaced never reaches here.
+ * The channels read can switch workspaces before the shared binding list
+ * refreshes. Do not offer the old workspace's rows under the new install.
  */
 export function useSlackChannelBindingsQuery(
   bot: ConnectorBotKey,
-  connected: boolean,
-): UseQueryResult<ReadonlyArray<ConnectorBindingRead>> {
+  installKey: string | null,
+): UseQueryResult<ReadonlyArray<ConnectorBindingDetails>> {
+  const client = useQueryClient();
+  const options = botBindingsQueryOptions(
+    useBotConnectorViewer(),
+    bot,
+    installKey !== null,
+  );
+  const { queryKey } = options;
+  const previous = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    if (installKey === null) return;
+    const last = previous.current;
+    previous.current = installKey;
+    // An empty list has no install key to compare. Cancel any read started
+    // under the old workspace before requesting the new workspace's rules.
+    if (last !== null && last !== installKey)
+      void refreshBotConnectorReads(client, { queryKey, exact: true });
+  }, [client, installKey, queryKey]);
   return useQuery({
-    ...botBindingsQueryOptions(useBotConnectorViewer(), bot, connected),
-    select: (bindings) =>
-      bindings.filter((binding) => binding.provider === "slack"),
+    ...options,
+    select: ({ bindings }) => {
+      if (installKey === null) return [];
+      const rows = bindings.filter((binding) => binding.provider === "slack");
+      if (rows.some((binding) => binding.installKey !== installKey))
+        throw new BotConnectorSettingsError({ kind: "unavailable" });
+      return rows;
+    },
   });
 }

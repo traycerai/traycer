@@ -20,6 +20,7 @@ import {
   useLandingSendStamps,
 } from "@/lib/persist/landing-sends-port";
 import { SandboxRetryApplyingButton } from "@/components/sandboxes/sandbox-retry-applying-button";
+import { SandboxCapacityWait } from "@/components/hosts/sandbox-capacity-wait";
 import { SandboxOperationFailure } from "@/components/hosts/sandbox-operation-failure";
 import { unnamedTeamCreditsRanOut } from "@/components/hosts/sandbox-card-model";
 import {
@@ -32,9 +33,8 @@ import { useStageFallbackHostLine } from "@/hooks/sandboxes/use-stage-fallback-h
 import { useSandboxSettingsStatus } from "@/hooks/sandboxes/use-sandbox-settings-status";
 import {
   sandboxSettingsFailureLine,
-  sandboxSettingsFailed,
-  sandboxSettingsEvidence,
   sandboxSettingsStepsLine,
+  type SandboxSettingsSteps,
 } from "@traycer/protocol/host/sandbox-settings";
 import {
   use,
@@ -67,13 +67,14 @@ import { desktopUndeliveredSends } from "@/lib/persist/undelivered-sends-port";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { OpencodeLine } from "@traycer/protocol/common/opencode-line";
 import { useChatSessionHandleForContainer } from "@/lib/registries/chat-session-registry";
-import type {
-  ChatSessionState,
-  ChatSessionStoreHandle,
+import {
+  effectiveChatAccessVerdict,
+  type ChatSessionState,
+  type ChatSessionStoreHandle,
 } from "@/stores/chats/chat-session-store";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import type { HostSandboxState } from "@traycer/protocol/host/host-status";
-import type { CreateChatResponseV12 } from "@traycer/protocol/host/epic/unary-schemas";
+import type { CreateChatResponseV17 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
 import type { ProviderProfile } from "@traycer/protocol/host/provider-schemas";
 import {
@@ -158,7 +159,10 @@ import {
   recordStoppedSandboxSend,
 } from "@/stores/sandboxes/stopped-sandbox-send-receipt-store";
 import { startSandboxWake } from "@/lib/sandboxes/sandbox-wake";
-import type { SandboxWakeOutcome } from "@traycer-clients/shared/host-client/sandbox-control";
+import {
+  sandboxCapacityWait,
+  type SandboxWakeOutcome,
+} from "@traycer-clients/shared/host-client/sandbox-control";
 import type { StageConfiguration } from "@/lib/sandboxes/sandbox-stage-model";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 import {
@@ -244,7 +248,10 @@ import {
   DETAILS,
   teamCreditsRanOutLine,
 } from "@/lib/sandboxes/sandbox-strings";
-import { sandboxSupportReference } from "@traycer/protocol/host/sandbox-control";
+import {
+  SANDBOX_CAPACITY_WAIT_CANCELLED,
+  sandboxSupportReference,
+} from "@traycer/protocol/host/sandbox-control";
 import { sandboxMutationKeys } from "@/lib/query-keys";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { CommandPaletteRouterContext } from "@/components/command-palette/command-palette-context";
@@ -257,9 +264,16 @@ import {
 } from "@/lib/reportable-error-toast";
 import {
   chatPowersNotice,
+  conflictChatNotice,
+  conflictReportContext,
+  unavailableAccessNotice,
+  unavailableAccessReportContext,
   uncheckedReportContext,
 } from "@/lib/bots-in-tasks/chat-powers";
-import { CHAT_NOT_CHECKED_CODE } from "@traycer/protocol/host/agent/gui/subscribe";
+import {
+  CHAT_KIND_CONFLICT_CODE,
+  CHAT_NOT_CHECKED_CODE,
+} from "@traycer/protocol/host/agent/gui/subscribe";
 import { AGENT_CHAT_NOTICE } from "@/components/epic-canvas/renderers/chat-tile-lower-surfaces";
 import {
   hostRunsOlderTraycer,
@@ -1045,6 +1059,14 @@ function PendingSendDelivery(
     sandbox.environment,
     props.chatLineReady,
   );
+  // Preparation can outlive the settings read, the connection or this row.
+  const liveSettings = useRef<(() => boolean) | null>(null);
+  useLayoutEffect(() => {
+    liveSettings.current = client === null ? null : sandbox.settingsCurrent;
+    return () => {
+      liveSettings.current = null;
+    };
+  }, [client, sandbox.settingsCurrent]);
   const event = sandboxObservation(stageBlocker(stage), environment);
   const plan = transitionPendingSend(
     pendingSendState(send, stageBlocker(stage)),
@@ -1075,7 +1097,15 @@ function PendingSendDelivery(
     );
     if (resolved === null || executePendingStageDecision(resolved, runner))
       return;
+    function settingsCurrent(latest: StagedSandbox): boolean {
+      return (
+        latest.clientRequestId === stage.clientRequestId &&
+        latest.createdSandboxId === stage.createdSandboxId &&
+        liveSettings.current?.() === true
+      );
+    }
     executePendingReadiness({
+      settingsCurrent,
       decision: resolved.decision,
       send: resolved.send,
       stage: resolved.stage,
@@ -1226,6 +1256,7 @@ function executePendingStageDecision(
 /** Executes the query and preparation effects after the owner checked identity and mailbox. */
 function executePendingReadiness(input: {
   readonly decision: PendingSendTransition;
+  readonly settingsCurrent: (latest: StagedSandbox) => boolean;
   readonly send: PendingSandboxSend;
   readonly stage: StagedSandbox;
   readonly client: HostClient<HostRpcRegistry> | null;
@@ -1255,6 +1286,7 @@ function executePendingReadiness(input: {
   clearPendingSandboxFailure(surfaceKey);
   preparePendingReadySend({
     send,
+    settingsCurrent: input.settingsCurrent,
     stage: current,
     client,
     prepareFixFile: input.prepareFixFile,
@@ -1268,6 +1300,7 @@ function executePendingReadiness(input: {
 /** Executes preparation against the same destination observation the kernel authorized. */
 function preparePendingReadySend(input: {
   readonly send: PendingSandboxSend;
+  readonly settingsCurrent: (latest: StagedSandbox) => boolean;
   readonly stage: StagedSandbox;
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly prepareFixFile: PrepareSetupFixFile;
@@ -1294,6 +1327,7 @@ function preparePendingReadySend(input: {
   if (hostId === null) return;
   if (send.request.kind === "fork")
     deliverPendingFork({
+      settingsCurrent: input.settingsCurrent,
       send,
       request: send.request,
       stage,
@@ -1304,6 +1338,7 @@ function preparePendingReadySend(input: {
   else if (client !== null)
     prepareAndDeliverSend({
       send,
+      settingsCurrent: input.settingsCurrent,
       hostId,
       client,
       settings,
@@ -1593,6 +1628,14 @@ function stageBlocker(stage: StagedSandbox | null): PendingSendBlocker {
   }
 }
 
+function stageWakeCancelled(stage: StagedSandbox | null): boolean {
+  const failure = stage?.failure;
+  return (
+    failure?.kind === "failed" &&
+    failure.failureCode === SANDBOX_CAPACITY_WAIT_CANCELLED
+  );
+}
+
 function stageRestedAt(
   stage: StagedSandbox | null,
   rowState: HostSandboxState | null,
@@ -1615,6 +1658,7 @@ function useWatchedSandboxRow(
   readonly ready: boolean;
   readonly refetch: () => Promise<unknown>;
   readonly environment: PendingSendFacts;
+  readonly settingsCurrent: () => boolean;
   readonly rowState: HostSandboxState | null;
 } {
   const stage = readStagedSandbox(surfaceKey) ?? send?.stopStage ?? null;
@@ -1634,6 +1678,7 @@ function useWatchedSandboxRow(
     stageCurrent: stage?.phase === "handoff",
     wakeInFlight: stagedRunActive(surfaceKey),
     stageRested: stageRestedAt(stage, rowState),
+    wakeCancelled: stageWakeCancelled(stage),
   });
   const decision =
     send === null
@@ -1680,6 +1725,11 @@ function useWatchedSandboxRow(
     ready: row.ready,
     refetch: row.refetch,
     environment,
+    settingsCurrent: () =>
+      environment.host === "awake" &&
+      !environment.frozen &&
+      environment.settingsReady &&
+      settings.readyNow(),
     rowState,
   };
 }
@@ -1898,6 +1948,7 @@ function isAgentReadinessFailure(failure: StagedSandbox["failure"]): boolean {
  */
 function prepareAndDeliverSend(input: {
   readonly send: PendingSandboxSend;
+  readonly settingsCurrent: (latest: StagedSandbox) => boolean;
   readonly hostId: string;
   readonly client: HostClient<HostRpcRegistry>;
   readonly prepareFixFile: PrepareSetupFixFile;
@@ -1983,6 +2034,7 @@ function prepareAndDeliverSend(input: {
       if (!decision.effects.includes("persist-claim") || latest === null)
         return;
       return deliverPendingSend({
+        settingsCurrent: input.settingsCurrent,
         send,
         stage: latest,
         hostId,
@@ -2175,10 +2227,11 @@ async function contentForHost(
 
 type CreateChatAsync = (
   input: PendingChatMutationInput,
-) => Promise<CreateChatResponseV12>;
+) => Promise<CreateChatResponseV17>;
 
 /** Records the exact chat payload durably before any host request can begin. */
 function deliverPendingSend(input: {
+  readonly settingsCurrent: (latest: StagedSandbox) => boolean;
   readonly send: PendingSandboxSend;
   readonly stage: StagedSandbox;
   readonly hostId: string;
@@ -2189,6 +2242,8 @@ function deliverPendingSend(input: {
 }): void {
   const { send, hostId, settings } = input;
   if (send.request.kind !== "chat" && send.request.kind !== "message") return;
+  // Both the local claim and the desktop proof write synchronously from here.
+  if (!input.settingsCurrent(input.stage)) return;
   claimPendingDispatch(send, input.stage, {
     epicId: send.epicId,
     hostId,
@@ -2231,6 +2286,7 @@ function deliverPendingSend(input: {
 
 /** Fork boundary and destination are fixed in the same durable dispatch claim. */
 function deliverPendingFork(input: {
+  readonly settingsCurrent: (latest: StagedSandbox) => boolean;
   readonly send: PendingSandboxSend;
   readonly request: Extract<PendingSandboxSendRequest, { kind: "fork" }>;
   readonly stage: StagedSandbox;
@@ -2262,6 +2318,7 @@ function deliverPendingFork(input: {
     );
     return;
   }
+  if (!input.settingsCurrent(stage)) return;
   claimPendingDispatch(send, stage, {
     epicId: send.epicId,
     hostId,
@@ -2428,6 +2485,11 @@ function PendingCreateDispatchDriver(props: {
   return null;
 }
 
+function wakeFailureCode(outcome: SandboxWakeOutcome | null) {
+  if (outcome?.kind === "stopped") return outcome.detail;
+  return outcome?.kind === "failed" ? outcome.failureCode : undefined;
+}
+
 const WAKE_BOUNDARY_ATTEMPTS = 3;
 const WAKE_BOUNDARY_RETRY_MS = 2;
 
@@ -2444,6 +2506,11 @@ async function wakeMarkedClaim(
   const boundary = await holdFreshMarkedWakeBoundary(id, reservation);
   if (boundary === null || !reservation()) return "settled";
   const outcome = await claim.wake();
+  if (
+    !reservation() ||
+    readPendingSandboxSend(id)?.observationRequestedAt !== boundary
+  )
+    return "settled";
   if (outcome?.kind === "awake") {
     void refetchRows();
     return "awake";
@@ -2460,7 +2527,7 @@ async function wakeMarkedClaim(
     },
     {
       requestedAt: boundary,
-      failureCode: outcome?.kind === "failed" ? outcome.failureCode : undefined,
+      failureCode: wakeFailureCode(outcome),
     },
   );
   void refetchRows();
@@ -2652,8 +2719,8 @@ function MarkedPendingDispatchDriver(props: {
     retryDue &&
     retryDecision.effects.includes("wake");
   const observed = transitionPendingSend(stored, event, served);
-  // Legacy ends its wake once the row leaves rest or the wake was refused.
-  if (waking && (environment.host !== "resting" || dispatch.blocker === "wake"))
+  // The list can show the queue and its cancellation before the call returns.
+  if (waking && (environment.host === "awake" || dispatch.blocker === "wake"))
     setWaking(false);
   // Polls while the kernel asks, as the legacy lifecycle does.
   const polling = observed.effects.includes("poll");
@@ -2816,7 +2883,7 @@ function PendingMessageDispatchSession(props: {
       epoch: state.connectionEpoch,
       status: state.connectionStatus,
       loaded: state.snapshotLoaded,
-      canAct: state.access?.canAct === true,
+      canAct: effectiveChatAccessVerdict(state).kind === "allowed",
       accepted: state.acceptedActions,
       pending: state.pendingActions,
       messages: state.messages,
@@ -2978,6 +3045,20 @@ function sayChatRefusal(
  */
 function sayChatClosed(code: string, chatKind: ChatTitleKind): void {
   switch (code) {
+    case CHAT_KIND_CONFLICT_CODE:
+      reportableWarningToast(
+        conflictChatNotice(chatKind),
+        undefined,
+        conflictReportContext(chatKind),
+      );
+      return;
+    case "CHAT_ACCESS_UNAVAILABLE":
+      reportableWarningToast(
+        unavailableAccessNotice(chatKind),
+        undefined,
+        unavailableAccessReportContext(chatKind),
+      );
+      return;
     case CHAT_NOT_CHECKED_CODE:
       reportableWarningToast(
         chatPowersNotice("unchecked", chatKind),
@@ -3013,7 +3094,7 @@ function pendingMessageCanDispatch(input: {
   }
   if (
     !state.snapshotLoaded ||
-    state.access?.canAct !== true ||
+    effectiveChatAccessVerdict(state).kind !== "allowed" ||
     send.userId === null ||
     pending
   )
@@ -3074,6 +3155,8 @@ function sandboxEnvironment(
     ...environment,
     observation: row.observation,
     host,
+    waitingForCapacity:
+      row.row !== null && sandboxCapacityWait(row.row) !== null,
     frozen: row.row?.frozen ?? false,
     settingsReady:
       row.row?.guestConfigured !== false && environment.settingsReady,
@@ -3120,7 +3203,7 @@ function usePendingDispatchLifecycle(
   );
   const binding = useHostBinding();
   const queryClient = useQueryClient();
-  const wakeRequested = useRef(false);
+  const wakeRequested = useRef<number | null>(null);
   const [owned, setOwned] = useState(() => ownsPendingSandboxSend(send.id));
   const settings = useSandboxSettingsStatus(row.row);
   useEffect(() => {
@@ -3141,6 +3224,7 @@ function usePendingDispatchLifecycle(
     agentReady: true,
     modelReady: true,
     wakeInFlight: false,
+    wakeCancelled: dispatch.wakeFailureCode === SANDBOX_CAPACITY_WAIT_CANCELLED,
     inFlight: pendingDispatchInFlight(send.id),
   });
   const event = sandboxObservation(dispatch.blocker ?? "none", environment);
@@ -3163,6 +3247,8 @@ function usePendingDispatchLifecycle(
   }, [polling, refetch]);
   useEffect(() => {
     if (!owned) return;
+    if (wakeRequested.current !== send.observationRequestedAt)
+      wakeRequested.current = null;
     const decision = usePendingSandboxSendStore
       .getState()
       .dispatchEvent(
@@ -3175,7 +3261,7 @@ function usePendingDispatchLifecycle(
           ...environment,
           retryAction: "send-again",
           retryObservation: event,
-          wakeInFlight: wakeRequested.current,
+          wakeInFlight: wakeRequested.current !== null,
         },
       );
     if (decision === null) return;
@@ -3194,20 +3280,23 @@ function usePendingDispatchLifecycle(
       decision.effects.includes("remove")
     )
       returnPendingSandboxSend(send.id);
-    if (decision.state.blocker === "wake" || environment.host !== "resting")
-      wakeRequested.current = false;
-    if (!decision.effects.includes("wake") || wakeRequested.current) return;
+    if (decision.state.blocker === "wake" || environment.host === "awake")
+      wakeRequested.current = null;
+    if (!decision.effects.includes("wake") || wakeRequested.current !== null)
+      return;
     const wakeBoundary = usePendingSandboxSendStore
       .getState()
       .holdObservation(send.id, decision);
     if (wakeBoundary === null) return;
-    wakeRequested.current = true;
+    wakeRequested.current = wakeBoundary;
     void startSandboxWake(
       queryClient,
       binding,
       dispatch.input.hostId,
       "send",
     ).then((outcome) => {
+      if (wakeRequested.current !== wakeBoundary) return;
+      if (outcome?.kind !== "awake") wakeRequested.current = null;
       const settled = usePendingSandboxSendStore
         .getState()
         .dispatchEvent(
@@ -3219,8 +3308,7 @@ function usePendingDispatchLifecycle(
             observation: {
               kind: "wake-result",
               requestedAt: wakeBoundary,
-              failureCode:
-                outcome?.kind === "failed" ? outcome.failureCode : undefined,
+              failureCode: wakeFailureCode(outcome),
             },
           },
         );
@@ -3235,6 +3323,7 @@ function usePendingDispatchLifecycle(
     queryClient,
     refetch,
     send.id,
+    send.observationRequestedAt,
     send.retryRequest,
     send.retryHandledId,
   ]);
@@ -3249,7 +3338,7 @@ async function createSandboxChat(
   input: CreateChatMutationInput,
   createChat: CreateChatAsync,
   issueCurrent: PendingChatMutationInput["issueCurrent"],
-): Promise<CreateChatResponseV12> {
+): Promise<CreateChatResponseV17> {
   const { initialMessage, hostId, epicId, chatId } = input;
   const accountId = send.userId;
   const drafts = send.draftDeliveries;
@@ -3303,6 +3392,8 @@ const CHAT_CLOSED_CODES: ReadonlySet<string> = new Set([
   "AGENT_CHAT_READ_ONLY",
   "CHAT_BEING_UPDATED",
   CHAT_NOT_CHECKED_CODE,
+  CHAT_KIND_CONFLICT_CODE,
+  "CHAT_ACCESS_UNAVAILABLE",
 ]);
 
 /** A refusal is definite; every other failed response may have accepted the create. */
@@ -3328,6 +3419,9 @@ function pendingDispatchRefusal(error: unknown): boolean {
     error instanceof HostRpcError &&
     (CHAT_CLOSED_CODES.has(error.code) ||
       error.code === "E_FORK_BOUNDARY_NOT_PUBLISHED" ||
+      error.code === "E_CHAT_KIND_UNSTATED" ||
+      error.code === "E_CHAT_HISTORY_PENDING" ||
+      error.code === "E_CHAT_HISTORY_UNAVAILABLE" ||
       error.code === "removed-by-person")
   );
 }
@@ -3340,6 +3434,13 @@ function sayPendingDispatchRefusal(
   if (error instanceof OlderComputerError) toast.error(error.message);
   else if (error instanceof HostRpcError && CHAT_CLOSED_CODES.has(error.code))
     sayChatClosed(error.code, pendingSendChatKind(send));
+  else if (
+    error instanceof HostRpcError &&
+    (error.code === "E_CHAT_KIND_UNSTATED" ||
+      error.code === "E_CHAT_HISTORY_PENDING" ||
+      error.code === "E_CHAT_HISTORY_UNAVAILABLE")
+  )
+    toastFromHostError(error, "Couldn't fork the conversation.");
   else if (error instanceof HostRpcError && error.code === "removed-by-person")
     toastFromHostError(error, REMOVED_PROFILE_PIN_TEXT);
 }
@@ -3443,7 +3544,7 @@ function refusePendingDispatch(
 function finishDispatchUi(
   send: PendingSandboxSend,
   dispatch: PendingSandboxSendDispatch,
-  response: CreateChatResponseV12,
+  response: CreateChatResponseV17,
   navigateNestedFocus: NavigateNestedFocus,
 ): void {
   if (send.request.kind === "chat") {
@@ -3483,6 +3584,49 @@ function finishDispatchUi(
   });
 }
 
+function pendingDispatchView(
+  send: PendingSandboxSend,
+  dispatch: PendingSandboxSendDispatch,
+  row: PendingSandboxRowFacts,
+  readiness: Pick<PendingSendFacts, "clientReady" | "settingsReady">,
+): {
+  readonly line: PendingSendView["line"];
+  readonly retryable: boolean;
+  readonly capacityWaitSummary: SandboxSummary | null;
+} {
+  const environment = sandboxEnvironment(row, {
+    ...UNKNOWN_PENDING_SEND_FACTS,
+    ...readiness,
+    wakeCancelled: dispatch.wakeFailureCode === SANDBOX_CAPACITY_WAIT_CANCELLED,
+    inFlight: pendingDispatchInFlight(send.id),
+    agentReady: true,
+    modelReady: true,
+  });
+  const stored = pendingSendState(send, "none");
+  const facts = pendingSendFactsFor(send, environment);
+  const { view } = transitionPendingSend(
+    stored,
+    sandboxObservation(dispatch.blocker ?? "none", environment),
+    facts,
+  );
+  // The view can run ahead of the stored record, which is what a Retry asks.
+  const retryable =
+    view.canRetry &&
+    transitionPendingSend(
+      stored,
+      "request-dispatch-retry",
+      facts,
+    ).effects.includes("request-dispatch-retry");
+  return {
+    line: view.line,
+    retryable,
+    capacityWaitSummary:
+      environment.waitingForCapacity && view.line === "waiting"
+        ? row.row
+        : null,
+  };
+}
+
 /**
  * A claimed send. Until the sandbox takes the request, its setup line stays
  * above the message; only a refusal or a failure replaces it with the
@@ -3510,43 +3654,33 @@ function PendingDispatchItem(props: {
   );
   const stage = useStagedSandbox(pendingSendSurfaceKey(props.id));
   if (send === null) return null;
-  const environment = sandboxEnvironment(row, {
-    ...UNKNOWN_PENDING_SEND_FACTS,
-    clientReady: client !== null,
-    settingsReady: settings.ready,
-    inFlight: pendingDispatchInFlight(props.id),
-    agentReady: true,
-    modelReady: true,
-  });
-  const stored = pendingSendState(send, "none");
-  // A marked claim shows what main recorded and serves, as legacy shows its own.
-  const facts = Object.hasOwn(send, "landingSource")
-    ? markedPendingSendFacts(props.id, environment, "served")
-    : pendingSandboxSendFacts(props.id, environment);
-  const { view } = transitionPendingSend(
-    stored,
-    sandboxObservation(props.dispatch.blocker ?? "none", environment),
-    facts,
+  const { line, retryable, capacityWaitSummary } = pendingDispatchView(
+    send,
+    props.dispatch,
+    row,
+    { clientReady: client !== null, settingsReady: settings.ready },
   );
-  // The view can run ahead of the stored record, which is what a Retry asks.
-  const retryable =
-    view.canRetry &&
-    transitionPendingSend(
-      stored,
-      "request-dispatch-retry",
-      facts,
-    ).effects.includes("request-dispatch-retry");
-  if (stage !== null && (view.line === "waiting" || view.line === "creating"))
+  if (capacityWaitSummary !== null)
+    return (
+      <div
+        className="flex w-full flex-col gap-2"
+        data-testid="pending-sandbox-send"
+      >
+        <SandboxCapacityWait summary={capacityWaitSummary} />
+        <PendingSendMessage send={send} />
+      </div>
+    );
+  if (stage !== null && (line === "waiting" || line === "creating"))
     return <PendingStagedSendItem send={send} tabId={props.tabId} />;
   let title: ReactNode;
   if (captureNeedsUpdate) title = CAPTURE_HOST_UPDATE_LINE;
-  else if (view.line === "settings")
-    title = pendingSettingsTitle(row.row, settings.data);
+  else if (line === "settings")
+    title = pendingSettingsTitle(row.row, settings.data, settings.failure);
   else
     title = (
       <PendingDispatchLine
         kind={send.request.kind}
-        line={view.line}
+        line={line}
         row={row.row}
         wakeRefusal={
           stagedWakeRefusalMessage(stage, row.row) ??
@@ -3563,7 +3697,7 @@ function PendingDispatchItem(props: {
         className="flex flex-wrap items-center gap-2 text-ui-xs"
         data-testid="pending-sandbox-dispatch"
       >
-        {STATIONARY_DISPATCH_LINES.has(view.line) ? null : (
+        {STATIONARY_DISPATCH_LINES.has(line) ? null : (
           <AgentSpinningDots
             className={undefined}
             testId={undefined}
@@ -3571,15 +3705,15 @@ function PendingDispatchItem(props: {
           />
         )}
         <span>{title}</span>
-        {view.line === "settings" ? (
-          <PendingDispatchSettingsDetail row={row.row} status={settings.data} />
+        {line === "settings" && settings.failure ? (
+          <PendingDispatchSettingsDetail steps={settings.failure} />
         ) : null}
-        {view.line === "credits" || view.line === "settings" ? (
+        {line === "credits" || line === "settings" ? (
           <PendingDispatchRemedy
             id={props.dispatch.delivery.sandboxId}
             userId={props.userId}
             row={row.row}
-            failure={view.line}
+            failure={line}
           />
         ) : null}
         {retryable ? (
@@ -3635,13 +3769,9 @@ function usePendingCaptureNeedsHostUpdate(input: {
 function pendingSettingsTitle(
   row: SandboxSummary | null,
   status: EnvironmentStatusResponseV11 | undefined,
+  failedSteps: SandboxSettingsSteps | null,
 ): string {
-  if (row === null) return "Applying settings…";
-  if (
-    !sandboxSettingsFailed(status?.items ?? []) &&
-    row.guestConfigured !== false
-  )
-    return "Applying settings…";
+  if (row === null || !failedSteps) return "Applying settings…";
   return sandboxSettingsFailureLine(
     row.displayName,
     status?.principal?.kind === "team" ? status.principal.teamName : "Personal",
@@ -3650,25 +3780,12 @@ function pendingSettingsTitle(
 }
 
 function PendingDispatchSettingsDetail(props: {
-  readonly row: SandboxSummary | null;
-  readonly status: EnvironmentStatusResponseV11 | undefined;
+  readonly steps: SandboxSettingsSteps;
 }): ReactNode {
-  if (
-    !sandboxSettingsFailed(props.status?.items ?? []) &&
-    props.row?.guestConfigured !== false
-  )
-    return null;
   return (
     <div className="flex w-full flex-col gap-1">
       <p>Compute is charged while it is awake.</p>
-      <p>
-        {sandboxSettingsStepsLine(
-          sandboxSettingsEvidence(
-            props.status?.items ?? [],
-            props.row?.guestConfigured ?? null,
-          ),
-        )}
-      </p>
+      <p>{sandboxSettingsStepsLine(props.steps)}</p>
       <p>Your message waits until they apply.</p>
     </div>
   );

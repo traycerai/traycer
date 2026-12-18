@@ -1,3 +1,4 @@
+import { NO_EXCHANGE_PEERS } from "@/components/courier/courier-bot-exchanges";
 import { cleanup, render, screen, within } from "@testing-library/react";
 import { DeliverableResizeObserver } from "@/__tests__/deliverable-resize-observer";
 import userEvent from "@testing-library/user-event";
@@ -90,6 +91,7 @@ function projected(
   segments: ReadonlyArray<MessageSegment>,
 ): ReadonlyArray<MessageSegment> {
   const [row] = projectCourierTranscript({
+    exchangePeers: NO_EXCHANGE_PEERS,
     messages: [{ ...makeMessageAt(1, "assistant", TURN_STARTED_AT), segments }],
     judgingApprovalIds: new Set(),
   });
@@ -156,6 +158,7 @@ function mountBubble(overrides: Partial<BubbleInput>): void {
       userId: "owner-1",
       hostId: "host-1",
       chatKind: "bot",
+      oldHistory: { version: 1, state: "new" },
     }),
   ]);
   const handle = __getOpenEpicRegistryForTests().peek(SCOPE.taskId);

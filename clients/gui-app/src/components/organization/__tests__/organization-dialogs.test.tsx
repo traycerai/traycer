@@ -638,6 +638,33 @@ describe("organization dialogs", () => {
     expect(state.command).not.toHaveBeenCalled();
   });
 
+  it("tells names that differ only by an emoji apart when creating a label, and still blocks one that differs by case and accents", async () => {
+    const user = userEvent.setup();
+    state.view.catalog = [
+      label({ ownerId: "user-1", labelId: "existing", name: "Café 🦋" }),
+    ];
+    state.view.taskLabels = {
+      "task-1": { labels: [], removed: [] },
+    };
+    renderDialog({ kind: "labels", taskId: "task-1", canEdit: true });
+    await user.click(screen.getByRole("button", { name: "Create label" }));
+    const name = screen.getByLabelText("Name");
+    const createButton = screen.getByRole("button", {
+      name: "Create and apply",
+    });
+
+    await user.type(name, "CAFE 🐼");
+
+    expect(screen.queryByText(/You already have a label named/)).toBeNull();
+    expect(createButton.hasAttribute("disabled")).toBe(false);
+
+    await user.clear(name);
+    await user.type(name, "CAFE 🦋");
+
+    expect(screen.getByText(/You already have a label named/)).toBeTruthy();
+    expect(createButton.hasAttribute("disabled")).toBe(true);
+  });
+
   describe("a label named like a system label", () => {
     async function openLabelEditor(name: string): Promise<UserEvent> {
       const user = userEvent.setup();

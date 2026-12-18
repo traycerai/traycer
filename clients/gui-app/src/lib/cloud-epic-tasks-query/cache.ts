@@ -9,6 +9,7 @@ import {
 } from "@/lib/query/subscribe-to-query-family";
 import type {
   GetTaskContextsResponse,
+  ListPinnedTasksResponse,
   ListTaskLight,
   ListTasksResponse,
   TaskContextResult,
@@ -20,7 +21,7 @@ import {
 } from "@/stores/epics/cloud-epic-tasks-pages-store";
 import {
   isCloudEpicTasksQueryKey,
-  isCurrentTasksPinTailQueryKey,
+  isEpicListPinnedQueryKey,
   isEpicPinReadingQueryKey,
   isEpicTaskContextsQueryKey,
   queryKeys,
@@ -36,6 +37,7 @@ import {
   setEpicLocalHomeInCloudTasksResponse,
   setEpicPinnedInCloudTasksResponse,
 } from "@/lib/cloud-epic-tasks-query/response-patches";
+import { taskListRequestByAnswer } from "@/lib/epics/host-task-reads";
 import {
   taskOwningTeamId,
   tasksIncludeTeamTask,
@@ -57,7 +59,6 @@ export async function restartCurrentTasksPinReads(
   scope: CloudEpicTasksCacheScope,
 ): Promise<void> {
   const matchesScope = (query: Query): boolean =>
-    currentTasksPinTailQueryKeyMatchesScope(query.queryKey, scope) ||
     epicPinReadingQueryKeyMatchesScope(query.queryKey, scope);
   await queryClient.cancelQueries(
     { predicate: matchesScope },
@@ -89,8 +90,7 @@ export function removeDeletedEpicsFromCloudTaskCaches(
     predicate: (query) =>
       cloudEpicTasksQueryKeyMatchesScope(query.queryKey, scope) ||
       cloudEpicTasksLastKnownQueryKeyMatchesScope(query.queryKey, scope) ||
-      epicPinReadingQueryKeyMatchesScope(query.queryKey, scope) ||
-      currentTasksPinTailQueryKeyMatchesScope(query.queryKey, scope),
+      epicPinReadingQueryKeyMatchesScope(query.queryKey, scope),
   })) {
     if (response === undefined) continue;
     const next = removeDeletedEpicsFromCloudTasksResponse(
@@ -276,8 +276,7 @@ export function readEpicTitlesFromCloudTaskCaches(
   for (const [, response] of queryClient.getQueriesData<ListTasksResponse>({
     predicate: (query) =>
       cloudEpicTasksQueryKeyMatchesScope(query.queryKey, scope) ||
-      epicPinReadingQueryKeyMatchesScope(query.queryKey, scope) ||
-      currentTasksPinTailQueryKeyMatchesScope(query.queryKey, scope),
+      epicPinReadingQueryKeyMatchesScope(query.queryKey, scope),
   })) {
     if (response === undefined) continue;
     for (const task of response.tasks) {
@@ -308,8 +307,7 @@ export function subscribeToCloudTaskListCaches(
     queryClient,
     (queryKey) =>
       cloudEpicTasksQueryKeyMatchesScope(queryKey, scope) ||
-      epicPinReadingQueryKeyMatchesScope(queryKey, scope) ||
-      currentTasksPinTailQueryKeyMatchesScope(queryKey, scope),
+      epicPinReadingQueryKeyMatchesScope(queryKey, scope),
     onChange,
   );
 }
@@ -327,8 +325,7 @@ export function readEpicOwningTeamIdFromCloudTaskCaches(
   for (const [, response] of queryClient.getQueriesData<ListTasksResponse>({
     predicate: (query) =>
       cloudEpicTasksQueryKeyMatchesScope(query.queryKey, scope) ||
-      epicPinReadingQueryKeyMatchesScope(query.queryKey, scope) ||
-      currentTasksPinTailQueryKeyMatchesScope(query.queryKey, scope),
+      epicPinReadingQueryKeyMatchesScope(query.queryKey, scope),
   })) {
     if (response === undefined) continue;
     const task = response.tasks.find(
@@ -352,8 +349,7 @@ export function cloudTaskCachesIncludeTeamTask(
     .getQueriesData<ListTasksResponse>({
       predicate: (query) =>
         cloudEpicTasksQueryKeyMatchesScope(query.queryKey, scope) ||
-        epicPinReadingQueryKeyMatchesScope(query.queryKey, scope) ||
-        currentTasksPinTailQueryKeyMatchesScope(query.queryKey, scope),
+        epicPinReadingQueryKeyMatchesScope(query.queryKey, scope),
     })
     .some(
       ([, response]) =>
@@ -375,18 +371,26 @@ export function updateEpicTitleInCloudTaskCaches(
   ] of queryClient.getQueriesData<ListTasksResponse>({
     predicate: (query) =>
       cloudEpicTasksQueryKeyMatchesScope(query.queryKey, scope) ||
-      epicPinReadingQueryKeyMatchesScope(query.queryKey, scope) ||
-      currentTasksPinTailQueryKeyMatchesScope(query.queryKey, scope),
+      epicPinReadingQueryKeyMatchesScope(query.queryKey, scope),
   })) {
     if (response === undefined) continue;
-    const next = updateEpicTitleInCloudTasksResponse(
-      response,
-      epicId,
-      normalizedTitle,
-    );
+    const next = updateEpicTitleInTasksList(response, epicId, normalizedTitle);
     if (next === response) continue;
     queryClient.setQueryData<ListTasksResponse>(queryKey, next);
   }
+  // `epic.listPinned` is account-wide and `staleTime: Infinity`: a rename sent
+  // to the task's session host can update a task listed on the pool or another
+  // serving computer, so patch every serving tier's entry for this viewer.
+  patchMatchingQueries(
+    queryClient,
+    (query) =>
+      epicListPinnedQueryKeyMatchesScope(query.queryKey, {
+        hostId: null,
+        userId: scope.userId,
+      }),
+    (response: ListPinnedTasksResponse) =>
+      updateEpicTitleInTasksList(response, epicId, normalizedTitle),
+  );
   // Batch-title entries (`epic.getTaskContexts`) are a second copy of the same
   // ListTaskLight rows. Patch them in the same write so rename never leaves a
   // stale owner chip in Settings ▸ Worktrees.
@@ -447,6 +451,10 @@ export function updateEpicTitleInTaskContextsCaches(
       normalizedTitle,
     );
     if (next === response) continue;
+    // A live session reapplies its title on every older host answer. Without
+    // the original request the task list would ask again after each patch.
+    const request = taskListRequestByAnswer.get(response);
+    if (request !== undefined) taskListRequestByAnswer.set(next, request);
     queryClient.setQueryData<GetTaskContextsResponse>(queryKey, next);
   }
 }
@@ -542,7 +550,6 @@ function holdsTaskIds(
   return (
     cloudEpicTasksQueryKeyMatchesScope(queryKey, scope) ||
     epicPinReadingQueryKeyMatchesScope(queryKey, scope) ||
-    currentTasksPinTailQueryKeyMatchesScope(queryKey, scope) ||
     epicTaskContextsQueryKeyMatchesScope(queryKey, scope)
   );
 }
@@ -555,8 +562,7 @@ function scanHeldTaskIds(
   for (const [, response] of queryClient.getQueriesData<ListTasksResponse>({
     predicate: (query) =>
       cloudEpicTasksQueryKeyMatchesScope(query.queryKey, scope) ||
-      epicPinReadingQueryKeyMatchesScope(query.queryKey, scope) ||
-      currentTasksPinTailQueryKeyMatchesScope(query.queryKey, scope),
+      epicPinReadingQueryKeyMatchesScope(query.queryKey, scope),
   })) {
     if (response === undefined) continue;
     for (const task of response.tasks) {
@@ -671,8 +677,7 @@ export function setEpicPinnedInCloudTaskCaches(
     // SUCCESSFUL write, and `staleTime: Infinity` meant nothing refetched it.
     (query) =>
       cloudEpicTasksQueryKeyMatchesScope(query.queryKey, scope) ||
-      epicPinReadingQueryKeyMatchesScope(query.queryKey, scope) ||
-      currentTasksPinTailQueryKeyMatchesScope(query.queryKey, scope),
+      epicPinReadingQueryKeyMatchesScope(query.queryKey, scope),
     (response: ListTasksResponse) =>
       setEpicPinnedInCloudTasksResponse(response, epicId, pinned),
   );
@@ -804,17 +809,6 @@ export function cloudEpicTasksQueryKeyMatchesScope(
   );
 }
 
-export function currentTasksPinTailQueryKeyMatchesScope(
-  queryKey: readonly unknown[],
-  scope: CloudEpicTasksCacheScope,
-): boolean {
-  return (
-    isCurrentTasksPinTailQueryKey(queryKey) &&
-    (scope.hostId === null || queryKey[1] === scope.hostId) &&
-    queryKey[3] === scope.userId
-  );
-}
-
 function cloudEpicTasksLastKnownQueryKeyMatchesScope(
   queryKey: readonly unknown[],
   scope: CloudEpicTasksCacheScope,
@@ -856,11 +850,24 @@ export function epicTaskContextsQueryKeyMatchesScope(
   );
 }
 
-function updateEpicTitleInCloudTasksResponse(
-  response: ListTasksResponse,
-  epicId: string,
-  title: string,
-): ListTasksResponse {
+/**
+ * Scope match for `epic.listPinned` keys:
+ * `["host", servingHostId, "epic.listPinned", params, userId]`.
+ */
+export function epicListPinnedQueryKeyMatchesScope(
+  queryKey: readonly unknown[],
+  scope: CloudEpicTasksCacheScope,
+): boolean {
+  return (
+    isEpicListPinnedQueryKey(queryKey) &&
+    (scope.hostId === null || queryKey[1] === scope.hostId) &&
+    queryKey[4] === scope.userId
+  );
+}
+
+function updateEpicTitleInTasksList<
+  TResponse extends { readonly tasks: readonly ListTaskLight[] },
+>(response: TResponse, epicId: string, title: string): TResponse {
   const tasks = response.tasks.map((task) => {
     const next = updateEpicTitleInListTaskLight(task, epicId, title);
     return next ?? task;

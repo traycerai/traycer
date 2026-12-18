@@ -8,14 +8,28 @@ import { createHash } from "node:crypto";
 import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createEpicRequestSchemaV13 } from "@traycer/protocol/host/epic/unary-schemas";
+import {
+  createEpicRequestSchemaV13,
+  type EpicCreateIntentStep,
+} from "@traycer/protocol/host/epic/unary-schemas";
+import {
+  clientFrameSchema,
+  type SchemaVersion,
+} from "@traycer/protocol/framework";
+import {
+  SERVES_EVERY_INSTALLED_MAJOR,
+  splitConnectionManifest,
+} from "@traycer/protocol/framework/capability-manifest";
+import { getLatestContract } from "@traycer/protocol/framework/versioned-rpc";
+import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-floor";
+import { hostRpcRegistry } from "@traycer/protocol/host/registry";
 import { chatRunSettingsSchema } from "@traycer/protocol/persistence/epic/foundation";
 import {
   markMayHaveReachedHost,
   markNeverSent,
   mayHaveReachedHost,
 } from "@traycer/protocol/host-transport/remote/rpc-types";
-import type { IWebSocketFactory } from "../../../../shared/host-transport/ws-factory";
+import type { WebSocketLike } from "../../../../shared/host-transport/ws-factory";
 import { buildTaskCreateCommand } from "../task-create";
 import { resolveHostAuth } from "../../internal/host-auth";
 import {
@@ -31,7 +45,8 @@ import {
 } from "../../../../shared/host-transport/host-messenger";
 import { RetryEpisodeOutcomeUnknownError } from "../../../../shared/host-transport/retrying-messenger";
 import { CLI_ERROR_CODES, CliError } from "../../runner/errors";
-import type { CommandContext } from "../../runner/runner";
+import { runCommandWithExit, type CommandContext } from "../../runner/runner";
+import * as stdWrite from "../../runner/std-write";
 import { noopLogger } from "../../logger";
 import type { HostTokenTable } from "../../../../shared/auth/host-token-store";
 import {
@@ -82,6 +97,9 @@ vi.mock("../../internal/host-rpc", async (importOriginal) => {
 });
 
 const socketRequest = vi.hoisted(() => vi.fn());
+const liveHostSocket = vi.hoisted(() => ({
+  create: null as null | (() => WebSocketLike),
+}));
 
 vi.mock(
   "../../../../shared/host-transport/ws-rpc-client",
@@ -90,62 +108,78 @@ vi.mock(
       await importOriginal<
         typeof import("../../../../shared/host-transport/ws-rpc-client")
       >();
+    class StubWsRpcClient {
+      private readonly live: InstanceType<typeof actual.WsRpcClient> | null;
+      constructor(
+        private readonly options: ConstructorParameters<
+          typeof actual.WsRpcClient
+        >[0],
+      ) {
+        this.live =
+          liveHostSocket.create === null
+            ? null
+            : new actual.WsRpcClient(options);
+      }
+      // A real client has written the request frame before any failure that
+      // may have reached the host: a send that was acknowledged by no
+      // answer, or whose end carries the host's mark. The stub writes that
+      // one frame, through the factory it was given, before it rejects as
+      // it always did. A refusal before the request is written writes none.
+      request = async (
+        ...args: Parameters<InstanceType<typeof actual.WsRpcClient>["request"]>
+      ): Promise<unknown> => {
+        if (this.live !== null) return this.live.request(...args);
+        try {
+          return await socketRequest(...args);
+        } catch (error) {
+          if (
+            mayHaveReachedHost(error) ||
+            (error instanceof RetryableTransportError &&
+              error.replaySafetyFromKey)
+          )
+            this.options.webSocketFactory
+              .create("ws://127.0.0.1:9/rpc", "interactive")
+              .send(
+                JSON.stringify({
+                  kind: "request",
+                  requestId: "req-a",
+                  method: "epic.create",
+                  schemaVersion: 1,
+                  params: {},
+                }),
+              );
+          throw error;
+        }
+      };
+      // The CLI finally calls this after every real send. A missing method
+      // throws and replaces the call's result.
+      releaseIdleLocalSessions(): void {
+        this.live?.releaseIdleLocalSessions();
+      }
+    }
     return {
       ...actual,
-      WsRpcClient: class {
-        constructor(
-          private readonly options: {
-            readonly webSocketFactory: IWebSocketFactory;
-          },
-        ) {}
-        // A real client has written the request frame before any failure that
-        // may have reached the host: a send that was acknowledged by no
-        // answer, or whose end carries the host's mark. The stub writes that
-        // one frame, through the factory it was given, before it rejects as
-        // it always did. A refusal before the request is written writes none.
-        request = async (...args: unknown[]): Promise<unknown> => {
-          try {
-            return await socketRequest(...args);
-          } catch (error) {
-            if (
-              mayHaveReachedHost(error) ||
-              (error instanceof RetryableTransportError &&
-                error.replaySafetyFromKey)
-            )
-              this.options.webSocketFactory
-                .create("ws://127.0.0.1:9/rpc", "interactive")
-                .send(
-                  JSON.stringify({
-                    kind: "request",
-                    requestId: "req-a",
-                    method: "epic.create",
-                    schemaVersion: 1,
-                    params: {},
-                  }),
-                );
-            throw error;
-          }
-        };
-        // The CLI finally calls this after every real send. A missing method
-        // throws and replaces the call's result.
-        releaseIdleLocalSessions(): void {}
-      },
+      WsRpcClient: StubWsRpcClient,
     };
   },
 );
 
-// The socket the stub client's frame is written to: it keeps nothing.
+// The socket the stub client's frame is written to: it keeps nothing, unless a
+// case installs a live host socket for the real WsRpcClient.
 vi.mock("../../../../shared/host-transport/whatwg-ws-factory", () => {
   const factory = () => ({
-    create: () => ({
-      onopen: null,
-      onmessage: null,
-      onerror: null,
-      onclose: null,
-      dialStarted: Promise.resolve(),
-      send: () => undefined,
-      close: () => undefined,
-    }),
+    create: (): WebSocketLike =>
+      liveHostSocket.create !== null
+        ? liveHostSocket.create()
+        : {
+            onopen: null,
+            onmessage: null,
+            onerror: null,
+            onclose: null,
+            dialStarted: Promise.resolve(),
+            send: () => undefined,
+            close: () => undefined,
+          },
   });
   return {
     createWhatwgWebSocketFactory: factory,
@@ -422,6 +456,7 @@ afterEach(async () => {
   vi.clearAllMocks();
   // A one-attempt send leaves a queued socket answer unread.
   socketRequest.mockReset();
+  liveHostSocket.create = null;
   storeRotate.mockReset();
   landed.credentials = null;
   await rm(keysDir.current, { recursive: true, force: true });
@@ -527,6 +562,105 @@ describe("task create: the request", () => {
   it("writes no key record without --idempotency-key", async () => {
     await run({});
     expect(await recordFiles()).toEqual([]);
+  });
+
+  it("creates the Task and reports its ids against a host serving the latest epic.create minor", async () => {
+    const send = realSend.call;
+    if (send === null) throw new Error("real send path not captured");
+    rpcMock.mockImplementation(send);
+    const latestCreate = getLatestContract(
+      hostRpcRegistry["epic.create"],
+      undefined,
+    );
+    const served = splitConnectionManifest(
+      hostRpcRegistry,
+      RELEASED_FLOOR_METHOD_NAMES,
+      SERVES_EVERY_INSTALLED_MAJOR,
+    );
+    let negotiatedCreateVersion: SchemaVersion | null = null;
+    let createdTaskId = "";
+    let createdAgentId = "";
+    liveHostSocket.create = (): WebSocketLike => {
+      const socket: WebSocketLike = {
+        onopen: null,
+        onmessage: null,
+        onerror: null,
+        onclose: null,
+        dialStarted: Promise.resolve(),
+        close: () => undefined,
+        send: (raw: string) => {
+          const frame = clientFrameSchema.parse(JSON.parse(raw));
+          if (frame.kind === "open") {
+            queueMicrotask(() => {
+              socket.onmessage?.({
+                data: JSON.stringify({
+                  kind: "openAck",
+                  manifest: frame.manifest,
+                  optionalManifest: served.optionalManifest,
+                }),
+              });
+            });
+            return;
+          }
+          if (frame.kind === "request" && frame.method === "epic.create") {
+            negotiatedCreateVersion = frame.schemaVersion;
+            const parsedRequest = latestCreate.requestSchema.parse(
+              frame.params,
+            );
+            createdTaskId = parsedRequest.epic.id;
+            createdAgentId = parsedRequest.chat?.chatId ?? "";
+            const answer = latestCreate.responseSchema.parse({
+              roomInfo: null,
+              task: null,
+              initialTurnStarted: true,
+            });
+            queueMicrotask(() => {
+              socket.onmessage?.({
+                data: JSON.stringify({
+                  kind: "response",
+                  requestId: frame.requestId,
+                  method: "epic.create",
+                  schemaVersion: frame.schemaVersion,
+                  result: answer,
+                  error: null,
+                }),
+              });
+            });
+          }
+        },
+      };
+      queueMicrotask(() => {
+        socket.onopen?.({ type: "open" });
+      });
+      return socket;
+    };
+
+    const stdout: string[] = [];
+    const writeSpy = vi
+      .spyOn(stdWrite, "writeStdout")
+      .mockImplementation((text: string) => {
+        stdout.push(text);
+      });
+    const exitCodes: number[] = [];
+    try {
+      await runCommandWithExit(
+        buildTaskCreateCommand({ ...FLAGS, profile: "ambient" }),
+        { json: false, quiet: false, noProgress: false, noBootstrap: false },
+        async (code) => {
+          exitCodes.push(code);
+        },
+      );
+    } finally {
+      writeSpy.mockRestore();
+    }
+
+    expect(negotiatedCreateVersion).toEqual(
+      served.optionalManifest["epic.create"],
+    );
+    expect(createdTaskId.length).toBeGreaterThan(0);
+    expect(createdAgentId.length).toBeGreaterThan(0);
+    expect(exitCodes).toEqual([0]);
+    expect(stdout).toEqual([`${createdTaskId} ${createdAgentId}\n`]);
   });
 });
 
@@ -750,6 +884,366 @@ describe("task create --idempotency-key", () => {
     expect((await run({ idempotencyKey: "slot-1" })).exitCode).toBe(0);
     expect(rpcMock).toHaveBeenCalledTimes(4);
   });
+
+  it("exits with the host's message on a mismatch refusal and keeps the key record, since a Task may exist under the ids", async () => {
+    answerFirstCreate({
+      roomInfo: null,
+      refusal: {
+        kind: "mismatch",
+        message: "A different request already holds these ids.",
+        remedy: "Check the Task before sending again.",
+        destination: null,
+      },
+    });
+
+    const error = await rejection(run({ idempotencyKey: "slot-1" }));
+
+    expect(error.message).toContain(
+      "A different request already holds these ids.",
+    );
+    expect(error.message).toContain("Check the Task before sending again.");
+    const written = JSON.parse(
+      await readFile(
+        taskCreateKeyRecordPath(keysDir.current, person.userId, "slot-1"),
+        "utf8",
+      ),
+    ) as { state: string; taskId: string };
+    expect(written.state).toBe("intent");
+    expect(written.taskId).toBe(sentRequest(0).epic.id);
+  });
+
+  function intentResponse(step: EpicCreateIntentStep) {
+    return {
+      roomInfo: null,
+      intent: {
+        intentId: "intent-1",
+        epicId: "epic-1",
+        chatId: "chat-1",
+        messageId: "msg-1",
+        revision: 1,
+        step,
+      },
+    };
+  }
+
+  it("clears the --idempotency-key record when intent.step is task-refused, so a rerun creates", async () => {
+    answerFirstCreate(
+      intentResponse({
+        kind: "task-refused",
+        code: "denied",
+        message: "You are not a member of this team.",
+        remedy: "Ask an admin to add you.",
+        reportable: false,
+        draftRecovery: null,
+      }),
+    );
+
+    const refusedError = await rejection(
+      run({ idempotencyKey: "slot-refused" }),
+    );
+    expect(refusedError.code).toBe(CLI_ERROR_CODES.HOST_BUSY);
+    expect(refusedError.message).toContain("did not create the Task");
+    expect(refusedError.message).toContain(
+      "You are not a member of this team.",
+    );
+    expect(refusedError.message).toContain("Ask an admin to add you.");
+    expect(refusedError.details).toEqual({
+      step: "task-refused",
+      code: "denied",
+    });
+    expect(await recordFiles()).toEqual([]);
+
+    const retry = await run({ idempotencyKey: "slot-refused" });
+    expect(retry.exitCode).toBe(0);
+    expect(retry.data).toMatchObject({ alreadyCreated: false });
+    expect(sentRequest(1).epic.id).not.toBe(sentRequest(0).epic.id);
+  });
+
+  it("clears the --idempotency-key record and never reports created when intent.step is abandoned (epoch-replaced)", async () => {
+    answerFirstCreate(
+      intentResponse({
+        kind: "abandoned",
+        reason: "epoch-replaced",
+        message:
+          "The Records store epoch was replaced before the task committed.",
+        draftRecovery: null,
+      }),
+    );
+
+    const context = ctx();
+    const error = await rejection(
+      buildTaskCreateCommand({
+        ...FLAGS,
+        idempotencyKey: "slot-abandoned",
+      })(context),
+    );
+    expect(error.code).toBe(CLI_ERROR_CODES.HOST_BUSY);
+    expect(error.exitCode).toBe(1);
+    expect(error.message).toContain("did not create the Task");
+    expect(error.message).toContain(
+      "The Records store epoch was replaced before the task committed.",
+    );
+    expect(error.message).not.toContain("was created");
+    expect(error.message).not.toContain("may have been created");
+    expect(error.details).toEqual({
+      step: "abandoned",
+      reason: "epoch-replaced",
+    });
+    expect(context.output.emitResult).not.toHaveBeenCalled();
+    expect(context.output.humanRequired).not.toHaveBeenCalled();
+    expect(await recordFiles()).toEqual([]);
+
+    const retry = await run({ idempotencyKey: "slot-abandoned" });
+    expect(retry.exitCode).toBe(0);
+    expect(retry.data).toMatchObject({ alreadyCreated: false });
+    expect(sentRequest(1).epic.id).not.toBe(sentRequest(0).epic.id);
+  });
+
+  it("clears the --idempotency-key record and reports not created when intent.step is abandoned (create-failed)", async () => {
+    answerFirstCreate(
+      intentResponse({
+        kind: "abandoned",
+        reason: "create-failed",
+        message: "Couldn't save the conversation locally.",
+        draftRecovery: null,
+      }),
+    );
+
+    const error = await rejection(
+      run({ idempotencyKey: "slot-abandoned-create-failed" }),
+    );
+    expect(error.code).toBe(CLI_ERROR_CODES.HOST_BUSY);
+    expect(error.exitCode).toBe(1);
+    expect(error.message).toContain("did not create the Task");
+    expect(error.message).toContain("Couldn't save the conversation locally.");
+    expect(error.message).not.toContain("was created");
+    expect(error.message).not.toContain("may have been created");
+    expect(error.details).toEqual({
+      step: "abandoned",
+      reason: "create-failed",
+    });
+    expect(await recordFiles()).toEqual([]);
+
+    const retry = await run({ idempotencyKey: "slot-abandoned-create-failed" });
+    expect(retry.exitCode).toBe(0);
+    expect(retry.data).toMatchObject({ alreadyCreated: false });
+    expect(sentRequest(1).epic.id).not.toBe(sentRequest(0).epic.id);
+  });
+
+  it.each<{
+    readonly label: string;
+    readonly step: EpicCreateIntentStep;
+    readonly expectedSubstring: string;
+    readonly expectedDetails: Record<string, string>;
+  }>([
+    {
+      label: "chat-committed with retry",
+      step: {
+        kind: "chat-committed",
+        chatKind: "bot",
+        task: { epic: null, phase: null },
+        permissionState: "pending",
+        retry: {
+          reason: "permission-pending",
+          message: "Verifying team access before sending.",
+        },
+      },
+      expectedSubstring:
+        "the Task was created, and its opening message is waiting to be sent. Verifying team access before sending.",
+      expectedDetails: {
+        step: "chat-committed",
+        retryReason: "permission-pending",
+      },
+    },
+    {
+      label: "awaiting-sign-in after chat commit",
+      step: {
+        kind: "awaiting-sign-in",
+        chatKind: "bot",
+      },
+      expectedSubstring:
+        "the Task was created, and its opening message is waiting for sign-in.",
+      expectedDetails: {
+        step: "awaiting-sign-in",
+      },
+    },
+    {
+      label: "stopped",
+      step: {
+        kind: "stopped",
+        chatKind: "bot",
+        reason: "user-stopped",
+        message: "Opening preparation was stopped.",
+        draftRecovery: null,
+      },
+      expectedSubstring:
+        "the Task was created, and its opening message was not sent. Opening preparation was stopped.",
+      expectedDetails: {
+        step: "stopped",
+      },
+    },
+    {
+      label: "refused",
+      step: {
+        kind: "refused",
+        chatKind: "bot",
+        code: "PERMISSION_DENIED",
+        reason: "Write access was revoked.",
+        draftRecovery: null,
+      },
+      expectedSubstring:
+        "the Task was created, and its opening message was not sent. Write access was revoked.",
+      expectedDetails: {
+        step: "refused",
+      },
+    },
+    {
+      label: "preparation-failed",
+      step: {
+        kind: "preparation-failed",
+        chatKind: "bot",
+        code: "WORKTREE_CREATE_FAILED",
+        reason: "Could not create worktree.",
+        draftRecovery: null,
+      },
+      expectedSubstring:
+        "the Task was created, and its opening message was not sent. Could not create worktree.",
+      expectedDetails: {
+        step: "preparation-failed",
+      },
+    },
+  ])(
+    "marks the --idempotency-key record done and reports Task was created when intent.step is $label, so a rerun replays done instead of duplicating",
+    async ({ label, step, expectedSubstring, expectedDetails }) => {
+      const key = `slot-created-opening-${label.replace(/\s+/g, "-")}`;
+      answerFirstCreate(intentResponse(step));
+
+      const error = await rejection(run({ idempotencyKey: key }));
+      const firstReq = sentRequest(0);
+      const firstChatId = firstReq.chat?.chatId ?? "";
+      expect(error.code).toBe(CLI_ERROR_CODES.HOST_BUSY);
+      expect(error.exitCode).toBe(1);
+      expect(error.message).toContain(expectedSubstring);
+      expect(error.message).toContain(
+        `Task ${firstReq.epic.id} (first agent ${firstChatId}) was created.`,
+      );
+      expect(error.message).not.toContain("may have been created");
+      expect(error.details).toEqual({
+        ...expectedDetails,
+        taskId: firstReq.epic.id,
+        agentId: firstChatId,
+      });
+
+      const written = JSON.parse(
+        await readFile(
+          taskCreateKeyRecordPath(keysDir.current, person.userId, key),
+          "utf8",
+        ),
+      ) as { state: string; taskId: string; agentId: string };
+      expect(written).toMatchObject({
+        state: "done",
+        taskId: firstReq.epic.id,
+        agentId: firstChatId,
+      });
+
+      const rerun = await run({ idempotencyKey: key });
+      expect(rerun.exitCode).toBe(0);
+      expect(rerun.data).toEqual({
+        taskId: firstReq.epic.id,
+        agentId: firstChatId,
+        alreadyCreated: true,
+      });
+      expect(epicCreateCalls()).toHaveLength(1);
+    },
+  );
+
+  it("clears the implicit key record when created-opening-failed runs without --idempotency-key", async () => {
+    answerFirstCreate(
+      intentResponse({
+        kind: "refused",
+        chatKind: "bot",
+        code: "PERMISSION_DENIED",
+        reason: "Write access was revoked.",
+        draftRecovery: null,
+      }),
+    );
+
+    const error = await rejection(run({}));
+    expect(error.code).toBe(CLI_ERROR_CODES.HOST_BUSY);
+    expect(error.message).toContain("was created.");
+    expect(await recordFiles()).toEqual([]);
+  });
+
+  it.each<{
+    readonly step: Extract<
+      EpicCreateIntentStep,
+      {
+        readonly kind: "creating-task" | "committing-chat" | "awaiting-sign-in";
+      }
+    >;
+    readonly expectedDetail: string;
+  }>([
+    {
+      step: {
+        kind: "creating-task",
+        backend: "records",
+        retry: {
+          reason: "service-unavailable",
+          message: "Records is temporarily unavailable.",
+        },
+      },
+      expectedDetail: "Records is temporarily unavailable.",
+    },
+    {
+      step: {
+        kind: "committing-chat",
+        backend: "records",
+        task: { epic: null, phase: null },
+        retry: {
+          reason: "server",
+          message: "Chat commit is waiting on the server.",
+        },
+      },
+      expectedDetail: "Chat commit is waiting on the server.",
+    },
+    {
+      step: {
+        kind: "awaiting-sign-in",
+        chatKind: null,
+      },
+      expectedDetail:
+        "Sign back in with the original account and retry with the same key.",
+    },
+  ])(
+    "retains the --idempotency-key record (state: intent) when intent.step is $step.kind",
+    async ({ step, expectedDetail }) => {
+      const key = `slot-${step.kind}`;
+      answerFirstCreate(intentResponse(step));
+
+      const pendingError = await rejection(run({ idempotencyKey: key }));
+      expect(pendingError.code).toBe(CLI_ERROR_CODES.HOST_BUSY);
+      expect(pendingError.message).toContain(
+        "the host accepted the Task request and is waiting to finish it.",
+      );
+      expect(pendingError.message).toContain(expectedDetail);
+      expect(pendingError.message).toContain("may have been created");
+      expect(pendingError.details).toEqual({ step: step.kind });
+
+      const written = JSON.parse(
+        await readFile(
+          taskCreateKeyRecordPath(keysDir.current, person.userId, key),
+          "utf8",
+        ),
+      ) as { state: string; taskId: string };
+      expect(written.state).toBe("intent");
+      expect(written.taskId).toBe(sentRequest(0).epic.id);
+
+      const rerun = await rejection(run({ idempotencyKey: key }));
+      expect(rerun.code).toBe(CLI_ERROR_CODES.HOST_REQUEST_OUTCOME_UNKNOWN);
+      expect(rerun.message).toContain(sentRequest(0).epic.id);
+      expect(epicCreateCalls()).toHaveLength(1);
+    },
+  );
 
   it("dispatches on the preflighted host and clears the key on a failure proven to precede the frame", async () => {
     failFirstCreate(

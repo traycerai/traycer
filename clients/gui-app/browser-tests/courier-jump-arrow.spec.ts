@@ -11,7 +11,7 @@ declare global {
   }
 }
 
-const URL = `${fixture("courier-old-chat-eye")}?history=folded&long=1`;
+const URL = `${fixture("courier-old-chat-eye")}?history=new&long=1`;
 const SCROLLER = '[data-testid="chat-messages-scroll"]';
 const PILL = "[data-chat-scroll-pill]";
 

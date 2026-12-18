@@ -15,6 +15,7 @@ import {
   openMessageSchemaPreConnectorProposal,
   openMessageSchemaPreNextSteps,
   openMessageSchemaPreSkillChange,
+  openMessageSchemaPreTriggerProposal,
   openMessageSchemaPreRemoteShell,
   openMessageSchemaPreQuotedPerson,
   openMessageSchemaPreRequest,
@@ -976,6 +977,12 @@ export const openChatTranscriptWindowSchemaPreSkillChange = lazySchema(() =>
     messages: z.array(openMessageSchemaPreSkillChange),
   }),
 );
+/** Frozen for chat.subscribe 1.61. */
+export const openChatTranscriptWindowSchemaPreTriggerProposal = lazySchema(() =>
+  openChatTranscriptWindowSchema.extend({
+    messages: z.array(openMessageSchemaPreTriggerProposal),
+  }),
+);
 export type OpenChatTranscriptWindow = z.infer<
   typeof openChatTranscriptWindowSchema
 >;
@@ -1615,9 +1622,8 @@ export const openChatRangeResponseSchemaPreHeldRecords = lazySchema(() =>
  * The live range response: `chat.subscribe@1.60` adds the tags of the records
  * served whole and the records left out because the request declared them
  * unchanged (see {@link TRANSCRIPT_RANGE_HELD_RECORDS_MAX} for the rules), and
- * a skill change, which no registered line carries yet. With `omitted`
- * present, `messages` and `events` are the complete arrays minus those
- * records.
+ * `1.61` a skill change. With `omitted` present, `messages` and `events` are
+ * the complete arrays minus those records.
  */
 export const openChatRangeResponseSchema = lazySchema(() =>
   openChatRangeResponseSchemaPreHeldRecords.extend({
@@ -1651,6 +1657,12 @@ export const openChatRangeResponseSchemaPreNextSteps = lazySchema(() =>
 export const openChatRangeResponseSchemaPreSkillChange = lazySchema(() =>
   openChatRangeResponseSchema.extend({
     messages: z.array(openMessageSchemaPreSkillChange),
+  }),
+);
+/** Frozen for chat.subscribe 1.61. */
+export const openChatRangeResponseSchemaPreTriggerProposal = lazySchema(() =>
+  openChatRangeResponseSchema.extend({
+    messages: z.array(openMessageSchemaPreTriggerProposal),
   }),
 );
 export type OpenChatRangeResponse = z.infer<typeof openChatRangeResponseSchema>;

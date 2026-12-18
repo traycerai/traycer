@@ -1,3 +1,7 @@
+import {
+  courierExchangeOf,
+  NO_EXCHANGE_PEERS,
+} from "@/components/courier/courier-bot-exchanges";
 import { describe, expect, it } from "vitest";
 import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/system-sender";
 import { personReactionContent } from "@traycer/protocol/host/courier/person-reaction";
@@ -113,6 +117,7 @@ function exchange(
 /** What a stopped bot's transcript draws, bubble by bubble. */
 function drawn(messages: ReadonlyArray<ChatMessage>): ReadonlyArray<string> {
   return projectCourierTranscript({
+    exchangePeers: NO_EXCHANGE_PEERS,
     messages,
     judgingApprovalIds: new Set(),
   }).flatMap((row) =>
@@ -211,6 +216,7 @@ describe("projectCourierTranscript: what an exchange draws", () => {
 describe("courierLiftedSendCard", () => {
   it("names the subagent card a lifted send came from, the outermost one when they nest, and none for the bot's own send", () => {
     const projectedSends = projectCourierTranscript({
+      exchangePeers: NO_EXCHANGE_PEERS,
       messages: exchange([
         sendToPerson({
           id: "send-own",
@@ -273,7 +279,11 @@ const REASON: MessageSegment = {
 function projected(
   messages: ReadonlyArray<ChatMessage>,
 ): ReadonlyArray<ChatMessage> {
-  return projectCourierTranscript({ messages, judgingApprovalIds: new Set() });
+  return projectCourierTranscript({
+    exchangePeers: NO_EXCHANGE_PEERS,
+    messages,
+    judgingApprovalIds: new Set(),
+  });
 }
 
 function sendWithExternalReply(
@@ -545,6 +555,61 @@ describe("projectCourierTranscript: a new bot's greeting turn", () => {
       "person: hello",
       "failed: error",
     ]);
+  });
+
+  it("keeps a peer line from a greeting turn and hides its recovery error", () => {
+    const peerSend: ToolSegment = {
+      id: "greeting-peer-send",
+      kind: "tool",
+      toolName: "mcp__traycer_a2a__traycer_send_message",
+      inputSummary: null,
+      inputDetail: null,
+      taskTodoItems: null,
+      error: null,
+      agentMessageSend: {
+        receiverAgentId: "peer-agent",
+        message: "hello",
+        responseId: "response",
+        expectReply: false,
+      },
+      managedCommand: null,
+      agentMessageReceipt: {
+        receiverAgentId: "peer-agent",
+        messageId: "receipt",
+      },
+      agentMessageDelivery: null,
+      botSendReceipt: null,
+      status: "completed",
+      isStreaming: false,
+      endState: null,
+      stopped: false,
+      progress: null,
+      backgroundOutput: null,
+      backgroundTask: false,
+      imageResults: [],
+      artifact: null,
+      mcpApp: null,
+      feedbackDraft: null,
+      startedAt: 1,
+      durationMs: null,
+      parentId: null,
+    };
+    const output = projectCourierTranscript({
+      messages: greetingChat([peerSend, FAILED]).slice(0, 2),
+      judgingApprovalIds: new Set(),
+      exchangePeers: new Map([["peer-agent", "peer-chat"]]),
+    });
+    expect(output).toHaveLength(1);
+    const completion = output[0];
+    expect(completion.role).toBe("assistant");
+    if (completion.role === "assistant") {
+      expect(courierExchangeOf(completion.segments[0])?.peers).toEqual([
+        "peer-chat",
+      ]);
+      expect(
+        completion.segments.some((segment) => segment.kind === "error"),
+      ).toBe(false);
+    }
   });
 
   it("keeps only the first message of a greeting turn stopped before its question: no greeting row, no question card, no error", () => {

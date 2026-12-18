@@ -12,7 +12,7 @@ import userEvent from "@testing-library/user-event";
 import { toast } from "sonner";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { EnvironmentConfigurationItem } from "@traycer/protocol/host/environment/configuration-contracts";
-import { TeamProviders } from "@/components/settings/environment/team-providers";
+import { EnvironmentProviderSource } from "@/components/settings/environment/environment-provider-source";
 import { SkillsSettingsPage } from "@/components/settings/skill-store/skills-settings-page";
 import { PermissionsSettingsPanel } from "@/components/settings/panels/permissions-settings-panel";
 import { BrowserAgentAccessGroup } from "@/components/settings/panels/browser-agent-access-group";
@@ -153,7 +153,7 @@ describe("Environment page subtitles", () => {
   it.each([
     {
       pageName: "Providers",
-      page: <TeamProviders key="p" />,
+      page: <EnvironmentProviderSource key="p" />,
       team: "Sign-ins, keys and tools for each coding agent.",
       personal: "Sign-ins, keys and tools for each coding agent.",
       teamSplit: false,
@@ -199,46 +199,12 @@ describe("Environment page subtitles", () => {
   );
 
   it("Skills says what skills are in a mark beside its title, and has no subtitle", async () => {
-    const teamHarness = mountTeamPage(poolSource("editor"), handlers);
-    render(<SkillsSettingsPage environmentId="env-a" />, {
-      wrapper: teamHarness.Wrapper,
-    });
-    await expectTitleMarkOnly();
-    cleanup();
-    resetTeamPageHarness();
     const harness = mountTeamPage(personalPoolSource(), handlers);
-    render(<SkillsSettingsPage environmentId="env-personal" />, {
-      wrapper: harness.Wrapper,
-    });
+    render(<SkillsSettingsPage />, { wrapper: harness.Wrapper });
     await expectTitleMarkOnly();
   });
 
   it.each([
-    {
-      pageTitle: "Skills",
-      section: "skills",
-      page: <SkillsSettingsPage key="skills" environmentId="env-a" />,
-      source: poolSource("editor"),
-      pick: { kind: "team", environmentId: "env-a" },
-      environmentName: "Acme",
-      sentence: null,
-      split: false,
-    },
-    {
-      pageTitle: "Skills",
-      section: "skills",
-      page: (
-        <SkillsSettingsPage
-          key="skills-personal"
-          environmentId="env-personal"
-        />
-      ),
-      source: personalPoolSource(),
-      pick: { kind: "personal" },
-      environmentName: "Personal",
-      sentence: null,
-      split: false,
-    },
     {
       pageTitle: "Permissions",
       section: "permissions",
@@ -293,9 +259,7 @@ describe("Environment page subtitles", () => {
       const scopeLine = await screen.findByTestId("settings-phone-scope-line");
       await waitFor(() => {
         expect(scopeLine.textContent).toBe(environmentName);
-        // Skills has no subtitle: its sentence is in the title's mark.
-        if (sentence === null) expect(headerDescription()).toBeNull();
-        else expect(pageDescription().textContent).toBe(sentence);
+        expect(pageDescription().textContent).toBe(sentence);
       });
       if (split) {
         const nameNode = within(pageDescription()).getByText(environmentName);
@@ -366,7 +330,7 @@ describe("A cloud page's failed read", () => {
     "names %s and the page, and Retry reads again",
     async (_name, source, who) => {
       const harness = mountTeamPage(source, failingHandlers);
-      render(<TeamProviders />, { wrapper: harness.Wrapper });
+      render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
       const failure = await screen.findByText(
         `Couldn't read ${who}'s providers.`,

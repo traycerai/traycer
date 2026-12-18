@@ -85,6 +85,7 @@ import {
 import { cn } from "@/lib/utils";
 import {
   COURIER_BOT_BUBBLE_WIDTH,
+  COURIER_BOT_CORNER,
   CourierBotBubble,
 } from "@/components/courier/courier-cards";
 import { COURIER_STRIP_ROOM } from "@/components/courier/courier-strip-room";
@@ -95,6 +96,11 @@ import {
 } from "@/components/courier/courier-reaction-marks";
 import { CourierAnsweredQuestionCard } from "@/components/courier/courier-answered-question-card";
 import { useCourierSkin } from "@/components/courier/courier-skin-context";
+import {
+  isCourierLine,
+  leadingLineCount,
+} from "@/components/courier/courier-lines";
+import { CourierLine } from "@/components/courier/courier-line";
 import { useCourierThreadMarks } from "@/components/courier/courier-thread-context";
 import { courierSegmentKey } from "@/components/courier/courier-thread-marks";
 import { CourierBubbleQuote } from "@/components/courier/courier-bubble-quote";
@@ -107,8 +113,14 @@ import {
 import {
   CourierBubbleActions,
   CourierBubbleLine,
+  CourierQuestionBubbleActions,
 } from "@/components/courier/courier-bubble-actions";
-import { useCourierBesideActions } from "@/components/courier/use-courier-touch-line";
+import {
+  COURIER_TAP_RING,
+  courierBubbleTabIndex,
+  useCourierBesideActions,
+  useCourierTouchLine,
+} from "@/components/courier/use-courier-touch-line";
 import { useCopyTextEntry } from "@/components/courier/use-copy-text-entry";
 import { useCourierChatScope } from "@/components/courier/courier-chat-scope";
 import { CourierMessageDetailsButton } from "@/components/courier/courier-message-details";
@@ -117,6 +129,7 @@ import { CourierThreadChip } from "@/components/courier/courier-thread-chips";
 import type { ChatMessageForkAction } from "./chat-message";
 import type { InterviewDeliveryRetryAction } from "./segments/interview-delivery-retry-action";
 import { ActivityGroupSegment } from "./segments/activity-group-segment";
+import { questionReplyText } from "./segments/request-question-values";
 import { DecidedApprovalLine } from "./segments/approval-segment";
 import { isUncheckedCommandNotice } from "./segments/unchecked-command-notice";
 import { UncheckedCommandLine } from "./segments/unchecked-command-line";
@@ -421,6 +434,11 @@ export function AssistantMessageBody({
       thinkingShown,
     ],
   );
+  // Lines open only the turn's first part, as items before any other. Counted
+  // over the turn's own segments, as its row counts the lines it draws above
+  // it, so a hidden notice among them leaves each line drawn once. Only the
+  // bot view's projection marks lines.
+  const leadingLines = leadingLineCount(segments);
   const timelineKeys = useMemo(
     () =>
       distinctRenderKeys(
@@ -438,6 +456,7 @@ export function AssistantMessageBody({
     if (!partView.isSplit) {
       return timeline.map((item, index) => ({
         item,
+        index,
         key: timelineKeys[index],
       }));
     }
@@ -445,10 +464,14 @@ export function AssistantMessageBody({
       timeline,
       assistantTurnPartCuts(segments),
     );
-    const drawn: { item: ChatActivityTimelineItem; key: string }[] = [];
+    const drawn: {
+      item: ChatActivityTimelineItem;
+      index: number;
+      key: string;
+    }[] = [];
     timeline.forEach((item, index) => {
       if (partIndexes[index] !== partView.index) return;
-      drawn.push({ item, key: timelineKeys[index] });
+      drawn.push({ item, index, key: timelineKeys[index] });
     });
     return drawn;
   }, [partView, segments, timeline, timelineKeys]);
@@ -527,7 +550,7 @@ export function AssistantMessageBody({
     // nested subagent cards included (`ChatRowTurnContext`).
     <ChatRowTurnContext value={turnId}>
       <div className={assistantTurnClassName(courierSkin)} data-assistant-turn>
-        {partItems.map(({ item, key }) => {
+        {partItems.map(({ item, index, key }) => {
           if (item.kind === "activity_group") {
             return <ActivityGroupSegment key={key} group={item.group} />;
           }
@@ -570,16 +593,15 @@ export function AssistantMessageBody({
               />
             );
           }
-          if (courierSkin && item.segment.kind === "interview") {
-            return (
-              <ChatBlockNavigationAnchor
-                key={key}
-                blockId={item.id}
-                className="rounded-4xl"
-              >
-                <CourierAnsweredQuestionCard segment={item.segment} />
-              </ChatBlockNavigationAnchor>
+          const line = courierLineItem(item.segment, index < leadingLines, key);
+          if (line !== undefined) return line;
+          if (courierSkin) {
+            const questionCard = courierQuestionItem(
+              key,
+              item.id,
+              item.segment,
             );
+            if (questionCard !== null) return questionCard;
           }
           return (
             <ChatBlockNavigationAnchor key={key} blockId={item.id}>
@@ -656,6 +678,21 @@ export function AssistantMessageBody({
 }
 
 /**
+ * What a turn draws for a line naming the chats its bot messaged or the
+ * documents it changed: the line, or nothing for a line the turn opens with,
+ * which its row draws above it; `undefined` for a segment that is no line.
+ * Only the bot view's projection marks lines.
+ */
+function courierLineItem(
+  segment: MessageSegment,
+  leading: boolean,
+  key: string,
+): ReactNode {
+  if (!isCourierLine(segment)) return undefined;
+  return leading ? null : <CourierLine key={key} item={segment} />;
+}
+
+/**
  * The turn's card a bot's bubble shows under "Turn": the Detailed view's own
  * turn card, or `null` when it would state nothing, so the bubble's card
  * draws no heading over an empty card.
@@ -688,6 +725,124 @@ function courierTurnDetails(input: {
       startedAt={startedAt}
       completedAt={completedAt}
     />
+  );
+}
+
+function courierQuestionItem(
+  itemKey: string,
+  blockId: string,
+  segment: MessageSegment,
+): ReactNode {
+  if (
+    segment.kind === "tool" &&
+    segment.request !== undefined &&
+    segment.request.secret === null &&
+    segment.request.input !== null
+  ) {
+    return (
+      <CourierQuestionBubble
+        key={itemKey}
+        blockId={blockId}
+        quotedBlockId={segment.id}
+        text={questionReplyText(segment.request.input)}
+      >
+        <RequestQuestionCard
+          stamp={segment.request}
+          askedAt={segment.startedAt}
+        />
+      </CourierQuestionBubble>
+    );
+  }
+  if (segment.kind === "interview") {
+    return (
+      <CourierQuestionBubble
+        key={itemKey}
+        blockId={blockId}
+        quotedBlockId={segment.id}
+        text={questionReplyText({
+          title: null,
+          fields: segment.questions.map((question) => ({
+            label: question.question,
+          })),
+        })}
+      >
+        <CourierAnsweredQuestionCard segment={segment} />
+      </CourierQuestionBubble>
+    );
+  }
+  return null;
+}
+
+/**
+ * A question card (open or settled) in a bot's conversation: keeps the bot
+ * bubble's action rail so the hover strip stands beside it (or floats on its
+ * bottom edge on narrow panes, and docks on touch), and marks its own box so a
+ * keyboard jump from a reply quote strip lands focus on it.
+ */
+function CourierQuestionBubble(props: {
+  readonly blockId: string;
+  readonly quotedBlockId: string;
+  readonly text: string;
+  readonly children: ReactNode;
+}): ReactNode {
+  const scope = useCourierChatScope();
+  const touch = useCourierTouchLine();
+  const besideActions = useCourierBesideActions();
+  const [bubble, setBubble] = useState<HTMLDivElement | null>(null);
+  const [column, setColumn] = useState<HTMLDivElement | null>(null);
+  if (scope === null) {
+    return (
+      <ChatBlockNavigationAnchor
+        blockId={props.blockId}
+        className="rounded-4xl"
+      >
+        {props.children}
+      </ChatBlockNavigationAnchor>
+    );
+  }
+  return (
+    <div
+      data-courier-bubble-group=""
+      className="group/courier-bubble flex w-full min-w-0 flex-col items-start"
+    >
+      <div
+        ref={setColumn}
+        className="relative w-full min-w-0"
+        style={{ "--courier-strip-room": COURIER_STRIP_ROOM } as CSSProperties}
+      >
+        <ChatBlockNavigationAnchor
+          blockId={props.blockId}
+          className={cn(
+            "w-full rounded-4xl",
+            besideActions ? COURIER_BOT_BUBBLE_WIDTH : "max-w-full",
+          )}
+        >
+          <div
+            ref={setBubble}
+            data-courier-bubble-box=""
+            tabIndex={courierBubbleTabIndex(touch)}
+            className={cn(
+              "w-full min-w-0 rounded-4xl outline-none",
+              COURIER_TAP_RING,
+            )}
+          >
+            {props.children}
+          </div>
+        </ChatBlockNavigationAnchor>
+        <CourierBubbleLine
+          align="start"
+          actions={
+            <CourierQuestionBubbleActions
+              scope={scope}
+              blockId={props.quotedBlockId}
+              text={props.text}
+            />
+          }
+          bubble={bubble}
+          column={column}
+        />
+      </div>
+    </div>
   );
 }
 
@@ -738,6 +893,7 @@ function CourierBubbleWithNextSteps(props: {
           blockId={props.blockId}
           steps={props.nextSteps}
           actionHandler={props.nextStepActions}
+          rowCorner={COURIER_BOT_CORNER}
         />
       </div>
     </div>
@@ -880,7 +1036,6 @@ function CourierTextItem({
           <CourierThreadChip
             scope={scope}
             anchorId={segment.id}
-            anchorText={segment.markdown}
             align="start"
           />
         )}
@@ -2059,13 +2214,18 @@ export function AssistantSegment({
           mcpApp={segment.mcpApp}
           feedbackDraft={segment.feedbackDraft}
           connectorProposal={segment.connectorProposal}
+          triggerProposal={segment.triggerProposal}
           sandbox={segment.sandbox ?? null}
+          skillChange={segment.skillChange ?? null}
           personNextSteps={
             segment.nextSteps === undefined ? null : (
               <ReplyNextSteps
                 blockId={segment.id}
                 steps={segment.nextSteps}
                 actionHandler={nextStepActions}
+                // The Detailed view draws the message as plain text, with no
+                // bubble whose corner the steps would match.
+                rowCorner={null}
               />
             )
           }

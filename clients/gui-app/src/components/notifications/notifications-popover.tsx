@@ -15,6 +15,7 @@ import {
   useReducedMotion,
 } from "motion/react";
 import { BellOff, CheckCheck, Settings, Trash2 } from "lucide-react";
+import type { Mutation } from "@tanstack/react-query";
 import type { StreamMethodSupport } from "@traycer-clients/shared/host-transport/ws-stream-client";
 import { Button } from "@/components/ui/button";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
@@ -30,12 +31,45 @@ import {
   useAttentionFeedItems,
   useRecentFeedItems,
 } from "@/hooks/notifications/use-notification-feed-items";
-import { NeedsYouItem } from "@/components/notifications/needs-you-item";
-import { SkillReviewItem } from "@/components/notifications/skill-review-item";
-import { openSkillReview } from "@/components/settings/environment/open-environment-page";
 import {
-  skillReviewFeedId,
+  feedItemIds,
+  type NotificationFeedItem,
+  type TimedFeedRow,
+} from "@/lib/notifications/notification-feed-window-model";
+import { NeedsYouItem } from "@/components/notifications/needs-you-item";
+import { SkillChangeLineItem } from "@/components/notifications/skill-change-line-item";
+import {
+  useSkillSeenMutation,
+  type SkillSeenMove,
+} from "@/hooks/skill-store/use-skill-seen-mutation";
+import { useSkillStoreViewer } from "@/hooks/skill-store/use-skill-store-reads";
+import {
+  useIsMutatingOf,
+  useMutationStateOf,
+} from "@/hooks/use-mutation-state-of";
+import { skillStoreMutationKeys } from "@/lib/query-keys";
+import {
+  SkillReviewEnvironmentItem,
+  SkillReviewItem,
+} from "@/components/notifications/skill-review-item";
+import {
+  openSkill,
+  openSkillActivity,
+  openSkillsNeedsApproval,
+} from "@/components/settings/skill-store/open-skills-page";
+import { PERSONAL_CONFIGURATION_ID } from "@/lib/settings-environment-pages";
+import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
+import {
+  skillChangeFeedId,
+  useSkillChangeLines,
+  type SkillChangeLine,
+} from "@/stores/notifications/skill-change-lines-store";
+import {
+  skillReviewRowAt,
+  skillReviewRowFeedId,
+  skillReviewRows,
   useSkillReviewRequests,
+  type SkillReviewEnvironmentRow,
   type SkillReviewRequest,
 } from "@/stores/notifications/skill-review-requests-store";
 import {
@@ -111,11 +145,11 @@ const VARIANT_CHROME: Readonly<
 
 interface NotificationsPopoverProps {
   /**
-   * `center` is the bell's notification center, whose Needs you group holds
-   * skill requests alone: its prompts stay among the rows below. `inbox` is
-   * the strip's Notifications drawer: titled "Notifications", filling the
-   * drawer's height, with the prompts in the Needs you group on top and their
-   * rows left out of the sections below.
+   * `center` is the bell's notification center, with no Needs you group: its
+   * prompts stay among the rows below. `inbox` is the strip's Notifications
+   * drawer: titled "Notifications", filling the drawer's height, with the
+   * prompts in the Needs you group on top and their rows left out of the
+   * sections below.
    */
   readonly variant: "center" | "inbox";
   readonly onNavigate: () => void;
@@ -376,12 +410,26 @@ export function NotificationsPopover(
   const chrome = VARIANT_CHROME[variant];
   const allNeedsYouItems = useNeedsYouItems("all");
   const needsYouItems = inbox ? allNeedsYouItems : NO_NEEDS_YOU_ITEMS;
-  // No notification row stands for a skill request, so the center draws
-  // them under Needs you too, where the drawer draws its prompts.
+  // No notification row stands for a skill request: its rows are placed by
+  // time among Attention's, as one of them would be.
   const skillRequests = useSkillReviewRequests();
+  const skillRows = useMemo(
+    () => skillReviewRows(skillRequests),
+    [skillRequests],
+  );
+  const skillRowTimes = useMemo(
+    () =>
+      skillRows.map((row) => ({
+        feedId: skillReviewRowFeedId(row),
+        at: skillReviewRowAt(row),
+      })),
+    [skillRows],
+  );
+  const skillChangeLines = useSkillChangeLines();
   const allAttentionIds = useAttentionNotificationIds();
   const allRecentIds = useRecentNotificationIds();
   const attentionIds = useWithoutNeedsYouRows(allAttentionIds, needsYouItems);
+  const attentionItems = useAttentionFeedItems(attentionIds, skillRowTimes);
   const recentIds = useWithoutNeedsYouRows(allRecentIds, needsYouItems);
   const unreadCount = useMergedNotificationUnreadCount();
   // What Mark all can act on: every unread row the list shows.
@@ -464,6 +512,13 @@ export function NotificationsPopover(
   const { openSettings } = useSystemTabModalActions();
   const unreadOnly = useNotificationsPopoverStore((state) => state.unreadOnly);
   const categories = useNotificationsPopoverStore((state) => state.categories);
+  const changeLines = useChangeLinesInFeed(skillChangeLines, categories);
+  const relocatedIds = useRelocatedNotificationIds(attentionIds, recentIds);
+  const recentItems = useRecentFeedItems(
+    recentIds,
+    changeLines.times,
+    relocatedIds,
+  );
   const setUnreadOnly = useNotificationsPopoverStore(
     (state) => state.setUnreadOnly,
   );
@@ -491,17 +546,16 @@ export function NotificationsPopover(
     [setOpen, shellRef],
   );
 
-  // Combined render order (Needs you in the Notifications drawer, then Attention, then
-  // Recent) - must match DOM order exactly, since scroll anchoring measures
-  // rows by this sequence and arrivals count the rows it names.
+  // Combined render order (Needs you, then Attention, then Recent) - must
+  // match DOM order exactly, since scroll anchoring measures rows by this
+  // sequence and arrivals count the rows it names.
   const orderedFeedIds = useMemo(
     () => [
       ...needsYouItems.map((item) => item.row.feedId),
-      ...skillRequests.map(skillReviewFeedId),
-      ...attentionIds,
-      ...recentIds,
+      ...feedItemIds(attentionItems),
+      ...feedItemIds(recentItems),
     ],
-    [needsYouItems, skillRequests, attentionIds, recentIds],
+    [needsYouItems, attentionItems, recentItems],
   );
   const {
     scrollRef: feedScrollRef,
@@ -634,14 +688,32 @@ export function NotificationsPopover(
     [actions],
   );
 
+  const notificationsMarkAllDisabled = isMarkAllReadDisabled({
+    unreadCount,
+    loadedHostAttentionCount,
+    listedUnread,
+    cloudModeHostUnread,
+    hasActiveHost: notificationHostId !== null,
+    cloudConnectionState: cloudPresentationState,
+  });
+
   const handleMarkAllRead = useCallback(() => {
-    Analytics.getInstance().track(AnalyticsEvent.NotificationsMarkedAllRead, {
-      affected_count_bucket: hostState.isPartial
-        ? "unknown"
-        : analyticsCountBucket(unreadCount),
-    });
-    actions.markAllAsRead();
-  }, [actions, hostState.isPartial, unreadCount]);
+    if (!notificationsMarkAllDisabled) {
+      Analytics.getInstance().track(AnalyticsEvent.NotificationsMarkedAllRead, {
+        affected_count_bucket: hostState.isPartial
+          ? "unknown"
+          : analyticsCountBucket(unreadCount),
+      });
+      actions.markAllAsRead();
+    }
+    changeLines.markAllRead();
+  }, [
+    actions,
+    changeLines,
+    hostState.isPartial,
+    notificationsMarkAllDisabled,
+    unreadCount,
+  ]);
 
   const handleClearAll = useCallback(() => {
     setClearAllConfirmation({
@@ -651,10 +723,23 @@ export function NotificationsPopover(
     });
   }, [accountId, cloudSessionEpoch, feedMode]);
 
-  const handleConfirmClearAll = useCallback(() => {
-    if (clearAllConfirmOpen) actions.clearAll();
+  const notificationsClearAllDisabled = isClearAllDisabled({
+    feedMode,
+    cloudHasSnapshot,
+    cloudConnectionState,
+    cloudClearableCount,
+    hasActiveHost: notificationHostId !== null,
+    hasLoadedHostNotifications,
+    hasRendererLocalRows,
+  });
+
+  const handleConfirmClearAll = (): void => {
+    if (clearAllConfirmOpen) {
+      if (!notificationsClearAllDisabled) actions.clearAll();
+      changeLines.clearAll();
+    }
     setClearAllConfirmation(null);
-  }, [actions, clearAllConfirmOpen]);
+  };
 
   const handleClearAllConfirmOpenChange = useCallback((open: boolean) => {
     if (!open) setClearAllConfirmation(null);
@@ -685,13 +770,64 @@ export function NotificationsPopover(
   const handleReview = useCallback(
     (request: SkillReviewRequest) => {
       onNavigate();
-      openSkillReview(request.configurationId, {
-        environmentId: request.environmentId,
-        skillId: request.skill.skillId,
+      openSkill(skillsEnvironmentOf(request), request.skill.skillId, {
+        kind: "review",
         version: request.change.version,
       });
     },
     [onNavigate],
+  );
+
+  const handleReviewEnvironment = useCallback(
+    (row: SkillReviewEnvironmentRow) => {
+      onNavigate();
+      openSkillsNeedsApproval(skillsEnvironmentOf(row.latest));
+    },
+    [onNavigate],
+  );
+
+  const drawSkillRow = useCallback(
+    (feedId: string): ReactNode => {
+      const row = skillRows.find(
+        (candidate) => skillReviewRowFeedId(candidate) === feedId,
+      );
+      if (row === undefined) return null;
+      return row.kind === "request" ? (
+        <SkillReviewItem request={row.request} onReview={handleReview} />
+      ) : (
+        <SkillReviewEnvironmentItem
+          row={row}
+          onReview={handleReviewEnvironment}
+        />
+      );
+    },
+    [skillRows, handleReview, handleReviewEnvironment],
+  );
+
+  const handleOpenSkillChanges = useCallback(
+    (line: SkillChangeLine) => {
+      onNavigate();
+      openSkillActivity(skillsEnvironmentOf(line));
+    },
+    [onNavigate],
+  );
+
+  const drawChangeLine = useCallback(
+    (feedId: string): ReactNode => {
+      const line = changeLines.shown.find(
+        (candidate) => skillChangeFeedId(candidate) === feedId,
+      );
+      if (line === undefined) return null;
+      return (
+        <SkillChangeLineItem
+          line={line}
+          onOpen={handleOpenSkillChanges}
+          onMarkRead={changeLines.markRead}
+          isMarkingRead={changeLines.isMarkingRead(line)}
+        />
+      );
+    },
+    [changeLines, handleOpenSkillChanges],
   );
 
   // Alerts, not the host's Notifications page: what a person reaches for from
@@ -710,9 +846,10 @@ export function NotificationsPopover(
   const isFiltered =
     unreadOnly || categories.size < ALL_NOTIFICATION_CATEGORIES.size;
   const isEmpty = fullOccurrenceOrder.length === 0;
-  const nothingToShow = isEmpty && skillRequests.length === 0;
+  const skillItemCount = skillRequests.length + skillChangeLines.length;
+  const nothingToShow = isEmpty && skillItemCount === 0;
   const isRecentFilteredEmpty =
-    !isEmpty && recentIds.length === 0 && isFiltered;
+    !nothingToShow && recentItems.length === 0 && isFiltered;
 
   // The LOCAL partition paginates in both modes: mixed mode keeps the host feed
   // open and `canLoadMoreHost` / `canLoadMoreUnreadRecent` report its remaining
@@ -736,12 +873,17 @@ export function NotificationsPopover(
       {/* `data-notification-center` marks this surface for code that must ask
           "is focus inside the center right now?" without reaching for the
           shell ref (the keybinding chord's toggle-close, in
-          `notifications-bell.tsx`). */}
+          `notifications-bell.tsx`). The bell's center and the strip's drawer
+          open beside a column, and in a narrow window their width (the
+          center's locked px, the drawer's share of the viewport) can outrun
+          the room on that side; the room Radix measures, kept live, caps
+          both. The phone's sheet is no popover and leaves it unset, so it
+          caps nothing there. */}
       <div
         ref={shellRef}
         style={shellStyle}
         className={cn(
-          "flex min-w-0 flex-col gap-0 overflow-hidden",
+          "flex min-w-0 max-w-(--radix-popover-content-available-width) flex-col gap-0 overflow-hidden",
           chrome.shellClassName,
         )}
         data-notification-center=""
@@ -757,24 +899,17 @@ export function NotificationsPopover(
           onFilterMenuOpenChange={onFilterMenuOpenChange}
           onFilterPointerDownOutside={handleFilterPointerDownOutside}
           onMarkAllRead={handleMarkAllRead}
-          isMarkAllReadDisabled={isMarkAllReadDisabled({
-            unreadCount,
-            loadedHostAttentionCount,
-            listedUnread,
-            cloudModeHostUnread,
-            hasActiveHost: notificationHostId !== null,
-            cloudConnectionState: cloudPresentationState,
-          })}
+          isMarkAllReadDisabled={headerActionDisabled(
+            notificationsMarkAllDisabled,
+            changeLines.notBeingRead,
+          )}
+          isMarkingAllRead={changeLines.isMarkingAllRead}
           showClearAll={feedMode === "cloud" || feedMode === "local"}
-          isClearAllDisabled={isClearAllDisabled({
-            feedMode,
-            cloudHasSnapshot,
-            cloudConnectionState,
-            cloudClearableCount,
-            hasActiveHost: notificationHostId !== null,
-            hasLoadedHostNotifications,
-            hasRendererLocalRows,
-          })}
+          isClearAllDisabled={headerActionDisabled(
+            notificationsClearAllDisabled,
+            changeLines.notBeingRead,
+          )}
+          isClearingAll={changeLines.isClearing}
           onClearAll={handleClearAll}
           onOpenSettings={handleOpenSettings}
           subtitle={notificationsSubtitle(feedMode, {
@@ -814,14 +949,14 @@ export function NotificationsPopover(
               needsYou={
                 <NeedsYouGroup
                   items={needsYouItems}
-                  skillRequests={skillRequests}
                   onActivate={handleActivate}
-                  onReview={handleReview}
                 />
               }
               attentionLabel={chrome.attentionLabel}
-              attentionIds={attentionIds}
-              recentIds={recentIds}
+              attentionItems={attentionItems}
+              drawSkillRow={drawSkillRow}
+              recentItems={recentItems}
+              drawChangeLine={drawChangeLine}
               canLoadMoreAttention={actions.canLoadMoreAttention}
               isLoadingMoreAttention={actions.isLoadingMoreAttention}
               hasAttentionLoadError={actions.hasAttentionLoadError}
@@ -873,8 +1008,12 @@ interface NotificationsFeedSectionsProps {
   /** The Needs you group, above everything else. */
   readonly needsYou: ReactNode;
   readonly attentionLabel: string;
-  readonly attentionIds: ReadonlyArray<string>;
-  readonly recentIds: ReadonlyArray<string>;
+  /** Attention's rows as drawn: its notifications, and the skill rows placed among them. */
+  readonly attentionItems: readonly NotificationFeedItem[];
+  readonly drawSkillRow: (feedId: string) => ReactNode;
+  /** Recent's rows as drawn: its notifications, and the changed-without-approval lines placed among them. */
+  readonly recentItems: readonly NotificationFeedItem[];
+  readonly drawChangeLine: (feedId: string) => ReactNode;
   readonly canLoadMoreAttention: boolean;
   readonly isLoadingMoreAttention: boolean;
   readonly hasAttentionLoadError: boolean;
@@ -889,18 +1028,13 @@ interface NotificationsFeedSectionsProps {
 function NotificationsFeedSections(
   props: NotificationsFeedSectionsProps,
 ): ReactNode {
-  const relocatedIds = useRelocatedNotificationIds(
-    props.attentionIds,
-    props.recentIds,
-  );
   const shouldReduceMotion = useReducedMotion() === true;
-  const attentionItems = useAttentionFeedItems(props.attentionIds);
   return (
     <LayoutGroup id="notifications-feed">
       {props.needsYou}
       <AnimatePresence initial={false}>
         {isAttentionSectionVisible({
-          loadedAttentionCount: props.attentionIds.length,
+          loadedAttentionCount: props.attentionItems.length,
           canLoadMoreAttention: props.canLoadMoreAttention,
         }) ? (
           <m.section
@@ -912,9 +1046,10 @@ function NotificationsFeedSections(
           >
             <SectionLabel>{props.attentionLabel}</SectionLabel>
             <NotificationFeedWindow
-              items={attentionItems}
+              items={props.attentionItems}
               bindings={props.feedWindow}
               preserveRowExit
+              drawOther={props.drawSkillRow}
               onActivate={props.onActivate}
               onAcknowledge={props.onAcknowledge}
             />
@@ -938,8 +1073,8 @@ function NotificationsFeedSections(
       >
         <SectionLabel>Recent activity</SectionLabel>
         <RecentSectionBody
-          recentIds={props.recentIds}
-          relocatedIds={relocatedIds}
+          items={props.recentItems}
+          drawChangeLine={props.drawChangeLine}
           isFilteredEmpty={props.isRecentFilteredEmpty}
           onActivate={props.onActivate}
           onAcknowledge={props.onAcknowledge}
@@ -965,8 +1100,12 @@ interface NotificationsPopoverHeaderProps {
   }) => void;
   readonly onMarkAllRead: () => void;
   readonly isMarkAllReadDisabled: boolean;
+  /** Its press's reads of the changed-without-approval lines are on their way. */
+  readonly isMarkingAllRead: boolean;
   readonly showClearAll: boolean;
   readonly isClearAllDisabled: boolean;
+  /** Its confirmed press's reads of the changed-without-approval lines are on their way. */
+  readonly isClearingAll: boolean;
   readonly onClearAll: () => void;
   readonly onOpenSettings: () => void;
   readonly subtitle: string | null;
@@ -983,8 +1122,10 @@ function NotificationsPopoverHeader({
   onFilterPointerDownOutside,
   onMarkAllRead,
   isMarkAllReadDisabled,
+  isMarkingAllRead,
   showClearAll,
   isClearAllDisabled,
+  isClearingAll,
   onClearAll,
   onOpenSettings,
   subtitle,
@@ -995,6 +1136,7 @@ function NotificationsPopoverHeader({
         <h2
           ref={headingRef}
           tabIndex={-1}
+          data-notification-center-heading=""
           className="text-ui-sm font-semibold outline-none"
         >
           {title}
@@ -1019,11 +1161,20 @@ function NotificationsPopoverHeader({
               variant="muted"
               size="icon-sm"
               onClick={onMarkAllRead}
-              disabled={isMarkAllReadDisabled}
+              disabled={isMarkAllReadDisabled || isMarkingAllRead}
+              aria-busy={isMarkingAllRead}
               data-testid="notifications-mark-all-read"
               aria-label="Mark all notifications as read"
             >
-              <CheckCheck className="size-3.5" aria-hidden />
+              {isMarkingAllRead ? (
+                <AgentSpinningDots
+                  className="size-3.5"
+                  testId="notifications-mark-all-read-spinner"
+                  variant={undefined}
+                />
+              ) : (
+                <CheckCheck className="size-3.5" aria-hidden />
+              )}
             </Button>
           </TooltipWrapper>
           {showClearAll ? (
@@ -1038,11 +1189,20 @@ function NotificationsPopoverHeader({
                 variant="muted"
                 size="icon-sm"
                 onClick={onClearAll}
-                disabled={isClearAllDisabled}
+                disabled={isClearAllDisabled || isClearingAll}
+                aria-busy={isClearingAll}
                 data-testid="notifications-clear-all"
                 aria-label="Clear notifications"
               >
-                <Trash2 className="size-3.5" aria-hidden />
+                {isClearingAll ? (
+                  <AgentSpinningDots
+                    className="size-3.5"
+                    testId="notifications-clear-all-spinner"
+                    variant={undefined}
+                  />
+                ) : (
+                  <Trash2 className="size-3.5" aria-hidden />
+                )}
               </Button>
             </TooltipWrapper>
           ) : null}
@@ -1268,8 +1428,8 @@ function OriginUnavailableBanner(): ReactNode {
 }
 
 interface RecentSectionBodyProps {
-  readonly recentIds: ReadonlyArray<string>;
-  readonly relocatedIds: ReadonlySet<string>;
+  readonly items: readonly NotificationFeedItem[];
+  readonly drawChangeLine: (feedId: string) => ReactNode;
   readonly isFilteredEmpty: boolean;
   readonly onActivate: (row: MergedNotificationRow) => void;
   readonly onAcknowledge: (row: MergedNotificationRow) => void;
@@ -1278,13 +1438,13 @@ interface RecentSectionBodyProps {
 }
 
 function RecentSectionBody(props: RecentSectionBodyProps): ReactNode {
-  const items = useRecentFeedItems(props.recentIds, props.relocatedIds);
-  if (props.recentIds.length > 0) {
+  if (props.items.length > 0) {
     return (
       <NotificationFeedWindow
-        items={items}
+        items={props.items}
         bindings={props.feedWindow}
         preserveRowExit={false}
+        drawOther={props.drawChangeLine}
         onActivate={props.onActivate}
         onAcknowledge={props.onAcknowledge}
       />
@@ -1328,6 +1488,114 @@ function useRelocatedNotificationIds(
 
 const NO_NEEDS_YOU_ITEMS: ReadonlyArray<NeedsYouItemData> = [];
 
+const NO_CHANGE_LINES: readonly SkillChangeLine[] = [];
+
+interface ChangeLinesInFeed {
+  /** The lines Recent activity shows under the current filter. */
+  readonly shown: readonly SkillChangeLine[];
+  /** Where each shown line sorts among Recent activity's rows. */
+  readonly times: readonly TimedFeedRow[];
+  /** Whether a read of the line's environment is on its way, from any control. */
+  readonly isMarkingRead: (line: SkillChangeLine) => boolean;
+  /** The lines with no read on its way, which Mark all read and Clear would read. */
+  readonly notBeingRead: readonly SkillChangeLine[];
+  readonly isMarkingAllRead: boolean;
+  readonly isClearing: boolean;
+  readonly markRead: (line: SkillChangeLine) => void;
+  /** Mark all read and Clear read every line, as they act on every notification whatever the filter. */
+  readonly markAllRead: () => void;
+  readonly clearAll: () => void;
+}
+
+/** The environment a move of the seen moment reads. */
+function seenMoveEnvironmentId(mutation: Mutation): string | null {
+  const move = mutation.state.variables;
+  return typeof move === "object" &&
+    move !== null &&
+    "environmentId" in move &&
+    typeof move.environmentId === "string"
+    ? move.environmentId
+    : null;
+}
+
+/**
+ * The changed-without-approval lines as the feed shows and reads them.
+ * Reading a line moves the person's seen moment there up to the newest change
+ * it counts, not to now: a change that arrives meanwhile was never shown, so
+ * it stays unread. A line stays until the store has the move and the seen
+ * moment is read back, so each read shows as on its way until then. That is
+ * read from the mutation cache, so it still shows after the center closes and
+ * opens again.
+ */
+function useChangeLinesInFeed(
+  lines: readonly SkillChangeLine[],
+  categories: ReadonlySet<NotificationCategory>,
+): ChangeLinesInFeed {
+  const { userId } = useSkillStoreViewer();
+  const { mutate: markLineRead } = useSkillSeenMutation("bell-line");
+  const { mutate: markEveryLineRead } = useSkillSeenMutation("bell-mark-all");
+  const { mutate: clearEveryLine } = useSkillSeenMutation("bell-clear");
+  const readingEnvironmentIds = useMutationStateOf(
+    { mutationKey: skillStoreMutationKeys.seenBy(userId), status: "pending" },
+    seenMoveEnvironmentId,
+  );
+  const isMarkingAllRead =
+    useIsMutatingOf({
+      mutationKey: skillStoreMutationKeys.seen(userId, "bell-mark-all"),
+    }) > 0;
+  const isClearing =
+    useIsMutatingOf({
+      mutationKey: skillStoreMutationKeys.seen(userId, "bell-clear"),
+    }) > 0;
+  // Skills changed by other people's bots are collaboration news. A line is
+  // always unread, so of the filters only the category can hide it.
+  const shown = categories.has("collaboration") ? lines : NO_CHANGE_LINES;
+  return useMemo(() => {
+    const isMarkingRead = (line: SkillChangeLine): boolean =>
+      readingEnvironmentIds.includes(line.environmentId);
+    const notBeingRead = lines.filter((line) => !isMarkingRead(line));
+    const moveOf = (line: SkillChangeLine): SkillSeenMove => ({
+      environmentId: line.environmentId,
+      upTo: line.at,
+    });
+    return {
+      shown,
+      times: shown.map((line) => ({
+        feedId: skillChangeFeedId(line),
+        at: line.at,
+      })),
+      isMarkingRead,
+      notBeingRead,
+      isMarkingAllRead,
+      isClearing,
+      markRead: (line) => markLineRead(moveOf(line)),
+      markAllRead: () => {
+        for (const line of notBeingRead) markEveryLineRead(moveOf(line));
+      },
+      clearAll: () => {
+        for (const line of notBeingRead) clearEveryLine(moveOf(line));
+      },
+    };
+  }, [
+    clearEveryLine,
+    isClearing,
+    isMarkingAllRead,
+    lines,
+    markEveryLineRead,
+    markLineRead,
+    readingEnvironmentIds,
+    shown,
+  ]);
+}
+
+/** Mark all read and Clear also read the changed-without-approval lines, so each stays live while a line waits with no read on its way. */
+function headerActionDisabled(
+  notificationsDisabled: boolean,
+  changeLinesNotBeingRead: readonly SkillChangeLine[],
+): boolean {
+  return notificationsDisabled && changeLinesNotBeingRead.length === 0;
+}
+
 /** A section's ids without the rows the Needs you group already shows. */
 function useWithoutNeedsYouRows(
   feedIds: ReadonlyArray<string>,
@@ -1340,18 +1608,26 @@ function useWithoutNeedsYouRows(
   }, [feedIds, items]);
 }
 
+/** The environment a bell row about skills names, as the Skills page picks it. */
+function skillsEnvironmentOf(
+  row: SkillReviewRequest | SkillChangeLine,
+): SkillsPickEnvironment {
+  return {
+    environmentId: row.environmentId,
+    name: row.environmentName,
+    personal: row.configurationId === PERSONAL_CONFIGURATION_ID,
+  };
+}
+
 /**
- * The first group: every prompt waiting on the person in the Notifications
- * drawer, and in the drawer and the center alike each skill change waiting
- * for their decision. Not drawn while nothing waits.
+ * The first group, in the Notifications drawer only: every prompt waiting on
+ * the person. Not drawn while nothing waits.
  */
 function NeedsYouGroup(props: {
   readonly items: ReadonlyArray<NeedsYouItemData>;
-  readonly skillRequests: readonly SkillReviewRequest[];
   readonly onActivate: (row: MergedNotificationRow) => void;
-  readonly onReview: (request: SkillReviewRequest) => void;
 }): ReactNode {
-  const count = props.items.length + props.skillRequests.length;
+  const count = props.items.length;
   if (count === 0) return null;
   return (
     <section data-testid="needs-you-group" className="flex flex-col px-4 pt-3">
@@ -1364,13 +1640,6 @@ function NeedsYouGroup(props: {
             key={item.row.feedId}
             item={item}
             onActivate={props.onActivate}
-          />
-        ))}
-        {props.skillRequests.map((request) => (
-          <SkillReviewItem
-            key={skillReviewFeedId(request)}
-            request={request}
-            onReview={props.onReview}
           />
         ))}
       </div>

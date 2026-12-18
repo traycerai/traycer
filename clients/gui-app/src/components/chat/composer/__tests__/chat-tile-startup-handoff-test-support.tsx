@@ -213,7 +213,7 @@ vi.mock("@/hooks/host/use-host-supports-method", () => ({
     if (hostId === null) return null;
     if (method === "epic.create" || method === "epic.createChat")
       return { major: 1, minor: 4 };
-    if (method === "epic.updateChatRunSettings") return { major: 1, minor: 2 };
+    if (method === "epic.updateChatRunSettings") return { major: 1, minor: 3 };
     return null;
   },
 }));
@@ -526,6 +526,8 @@ export function surfaceProps(
       readOnlyNotice: null,
       messageInput: options?.messageInput ?? true,
       sandboxesReadOnly: false,
+      accessPending: false,
+      onRetryAccess: undefined,
     },
     turn: {
       activeTurnStatus: null,
@@ -568,10 +570,6 @@ export function surfaceProps(
       editChangesWorkspace: false,
       editFoldersBlocked: false,
       value: { status: "idle", items: [] },
-      resumeRequested: false,
-      keepPausedRequested: false,
-      onPause: () => null,
-      onResume: () => null,
       onEdit: () => undefined,
       onCancel: () => undefined,
       onAbortSteer: () => undefined,
@@ -580,6 +578,7 @@ export function surfaceProps(
       onStopAllBackgroundItems: () => null,
       onStopBackgroundSession: () => null,
       onReorder: () => undefined,
+      onLegacyResume: null,
       onSteerNow: () => undefined,
     },
     composer: {

@@ -96,7 +96,7 @@ const DONE: ChatMigrationResult = {
   outcome: "done",
   reason: null,
   kindlessAreUpdating: false,
-  exemptChatIds: [],
+  chatCreateReadiness: "ready",
   uncheckedChatIds: [],
   setAsideChatIds: [],
   counts: { labelled: 0, unchecked: 0, setAside: 0, waiting: 0 },
@@ -154,6 +154,7 @@ function renderCard(taskId: string): void {
             servingHostId: null,
             tabId: "tab-1",
             factoryBadge: null,
+            environmentName: null,
             close: {
               label: "Close",
               testId: "tab-close-task-1",
@@ -219,7 +220,11 @@ describe("the hover card of an open task", () => {
   it.each([
     [
       "is named unchecked",
-      { uncheckedChatIds: [{ ownerUserId: OWNER, chatId: "bot-1" }] },
+      {
+        uncheckedChatIds: [
+          { ownerUserId: OWNER, chatId: "bot-1", reason: "no-evidence" },
+        ],
+      },
     ],
     ["is being updated", { kindlessAreUpdating: true }],
   ] as const)(
@@ -243,32 +248,11 @@ describe("the hover card of an open task, under a bot with no stated kind that a
     forgetChatCreatedHere("bot-1");
   });
 
-  it("offers New thread under a chat the lane names exempt", () => {
-    openTaskWithKindlessBot();
-    renderCard(OPEN_TASK);
-
-    setResult({
-      kindlessAreUpdating: true,
-      exemptChatIds: [{ ownerUserId: OWNER, chatId: "bot-1" }],
-    });
-
-    expect(offersNewThread()).toBe(true);
-  });
-
   it("offers New thread under a chat this window made", () => {
     noteChatCreatedHere("bot-1");
     openTaskWithKindlessBot();
 
     renderCard(OPEN_TASK);
-
-    expect(offersNewThread()).toBe(true);
-  });
-
-  it("offers New thread under a team computer's chat, which its host says it never sorts", () => {
-    openTaskWithKindlessBot();
-    renderCard(OPEN_TASK);
-
-    setResult({ sortsChats: false });
 
     expect(offersNewThread()).toBe(true);
   });
@@ -335,7 +319,7 @@ function startedBy(chatId: string, starterUserId: string): void {
     handle.store.setState({
       chatRecordStarters: {
         ...held,
-        [chatRecordKey(OWNER, chatId)]: starterUserId,
+        [chatRecordKey(OWNER, SESSION_HOST, chatId)]: starterUserId,
       },
     });
   });
@@ -389,6 +373,11 @@ describe("the hover card's links to the task's column panels", () => {
     ).not.toBeNull();
     expect(screen.getByText("1 more bot")).not.toBeNull();
     expect(screen.getByText("Threads")).not.toBeNull();
+    expect(
+      screen
+        .getByText("Threads")
+        .parentElement?.querySelector(".lucide-thread-spool"),
+    ).not.toBeNull();
   });
 
   it("keeps every link when a stored layout hides Bots, which the rail always draws", () => {
@@ -455,6 +444,7 @@ describe("the hover card's links to the task's column panels", () => {
                     servingHostId: null,
                     tabId,
                     factoryBadge: null,
+                    environmentName: null,
                     close: {
                       label: "Close",
                       testId: "tab-close-task-1",

@@ -171,7 +171,11 @@ export async function mountRuntimeWindow(args: {
   );
   await vi.waitFor(() => {
     expect(useSelectionAuthorityStore.getState().attached).toBe(true);
-    expect(current?.directory.findById(args.awaitedHostId)).not.toBeNull();
+    // Matches the row rather than checking for null: until the binding's
+    // effects have run, `current` is null and this reads `undefined`.
+    expect(current?.directory.findById(args.awaitedHostId)).toMatchObject({
+      hostId: args.awaitedHostId,
+    });
   });
   return {
     unmount: () => {

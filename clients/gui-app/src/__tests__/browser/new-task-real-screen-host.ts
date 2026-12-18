@@ -1,8 +1,6 @@
-import * as Y from "yjs";
 import type { JsonContent } from "@traycer/protocol/common/registry";
-import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
 import type { MockMethodHandler } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
-import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
+import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import type { HostRpcRegistry } from "@/lib/host";
 import { DEFAULT_RAIL, railStackId } from "@/lib/layout/rail";
 import { applyRail } from "@/lib/layout/rail-view";
@@ -11,15 +9,15 @@ import {
   getOpenEpicRegistry,
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
-import type {
-  EpicStreamClientFactory,
-  OpenEpicStoreHandle,
-} from "@/stores/epics/open-epic/store";
-import {
-  ensureMap,
-  getEpicMap,
-} from "@/stores/epics/open-epic/projection-helpers";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { openStoreForTestAtHost } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import {
+  answeringWorkspaceContext,
+  createLaneSessionDriver,
+  laneArtifactRecord,
+  laneTask,
+  type LaneSessionDriver,
+} from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import {
   subscribeTaskReservations,
   taskReservationsSnapshot,
@@ -209,35 +207,28 @@ export function installNewTaskRealScreen(input: {
   );
   let session: {
     readonly handle: OpenEpicStoreHandle;
-    readonly callbacks: EpicStreamCallbacks;
+    readonly lanes: LaneSessionDriver;
   } | null = null;
 
   const openSession = (epicId: string): void => {
-    const captured: { value: EpicStreamCallbacks | null } = { value: null };
-    const factory: EpicStreamClientFactory = (_id, callbacks) => {
-      captured.value = callbacks;
-      return {
-        applyUpdate: () => undefined,
-        awareness: () => undefined,
-        applyArtifactRoomUpdate: () => undefined,
-        artifactRoomAwareness: () => undefined,
-        retryMigration: () => undefined,
-        close: () => undefined,
-      };
-    };
+    const lanes = createLaneSessionDriver({
+      onLanesOpened: null,
+      unaries: answeringWorkspaceContext(
+        workspaceContext(epicId, input.userId, input.snapshotArtifact ? 1 : 0),
+      ),
+    });
     const handle = openStoreForTestAtHost(
       {
         epicId,
         userId: input.userId,
-        factories: { streamClientFactory: factory, laneSelection: null },
+        factories: lanes.factories,
         writeCommand: null,
       },
       input.hostId,
     );
-    if (captured.value === null) throw new Error("stream factory not invoked");
     handleHostIds.set(handle, input.hostId);
     getOpenEpicRegistry().acquire(epicId, () => handle);
-    session = { handle, callbacks: captured.value };
+    session = { handle, lanes };
   };
 
   const requireCreated = (): { epicId: string; chatId: string } => {
@@ -276,6 +267,7 @@ export function installNewTaskRealScreen(input: {
       },
       sameTurnSteeringProtocolSupported: () => true,
       queuedWorktreeIntentProtocolSupported: () => true,
+      accessPublicationProtocolSupported: () => true,
       draftBlobBridgeSupported: () => false,
       heldRecordsLine: () => null,
       requestTranscriptRange: () => undefined,
@@ -311,7 +303,9 @@ export function installNewTaskRealScreen(input: {
           head: null,
           evicted: false,
           pendingMove: false,
+          ownerEpoch: 0,
           chatKind: "bot",
+          oldHistory: { version: 1, state: "new" },
         },
       ],
       null,
@@ -373,6 +367,9 @@ export function installNewTaskRealScreen(input: {
           pinnedUserProviderHandle: null,
         },
         access: { role: "owner", ownerUserId: input.userId, canAct: true },
+        chatRole: { kind: "bot" },
+        accessVerdict: { kind: "allowed" },
+        publication: { kind: "published" },
         queue,
         runStatus: "idle",
         turnInProgress: false,
@@ -433,30 +430,32 @@ export function installNewTaskRealScreen(input: {
       granted.resolve();
     },
     deliverSnapshot: () => {
-      const { epicId } = requireCreated();
+      requireCreated();
       if (session === null) throw new Error("the session is not open");
       const now = Date.now();
-      // The doc the host sends: the spec artifact, when there is one, is a
-      // record in it that the session's own projector reads.
-      const doc = new Y.Doc();
-      if (input.snapshotArtifact) {
-        const artifacts = ensureMap(getEpicMap(doc), "artifacts");
-        const entry = new Y.Map<unknown>();
-        artifacts.set(SNAPSHOT_ARTIFACT_ID, entry);
-        entry.set("kind", "spec");
-        entry.set("title", "Project plan");
-        entry.set("layout", "file");
-        entry.set("folderName", SNAPSHOT_ARTIFACT_ID);
-        entry.set("parentId", null);
-        entry.set("artifactRoomId", `${SNAPSHOT_ARTIFACT_ID}-room`);
-        entry.set("createdAt", now);
-        entry.set("updatedAt", now);
-        entry.set("createdManually", false);
-      }
-      session.callbacks.onConnectionStatus("open", null, false, null);
-      session.callbacks.onSnapshot(
-        snapshotMeta(epicId, input.userId, doc, input.snapshotArtifact ? 1 : 0),
-        Y.encodeStateAsUpdate(doc),
+      // What the host serves: the spec artifact, when there is one, is a
+      // records-lane row that the session's own projector reads.
+      session.lanes.serve(
+        laneTask({
+          title: "",
+          permissionRole: "editor",
+          artifactRecords: input.snapshotArtifact
+            ? [
+                {
+                  ...laneArtifactRecord({
+                    id: SNAPSHOT_ARTIFACT_ID,
+                    kind: "spec",
+                    title: "Project plan",
+                    parentId: null,
+                    revision: 1,
+                  }),
+                  layout: "file",
+                  createdAt: now,
+                  updatedAt: now,
+                },
+              ]
+            : [],
+        }),
       );
       if (!holdBot) applyBotRecord();
     },
@@ -583,14 +582,12 @@ export function installNewTaskRealScreen(input: {
   };
 }
 
-function snapshotMeta(
+function workspaceContext(
   epicId: string,
   userId: string,
-  doc: Y.Doc,
   specCount: number,
-): SnapshotMetaEpic {
+): EarlyMetaEpic {
   return {
-    schemaVersion: "1.0",
     epicLight: {
       id: epicId,
       title: "Untitled task",
@@ -611,9 +608,6 @@ function snapshotMeta(
     repoMapping: [],
     workspaceFolders: [],
     unresolvedRepos: [],
-    hostStateVectorBase64: btoa(
-      String.fromCharCode(...Y.encodeStateVector(doc)),
-    ),
   };
 }
 

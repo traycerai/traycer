@@ -333,8 +333,8 @@ it("updates archived rows as an unchecked chat and its parent resolve", () => {
     outcome: "done" as const,
     reason: null,
     kindlessAreUpdating: false,
-    exemptChatIds: [],
-    uncheckedChatIds: [{ chatId, ownerUserId }],
+    chatCreateReadiness: "ready" as const,
+    uncheckedChatIds: [{ chatId, ownerUserId, reason: "no-evidence" as const }],
     setAsideChatIds: [],
     counts: { labelled: 0, unchecked: 1, setAside: 0, waiting: 0 },
   };

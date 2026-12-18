@@ -30,6 +30,17 @@ export function OrganizationDot({ color }: { readonly color: string | null }) {
     />
   );
 }
+/** A label as a small chip: its colour dot and its name. */
+export function OrganizationLabelChip(props: {
+  readonly label: LabelDefinition;
+}) {
+  return (
+    <span className="flex min-w-0 shrink items-center gap-1 rounded border border-border px-1.5 py-0.5 text-ui-xs text-muted-foreground">
+      <OrganizationDot color={props.label.color} />
+      <span className="truncate">{props.label.name}</span>
+    </span>
+  );
+}
 export function OrganizationDetails(props: {
   readonly taskId: string;
   readonly fallback: DrawnTaskOrganization | undefined;
@@ -126,13 +137,10 @@ export function OrganizationMetadata(props: {
         }}
       >
         {visible.map((label) => (
-          <span
+          <OrganizationLabelChip
             key={`${label.ownerId}:${label.labelId}`}
-            className="flex min-w-0 shrink items-center gap-1 rounded border border-border px-1.5 py-0.5 text-ui-xs text-muted-foreground"
-          >
-            <OrganizationDot color={label.color} />
-            <span className="truncate">{label.name}</span>
-          </span>
+            label={label}
+          />
         ))}
         {overflow > 0 ? (
           <span className="shrink-0 text-ui-xs text-muted-foreground">

@@ -76,10 +76,8 @@ import type {
 } from "@traycer-clients/shared/host-transport/ws-stream-client";
 import { budgetCatalogue } from "@/lib/sandboxes/__tests__/sandbox-catalogue-fixture";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import {
-  LANDING_DRAFT_PERSIST_KEY,
-  useLandingDraftStore,
-} from "@/stores/home/landing-draft-store";
+import { landingDraftKey } from "@/lib/persist";
+import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { landingDraftOwnSurfaceKey } from "@/stores/host/surface-host-selection-store";
 import {
   readStagedSandbox,
@@ -515,6 +513,8 @@ function makeSetupAuth() {
 }
 
 import { useTaskLossRegister } from "@/stores/epics/task-loss-register-store";
+
+const LANDING_DRAFT_PERSIST_KEY = landingDraftKey("viewer-creator");
 
 function setViewer(viewerId: string): void {
   state.viewerId = viewerId;

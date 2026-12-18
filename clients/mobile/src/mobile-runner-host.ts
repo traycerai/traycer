@@ -206,6 +206,7 @@ import {
   listSandboxesViaHttp,
   openSandboxAutomationViaHttp,
   patchSandboxViaHttp,
+  cancelSandboxWakeViaHttp,
   runSandboxVerbViaHttp,
   updateSandboxVersionPolicyViaHttp,
   type SandboxAutomationFetchResult,
@@ -216,6 +217,7 @@ import {
   type SandboxFetchResult,
   type SandboxCreateFetchResult,
   type SandboxListFetchResult,
+  type SandboxCancelWakeFetchResult,
   type SandboxLifecycleVerbFetchResult,
   type SandboxVerbFetchResult,
   type SandboxVersionPolicyFetchResult,
@@ -1605,6 +1607,7 @@ export class MobileRunnerHost implements IRunnerHost {
     bearerToken: string,
     sandboxId: string,
     onlyIfIdle: boolean,
+    answerOnceRecorded: boolean | void,
   ): Promise<SandboxVerbFetchResult> {
     return destroySandboxViaHttp(
       this.serverBaseUrl,
@@ -1612,6 +1615,7 @@ export class MobileRunnerHost implements IRunnerHost {
       await this.iapProxyToken(),
       sandboxId,
       onlyIfIdle,
+      answerOnceRecorded,
     );
   }
 
@@ -1661,6 +1665,8 @@ export class MobileRunnerHost implements IRunnerHost {
     verb: SandboxLifecycleVerb,
     gesture: SandboxVerbGesture | null,
     timeoutMs: number,
+    waitForCapacity: boolean | void,
+    answerOnceRecorded: boolean | void,
   ): Promise<SandboxLifecycleVerbFetchResult> {
     return runSandboxVerbViaHttp(
       this.serverBaseUrl,
@@ -1670,6 +1676,27 @@ export class MobileRunnerHost implements IRunnerHost {
       verb,
       gesture,
       timeoutMs,
+      waitForCapacity,
+      answerOnceRecorded,
+    );
+  }
+
+  supportsCapacityWait(): boolean {
+    return true;
+  }
+
+  async cancelSandboxWake(
+    bearerToken: string,
+    sandboxId: string,
+    operationId: string,
+  ): Promise<SandboxCancelWakeFetchResult> {
+    return cancelSandboxWakeViaHttp(
+      this.serverBaseUrl,
+      bearerToken,
+      await this.iapProxyToken(),
+      sandboxId,
+      operationId,
+      null,
     );
   }
 

@@ -2,17 +2,18 @@ import {
   RELEASE,
   SHIPPED,
   changedSkill,
+  confirmRemoval,
+  confirmReset,
   shellWith,
   deletedBuiltIn,
   setAdoptedCopy,
   hostQueryKey,
   mountBuiltInPage,
   mountBuiltInPageWithOptions,
-  openBuiltIn,
   openShippedSkill,
 } from "./skill-store-built-in-test-support";
 import { act, screen, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { skillStoreQueryKeys } from "@/lib/query-keys";
 import type { SkillList } from "@/lib/skill-store/skill-store-answers";
@@ -22,15 +23,23 @@ import {
   ENVIRONMENT_ID,
   answered,
   findNotice,
+  historyVersion,
   listedSkill,
+  lockOf,
+  lockState,
+  minutesAgo,
   signInAsPerson,
   SIGNED_IN_USER,
+  expectRemoveOffForWaiting,
+  expectResetOffForWaiting,
+  openMoreMenu,
   waitingChange,
   whenQueryState,
   type ListedSkill,
+  type Place,
 } from "./skill-store-test-support";
 
-describe("the Built-in tab", () => {
+describe("built-ins on the Skills tab", () => {
   it("reports a refused preflight when removing a stored following copy", async () => {
     const following = listedSkill({
       skillId: "copy-new",
@@ -43,10 +52,9 @@ describe("the Built-in tab", () => {
     const shell = shellWith(following);
     mountBuiltInPage(shell, true, "admin");
     const user = userEvent.setup();
-    await openBuiltIn(user);
     await user.click(await screen.findByRole("tab", { name: /^Deleted/ }));
-    expect(await screen.findByText("Nothing deleted.")).toBeTruthy();
-    await openBuiltIn(user);
+    expect(await screen.findByText("Nothing removed.")).toBeTruthy();
+    await user.click(await screen.findByRole("tab", { name: /^Skills/ }));
     const detail = await openShippedSkill(user, "traycer-new");
     await user.click(within(detail).getByRole("button", { name: "More" }));
     await user.click(await screen.findByRole("menuitem", { name: "Remove" }));
@@ -78,25 +86,133 @@ describe("the Built-in tab", () => {
     expect(shell.writes()).toEqual([]);
   });
 
-  it("shows the Frozen action explanation", async () => {
+  it("explains the lock in its information mark", async () => {
     const shell = shellWith();
     mountBuiltInPage(shell, true, "admin");
     const user = userEvent.setup();
-    await openBuiltIn(user);
     const dialog = await openShippedSkill(user, "traycer-new");
 
     await user.hover(
       within(dialog).getByRole("button", {
-        name: "Agents' changes need an admin's approval.",
+        name: "Self-evolving: agents' changes apply at once. Frozen: they wait for approval.",
       }),
     );
 
     expect(
-      await screen.findByText("Agents' changes need an admin's approval."),
+      await screen.findByText(
+        "Self-evolving: agents' changes apply at once. Frozen: they wait for approval.",
+      ),
     ).toBeTruthy();
   });
 
-  it("adopts the shipped files before the first unfreeze", async () => {
+  it("keeps a renamed shipped skill under its following copy's name and unfreezes it by id", async () => {
+    const shell = shellWith(
+      listedSkill({
+        skillId: "copy-review",
+        builtIn: {
+          id: "traycer-review",
+          name: "traycer-review",
+          settled: "old",
+        },
+        shared: "old",
+        inUse: null,
+        frozen: true,
+      }),
+    );
+    shell.onWrite = (operation) =>
+      operation.kind === "adopt"
+        ? answered({
+            outcome: "adopted",
+            skillId: "copy-review",
+            version: "old",
+          })
+        : answered({
+            outcome: "unfrozen",
+            skillId: "copy-review",
+            released: [],
+            stillWaiting: 0,
+          });
+    const harness = mountBuiltInPageWithOptions(shell, true, "admin", {
+      builtInId: "traycer-review",
+      catalog: {
+        failed: false,
+        release: RELEASE,
+        skills: [
+          {
+            id: "traycer-review",
+            name: "traycer-code-review",
+            description: "Review code",
+          },
+        ],
+      },
+    });
+    const user = userEvent.setup();
+    const panel = await screen.findByRole("tabpanel", { name: /^Skills/ });
+    expect(
+      await within(panel).findAllByRole("button", { name: /^traycer-review/ }),
+    ).toHaveLength(1);
+    expect(
+      within(panel).queryByRole("button", { name: /^traycer-code-review/ }),
+    ).toBeNull();
+    const dialog = await openShippedSkill(user, "traycer-review");
+    await waitFor(() =>
+      expect(
+        harness.messenger.calls.filter(
+          (call) => call.method === "environment.builtInSkills.read",
+        ),
+      ).toHaveLength(1),
+    );
+    expect(
+      harness.messenger.calls.find(
+        (call) => call.method === "environment.builtInSkills.read",
+      ),
+    ).toMatchObject({
+      params: { name: "traycer-review", id: "traycer-review" },
+    });
+    await user.click(lockOf(dialog).selfEvolving);
+    await waitFor(() =>
+      expect(shell.writes()).toContainEqual(
+        expect.objectContaining({
+          kind: "freeze",
+          skillId: "copy-review",
+          frozen: false,
+        }),
+      ),
+    );
+  });
+
+  it("hides a renamed shipped skill removed under its fixed id", async () => {
+    const shell = shellWith();
+    shell.deleted = [
+      {
+        ...deletedBuiltIn({ skillId: "copy-review", name: "traycer-review" }),
+        builtInId: "traycer-review",
+      },
+    ];
+    mountBuiltInPageWithOptions(shell, true, "admin", {
+      catalog: {
+        failed: false,
+        release: RELEASE,
+        skills: [
+          {
+            id: "traycer-review",
+            name: "traycer-code-review",
+            description: "Review code",
+          },
+        ],
+      },
+    });
+    await waitFor(() => expect(shell.callsTo("deleted")).toHaveLength(1));
+    const panel = await screen.findByRole("tabpanel", { name: /^Skills/ });
+    expect(
+      within(panel).queryByRole("button", { name: /^traycer-code-review/ }),
+    ).toBeNull();
+  });
+
+  it("adopts the shipped files under the built-in's id before the first unfreeze", async () => {
+    // A built-in's id is the name it first shipped under, so a renamed one
+    // answers an id other than the name the tab asked for.
+    const builtInId = "traycer-first-name";
     const shell = shellWith();
     shell.onWrite = (operation) => {
       if (operation.kind === "adopt") {
@@ -121,12 +237,11 @@ describe("the Built-in tab", () => {
         stillWaiting: 0,
       });
     };
-    mountBuiltInPage(shell, true, "admin");
+    mountBuiltInPageWithOptions(shell, true, "admin", { builtInId });
     const user = userEvent.setup();
-    await openBuiltIn(user);
     const dialog = await openShippedSkill(user, "traycer-new");
 
-    await user.click(within(dialog).getByRole("switch", { name: "Frozen" }));
+    await user.click(lockOf(dialog).selfEvolving);
 
     await waitFor(() => {
       expect(shell.writes().map((operation) => operation.kind)).toEqual([
@@ -135,6 +250,7 @@ describe("the Built-in tab", () => {
       ]);
     });
     expect(shell.writes()[0]).toMatchObject({
+      builtInId,
       release: RELEASE,
       files: [{ path: "SKILL.md" }, { path: "guide.txt" }],
     });
@@ -144,11 +260,7 @@ describe("the Built-in tab", () => {
       reason: "Unfrozen",
     });
     await waitFor(() => {
-      expect(
-        within(dialog)
-          .getByRole("switch", { name: "Frozen" })
-          .getAttribute("aria-checked"),
-      ).toBe("false");
+      expect(lockState(dialog)).toBe("self-evolving");
     });
   });
 
@@ -216,11 +328,10 @@ describe("the Built-in tab", () => {
       readFiles: () => releaseBFiles,
     });
     const user = userEvent.setup();
-    await openBuiltIn(user);
     const detail = await openShippedSkill(user, "traycer-new");
-    await within(detail).findByText("Follows Traycer");
+    await within(detail).findByText("Built-in");
 
-    await user.click(within(detail).getByRole("switch", { name: "Frozen" }));
+    await user.click(lockOf(detail).selfEvolving);
 
     await waitFor(() => {
       expect(shell.writes().map((operation) => operation.kind)).toEqual([
@@ -240,11 +351,7 @@ describe("the Built-in tab", () => {
       reason: "Unfrozen",
     });
     await waitFor(() => {
-      expect(
-        within(detail)
-          .getByRole("switch", { name: "Frozen" })
-          .getAttribute("aria-checked"),
-      ).toBe("false");
+      expect(lockState(detail)).toBe("self-evolving");
     });
   });
 
@@ -266,7 +373,6 @@ describe("the Built-in tab", () => {
       readBarrier: shippedRead.promise,
     });
     const user = userEvent.setup();
-    await openBuiltIn(user);
     const detail = await openShippedSkill(user, "traycer-new");
     await waitFor(() =>
       expect(
@@ -276,7 +382,7 @@ describe("the Built-in tab", () => {
       ).toHaveLength(1),
     );
     const callsBeforeFreeze = shell.calls.length;
-    const freeze = within(detail).getByRole("switch", { name: "Frozen" });
+    const freeze = lockOf(detail).frozen;
     expect(freeze.hasAttribute("disabled")).toBe(false);
     await user.click(freeze);
 
@@ -306,7 +412,7 @@ describe("the Built-in tab", () => {
         .some((call) => call.route === "list"),
     ).toBe(false);
     await waitFor(() =>
-      expect(freeze.getAttribute("aria-checked")).toBe("true"),
+      expect(freeze.getAttribute("aria-pressed")).toBe("true"),
     );
     shippedRead.resolve();
     await within(detail).findByText("Shipped copy.");
@@ -364,7 +470,6 @@ describe("the Built-in tab", () => {
         chosen.userId === activeSignIn.userId,
     );
     const user = userEvent.setup();
-    await openBuiltIn(user);
     const detail = await openShippedSkill(user, "traycer-new");
     await user.click(within(detail).getByRole("button", { name: "More" }));
     await user.click(await screen.findByRole("menuitem", { name: "Remove" }));
@@ -454,9 +559,8 @@ describe("the Built-in tab", () => {
       };
       const harness = mountBuiltInPage(shell, true, "admin");
       const user = userEvent.setup();
-      await openBuiltIn(user);
       const detail = await openShippedSkill(user, "traycer-new");
-      expect(await within(detail).findByText("Follows Traycer")).toBeTruthy();
+      expect(await within(detail).findByText("Built-in")).toBeTruthy();
       await user.click(within(detail).getByRole("button", { name: "More" }));
       await user.click(await screen.findByRole("menuitem", { name: "Remove" }));
       const confirmation = await screen.findByRole("dialog", {
@@ -519,7 +623,7 @@ describe("the Built-in tab", () => {
         screen.queryByRole("dialog", { name: "Remove traycer-new?" }),
       ).toBeNull();
       expect(screen.getByRole("dialog", { name: "traycer-new" })).toBe(detail);
-      expect(within(detail).getByText("Follows Traycer")).toBeTruthy();
+      expect(within(detail).getByText("Built-in")).toBeTruthy();
       expect(screen.queryByLabelText("Deleted skills")).toBeNull();
     },
   );
@@ -550,9 +654,8 @@ describe("the Built-in tab", () => {
     };
     const harness = mountBuiltInPage(shell, true, "admin");
     const user = userEvent.setup();
-    await openBuiltIn(user);
     const detail = await openShippedSkill(user, "traycer-new");
-    expect(await within(detail).findByText("Follows Traycer")).toBeTruthy();
+    expect(await within(detail).findByText("Built-in")).toBeTruthy();
     await user.click(within(detail).getByRole("button", { name: "More" }));
     await user.click(await screen.findByRole("menuitem", { name: "Remove" }));
     const confirmation = await screen.findByRole("dialog", {
@@ -627,7 +730,6 @@ describe("the Built-in tab", () => {
     };
     const harness = mountBuiltInPage(shell, true, "admin");
     const user = userEvent.setup();
-    await openBuiltIn(user);
     const detail = await openShippedSkill(user, "traycer-new");
     await user.click(within(detail).getByRole("button", { name: "More" }));
     await user.click(await screen.findByRole("menuitem", { name: "Remove" }));
@@ -663,7 +765,7 @@ describe("the Built-in tab", () => {
     expect(screen.getByRole("dialog", { name: "traycer-new" })).toBe(detail);
   });
 
-  it("adopts before the first removal, removes the built-in copy, and leaves subsequent updates out of Built-in", async () => {
+  it("adopts before the first removal and removes the built-in copy to Deleted", async () => {
     const shell = shellWith();
     shell.onWrite = (operation) => {
       if (operation.kind === "adopt") {
@@ -695,7 +797,6 @@ describe("the Built-in tab", () => {
       catalog,
     });
     const user = userEvent.setup();
-    await openBuiltIn(user);
     const dialog = await openShippedSkill(user, "traycer-new");
     await user.click(within(dialog).getByRole("button", { name: "More" }));
     await user.click(await screen.findByRole("menuitem", { name: "Remove" }));
@@ -734,7 +835,6 @@ describe("the Built-in tab", () => {
         ? { ...skill, description: "Still shipped in the next release." }
         : skill,
     );
-    await openBuiltIn(user);
     const queryKey = hostQueryKey(harness, "environment.builtInSkills.list");
     await act(async () => {
       await harness.queryClient.refetchQueries(
@@ -742,7 +842,10 @@ describe("the Built-in tab", () => {
         { cancelRefetch: false, throwOnError: true },
       );
     });
-    const builtIn = within(screen.getByRole("tabpanel", { name: "Built-in" }));
+    await user.click(await screen.findByRole("tab", { name: /^Skills/ }));
+    const builtIn = within(
+      await screen.findByRole("tabpanel", { name: /^Skills/ }),
+    );
     expect(
       await builtIn.findByRole("button", {
         name: /^traycer-changed.*Still shipped in the next release/,
@@ -784,7 +887,6 @@ describe("the Built-in tab", () => {
     };
     mountBuiltInPage(shell, true, "admin");
     const user = userEvent.setup();
-    await openBuiltIn(user);
     const dialog = await openShippedSkill(user, "traycer-new");
     await user.click(within(dialog).getByRole("button", { name: "More" }));
     await user.click(await screen.findByRole("menuitem", { name: "Remove" }));
@@ -803,72 +905,7 @@ describe("the Built-in tab", () => {
     ]);
   });
 
-  it("keeps a newly opened skill open when a closed first-action removal finishes", async () => {
-    const shell = shellWith();
-    const removal = waitingChange({
-      version: "remove-v1",
-      name: "traycer-new",
-      gone: true,
-    });
-    shell.onWrite = (operation) => {
-      if (operation.kind === "adopt") {
-        setAdoptedCopy(shell, {
-          name: "traycer-new",
-          skillId: "copy-new",
-          version: "copy-new-v1",
-          waiting: [],
-          frozen: true,
-        });
-        return answered({
-          outcome: "adopted",
-          skillId: "copy-new",
-          version: "copy-new-v1",
-        });
-      }
-      shell.skills = [
-        listedSkill({
-          skillId: "copy-new",
-          builtIn: { name: "traycer-new", settled: "copy-new-v1" },
-          shared: "copy-new-v1",
-          inUse: null,
-          waiting: [removal],
-        }),
-      ];
-      return answered({
-        outcome: "waiting",
-        skillId: "copy-new",
-        version: "remove-v1",
-      });
-    };
-    const releaseWrite = shell.hold("write");
-    const harness = mountBuiltInPage(shell, false, "editor");
-    const user = userEvent.setup();
-    await openBuiltIn(user);
-    const firstDialog = await openShippedSkill(user, "traycer-new");
-    await user.click(within(firstDialog).getByRole("button", { name: "More" }));
-    await user.click(await screen.findByRole("menuitem", { name: "Remove" }));
-    await waitFor(() => expect(shell.callsTo("write")).toHaveLength(1));
-
-    await user.click(
-      within(firstDialog).getByRole("button", { name: "Close" }),
-    );
-    const nextDialog = await openShippedSkill(user, "traycer-changed");
-    expect(harness.queryClient.isMutating()).toBe(1);
-    releaseWrite();
-
-    await waitFor(() => {
-      expect(shell.writes().map((operation) => operation.kind)).toEqual([
-        "adopt",
-        "delete",
-      ]);
-      expect(harness.queryClient.isMutating()).toBe(0);
-    });
-    expect(screen.getByRole("dialog", { name: "traycer-changed" })).toBe(
-      nextDialog,
-    );
-  });
-
-  it("resets a changed copy to its settled marker and removes it only after a separate choice", async () => {
+  it("resets a customized copy to its settled marker without asking, and removes it only after a separate choice", async () => {
     const shell = shellWith(changedSkill(undefined));
     shell.addVersion(
       "restored-v1",
@@ -918,37 +955,31 @@ describe("the Built-in tab", () => {
     };
     mountBuiltInPage(shell, true, "admin");
     const user = userEvent.setup();
-    await openBuiltIn(user);
     const dialog = await openShippedSkill(user, "traycer-changed");
     await user.click(within(dialog).getByRole("button", { name: "More" }));
-    await user.click(await screen.findByRole("menuitem", { name: "Reset" }));
-    const confirmation = await screen.findByRole("dialog", {
-      name: "Reset traycer-changed?",
-    });
-
     await user.click(
-      within(confirmation).getByRole("button", { name: "Reset" }),
+      await screen.findByRole("menuitem", { name: "Reset to Traycer's" }),
     );
+    await confirmReset(user, "traycer-changed");
 
-    await waitFor(() => {
-      expect(shell.writes()).toEqual([
-        {
-          kind: "restore",
-          skillId: "copy-changed",
-          base: "copy-v2",
-          version: "settled-v1",
-          reason: "Restored",
-        },
-      ]);
-    });
+    await findNotice("Reset to Traycer's");
+    expect(shell.writes()).toEqual([
+      {
+        kind: "restore",
+        skillId: "copy-changed",
+        base: "copy-v2",
+        version: "settled-v1",
+        reason: "Reset to Traycer's",
+      },
+    ]);
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(
       screen
-        .getByRole("tab", { name: "Built-in", hidden: true })
+        .getByRole("tab", { name: /^Skills/, hidden: true })
         .getAttribute("aria-selected"),
     ).toBe("true");
     const followingDialog = await openShippedSkill(user, "traycer-changed");
-    expect(within(followingDialog).getByText("Follows Traycer")).toBeTruthy();
+    expect(within(followingDialog).getByText("Built-in")).toBeTruthy();
     await user.click(
       within(followingDialog).getByRole("button", { name: "More" }),
     );
@@ -995,7 +1026,7 @@ describe("the Built-in tab", () => {
       expected: { shared: "copy-v3", settled: "settled-v1" },
     },
   ])(
-    "refuses a Reset whose $change changed while its confirmation was open",
+    "sends a Reset from the $change the list holds when it is pressed, not the one the dialog opened with",
     async ({ fields, expected }) => {
       const shell = shellWith(changedSkill(undefined));
       shell.addVersion(
@@ -1006,13 +1037,7 @@ describe("the Built-in tab", () => {
       const harness = mountBuiltInPage(shell, true, "admin");
       const user = userEvent.setup();
       const listKey = skillStoreQueryKeys.list(SIGNED_IN_USER, ENVIRONMENT_ID);
-      await openBuiltIn(user);
       const dialog = await openShippedSkill(user, "traycer-changed");
-      await user.click(within(dialog).getByRole("button", { name: "More" }));
-      await user.click(await screen.findByRole("menuitem", { name: "Reset" }));
-      const confirmation = await screen.findByRole("dialog", {
-        name: "Reset traycer-changed?",
-      });
 
       shell.skills = [changedSkill(fields)];
       const refreshed = whenQueryState(harness, listKey, () => {
@@ -1032,27 +1057,26 @@ describe("the Built-in tab", () => {
         window.dispatchEvent(new Event("focus"));
       });
       await refreshed;
-      expect(
-        screen.getByRole("dialog", { name: "Reset traycer-changed?" }),
-      ).toBeTruthy();
-
+      await user.click(within(dialog).getByRole("button", { name: "More" }));
       await user.click(
-        within(confirmation).getByRole("button", { name: "Reset" }),
+        await screen.findByRole("menuitem", { name: "Reset to Traycer's" }),
       );
+      await confirmReset(user, "traycer-changed");
 
-      expect(
-        await screen.findByText("This changed while you were looking."),
-      ).toBeTruthy();
-      expect(
-        screen.queryByRole("dialog", { name: "Reset traycer-changed?" }),
-      ).toBeNull();
-      expect(shell.writes().map((operation) => operation.kind)).not.toContain(
-        "restore",
-      );
+      await findNotice("Reset to Traycer's");
+      expect(shell.writes()).toEqual([
+        {
+          kind: "restore",
+          skillId: "copy-changed",
+          base: expected.shared,
+          version: expected.settled,
+          reason: "Reset to Traycer's",
+        },
+      ]);
     },
   );
 
-  it("lets a member remove a changed built-in without a reviewer-only control and queues that removal", async () => {
+  it("asks a member once before removing a changed built-in, without a reviewer-only control, and queues that removal", async () => {
     const shell = shellWith(changedSkill({ reviewer: false, frozen: true }));
     const removal = waitingChange({
       version: "gone-v1",
@@ -1076,12 +1100,21 @@ describe("the Built-in tab", () => {
     };
     mountBuiltInPage(shell, false, "editor");
     const user = userEvent.setup();
-    await openBuiltIn(user);
     const dialog = await openShippedSkill(user, "traycer-changed");
 
-    expect(within(dialog).queryByRole("switch", { name: "Frozen" })).toBeNull();
+    expect(lockOf(dialog).frozen.hasAttribute("disabled")).toBe(true);
     await user.click(within(dialog).getByRole("button", { name: "More" }));
+    expect(
+      screen.queryByRole("menuitem", { name: "Reset to Traycer's" }),
+    ).toBeNull();
     await user.click(await screen.findByRole("menuitem", { name: "Remove" }));
+    expect(
+      within(
+        await screen.findByRole("dialog", { name: "Remove traycer-changed?" }),
+      ).getByText("Sends the removal to an admin for approval."),
+    ).toBeTruthy();
+    expect(shell.writes()).toEqual([]);
+    await confirmRemoval(user, "traycer-changed");
 
     await waitFor(() => {
       expect(shell.writes()).toEqual([
@@ -1102,7 +1135,7 @@ describe("the Built-in tab", () => {
     const strip = await screen.findByRole("region", { name: "Needs approval" });
     expect(
       screen
-        .getByRole("tab", { name: "Built-in", hidden: true })
+        .getByRole("tab", { name: /^Skills/, hidden: true })
         .getAttribute("aria-selected"),
     ).toBe("true");
     expect(
@@ -1156,7 +1189,6 @@ describe("the Built-in tab", () => {
     };
     const harness = mountBuiltInPage(shell, false, "editor");
     const user = userEvent.setup();
-    await openBuiltIn(user);
     await screen.findByRole("button", { name: /^traycer-new/ });
     await waitFor(() => {
       expect(
@@ -1170,6 +1202,7 @@ describe("the Built-in tab", () => {
       const detail = await openShippedSkill(user, "traycer-new");
       await user.click(within(detail).getByRole("button", { name: "More" }));
       await user.click(await screen.findByRole("menuitem", { name: "Remove" }));
+      await confirmRemoval(user, "traycer-new");
 
       await waitFor(() => expect(shell.writes()).toHaveLength(2));
       await waitFor(() => expect(shell.callsTo("deleted")).toHaveLength(2));
@@ -1186,7 +1219,7 @@ describe("the Built-in tab", () => {
       });
       expect(
         screen
-          .getByRole("tab", { name: "Built-in", hidden: true })
+          .getByRole("tab", { name: /^Skills/, hidden: true })
           .getAttribute("aria-selected"),
       ).toBe("true");
       expect(
@@ -1223,11 +1256,11 @@ describe("the Built-in tab", () => {
     };
     mountBuiltInPage(shell, false, "editor");
     const user = userEvent.setup();
-    await openBuiltIn(user);
     const dialog = await openShippedSkill(user, "traycer-changed");
 
     await user.click(within(dialog).getByRole("button", { name: "More" }));
     await user.click(await screen.findByRole("menuitem", { name: "Remove" }));
+    await confirmRemoval(user, "traycer-changed");
 
     await findNotice("Removed");
     await waitFor(() =>
@@ -1262,7 +1295,6 @@ describe("the Built-in tab", () => {
     };
     mountBuiltInPage(shell, true, "admin");
     const user = userEvent.setup();
-    await openBuiltIn(user);
     const dialog = await openShippedSkill(user, "traycer-changed");
     await user.click(within(dialog).getByRole("button", { name: "More" }));
     await user.click(await screen.findByRole("menuitem", { name: "Remove" }));
@@ -1296,30 +1328,34 @@ describe("the Built-in tab", () => {
     ).toContain("traycer-changed");
   });
 
-  it("closes a reviewer's open removal confirmation when reviewer access is lost", async () => {
-    const shell = shellWith(changedSkill(undefined));
+  it("re-words an open removal question as a member's when reviewer access is lost, and sends nothing", async () => {
+    const shell = shellWith(changedSkill({ frozen: true }));
     const harness = mountBuiltInPage(shell, true, "admin");
     const user = userEvent.setup();
-    await openBuiltIn(user);
     const dialog = await openShippedSkill(user, "traycer-changed");
     await user.click(within(dialog).getByRole("button", { name: "More" }));
     await user.click(await screen.findByRole("menuitem", { name: "Remove" }));
+    const question = await screen.findByRole("dialog", {
+      name: "Remove traycer-changed?",
+    });
     expect(
-      await screen.findByRole("dialog", { name: "Remove traycer-changed?" }),
+      within(question).getByText(
+        "Agents stop using it. It stays under Deleted.",
+      ),
     ).toBeTruthy();
 
-    shell.skills = [changedSkill({ reviewer: false })];
+    shell.skills = [changedSkill({ reviewer: false, frozen: true })];
     await act(async () => {
       await harness.queryClient.invalidateQueries({
         queryKey: skillStoreQueryKeys.list(SIGNED_IN_USER, ENVIRONMENT_ID),
       });
     });
 
-    await waitFor(() => {
-      expect(
-        screen.queryByRole("dialog", { name: "Remove traycer-changed?" }),
-      ).toBeNull();
-    });
+    expect(
+      await within(question).findByText(
+        "Sends the removal to an admin for approval.",
+      ),
+    ).toBeTruthy();
     expect(shell.writes()).toEqual([]);
   });
 
@@ -1327,7 +1363,6 @@ describe("the Built-in tab", () => {
     const shell = shellWith();
     const harness = mountBuiltInPage(shell, true, "admin");
     const user = userEvent.setup();
-    await openBuiltIn(user);
     const dialog = await openShippedSkill(user, "traycer-new");
     await user.click(within(dialog).getByRole("button", { name: "More" }));
     await user.click(await screen.findByRole("menuitem", { name: "Remove" }));
@@ -1358,7 +1393,7 @@ describe("the Built-in tab", () => {
     expect(shell.writes()).toEqual([]);
   });
 
-  it("keeps remove and reset unavailable while a change waits", async () => {
+  it("keeps Reset and Remove in the ⋯ menu, each off and saying why, while a change waits on a customized built-in", async () => {
     const shell = shellWith(
       changedSkill({
         waiting: [waitingChange({ version: "w1", name: "traycer-changed" })],
@@ -1366,10 +1401,264 @@ describe("the Built-in tab", () => {
     );
     mountBuiltInPage(shell, true, "admin");
     const user = userEvent.setup();
-    await openBuiltIn(user);
     const dialog = await openShippedSkill(user, "traycer-changed");
 
-    expect(within(dialog).queryByRole("button", { name: "More" })).toBeNull();
     expect(within(dialog).getByRole("button", { name: "Review" })).toBeTruthy();
+    const menu = await openMoreMenu(user, dialog);
+
+    expect(within(menu).getAllByRole("menuitem")).toEqual([
+      expectResetOffForWaiting(menu),
+      expectRemoveOffForWaiting(menu),
+    ]);
+    expect(shell.writes()).toEqual([]);
+  });
+});
+
+describe("Reset on a built-in its owner changed", () => {
+  it("asks once, with its words, and sends nothing when the person cancels", async () => {
+    const shell = shellWith(changedSkill(undefined));
+    mountBuiltInPage(shell, true, "admin");
+    const user = userEvent.setup();
+    const dialog = await openShippedSkill(user, "traycer-changed");
+    await user.click(within(dialog).getByRole("button", { name: "More" }));
+
+    await user.click(
+      await screen.findByRole("menuitem", { name: "Reset to Traycer's" }),
+    );
+
+    const question = await screen.findByRole("dialog", {
+      name: "Reset traycer-changed?",
+    });
+    expect(
+      within(question).getByText(
+        "Agents use Traycer's own again. The earlier version stays in History.",
+      ),
+    ).toBeTruthy();
+    await user.click(within(question).getByRole("button", { name: "Cancel" }));
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("dialog", { name: "Reset traycer-changed?" }),
+      ).toBeNull(),
+    );
+    expect(shell.writes()).toEqual([]);
+  });
+});
+
+describe("Remove on a built-in its owner changed", () => {
+  const CHANGED = "traycer-changed";
+
+  /** The changed copy as its owner applies it at `places`. */
+  const changedAt = (
+    places: readonly Place[],
+    owner: ListedSkill["owner"],
+  ): ListedSkill =>
+    changedSkill({
+      owner,
+      inUse: {
+        version: "copy-v2",
+        name: CHANGED,
+        description: "Changed copy description.",
+        places,
+        changedAt: minutesAgo(20),
+      },
+    });
+
+  const TEAM: ListedSkill["owner"] = { kind: "team", name: "Acme" };
+  const PERSON: ListedSkill["owner"] = { kind: "user", name: null };
+
+  async function openMore(user: UserEvent): Promise<void> {
+    const dialog = await openShippedSkill(user, CHANGED);
+    await user.click(within(dialog).getByRole("button", { name: "More" }));
+  }
+
+  it.each([
+    [
+      "a bot only",
+      [{ kind: "bot", taskId: "task-1", chatId: "chat-1", name: "Scribe" }],
+    ],
+    ["a task only", [{ kind: "factory", taskId: "task-1", name: "Roadmap" }]],
+  ] as const)(
+    "offers Reset and no Remove on a change that applies to %s, which leaves the rest of the environment on Traycer's own",
+    async (_where, places) => {
+      mountBuiltInPage(shellWith(changedAt(places, TEAM)), true, "admin");
+      const user = userEvent.setup();
+
+      await openMore(user);
+
+      expect(
+        await screen.findByRole("menuitem", { name: "Reset to Traycer's" }),
+      ).toBeTruthy();
+      expect(screen.queryByRole("menuitem", { name: "Remove" })).toBeNull();
+    },
+  );
+
+  it.each([
+    ["the team's environment", [{ kind: "environment" }]],
+    ["every environment of its team", [{ kind: "all_environments" }]],
+    ["all users", [{ kind: "all_users" }]],
+  ] as const)(
+    "offers Remove on a change that applies to %s",
+    async (_where, places) => {
+      mountBuiltInPage(shellWith(changedAt(places, TEAM)), true, "admin");
+      const user = userEvent.setup();
+
+      await openMore(user);
+
+      expect(
+        await screen.findByRole("menuitem", { name: "Remove" }),
+      ).toBeTruthy();
+    },
+  );
+
+  it("offers a person Remove on a change that applies to their Personal", async () => {
+    mountBuiltInPageWithOptions(
+      shellWith(changedAt([{ kind: "environment" }], PERSON)),
+      true,
+      "owner",
+      { environment: "personal" },
+    );
+    const user = userEvent.setup();
+
+    await openMore(user);
+
+    expect(
+      await screen.findByRole("menuitem", { name: "Remove" }),
+    ).toBeTruthy();
+  });
+});
+
+describe("Restore this version in History of Traycer's own row", () => {
+  const NAME = "traycer-changed";
+  const COPY = "copy-following";
+  const SCRIBE: Place = { kind: "bot", chatId: "chat-scribe", name: "Scribe" };
+
+  /** The owner's copy follows the app, and its History holds a change made for Scribe alone. */
+  function followingWithChangeForScribe() {
+    const shell = shellWith();
+    shell.skills = [
+      listedSkill({
+        skillId: COPY,
+        builtIn: {
+          name: NAME,
+          settled: "traycer-v1",
+          places: [{ kind: "environment" }],
+        },
+        shared: "traycer-v1",
+        inUse: null,
+      }),
+    ];
+    shell.histories.set(COPY, [
+      historyVersion({
+        version: "scribe-v1",
+        reason: "Changed for Scribe",
+        at: minutesAgo(180),
+      }),
+      historyVersion({
+        version: "traycer-v1",
+        reason: "Reset to Traycer's version",
+        at: minutesAgo(60),
+      }),
+    ]);
+    shell.addVersion(
+      "scribe-v1",
+      { "SKILL.md": "Scribe's text.\n" },
+      { name: NAME, places: [SCRIBE] },
+    );
+    shell.addVersion(
+      "traycer-v1",
+      { "SKILL.md": "Traycer's text.\n" },
+      { name: NAME },
+    );
+    shell.addVersion(
+      "restored-v2",
+      { "SKILL.md": "Scribe's text.\n" },
+      { name: NAME, places: [SCRIBE] },
+    );
+    return shell;
+  }
+
+  it("turns the open detail to the copy it changed, on History at the restored entry, with the copy applying to Scribe alone", async () => {
+    const shell = followingWithChangeForScribe();
+    shell.onWrite = () => {
+      shell.skills = [
+        changedSkill({
+          skillId: COPY,
+          shared: "restored-v2",
+          builtIn: {
+            name: NAME,
+            settled: "traycer-v1",
+            places: [SCRIBE],
+          },
+          inUse: {
+            version: "restored-v2",
+            name: NAME,
+            description: "Changed copy description.",
+            places: [SCRIBE],
+            changedAt: minutesAgo(0),
+          },
+        }),
+      ];
+      shell.histories.set(COPY, [
+        ...(shell.histories.get(COPY) ?? []),
+        historyVersion({
+          version: "restored-v2",
+          reason: "Restored",
+          at: minutesAgo(0),
+        }),
+      ]);
+      return answered({
+        outcome: "live",
+        skillId: COPY,
+        version: "restored-v2",
+      });
+    };
+    mountBuiltInPage(shell, true, "admin");
+    const user = userEvent.setup();
+    const traycers = await openShippedSkill(user, NAME);
+    expect(within(traycers).queryByText("Customized")).toBeNull();
+    await user.click(within(traycers).getByRole("tab", { name: "History" }));
+    await user.click(
+      await within(traycers).findByRole("button", {
+        name: /Changed for Scribe/,
+      }),
+    );
+
+    await user.click(
+      await within(traycers).findByRole("button", {
+        name: "Restore this version",
+      }),
+    );
+
+    await waitFor(() => {
+      expect(shell.writes().at(-1)).toMatchObject({
+        kind: "restore",
+        skillId: COPY,
+        base: "traycer-v1",
+        version: "scribe-v1",
+        reason: "Restored",
+      });
+    });
+    // The dialog is asked again each time: the copy's replaces Traycer's own.
+    const openDialog = () => screen.getByRole("dialog", { name: NAME });
+    await waitFor(() => {
+      expect(within(openDialog()).getByText("Customized")).toBeTruthy();
+    });
+    expect(
+      within(openDialog()).getByRole("button", {
+        name: /^Applies to\s*Only Scribe$/,
+      }),
+    ).toBeTruthy();
+    expect(
+      within(openDialog())
+        .getByRole("tab", { name: "History" })
+        .getAttribute("aria-selected"),
+    ).toBe("true");
+    await waitFor(() => {
+      expect(
+        within(openDialog())
+          .getByRole("button", { name: /Changed for Scribe/ })
+          .getAttribute("aria-pressed"),
+      ).toBe("true");
+    });
   });
 });

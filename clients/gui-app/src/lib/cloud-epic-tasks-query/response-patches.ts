@@ -121,10 +121,10 @@ function removeTasksFromFacets(
     // Rebuilding this object DROPS `chatHosts` unless it is carried, and its
     // absence is not cosmetic: the history gate reads a missing group as proof
     // that the server never applied the host filter and withholds every row
-    // (`use-history-query`). A local delete would then present as "this host
-    // is too old to filter by host" - permanently, since these entries are
-    // cached with `staleTime`/`gcTime` at Infinity and never refetch on their
-    // own. Any future facet group must be carried here for the same reason.
+    // (`use-history-query`). A local delete would then present as "Can't
+    // filter by host here" - permanently, since these entries are cached with
+    // `staleTime`/`gcTime` at Infinity and never refetch on their own. Any
+    // future facet group must be carried here for the same reason.
     chatHosts: decrementChatHostFacets(facets.chatHosts, tasks),
   };
 }

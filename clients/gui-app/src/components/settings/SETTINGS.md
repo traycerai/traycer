@@ -46,15 +46,19 @@ SettingsLayout
         └── UsageSettingsPanel
 ```
 
-On a window wider than a phone, Settings is presented ONLY as a **modal** via
+On a window wider than a phone, Settings opens as a **modal** via
 `settings-modal-content.tsx`, which maps each `SettingsSectionId` to its panel
-in a `switch`. It has no "Open as tab": a `/settings/<section>` route reached
-on a wide window (a deep link, a restored route, a window widened past the
-phone width) becomes the modal on that section over the page beneath
-(`showSettingsModal` in `lib/tab-navigation.ts`). The routes are the phone's
-Settings page. A new section must be added in BOTH places - the route file
-under `src/routes/` AND the modal `switch` - or the modal renders a blank pane
-for that section.
+in a `switch`. A `/settings/<section>` route reached on a wide window (a deep
+link, a restored route, a window widened past the phone width) becomes the
+modal on that section over the page beneath (`showSystemModal` in
+`lib/tab-navigation.ts`). The modal's "Open Settings as a tab" button moves
+it into the Settings tab, marked `openedAsTab` (`useSystemModalPromotion`):
+while that tab is open, every way into Settings selects it instead of the
+modal (`systemTabHeldAsTab`), and the strip shows it as a row above the
+task list's header, under Home, drawn like a task row (`SideSystemTabRow`).
+The routes are that tab's and the phone's Settings page. A new section must
+be added in BOTH places - the route file under `src/routes/` AND the modal
+`switch` - or the modal renders a blank pane for that section.
 
 Five other places enumerate section ids, and four of them fail loudly when one
 is missed. `settings-modal-content.tsx`, `stores/tabs/kinds/settings.tsx`
@@ -912,30 +916,52 @@ First edits of an absent model-routing item start from the selected
 environment's default draft. Resetting a saved policy deletes the item.
 Host-source panels preserve their existing behavior.
 
-Providers, on cloud-backed Personal or a team, lists every provider in the
-rail from `lg` up. Below `lg` that rail is one full-width `SettingsMasterSelect`
-labelled **Provider**. The header does not link to Secrets, and the pane has
-no keys list. Tabs are **Plans & limits**, **Env**, **MCP**, and **Pack
-version** when the provider has pack ids. A rate-limit card with no
-linked plan shows no empty-state sentence. Profiles is one **Profile** picker
-under
-**Profiles**; the selected profile's account name stays under it, and Use is a
-switch when the person can edit, otherwise On or Off as text. The executable
-path and version stay inside the rate-limit card. A rail subtitle reads **key**
-when a live key is set. When the provider has no profiles or linked plan,
-the rail can report **local sign-in** or **not signed in** from the computers'
-answers.
+Providers uses one searchable rail, provider header and section bar for
+Local, Personal and teams. A filter only changes which rows the rail shows.
+The selected computer supplies enablement and supported sections, plus the
+header's global refresh (`All providers · Checked …` + Refresh). An unknown
+enablement state appears under All only. Environment profiles, keys, variables
+and MCP remain available without a connected computer. **CLI & Args** uses the
+same candidate table and **Managed** row version-manager popover across Local,
+Personal and teams (no separate text-input pack policy box); on Personal and
+teams, version pins and auto-download changes save to the environment's
+`pack_policy` item and hand over to the viewed computer, while viewers can
+still open the version menu read-only with write controls disabled. The header
+does not link to Secrets.
+The rail reads **off** when the provider is off on the selected computer, and
+that computer's own sections (CLI & Args, Permissions, Plugins, Skills, Model
+Providers) are dimmed and inert until it is turned on. Otherwise a subtitle
+reads **key** when a live key is set, and with no profiles or linked plan
+**local sign-in** or **not signed in** from the computers' answers.
+Admins and editors change the selected computer's own sections (including
+Skills, Plugins, Permissions, Model Providers and CLI & Args); the computer
+refuses a person once it no longer serves that team. Antigravity's Plugins and
+Skills tabs carry the selected computer's account picker so they list and act
+on the chosen account.
+Viewers can navigate every section, inspect profiles (including disabled ones),
+open the Managed version menu and skill details, search and filter lists
+without changing anything. Write controls stay disabled or hidden, and
+off-provider hints omit "Turn it on" when the person cannot enable the
+provider. The Account tab shows key status without an editable field for team
+viewers. Sign-ins run on the person's session, so a computer that serves the
+window read-only does not withhold them.
+
 Environment controls use the persisted configuration. MCP rows expose the
 server id and tool toggles; declarations and Add are absent. Provider Details
 uses the persisted kind and key. Personal rows offer it only when applied-item
 metadata proves the address.
 
-The profile picker lists environment profiles first, with the names of the
+The profile picker and the selected profile's config, actions and embedded rate
+limits (with its own Refresh usage limits control) share one **Profiles** card
+(matching the host panel), scoped only to the chosen profile. The provider
+header holds the viewing-host selector (`as reported by <host> · Use another
+host`) rather than a separate Rate limits box, and **Profiles & Limits** omits
+the next-run executable line (which lives on **CLI & Args**). The picker lists environment profiles first, with the names of the
 computers that use each account as their local sign-in. Other local sign-ins
 appear below. A confirmed signed-out computer shows **Sign in on <computer>**
 when it has no enabled profile covering it. The action starts browser or
 terminal sign-in for that computer. On Personal, **Add a profile** and
-**Sign in again** let the person choose a computer for a managed profile.
+**Sign in again** run on the computer the page is reading.
 A previously read offline
 computer still shows its last report. The app keeps validated reports in
 window memory while Settings observes them and for up to 30 minutes after the
@@ -1105,12 +1131,10 @@ under "On <host> only · not shared", what the provider holds on the viewing
 host by itself, at global scope and in each project and worktree this client
 opened there (`on-host-only-entries.tsx`), each with where it lives and "Add to
 <name>". A refused Add shows the host's own words beside the button, here and
-on a Local row; only a failed send toasts. On a team, and on Personal read from
-the cloud, a provider has no Skills tab: the configuration's skills are on its
-Skills page. On Personal read through the window's computer that runs it, a
-provider's Skills tab is that computer's own list, as on a Local row, where the
-provider's tabs are the computer's own, whole. The page's words live in
-`mcp-skills-copy.ts`.
+on a Local row; only a failed send toasts. A provider's Skills tab shows the
+selected computer's own skills (editable by owners, admins and editors;
+read-only for viewers), while shared environment skills live on the
+configuration's Skills page. The page's words live in `mcp-skills-copy.ts`.
 
 On a Local row's host tabs, a Personal entry the host passes on only Remove and an MCP server's tool
 switches. The MCP server switch is held off with "Change this in Settings ▸ Personal."
@@ -3179,7 +3203,7 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
   satisfying `ANTIGRAVITY_CLI_PICKER_REQUIRED_HOST_VERSIONS` (`providers.list@10.17`,
   `providers.setSelection@2.4`, `providers.addCustomPath@2.2`,
   `providers.removeCustomPath@2.2`, `providers.ensurePack@1.1`) manage the `agy`
-  CLI (`antigravity-cli` pack, PATH `agy`, and verified custom `agy >= 1.5.23`
+  CLI (`antigravity-cli` pack, PATH `agy`, and verified custom `agy >= 1.5.31`
   paths stored under `antigravityCli` without affecting `agy_acp_server`), and
   retry targets only `antigravity-cli`; on older hosts or team computers that
   button stays HELD (disabled, the reason as its tooltip). The rail + config area fills the
@@ -3902,7 +3926,7 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
       the only reason a skill directory under `~/.agents/skills` can be read at
       all. Hardening it to accept known roots only would break this surface;
       `SKILL.md` would then need its own read verb.
-    - `stripSkillFrontmatter` removes the leading `---` block before rendering
+    - `parseSkillMarkdown` renders only the body after the leading `---` block
       (the header already shows those two fields, and a renderer with no
       frontmatter plugin prints them as a `<hr>`-delimited paragraph). It is
       deliberately narrow - only a block at byte 0 with a closing fence - so a
@@ -5023,8 +5047,9 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
       nothing outside Settings reads it. It is keyed by the signed-in viewer
       only: the partition applies on every read, so no frame shows one account
       another's edit, and on every write.
-      - Settings is one instance per window: the modal on a wide window, the
-        Settings page on a phone, never both. No component lives as long as
+      - Settings is one instance per window: the modal on a wide window (or
+        the tab the person opened from it), the Settings page on a phone,
+        never both. No component lives as long as
         it does, which is why the edit is a store. Everything below replaces
         the page and keeps the edit and the drafts already taken:
         - leaving Permissions for another section, as Judge's own "Open
@@ -5033,6 +5058,10 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
           modal to non-modal, and Radix remounts the modal's content
         - widening a window past the phone width, which turns the phone's
           Settings page into the modal
+        - "Open as tab", which replaces the modal's body with the tab's. The
+          Settings overlay's `promotion.prepare` sets the handoff flag first;
+          a refused promotion clears it (`cancelRulesEditHandoff`) and the
+          modal keeps the edit
         - the strip evicting a hidden Settings page and rebuilding it
           (`durableState: reconstruct`)
       - Only an actual close resets it. `SystemTabModalHost`, always mounted,

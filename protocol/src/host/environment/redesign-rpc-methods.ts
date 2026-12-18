@@ -26,7 +26,11 @@ import {
   environmentConfigurationSkillsSetProvidersV10,
   environmentConfigurationSkillsUploadV10,
   environmentBuiltInSkillsListV10,
+  environmentBuiltInSkillsListV11,
+  environmentBuiltInSkillsListUpgradeV10ToV11,
   environmentBuiltInSkillsReadV10,
+  environmentBuiltInSkillsReadV11,
+  environmentBuiltInSkillsReadUpgradeV10ToV11,
   environmentHistoryV10,
   environmentPlansListV10,
   environmentPlansListV11,
@@ -54,7 +58,6 @@ import {
 import {
   environmentMoveAcceptV10,
   environmentMovePlanUpgradeV10ToV11,
-  environmentMoveOutcomeV10,
   environmentMovePlanUpgradeV11ToV12,
   environmentMovePlanUpgradeV12ToV20,
   environmentMovePlanV10,
@@ -179,19 +182,6 @@ export const ENVIRONMENT_REDESIGN_RPC_METHODS = {
       versions: {
         0: {
           contract: environmentMoveStartV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "environment.move.outcome": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: environmentMoveOutcomeV10,
           upgradeFromPreviousVersion: null,
         },
       },
@@ -422,11 +412,16 @@ export const ENVIRONMENT_REDESIGN_RPC_METHODS = {
   "environment.builtInSkills.list": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: environmentBuiltInSkillsListV10,
           upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: environmentBuiltInSkillsListV11,
+          upgradeFromPreviousVersion:
+            environmentBuiltInSkillsListUpgradeV10ToV11,
         },
       },
       downgradePathsFromLatest: {},
@@ -435,11 +430,16 @@ export const ENVIRONMENT_REDESIGN_RPC_METHODS = {
   "environment.builtInSkills.read": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: environmentBuiltInSkillsReadV10,
           upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: environmentBuiltInSkillsReadV11,
+          upgradeFromPreviousVersion:
+            environmentBuiltInSkillsReadUpgradeV10ToV11,
         },
       },
       downgradePathsFromLatest: {},

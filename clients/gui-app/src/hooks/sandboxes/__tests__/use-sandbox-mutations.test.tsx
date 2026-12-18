@@ -93,6 +93,53 @@ describe("useSandboxVerb", () => {
   });
   afterEach(cleanup);
 
+  it("opts a direct resume into capacity waiting only for a supported row", async () => {
+    const binding = createFakeSandboxBinding();
+    state.binding = binding;
+    binding.auth.supportsCapacityWait.mockReturnValue(true);
+    const summary = sandboxSummaryFixture({
+      state: "suspended",
+      capacityWaitSupported: true,
+    });
+    const { wrapper } = setup();
+    const { result } = renderHook(() => useSandboxVerb(summary), { wrapper });
+
+    await act(async () => {
+      await result.current.mutateAsync("resume");
+    });
+
+    expect(binding.auth.runSandboxVerb).toHaveBeenCalledExactlyOnceWith(
+      "sbx_1",
+      "resume",
+      { gesture: null, waitForCapacity: true, answerOnceRecorded: true },
+      SANDBOX_VERB_FETCH_TIMEOUT_MS,
+    );
+  });
+
+  it("leaves a Start that returns to rest before the first poll to the list", async () => {
+    const binding = state.binding;
+    if (binding === null) throw new Error("Expected a signed-in binding");
+    binding.auth.supportsCapacityWait.mockReturnValue(true);
+    binding.auth.runSandboxVerb.mockResolvedValueOnce({
+      kind: "ok",
+      settled: true,
+      state: "stopped",
+      wakeOperationId: "b5957226-e21d-49c7-b9da-cb2162f0505b",
+    });
+    const summary = sandboxSummaryFixture({
+      state: "stopped",
+      capacityWaitSupported: true,
+    });
+    const { wrapper } = setup();
+    const { result } = renderHook(() => useSandboxVerb(summary), { wrapper });
+    await act(async () => {
+      expect(await result.current.mutateAsync("start")).toEqual({
+        kind: "observed",
+      });
+    });
+    expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
+  });
+
   it("sends the verb for its own sandbox and resolves settled on 200", async () => {
     const { wrapper } = setup();
     const { result } = renderHook(() => useSandboxVerb("sbx_1"), { wrapper });
@@ -105,7 +152,7 @@ describe("useSandboxVerb", () => {
     expect(state.binding?.auth.runSandboxVerb).toHaveBeenCalledWith(
       "sbx_1",
       "suspend",
-      null,
+      { gesture: null, answerOnceRecorded: true },
       SANDBOX_VERB_FETCH_TIMEOUT_MS,
     );
     expect(outcome).toEqual({ kind: "settled", state: null });
@@ -602,6 +649,7 @@ describe("useSandboxDestroyBatch", () => {
     expect(state.binding?.auth.destroySandbox).toHaveBeenCalledWith(
       "sbx_1",
       true,
+      true,
     );
     expect(outcomes).toEqual(["destroyed", "skipped"]);
     expect(state.toastFromAuthError).not.toHaveBeenCalled();
@@ -708,6 +756,7 @@ describe("useSandboxDestroy", () => {
     expect(state.binding?.auth.destroySandbox).toHaveBeenCalledWith(
       "sbx_1",
       false,
+      true,
     );
     expect(gone).toBe(true);
     expect(state.binding?.directory.refresh).toHaveBeenCalledTimes(1);

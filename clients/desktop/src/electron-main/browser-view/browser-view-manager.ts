@@ -566,7 +566,6 @@ export class BrowserViewManager {
             );
           });
       },
-      holdViewportZoom: (entry) => this.viewport.holdZoomForNavigation(entry),
       agentFocus: this.agentFocus,
       emitFocus: (entry) => {
         if (entry.surface === null) return;
@@ -620,6 +619,7 @@ export class BrowserViewManager {
           profile,
           partition,
           webContents,
+          options.getFocusWindow(identity.lifecycleWindowId),
         );
         this.nativeCapture.adopt(entry);
         return entry;
@@ -949,7 +949,7 @@ export class BrowserViewManager {
     const entry = this.findExactNativeEntry(input);
     if (entry === null)
       return Promise.reject(new Error("The browser tab is unavailable."));
-    return this.userActivation.whileDriven(entry, () =>
+    return this.userActivation.whileDriven(entry, "viewport", () =>
       this.viewport.apply(entry, input).then((applied) => {
         this.emitStatus(entry);
         return applied;
@@ -1213,7 +1213,7 @@ export class BrowserViewManager {
     if (!cdpCommandDrivesGuest(command)) {
       return this.dispatchCdpToEntry(entry, input);
     }
-    return this.userActivation.whileDriven(entry, () =>
+    return this.userActivation.whileDriven(entry, "command", () =>
       this.dispatchCdpToEntry(entry, input),
     );
   }
@@ -1260,7 +1260,7 @@ export class BrowserViewManager {
           input.target,
           command,
           issuedAt,
-          (send) => send(),
+          (send) => send(1),
           input.refusal,
         );
       } finally {
@@ -1985,6 +1985,8 @@ export class BrowserViewManager {
     step("annotations", () => this.annotations.failPendingForEntry(entry));
     this.entries.detachSurface(entry);
     const webContents = entry.webContents;
+    // Explicit close removes the guest listeners before Chromium can blur it.
+    step("blur", () => entry.listeners.blur?.());
     step("listeners", () => {
       for (const [event, handler] of Object.entries(entry.listeners)) {
         webContents.off(event, handler);

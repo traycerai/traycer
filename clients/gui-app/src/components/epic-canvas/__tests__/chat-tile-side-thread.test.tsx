@@ -14,7 +14,9 @@ import {
 import {
   CHAT_ARTIFACT,
   EPIC_ID,
+  PROJECT_PATH,
   chatIsClassic,
+  hostState,
   toastTitles,
   cleanUpQueueEditTileTest,
   resetQueueEditTileTest,
@@ -89,7 +91,17 @@ describe.each(SKINS)("/btw in the %s skin", (_skin, classic) => {
         anchorMessageId: null,
         anchorAt: null,
       });
-      expect(request.forkSource).toBeUndefined();
+      // The thread is also a fork of the chat it was asked in, working in the
+      // folders that chat's composer shows.
+      expect(request.title).toBe("BTW - why is @src/app.tsx");
+      expect(request.forkSource).toMatchObject({
+        boundary: "latest",
+        sourceChatId: CHAT_ARTIFACT.id,
+      });
+      expect(
+        request.worktreeIntent?.entries.map((entry) => entry.workspacePath),
+      ).toEqual([PROJECT_PATH]);
+      expect(request.workspaceMode).toBe("inherit");
       expect(request.initialMessage?.content).toEqual(
         doc({ type: "text", text: "why is " }, MENTION, IMAGE),
       );
@@ -107,29 +119,65 @@ describe.each(SKINS)("/btw in the %s skin", (_skin, classic) => {
   );
 });
 
-const startFreshThread = vi.hoisted(() => vi.fn());
+const openForkedThread = vi.hoisted(() => vi.fn());
 
 vi.mock("@/lib/bots-in-tasks/start-thread", async (importActual) => ({
   ...(await importActual<typeof import("@/lib/bots-in-tasks/start-thread")>()),
-  // A fresh thread is made by the bot's "+" path, which has its own suite;
-  // here it is only asked for.
-  startFreshThread,
+  // Opening the made thread has its own suite; here it is only asked for.
+  openForkedThread,
 }));
 
-describe("/btw that is not a thread", () => {
+describe("/btw in a bot's or a thread's chat, one case each", () => {
   beforeEach(() => {
-    startFreshThread.mockReset();
+    openForkedThread.mockReset();
     chatIsClassic(true);
   });
 
-  it("a bare /btw in a bot's chat opens a fresh thread of the bot and creates nothing", async () => {
+  it("a bare /btw in a bot's chat forks the bot into a thread with no first message, and opens it once made", async () => {
     await mountSideChatTile("bot", 6, true);
     const composer = mountComposer(doc(COMMAND));
 
     composer.submit();
 
-    expect(startFreshThread).toHaveBeenCalledWith(EPIC_ID, CHAT_ARTIFACT.id);
-    expect(createChatCapture.calls).toEqual([]);
+    expect(createChatCapture.calls).toHaveLength(1);
+    const { request, reply } = createChatCapture.calls[0];
+    expect(request.initialMessage).toBeNull();
+    expect(request.thread).toEqual({
+      botChatId: CHAT_ARTIFACT.id,
+      anchorMessageId: null,
+      anchorAt: null,
+    });
+    expect(request.forkSource).toMatchObject({
+      boundary: "latest",
+      sourceChatId: CHAT_ARTIFACT.id,
+    });
+    expect(openForkedThread).not.toHaveBeenCalled();
+
+    await act(async () => {
+      reply.resolve({ chatId: "made-thread" });
+      await reply.promise;
+    });
+    await composer.settled();
+
+    expect(openForkedThread).toHaveBeenCalledWith(
+      expect.objectContaining({
+        taskId: EPIC_ID,
+        chatId: "made-thread",
+        name: request.title,
+      }),
+    );
+  });
+
+  it("a thread that runs with no folder is forked with no folder, not into its bot's", async () => {
+    hostState.folderless = true;
+    await mountSideChatTile("thread", 6, true);
+    const composer = mountComposer(TYPED);
+
+    composer.submit();
+
+    const { request } = createChatCapture.calls[0];
+    expect(request.worktreeIntent).toEqual({ entries: [] });
+    expect(request.workspaceMode).toBe("folderless");
   });
 
   it("a bot the person may not write to says why, keeps the question and creates nothing", async () => {
@@ -146,8 +194,21 @@ describe("/btw that is not a thread", () => {
     expect(composer.editor.clears).toEqual([]);
   });
 
-  it("a bot on a computer that cannot make threads is forked, with its history", async () => {
+  it("a bot on a computer that cannot make threads says why, keeps the question and creates nothing", async () => {
     await mountSideChatTile("bot", 5, true);
+    const composer = mountComposer(TYPED);
+
+    composer.submit();
+
+    expect(toastTitles()).toEqual([
+      "This bot's computer runs an older Traycer, so it can't start a thread. Update Traycer there to start one.",
+    ]);
+    expect(createChatCapture.calls).toEqual([]);
+    expect(composer.editor.clears).toEqual([]);
+  });
+
+  it("a worker is forked, with its history", async () => {
+    await mountSideChatTile("agent", 5, true);
     const composer = mountComposer(TYPED);
 
     composer.submit();
@@ -162,13 +223,13 @@ describe("/btw that is not a thread", () => {
   });
 });
 
-it("keeps send callbacks across timestamp updates and forks /btw with the latest title and owner", async () => {
+it("keeps send callbacks across timestamp updates and starts /btw with the latest owner", async () => {
   const createChat = vi.fn(
     (_request: CreateChatMutationInput) =>
       new Promise<CreateChatResponseV12>(() => undefined),
   );
   createChatMutationTestState.mutateAsync = createChat;
-  await mountSideChatTile("bot", 5, true);
+  await mountSideChatTile("bot", 6, true);
   const session = __getChatSessionRegistryForTests().peek(
     EPIC_ID,
     CHAT_ARTIFACT.id,
@@ -199,6 +260,7 @@ it("keeps send callbacks across timestamp updates and forks /btw with the latest
   expect(createChat).toHaveBeenCalledOnce();
   expect(createChat.mock.calls[0][0]).toMatchObject({
     title: "BTW - Renamed",
+    thread: { botChatId: CHAT_ARTIFACT.id },
     forkSource: { sourceOwnerUserId: "owner-2" },
   });
 });

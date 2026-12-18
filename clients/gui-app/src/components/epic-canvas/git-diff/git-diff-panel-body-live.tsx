@@ -204,11 +204,8 @@ export function GitDiffPanelBodyLive(
   // wrong machine's working tree while every unary read beside it was
   // correctly pinned. One swap here re-targets the whole subtree.
   //
-  // Re-dial the host this panel resolves to. Host-scoped queries deliberately
-  // disable every automatic recovery route (no retry, no polling, no
-  // focus/reconnect refetch - see `lib/host/availability-recovery.ts`), so an
-  // errored bindings read stays errored until something asks again. This is
-  // the only thing in the panel that can ask.
+  // Retry the bindings read on the pinned host. After an error it could
+  // otherwise wait for HostClient to report that host's recovery.
   // Returns the query's own promise rather than firing and forgetting: the
   // retry affordance keeps its pending state for exactly as long as the read
   // is in flight, which is only true if the caller can await it.

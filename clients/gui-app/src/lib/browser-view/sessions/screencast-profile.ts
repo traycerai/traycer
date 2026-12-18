@@ -34,12 +34,12 @@ const DESKTOP_SCREENCAST_PROFILE: ScreencastProfile = {
  * The device ratio is what needs clamping. A portrait phone viewport at a
  * ratio of 3 asks the host for roughly 1170x2530 - an order of magnitude more
  * pixels than the page needs to be legible on that screen, and enough JPEG per
- * frame to hold the stream to a couple of frames a second. The taller
- * `maxHeight` is the portrait counterpart of the landscape default, so a phone
- * frame is not trimmed to a desktop aspect on the way through.
+ * frame to hold the stream to a couple of frames a second. The box is the
+ * same in both orientations, so a rotated phone gets the same pixels per CSS
+ * pixel as an upright one.
  */
 const MOBILE_SCREENCAST_PROFILE: ScreencastProfile = {
-  maxWidth: 900,
+  maxWidth: 1600,
   maxHeight: 1600,
   quality: 55,
   maxDpr: 1.5,

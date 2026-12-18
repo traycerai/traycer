@@ -66,6 +66,11 @@ const windowHost = vi.hoisted(
         body: object,
         expectedUserId: string,
       ) => Promise<SkillsRequestResult>;
+      getRequestContextProvider: () => {
+        onChange: (listener: () => void) => () => void;
+        onBearerRotated: (listener: () => void) => () => void;
+      };
+      botConnectorSettings: () => Promise<BotConnectorSettingsResult>;
     } | null;
     fakeAuthn: FakeEnvironmentAuthn | null;
   } => ({ client: null, auth: null, fakeAuthn: null }),
@@ -150,6 +155,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
 import type { EnvironmentDirectoryResult } from "@traycer-clients/shared/host-client/environment-directory";
+import type { BotConnectorSettingsResult } from "@traycer-clients/shared/host-client/bot-connector-settings";
 import type {
   SkillsRequestResult,
   SkillsRoute,
@@ -179,19 +185,12 @@ import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-sc
 import { PersonalPageFrame } from "@/components/settings/personal/personal-page-frame";
 import { ShellSettingsPanel } from "@/components/settings/panels/shell-settings-panel";
 import { ProvidersSettingsPanel } from "@/components/settings/panels/providers-settings-panel";
-import { reachableHost } from "@/components/settings/environment/__tests__/mcp-skills-test-support";
-import { negotiateMethodsOn } from "@/components/settings/environment/__tests__/mcp-skills-test-support";
 import {
   mountPersonalProvidersThroughBoundary,
   TEAM_TEST_VIEWER,
   teamLoginStartedAnswer,
 } from "@/components/settings/environment/__tests__/team-configuration-test-support";
-import {
-  claudeLoginProviderRow,
-  handlers as providerSettingsHandlers,
-  profile as providerProfile,
-  teamProviderProfile,
-} from "@/components/settings/environment/__tests__/team-providers-test-support";
+import { personalClaudeSignInHandlers } from "@/components/settings/environment/__tests__/team-providers-test-support";
 import {
   profile,
   provider,
@@ -447,13 +446,27 @@ function mountSection(options: {
     skillsRequest: (route, body, expectedUserId) => {
       skillsRequests.push({ route, body, expectedUserId });
       const answer =
-        route === "list" ? { reviewer: false, skills: [] } : { skills: [] };
+        route === "list"
+          ? { reviewer: false, newSkillsFrozen: false, skills: [] }
+          : { skills: [] };
       return Promise.resolve({
         kind: "answered",
         status: 200,
         text: JSON.stringify(answer),
       });
     },
+    getRequestContextProvider: () => ({
+      onChange: () => () => undefined,
+      onBearerRotated: () => () => undefined,
+    }),
+    botConnectorSettings: () =>
+      Promise.resolve({
+        kind: "ok",
+        answer: {
+          op: "usage.list",
+          usage: { environmentId: "env-personal", installs: [] },
+        },
+      }),
   };
   windowHost.fakeAuthn = fakeAuthn;
   if (options.methods !== null) {
@@ -1124,46 +1137,14 @@ describe("PersonalPageFrame's source, one per pick", () => {
     windowHost.client = local.client;
     useBoundaryHostBinding.current = true;
     cloudViewerId.current = TEAM_TEST_VIEWER;
-    const hostId = "host-b";
-    const harness = mountPersonalProvidersThroughBoundary({
-      ...providerSettingsHandlers(() => [providerProfile(true, 4)]),
-      "environment.host.list": () => ({
-        hosts: [{ ...reachableHost, hostId, hostLabel: "Studio" }],
-      }),
-      "providers.list": () => ({
-        native: null,
-        offersSignIns: true,
-        providers: [
-          {
-            ...claudeLoginProviderRow(),
-            cliBinaryResolved: true,
-            loginCapability: {
-              oauthArgs: ["login"],
-              token: null,
-              codePaste: null,
-              terminalLogin: null,
-              remoteSafe: {},
-              selfOpensBrowser: null,
-            },
-            profiles: [
-              teamProviderProfile({
-                profileId: "prof-1",
-                label: "Work",
-                authStatus: "authenticated",
-                personNotice: null,
-                apiKeyConfigured: false,
-              }),
-            ],
-          },
-        ],
-      }),
-      "providers.startLogin": () => teamLoginStartedAnswer(),
-    });
-    negotiateMethodsOn(hostId, {
-      "providers.list": { major: 10, minor: 20 },
-      "providers.startLogin": { major: 1, minor: 5 },
-      "providers.awaitLogin": { major: 2, minor: 5 },
-    });
+    const harness = mountPersonalProvidersThroughBoundary(
+      personalClaudeSignInHandlers(
+        [{ hostId: "host-b", hostLabel: "Studio" }],
+        {
+          "providers.startLogin": () => teamLoginStartedAnswer(),
+        },
+      ),
+    );
     useSettingsEnvironmentPickStore.setState({ pick: { kind: "personal" } });
 
     render(
@@ -1176,19 +1157,15 @@ describe("PersonalPageFrame's source, one per pick", () => {
     await userEvent.click(
       await screen.findByRole("button", { name: "Add a profile" }),
     );
-    const addDialog = await screen.findByRole("dialog", {
-      name: "Add a profile",
-    });
-    await userEvent.click(
-      within(addDialog).getByRole("button", { name: "Studio" }),
-    );
-    const selectedComputerDialog = await screen.findByRole("dialog", {
-      name: "Add a profile",
-    });
+    // The dialog is replaced once the computer's provider list admits it, so
+    // each attempt reads the dialog that is open now.
     expect(
-      await within(selectedComputerDialog).findByRole("button", {
-        name: "Sign in",
-      }),
+      await waitFor(() =>
+        within(screen.getByRole("dialog", { name: "Add a profile" })).getByRole(
+          "button",
+          { name: "Sign in" },
+        ),
+      ),
     ).toBeTruthy();
   });
 
@@ -1260,7 +1237,7 @@ describe("PersonalPageFrame's source, one per pick", () => {
     { section: "mcp-servers" as const, page: <EnvironmentMcpServersPage /> },
     {
       section: "skills" as const,
-      page: <SkillsSettingsPage environmentId="env-personal" />,
+      page: <SkillsSettingsPage />,
     },
   ])(
     "reads the $section page from the cloud for Personal even when the window's host runs Personal",

@@ -2841,6 +2841,24 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
     },
   );
 
+  it("shows Applying settings while a claimed message waits for a pending receipt", async () => {
+    await seedClaim("chat", "sending", SANDBOX_ID);
+    mocks.settingsStatus = {
+      principal: { kind: "personal" },
+      items: [{ kind: "variable", status: "pending" }],
+    };
+    answerSandboxRows([rowIn("awake")], FRESH);
+    answerHost(SANDBOX_HOST, CODEX_READY);
+    mount();
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("pending-sandbox-dispatch").textContent,
+      ).toContain("Applying settings…");
+    });
+    expect(createChatCalls()).toEqual([]);
+  });
+
   it("offers Retry only once the stored claim reads uncertain, so a click is never lost to a view that runs ahead", async () => {
     await seedClaim("chat", "sending", SANDBOX_ID);
     answerSandboxRows([rowIn("suspended")], FRESH);
@@ -3421,6 +3439,94 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
       expect(storedClaim()).toMatchObject({ blocker: "wake" });
       expect(storedClaim()).not.toHaveProperty("wakeFailureCode");
     });
+  });
+
+  it("holds a claimed send on 'Wake cancelled' after its queued wait is cancelled, keeps it through settings loading and a ready Awake, and wakes again only on Retry", async () => {
+    await seedClaim("chat", "uncertain", SANDBOX_ID);
+    const queued: SandboxSummary = {
+      ...rowIn("suspended"),
+      state: "resuming",
+      wakeOperationId: "operation-queued",
+      capacityWaitSupported: true,
+      capacityWait: { operationId: "operation-queued", since: Date.now() },
+    };
+    answerSandboxRows([rowIn("suspended")], FRESH);
+    answerHost(SANDBOX_HOST, CODEX_READY);
+    // The cancellation's answer is held until the list has shown the queue and
+    // then a fresh resting row.
+    const cancelled = deferred<SandboxWakeOutcome | null>();
+    mocks.wake.mockReturnValueOnce(cancelled.promise);
+    mount();
+    fireEvent.click(
+      await screen.findByTestId("pending-sandbox-dispatch-retry"),
+    );
+    await waitFor(() => expect(mocks.wake).toHaveBeenCalledTimes(1));
+
+    answerSandboxRows([queued], FRESH);
+    await settleAsyncWork();
+    answerSandboxRows([rowIn("suspended")], FRESH);
+    await settleAsyncWork();
+    expect(mocks.wake).toHaveBeenCalledTimes(1);
+    expect(storedClaim()).not.toMatchObject({ blocker: "wake" });
+
+    await act(async () => {
+      cancelled.resolve({ kind: "stopped", detail: "capacity-wait-cancelled" });
+      await cancelled.promise;
+    });
+    await settleAsyncWork();
+
+    await waitFor(() =>
+      expect(storedClaim()).toMatchObject({
+        blocker: "wake",
+        wakeFailureCode: "capacity-wait-cancelled",
+      }),
+    );
+    const line = screen.getByTestId("pending-sandbox-dispatch");
+    expect(within(line).getByText("Wake cancelled")).toBeTruthy();
+    expect(mocks.wake).toHaveBeenCalledTimes(1);
+
+    // Settings loading, then a ready Awake: the message stays held, unasked.
+    answerSandboxRows([{ ...rowIn("awake"), guestConfigured: false }], FRESH);
+    await settleAsyncWork();
+    expect(storedClaim()).toMatchObject({ blocker: "wake" });
+    answerSandboxRows([{ ...rowIn("awake"), guestConfigured: true }], FRESH);
+    await settleAsyncWork();
+    expect(storedClaim()).toMatchObject({
+      blocker: "wake",
+      wakeFailureCode: "capacity-wait-cancelled",
+    });
+    expect(mocks.wake).toHaveBeenCalledTimes(1);
+    expect(mocks.runSandboxVerb).not.toHaveBeenCalled();
+    // The message is still the person's own text, kept and shown.
+    expect(usePendingSandboxSendStore.getState().sends[SEND_ID]?.text).toBe(
+      "fix the login bug",
+    );
+    expect(screen.getByText("fix the login bug")).toBeTruthy();
+
+    // Only the person's Retry wakes again: through the real wake, over a
+    // recording lifecycle route, on a resting row that supports waiting.
+    answerSandboxRows([rowIn("suspended")], FRESH);
+    mocks.realWake = true;
+    mocks.capacityWaitSupported = true;
+    mocks.listSandboxes.mockResolvedValue({
+      kind: "ok",
+      response: {
+        sandboxes: [{ ...rowIn("suspended"), capacityWaitSupported: true }],
+      },
+    });
+    mocks.runSandboxVerb.mockReturnValue(new Promise<never>(() => undefined));
+    fireEvent.click(
+      await screen.findByTestId("pending-sandbox-dispatch-retry"),
+    );
+    await waitFor(() => expect(mocks.runSandboxVerb).toHaveBeenCalledTimes(1));
+    // The explicit Retry opts in to waiting for capacity.
+    expect(mocks.runSandboxVerb).toHaveBeenCalledWith(
+      SANDBOX_ID,
+      "resume",
+      expect.objectContaining({ waitForCapacity: true }),
+      expect.any(Number),
+    );
+    expect(mocks.wake).toHaveBeenCalledTimes(1);
   });
 
   it("drops the recorded failure code once the blocker is no longer wake", async () => {

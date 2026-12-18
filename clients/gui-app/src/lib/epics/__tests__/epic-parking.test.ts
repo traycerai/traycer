@@ -26,8 +26,7 @@ import {
   resetAgentActivity,
 } from "@/__tests__/agent-activity-harness";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
-import { INERT_ROOT_STATE_PORT } from "@/stores/epics/open-epic/test-support/root-state-port-fixture";
-import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useTabsStore } from "@/stores/tabs/store";
 import type { TabRef } from "@/stores/tabs/types";
@@ -162,23 +161,11 @@ function closeEpicTab(tabId: string): void {
   __syncEpicParkingOpenTabsForTests();
 }
 
-const noopEpicStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
-
 function buildParkableEpicHandle(epicId: string, dirty: boolean) {
   const base = openStoreForTest({
     epicId,
     userId: null,
-    factories: {
-      streamClientFactory: noopEpicStreamClientFactory,
-      laneSelection: null,
-    },
+    factories: silentLaneFactories(),
     writeCommand: null,
   });
   let disposed = false;
@@ -203,7 +190,6 @@ function buildParkableEpicHandle(epicId: string, dirty: boolean) {
         realDispose();
       },
       hotArtifactRoomIdsForTests: () => [],
-      ...INERT_ROOT_STATE_PORT,
     },
     get disposed() {
       return disposed;
@@ -349,10 +335,10 @@ const SEND_SETTINGS: ChatRunSettings = {
   profileId: null,
 };
 
-/** An outbound frame these tests read; `attention` carries no action id. */
+/** An outbound frame these tests read; `attention` and `retryHistoryBackfill` carry no action id. */
 type ChatOwnerFrame = Exclude<
   ChatSubscribeClientFrame,
-  { readonly kind: "attention" }
+  { readonly kind: "attention" } | { readonly kind: "retryHistoryBackfill" }
 >;
 
 /**
@@ -385,7 +371,12 @@ function buildTestChatHandleWithFrames(
       callbacks = nextCallbacks;
       return {
         sendAction: (frame) => {
-          if (frame.kind !== "attention") sent.push(frame);
+          if (
+            frame.kind !== "attention" &&
+            frame.kind !== "retryHistoryBackfill"
+          ) {
+            sent.push(frame);
+          }
         },
         sameTurnSteeringProtocolSupported: () => true,
         draftBlobBridgeSupported: () => true,

@@ -110,7 +110,7 @@ describe("home-page history helpers", () => {
     expect(groups.map((g) => g.bucket)).toEqual(["today", "earlier"]);
   });
 
-  it("keeps pinned items first while preserving the active sort within each block", () => {
+  it("keeps pinned items first in arrival order while preserving the active sort among unpinned items", () => {
     const items = [
       makeItem({ id: "a", title: "Alpha", isPinned: false }),
       makeItem({ id: "z", title: "Zulu", isPinned: true }),
@@ -119,9 +119,66 @@ describe("home-page history helpers", () => {
     ];
 
     expect(sortHistoryItems(items, "title-asc").map((item) => item.id)).toEqual(
-      ["b", "z", "a", "c"],
+      ["z", "b", "a", "c"],
     );
   });
+
+  it.each([
+    "recent",
+    "last-viewed",
+    "created-desc",
+    "oldest",
+    "title-asc",
+    "title-desc",
+  ] as const)(
+    "keeps pinned arrival order with local pins after cloud pins under %s",
+    (sort) => {
+      const items = [
+        makeItem({
+          id: "unpinned",
+          title: "Alpha",
+          createdAtMs: 500,
+          updatedAtMs: 500,
+          recentAtMs: 500,
+          isPinned: false,
+        }),
+        makeItem({
+          id: "local-pin",
+          title: "Aardvark",
+          createdAtMs: 999,
+          updatedAtMs: 999,
+          recentAtMs: 999,
+          isPinned: true,
+          isLocalHome: true,
+        }),
+        makeItem({
+          id: "cloud-first",
+          title: "Zulu",
+          createdAtMs: 10,
+          updatedAtMs: 10,
+          recentAtMs: 10,
+          isPinned: true,
+          isLocalHome: false,
+        }),
+        makeItem({
+          id: "cloud-second",
+          title: "Bravo",
+          createdAtMs: 200,
+          updatedAtMs: 200,
+          recentAtMs: 200,
+          isPinned: true,
+          isLocalHome: false,
+        }),
+      ];
+
+      expect(sortHistoryItems(items, sort).map((item) => item.id)).toEqual([
+        "cloud-first",
+        "cloud-second",
+        "local-pin",
+        "unpinned",
+      ]);
+    },
+  );
 
   it("orders created-desc by creation, pinned first, id descending on a tie, ignoring activity", () => {
     const items = [
@@ -190,17 +247,34 @@ describe("home-page history helpers", () => {
     ]);
   });
 
-  it("stably promotes pinned items in relevance-ranked results", () => {
+  it("stably promotes pinned items in relevance-ranked results with local pins after cloud pins", () => {
     const items = [
       makeItem({ id: "best", title: "Best match", isPinned: false }),
-      makeItem({ id: "pinned-1", title: "Pinned one", isPinned: true }),
+      makeItem({
+        id: "local-pin",
+        title: "Local pin",
+        isPinned: true,
+        isLocalHome: true,
+      }),
+      makeItem({
+        id: "pinned-1",
+        title: "Pinned one",
+        isPinned: true,
+        isLocalHome: false,
+      }),
       makeItem({ id: "next", title: "Next match", isPinned: false }),
-      makeItem({ id: "pinned-2", title: "Pinned two", isPinned: true }),
+      makeItem({
+        id: "pinned-2",
+        title: "Pinned two",
+        isPinned: true,
+        isLocalHome: false,
+      }),
     ];
 
     expect(prioritizePinnedHistoryItems(items).map((item) => item.id)).toEqual([
       "pinned-1",
       "pinned-2",
+      "local-pin",
       "best",
       "next",
     ]);

@@ -67,10 +67,10 @@ describe("a chat its computer could not check, under a parent the task has not s
     outcome: "done",
     reason: null,
     kindlessAreUpdating: false,
-    exemptChatIds: [],
+    chatCreateReadiness: "ready",
     uncheckedChatIds: [
-      { chatId: "unchecked", ownerUserId: "user-1" },
-      { chatId: "child", ownerUserId: "user-1" },
+      { chatId: "unchecked", ownerUserId: "user-1", reason: "no-evidence" },
+      { chatId: "child", ownerUserId: "user-1", reason: "no-evidence" },
     ],
     setAsideChatIds: [],
     counts: { labelled: 0, unchecked: 2, setAside: 0, waiting: 0 },

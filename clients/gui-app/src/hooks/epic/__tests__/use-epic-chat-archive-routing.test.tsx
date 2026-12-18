@@ -22,7 +22,6 @@ import {
 import { userEvent } from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { taskPanelLayout } from "@/components/task-bots/task-panel/__tests__/task-panel-virtual-layout";
-import * as Y from "yjs";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import {
@@ -37,9 +36,10 @@ import {
   hostRpcRegistry,
   type HostRpcRegistry,
 } from "@traycer/protocol/host/index";
-import type { ChatRecordSummaryV18 } from "@traycer/protocol/host/epic/chat-records";
-import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
-import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
+import type {
+  ChatRecordSummaryV18,
+  ChatRecordWatermark,
+} from "@traycer/protocol/host/epic/chat-records";
 import type {
   DeleteChatRequest,
   SetChatArchivedRequest,
@@ -77,7 +77,12 @@ import {
   EpicSessionHostClientContext,
 } from "@/lib/registries/epic-session-registry";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
-import { type EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
+import {
+  answeringWorkspaceContext,
+  createLaneSessionDriver,
+  emptyWorkspaceContext,
+  laneTask,
+} from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import {
   openStoreForTest,
   type OpenedStoreForTest,
@@ -239,6 +244,10 @@ interface MutationCall {
   readonly params: unknown;
 }
 
+type TestChatRecord = ChatRecordSummaryV18 & {
+  readonly ownerEpoch: ChatRecordWatermark;
+};
+
 interface RoutingFixture {
   readonly spine: HostClient<HostRpcRegistry>;
   readonly localClient: HostClient<HostRpcRegistry>;
@@ -247,11 +256,11 @@ interface RoutingFixture {
   readonly queryClient: QueryClient;
   readonly handle: OpenedStoreForTest;
   readonly messenger: MockHostMessenger<HostRpcRegistry>;
-  readonly localRecords: ChatRecordSummaryV18[];
-  readonly remoteRecords: ChatRecordSummaryV18[];
+  readonly localRecords: TestChatRecord[];
+  readonly remoteRecords: TestChatRecord[];
   /** The records OTHER holds; it enacts a write on these and only these. */
-  readonly otherRecords: ChatRecordSummaryV18[];
-  readonly viewerForeign: ChatRecordSummaryV18[];
+  readonly otherRecords: TestChatRecord[];
+  readonly viewerForeign: TestChatRecord[];
   readonly archiveCalls: MutationCall[];
   readonly deleteCalls: MutationCall[];
   readonly listCallsByHost: Record<string, number>;
@@ -266,9 +275,7 @@ interface RoutingFixture {
   readonly dispose: () => void;
 }
 
-function record(
-  overrides: Partial<ChatRecordSummaryV18>,
-): ChatRecordSummaryV18 {
+function record(overrides: Partial<TestChatRecord>): TestChatRecord {
   return {
     chatId: "chat-1",
     ownerUserId: VIEWER_ID,
@@ -288,67 +295,29 @@ function record(
     evicted: false,
     publicId: null,
     pendingMove: false,
+    ownerEpoch: 0,
     ...overrides,
   };
 }
 
-function encodeBase64(bytes: Uint8Array): string {
-  return btoa(String.fromCharCode(...bytes));
-}
-
-function makeMeta(): SnapshotMetaEpic {
-  return {
-    schemaVersion: "1.0",
-    epicLight: {
-      id: EPIC_ID,
-      title: "Epic routing",
-      initialUserPrompt: "",
-      ticketCount: 0,
-      specCount: 0,
-      storyCount: 0,
-      reviewCount: 0,
-      status: "open",
-      createdAt: 0,
-      updatedAt: 0,
-      createdBy: VIEWER_ID,
-      version: "1",
-    },
-    permissionRole: "editor",
-    repos: [],
-    workspaces: [],
-    repoMapping: [],
-    workspaceFolders: [],
-    unresolvedRepos: [],
-    hostStateVectorBase64: encodeBase64(Y.encodeStateVector(new Y.Doc())),
-  };
-}
-
 function newSession(): OpenedStoreForTest {
-  const captured: { value: EpicStreamCallbacks | null } = { value: null };
-  const factory: EpicStreamClientFactory = (_id, callbacks) => {
-    captured.value = callbacks;
-    return {
-      applyUpdate: () => undefined,
-      awareness: () => undefined,
-      applyArtifactRoomUpdate: () => undefined,
-      artifactRoomAwareness: () => undefined,
-      retryMigration: () => undefined,
-      close: () => undefined,
-    };
-  };
+  const lanes = createLaneSessionDriver({
+    onLanesOpened: null,
+    unaries: answeringWorkspaceContext(
+      emptyWorkspaceContext({
+        epicId: EPIC_ID,
+        title: "Epic routing",
+        permissionRole: "editor",
+      }),
+    ),
+  });
   const handle = openStoreForTest({
     epicId: EPIC_ID,
     userId: VIEWER_ID,
-    factories: {
-      streamClientFactory: factory,
-      laneSelection: null,
-    },
+    factories: lanes.factories,
     writeCommand: null,
   });
-  if (captured.value === null) throw new Error("stream factory not invoked");
-  const seed = new Y.Doc();
-  seed.getMap("epic").set("chats", new Y.Map<unknown>());
-  captured.value.onSnapshot(makeMeta(), Y.encodeStateAsUpdate(seed));
+  lanes.serve(laneTask({ title: "Epic routing", permissionRole: "editor" }));
   return handle;
 }
 
@@ -368,7 +337,7 @@ function withHostId(
   };
 }
 
-function staleViewerReplica(): ChatRecordSummaryV18 {
+function staleViewerReplica(): TestChatRecord {
   return record({
     chatId: REMOTE_CHAT_ID,
     originHostId: REMOTE.hostId,
@@ -379,7 +348,7 @@ function staleViewerReplica(): ChatRecordSummaryV18 {
 
 function deliverStaleList(
   handle: OpenedStoreForTest,
-  rows: readonly ChatRecordSummaryV18[],
+  rows: readonly TestChatRecord[],
 ): void {
   const issuedAtSeq = handle.store.getState().peekChatIngestSeq();
   handle.store.getState().applyChatRecords(rows, issuedAtSeq);
@@ -397,21 +366,28 @@ function deliverStaleViewerList(handle: OpenedStoreForTest): void {
   ]);
 }
 
-function deliverStaleTargetHostList(handle: OpenedStoreForTest): void {
-  deliverStaleList(handle, [
-    record({
-      chatId: REMOTE_CHAT_ID,
-      originHostId: REMOTE.hostId,
-      title: "Access X Saved Bookmarks",
-      origin: "own",
-    }),
-    record({
-      chatId: STALE_LIST_SENTINEL_ID,
-      originHostId: REMOTE.hostId,
-      title: "Stale list sentinel",
-      origin: "own",
-    }),
-  ]);
+/** A list answer issued at `issuedAtSeq`, before the rows ingested since. */
+function deliverTargetHostListIssuedAt(
+  handle: OpenedStoreForTest,
+  issuedAtSeq: number,
+): void {
+  handle.store.getState().applyChatRecords(
+    [
+      record({
+        chatId: REMOTE_CHAT_ID,
+        originHostId: REMOTE.hostId,
+        title: "Access X Saved Bookmarks",
+        origin: "own",
+      }),
+      record({
+        chatId: STALE_LIST_SENTINEL_ID,
+        originHostId: REMOTE.hostId,
+        title: "Stale list sentinel",
+        origin: "own",
+      }),
+    ],
+    issuedAtSeq,
+  );
 }
 
 async function waitForStaleListApplied(
@@ -432,7 +408,7 @@ function lastCallHost(messenger: MockHostMessenger<HostRpcRegistry>): string {
 }
 
 function bumpArchived(
-  rows: ChatRecordSummaryV18[],
+  rows: TestChatRecord[],
   chatId: string,
   archived: boolean,
 ): void {
@@ -453,10 +429,10 @@ function createRoutingFixture(): RoutingFixture {
       mutations: { retry: false },
     },
   });
-  const localRecords: ChatRecordSummaryV18[] = [];
-  const remoteRecords: ChatRecordSummaryV18[] = [];
-  const otherRecords: ChatRecordSummaryV18[] = [];
-  const viewerForeign: ChatRecordSummaryV18[] = [];
+  const localRecords: TestChatRecord[] = [];
+  const remoteRecords: TestChatRecord[] = [];
+  const otherRecords: TestChatRecord[] = [];
+  const viewerForeign: TestChatRecord[] = [];
   const archiveCalls: MutationCall[] = [];
   const deleteCalls: MutationCall[] = [];
   const listCallsByHost: Record<string, number> = {};
@@ -698,7 +674,6 @@ function createRoutingFixture(): RoutingFixture {
     const replaced = registry.replaceMounted(EPIC_ID, outgoing, incoming, {
       hostStamp: outgoing.hostId,
       ownerIdentityKey: VIEWER_ID,
-      editsTransferredToReplacement: false,
     });
     if (!replaced) {
       incoming.store.getState().dispose();
@@ -1847,6 +1822,8 @@ describe("replaceMounted during a delayed ACK", () => {
     });
 
     const incoming = fixture.replaceMountedOnto(OTHER.hostId);
+    // The target host's list was issued before the other host's row arrived.
+    const issuedAtSeq = incoming.store.getState().peekChatIngestSeq();
     incoming.store.getState().applyChatRecordDelta({
       kind: "upsert",
       epicId: EPIC_ID,
@@ -1868,7 +1845,7 @@ describe("replaceMounted during a delayed ACK", () => {
       await pending;
     });
 
-    deliverStaleTargetHostList(incoming);
+    deliverTargetHostListIssuedAt(incoming, issuedAtSeq);
     await waitForStaleListApplied(incoming);
     expect(incoming.store.getState().chats.byId[REMOTE_CHAT_ID]?.hostId).toBe(
       OTHER.hostId,

@@ -59,6 +59,7 @@ import type {
   SandboxLifecycleVerb,
   SandboxListFetchResult,
   SandboxLifecycleVerbFetchResult,
+  SandboxCancelWakeFetchResult,
   SandboxVerbFetchResult,
   SandboxVerbGesture,
   SandboxVersionPolicyFetchResult,
@@ -261,6 +262,7 @@ export interface AuthBridgeSurface {
     bearerToken: string,
     sandboxId: string,
     onlyIfIdle: boolean,
+    answerOnceRecorded: boolean | void,
   ): Promise<SandboxVerbFetchResult>;
   patchSandbox(
     bearerToken: string,
@@ -282,7 +284,14 @@ export interface AuthBridgeSurface {
     verb: SandboxLifecycleVerb,
     gesture: SandboxVerbGesture | null,
     timeoutMs: number,
+    waitForCapacity: boolean | void,
+    answerOnceRecorded: boolean | void,
   ): Promise<SandboxLifecycleVerbFetchResult>;
+  cancelSandboxWake(
+    bearerToken: string,
+    sandboxId: string,
+    operationId: string,
+  ): Promise<SandboxCancelWakeFetchResult>;
   getSandboxAutomation(
     bearerToken: string,
     environmentId: string | null,
@@ -572,12 +581,13 @@ export function buildAuthBridge(): AuthBridgeSurface {
         request,
       ) as Promise<SandboxCreateFetchResult>,
 
-    destroySandbox: (bearerToken, sandboxId, onlyIfIdle) =>
+    destroySandbox: (bearerToken, sandboxId, onlyIfIdle, answerOnceRecorded) =>
       invokeRunnerHost(
         RunnerHostInvoke.destroySandbox,
         bearerToken,
         sandboxId,
         onlyIfIdle,
+        ...(answerOnceRecorded === true ? [true] : []),
       ) as Promise<SandboxVerbFetchResult>,
 
     patchSandbox: (bearerToken, sandboxId, request) =>
@@ -603,7 +613,15 @@ export function buildAuthBridge(): AuthBridgeSurface {
         sandboxId,
       ) as Promise<SandboxVerbFetchResult>,
 
-    runSandboxVerb: (bearerToken, sandboxId, verb, gesture, timeoutMs) =>
+    runSandboxVerb: (
+      bearerToken,
+      sandboxId,
+      verb,
+      gesture,
+      timeoutMs,
+      waitForCapacity,
+      answerOnceRecorded,
+    ) =>
       invokeRunnerHost(
         RunnerHostInvoke.runSandboxVerb,
         bearerToken,
@@ -611,7 +629,20 @@ export function buildAuthBridge(): AuthBridgeSurface {
         verb,
         gesture,
         timeoutMs,
+        ...(answerOnceRecorded === true
+          ? [waitForCapacity === true, true]
+          : waitForCapacity === true
+            ? [true]
+            : []),
       ) as Promise<SandboxLifecycleVerbFetchResult>,
+
+    cancelSandboxWake: (bearerToken, sandboxId, operationId) =>
+      invokeRunnerHost<SandboxCancelWakeFetchResult>(
+        RunnerHostInvoke.cancelSandboxWake,
+        bearerToken,
+        sandboxId,
+        operationId,
+      ),
 
     getSandboxAutomation: (bearerToken, environmentId) =>
       invokeRunnerHost(

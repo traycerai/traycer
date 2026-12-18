@@ -10,7 +10,6 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import * as Y from "yjs";
 import { isValidElement } from "react";
 import { toast } from "sonner";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -74,7 +73,11 @@ import { useSettingsStore } from "@/stores/settings/settings-store";
 import { useWorktreeIntentStagingStore } from "@/stores/worktree/worktree-intent-staging-store";
 import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
 import { TestEpicSessionWrapper } from "./test-epic-session";
-import { createEpicSessionTestHarness } from "./test-epic-session-harness";
+import {
+  createEpicSessionTestHarness,
+  type EpicHarnessSeed,
+} from "./test-epic-session-harness";
+import { listedChatRecord } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 import {
   HOST_ID,
@@ -241,21 +244,20 @@ export function expectRetainedDraftToast(content: string): void {
 
 const epicHarness = createEpicSessionTestHarness(EPIC_ID);
 
-function seedDocWithChat(doc: Y.Doc): void {
-  const epic = doc.getMap("epic");
-  const chats = new Y.Map<unknown>();
-  const chat = new Y.Map<unknown>();
-  chat.set("id", CHAT_ARTIFACT.id);
-  chat.set("title", CHAT_ARTIFACT.name);
-  chat.set("parentId", null);
-  chat.set("createdAt", 0);
-  chat.set("updatedAt", 0);
-  chat.set("messages", new Y.Array<unknown>());
-  chats.set(CHAT_ARTIFACT.id, chat);
-  epic.set("title", "Epic Evicted Send");
-  epic.set("artifacts", new Y.Map<unknown>());
-  epic.set("chats", chats);
-}
+const SEED: EpicHarnessSeed = {
+  title: "Epic Evicted Send",
+  artifactRecords: [],
+  chats: [
+    listedChatRecord({
+      chatId: CHAT_ARTIFACT.id,
+      title: CHAT_ARTIFACT.name,
+      parentChatId: null,
+      ownerUserId: SAVED_CREATOR_USER_ID,
+      originHostId: HOST_ID,
+      docResident: true,
+    }),
+  ],
+};
 
 type SendFrame = Extract<ChatSubscribeClientFrame, { readonly kind: "send" }>;
 
@@ -286,6 +288,7 @@ function installChatStreams(): void {
         sent.push(frame);
       },
       sameTurnSteeringProtocolSupported: () => true,
+      accessPublicationProtocolSupported: () => true,
       draftBlobBridgeSupported: () => true,
       requestTranscriptRange: () => undefined,
       requestResnapshot: () => undefined,
@@ -388,6 +391,11 @@ export function openStreamInTurn(
           ownerUserId: access.ownerUserId,
           canAct: access.canAct,
         },
+        chatRole: { kind: "bot" },
+        accessVerdict: access.canAct
+          ? { kind: "allowed" }
+          : { kind: "refused", code: "not-owner" },
+        publication: { kind: "published" },
         queue: { status: "idle", items: [] },
         runStatus: turn === "streaming" ? "running" : "idle",
         activeTurn: null,
@@ -783,7 +791,7 @@ export function resetEvictedSendFixture(): void {
   snapshotMessages.length = 0;
   hydrates.length = 0;
   installChatStreams();
-  epicHarness.install(seedDocWithChat, "editor");
+  epicHarness.install(SEED, "editor");
 }
 
 export function teardownEvictedSendFixture(): void {

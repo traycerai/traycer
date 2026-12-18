@@ -164,9 +164,14 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { TITLE_GENERATION_PENDING_TIMEOUT_MS } from "@/stores/epics/canvas/canvas-title-timers";
 import {
   claimDesktopEpicOwnership,
+  currentOwnershipAdmission,
   getDesktopEpicOwnershipBridge,
   releaseDesktopEpicOwnership,
 } from "@/lib/windows/desktop-epic-ownership";
+import {
+  desktopRestoredRouteRevision,
+  subscribeDesktopRestoredRoute,
+} from "@/stores/tabs/desktop-tabs-persistence";
 import {
   attributeEpicSessionTransportClose,
   getEpicSessionHandleHostId,
@@ -192,9 +197,7 @@ import {
   reportEpicParkRefused,
   subscribeEpicParking,
 } from "@/lib/epics/epic-parking";
-import { shouldMergeEpicRoomSwap } from "@/lib/epics/epic-room-swap";
 import { servesOnlyTheRoom } from "@/stores/epics/open-epic/runtime/judge-successor-body";
-import { armCarriesRootWrites } from "@/stores/epics/open-epic/runtime/epic-adapter-selection";
 import { ESTABLISHING_DEADLINE_MS } from "@/lib/host/bounded-load-budgets";
 import {
   createSessionRebuildBackoff,
@@ -304,6 +307,8 @@ interface TabMembership {
   ownership: TabOwnership;
   /** A desktop claim this tab holds and must release when it leaves. */
   claimHeld: boolean;
+  restoredClaimRequested: boolean;
+  claimAdmission?: number | undefined;
 }
 
 interface MountedSessionState {
@@ -710,6 +715,9 @@ export interface EpicSessionController {
    * the window has one entry per epic.
    */
   readEpicHostId(epicId: string): string | null;
+  openStatusTransport(
+    hostId: string,
+  ): AttributableDurableStreamTransport | null;
   installEnvironment(
     environment: EpicSessionControllerEnvironment | null,
   ): void;
@@ -731,6 +739,8 @@ function createEpicSessionController(): EpicSessionController {
   const surfaces = new Map<string, Set<string>>();
   const listeners = new Set<() => void>();
   const deniedListeners = new Set<(epicId: string, tabId: string) => void>();
+  /** Tab ids whose release main refused for want of an admission. */
+  const refusedReleases = new Set<string>();
   const returnPauseLifecycle = createReturnPauseLifecycle();
   let environment: EpicSessionControllerEnvironment | null = null;
   /**
@@ -1190,26 +1200,38 @@ function createEpicSessionController(): EpicSessionController {
    */
   function claimTabsInDemand(entry: ControllerEntry): void {
     const surfaced = surfaces.get(entry.epicId);
+    const canClaimRestored = !signedOutFence && readUserId() !== null;
     for (const [tabId, membership] of entry.tabs) {
       if (membership.ownership !== "unclaimed") continue;
       const shown = surfaced?.has(tabId) === true;
       const holdsMetadataDemand = !entry.suspended && !tabHasRealName(tabId);
       const holdsOwedDemand =
         !entry.suspended && registry.owedWrites.has(entry.epicId);
-      if (shown || holdsMetadataDemand || holdsOwedDemand)
+      const holdsRestoredRequest =
+        canClaimRestored && membership.restoredClaimRequested;
+      if (
+        shown ||
+        holdsMetadataDemand ||
+        holdsOwedDemand ||
+        holdsRestoredRequest
+      )
         claimTab(entry, tabId);
     }
   }
 
   function claimRestoredTab(epicId: string, tabId: string): void {
     const entry = entries.get(epicId);
+    const membership = entry?.tabs.get(tabId);
     if (
       signedOutFence ||
       readUserId() === null ||
-      entry?.tabs.get(tabId)?.ownership !== "unclaimed" ||
+      entry === undefined ||
+      membership === undefined ||
+      membership.ownership !== "unclaimed" ||
       getDesktopEpicOwnershipBridge() === null
     )
       return;
+    membership.restoredClaimRequested = true;
     claimTab(entry, tabId);
   }
 
@@ -1217,6 +1239,7 @@ function createEpicSessionController(): EpicSessionController {
     const membership = entry.tabs.get(tabId);
     if (membership === undefined) return;
     if (getDesktopEpicOwnershipBridge() === null) {
+      membership.restoredClaimRequested = false;
       membership.ownership = "browser";
       return;
     }
@@ -1228,6 +1251,7 @@ function createEpicSessionController(): EpicSessionController {
     // long-lived controller has no effect cleanup to cancel this continuation
     // when the identity it was issued under ends.
     const issuedEpoch = authEpoch;
+    const issuedRoute = desktopRestoredRouteRevision();
     void claimDesktopEpicOwnership(tabId, entry.epicId).then((claim) => {
       const live = entries.get(entry.epicId);
       const current = live?.tabs.get(tabId);
@@ -1243,15 +1267,25 @@ function createEpicSessionController(): EpicSessionController {
           live === entry &&
           current !== undefined &&
           (current.ownership === "claiming" || current.ownership === "claimed");
-        if (claim.ok && !heldByNewer) void releaseDesktopEpicOwnership(tabId);
+        if (claim.ok && !heldByNewer) sendRelease(tabId, claim.admission);
         return;
       }
       if (claim.ok) {
+        membership.restoredClaimRequested = false;
         membership.claimHeld = true;
+        membership.claimAdmission = claim.admission;
         membership.ownership = "claimed";
         requestReconcile(entry.epicId);
         return;
       }
+      if ("unadmitted" in claim) {
+        // Main had no admission for it yet: claimed again once one is applied.
+        membership.ownership = "unclaimed";
+        if (issuedRoute !== desktopRestoredRouteRevision())
+          requestReconcile(entry.epicId);
+        return;
+      }
+      membership.restoredClaimRequested = false;
       membership.ownership = "denied";
       denyTab(entry, tabId, claim.currentOwner);
     });
@@ -1306,10 +1340,15 @@ function createEpicSessionController(): EpicSessionController {
         membership.ownership !== "claimed" &&
         membership.ownership !== "claiming"
       ) {
+        if (releaseHeld) membership.restoredClaimRequested = false;
         continue;
       }
       if (releaseHeld) releaseTabClaim(tabId, membership);
-      entry.tabs.set(tabId, { ownership: "unclaimed", claimHeld: false });
+      entry.tabs.set(tabId, {
+        ownership: "unclaimed",
+        claimHeld: false,
+        restoredClaimRequested: false,
+      });
     }
   }
 
@@ -1377,7 +1416,38 @@ function createEpicSessionController(): EpicSessionController {
   function releaseTabClaim(tabId: string, membership: TabMembership): void {
     if (membership.claimHeld) {
       membership.claimHeld = false;
-      void releaseDesktopEpicOwnership(tabId);
+      sendRelease(tabId, membership.claimAdmission);
+    }
+  }
+
+  /**
+   * A release main refused for want of an admission leaves this window the
+   * tab's owner there, so it is kept and sent again once one is applied.
+   */
+  function sendRelease(tabId: string, admission: number | undefined): void {
+    const issuedRoute = desktopRestoredRouteRevision();
+    void releaseDesktopEpicOwnership(tabId, admission).then((result) => {
+      if (result === undefined || result.released) return;
+      refusedReleases.add(tabId);
+      const latest = currentOwnershipAdmission();
+      // Refused after an admission was already applied: no later one comes.
+      if (
+        issuedRoute !== desktopRestoredRouteRevision() ||
+        (latest !== undefined && latest !== admission)
+      )
+        resendRefusedReleases();
+    });
+  }
+
+  /** A tab this window holds again keeps its claim: its old release goes. */
+  function resendRefusedReleases(): void {
+    for (const tabId of Array.from(refusedReleases)) {
+      refusedReleases.delete(tabId);
+      const heldAgain = Array.from(entries.values()).some((entry) => {
+        const ownership = entry.tabs.get(tabId)?.ownership;
+        return ownership === "claiming" || ownership === "claimed";
+      });
+      if (!heldAgain) sendRelease(tabId, currentOwnershipAdmission());
     }
   }
 
@@ -1484,6 +1554,7 @@ function createEpicSessionController(): EpicSessionController {
         ownership:
           getDesktopEpicOwnershipBridge() === null ? "browser" : "unclaimed",
         claimHeld: false,
+        restoredClaimRequested: false,
       });
       joined.push(tabId);
     }
@@ -1524,6 +1595,7 @@ function createEpicSessionController(): EpicSessionController {
       if (tabIds.includes(tabId)) continue;
       // A departing membership releases only ITS claim; the session stays
       // for the tabs that remain.
+      membership.restoredClaimRequested = false;
       entry.tabs.delete(tabId);
       entry.lastTabSnapshots.delete(tabId);
       releaseTabClaim(tabId, membership);
@@ -2780,35 +2852,45 @@ function createEpicSessionController(): EpicSessionController {
       return;
     }
     const nextHandle = candidate;
-    const returnWait = isPoolReturn(current, targetHostId)
-      ? createEpicSessionReturnWait({
-          lifecycle: returnPauseLifecycle,
-          outgoing: current.handle,
-          successor: nextHandle,
-          needsCloud: automaticPoolReturn,
-          poolServes: staysOnPool,
-          computerTooOld: leavesChainBodyBehind,
-          onChange: () => {
-            commitReplacement();
-            observeAutomaticReturn();
-          },
-          poolAwayState: automatic?.poolAway,
-        })
-      : null;
+    function startReturnWait() {
+      if (!isPoolReturn(current, targetHostId)) return null;
+      return createEpicSessionReturnWait({
+        lifecycle: returnPauseLifecycle,
+        outgoing: current.handle,
+        successor: nextHandle,
+        needsCloud: automaticPoolReturn,
+        poolServes: staysOnPool,
+        computerTooOld: leavesChainBodyBehind,
+        onChange: () => {
+          commitReplacement();
+          observeAutomaticReturn();
+        },
+        poolAwayState: automatic?.poolAway,
+      });
+    }
+
+    let returnWait = startReturnWait();
+    function endReturnWait(): void {
+      const wait = returnWait;
+      returnWait = null;
+      wait?.end();
+    }
     const disposeRepointCandidate = (): void => {
-      returnWait?.end();
+      endReturnWait();
       attributeEpicSessionTransportClose(nextHandle, "repoint");
       nextHandle.dispose();
     };
     let settled = false;
     let deadlineMissed = false;
     let installPhase: "reading" | "installing" | null = null;
+    let pendingChatRead: symbol | null = null;
     let lostReturn = false;
     // An attempt that is still running, whether or not a session is displayed:
     // a first open has none.
     run.hasPendingSuccessor = () =>
       entry.session === current &&
       !run.cancelled &&
+      !computerRefusedLanes() &&
       ((lostReturn &&
         (restartingComputer ||
           nextHandle.store.getState().poolTaskStatus === "replace")) ||
@@ -2842,8 +2924,8 @@ function createEpicSessionController(): EpicSessionController {
     const returnStartedAt = Date.now();
     const returnAttempt =
       automatic === null ? 0 : automatic.watchdog.attempts() + 1;
-    let returnBlocker: ReturnWaitBlocker | "snapshot" | "handoff" = "snapshot";
-    let loggedBlocker: ReturnWaitBlocker | "snapshot" | "handoff" | null = null;
+    let returnBlocker: ReturnWaitBlocker | "handoff" = "snapshot";
+    let loggedBlocker: ReturnWaitBlocker | "handoff" | null = null;
     let returnEnded = false;
     function startReturnLog(): void {
       if (automatic === null) return;
@@ -3010,7 +3092,12 @@ function createEpicSessionController(): EpicSessionController {
 
     function canJudgeReturn(): boolean {
       // Retiring a stalled candidate is safe even if the pool is fenced.
-      return !run.cancelled && !settled && !leavesChainBodyBehind();
+      return (
+        !run.cancelled &&
+        !settled &&
+        !computerRefusedLanes() &&
+        !leavesChainBodyBehind()
+      );
     }
 
     function discardStalledCandidate(retry: ReturnRetry): void {
@@ -3023,6 +3110,7 @@ function createEpicSessionController(): EpicSessionController {
     }
 
     function beginReturnAgain(reason: "lost" | "recovered"): void {
+      if (computerRefusedLanes()) return;
       if (automatic !== null) {
         retireAutomaticCandidate(reason, automatic.watchdog.retry());
         return;
@@ -3057,7 +3145,7 @@ function createEpicSessionController(): EpicSessionController {
       if (
         candidate !== nextHandle ||
         entry.session !== current ||
-        (poolWinner === undefined && !lostComputer())
+        (poolWinner === undefined && !computerRefusedLanes() && !lostComputer())
       )
         return false;
       // The fatal event is still being handled inside the candidate.
@@ -3157,14 +3245,23 @@ function createEpicSessionController(): EpicSessionController {
     const commitReplacement = (): void => {
       if (run.cancelled) return;
       if (replaceUnreadyLivePoolWinner()) return;
+      if (
+        installPhase === "reading" &&
+        (computerRefusedLanes() || returnCandidateLostProof())
+      ) {
+        pendingChatRead = null;
+        installPhase = null;
+        settled = false;
+      }
       if (settled) {
         if (
           installPhase === "reading" &&
           targetHostId !== POOL_HOST_ID &&
           candidateRevoked()
         ) {
+          pendingChatRead = null;
           installPhase = null;
-          completeReplacement(current, false, null);
+          completeReplacement(current, null);
         }
         return;
       }
@@ -3177,47 +3274,76 @@ function createEpicSessionController(): EpicSessionController {
         adoptWinner(mounted);
         return;
       }
-      if (!canInstallCandidate()) return;
+      if (!canInstallCandidate()) {
+        resumeDeadlineAfterRead();
+        return;
+      }
       if (deferUntilHandoffEnds(commitReplacement, false)) return;
       beginReturnHandoff();
       settled = true;
       if (targetHostId !== POOL_HOST_ID && candidateRevoked())
-        completeReplacement(current, false, null);
+        completeReplacement(current, null);
       else transferOutgoingBeforeReplacement();
     };
 
+    function computerRefusedLanes(): boolean {
+      const state = nextHandle.store.getState();
+      return (
+        targetHostId !== POOL_HOST_ID &&
+        !isEpicSessionHandleDead(nextHandle) &&
+        !state.accessLost &&
+        state.epicDeleted === null &&
+        state.snapshotFetchError?.code === "INCOMPATIBLE"
+      );
+    }
+
+    function returnCandidateLostProof(): boolean {
+      if (returnWait === null || candidateRevoked()) return false;
+      const state = nextHandle.store.getState();
+      return (
+        state.permissionRole === null ||
+        (automatic !== null && state.hostTransportStatus !== "open")
+      );
+    }
+
     function canInstallCandidate(): boolean {
+      // The failed candidate can hear fresh capability evidence on its own
+      // transport. Keep the serving session and pause retries on this verdict.
+      if (computerRefusedLanes()) {
+        endReturnWait();
+        current?.handle.refreshDisplayedWriterAuthority?.();
+        if (!presentOnPool()) present(entry, "failed", targetHostId);
+        return false;
+      }
       if (lostComputer()) {
         beginReturnAgain("lost");
         return false;
       }
+      returnWait ??= startReturnWait();
       presentWithoutPool();
-      return candidateReady() && !waitsOnPool();
+      if (!candidateReady()) {
+        returnWait?.waitForCandidate();
+        return false;
+      }
+      return !waitsOnPool();
     }
 
     function transferOutgoingBeforeReplacement(): void {
-      installPhase = "reading";
-      const transfer =
-        current !== null && shouldTransferRoot(current)
-          ? transferLegacyRoot(current.handle)
-          : null;
-      const creations =
-        current !== null &&
-        current.handle.store.getState().holdsPendingChatCreations
-          ? readPendingChatCreations(current.handle)
-          : null;
-      if (transfer === null && creations === null) {
-        installPhase = null;
-        completeReplacement(current, false, null);
+      if (
+        current === null ||
+        !current.handle.store.getState().holdsPendingChatCreations
+      ) {
+        completeReplacement(current, null);
         return;
       }
-      void Promise.all([
-        transfer ?? Promise.resolve(false),
-        creations ?? Promise.resolve(null),
-      ]).then(([transferred, read]) => {
-        if (installPhase !== "reading") return;
+      installPhase = "reading";
+      const readToken = Symbol();
+      pendingChatRead = readToken;
+      void readPendingChatCreations(current.handle).then((read) => {
+        if (pendingChatRead !== readToken) return;
+        pendingChatRead = null;
         installPhase = null;
-        completeReplacement(current, transferred, read);
+        completeReplacement(current, read);
       });
     }
 
@@ -3258,17 +3384,6 @@ function createEpicSessionController(): EpicSessionController {
         if (minor !== undefined && servesOnlyTheRoom(minor)) return true;
       }
       return false;
-    }
-
-    function canLeaveForLegacy(): boolean {
-      const source = current?.handle;
-      return (
-        source?.mountedBodyIds?.().length === 0 &&
-        !source.store.getState().isDirty &&
-        source.hasAcknowledgedBodyCarry?.() === false &&
-        registry.heldArtifactBodies(epicId).length === 0 &&
-        registry.bodyCarrySources(epicId).length === 0
-      );
     }
 
     function candidateRevoked(): boolean {
@@ -3361,10 +3476,13 @@ function createEpicSessionController(): EpicSessionController {
         return false;
       }
       if (replaceLostPoolWinner()) return false;
-      if (targetHostId !== POOL_HOST_ID && !restartingComputer)
-        return state.snapshotLoaded;
-      if (restartingComputer && state.installedArm === "legacy") {
-        return state.snapshotLoaded && canLeaveForLegacy();
+      if (targetHostId !== POOL_HOST_ID && !restartingComputer) {
+        // The effective role is published only after status and records
+        // agree. Keep the outgoing task while either proof is outstanding.
+        return (
+          state.snapshotLoaded &&
+          (current === null || state.permissionRole !== null)
+        );
       }
       if (
         state.poolTaskStatus === "replace" &&
@@ -3379,7 +3497,9 @@ function createEpicSessionController(): EpicSessionController {
       return (
         state.snapshotLoaded &&
         state.poolTaskStatus === "status-ready" &&
-        (!restartingComputer || state.hostTransportStatus === "open")
+        (!restartingComputer ||
+          (state.hostTransportStatus === "open" &&
+            state.permissionRole !== null))
       );
     }
 
@@ -3400,43 +3520,6 @@ function createEpicSessionController(): EpicSessionController {
         return false;
       failPending(poolTaskStatus === "refused");
       return true;
-    }
-
-    function shouldTransferRoot(outgoing: MountedSessionState): boolean {
-      return (
-        outgoing.hostId !== POOL_HOST_ID &&
-        targetHostId !== POOL_HOST_ID &&
-        shouldMergeEpicRoomSwap(
-          { roomId: outgoing.handle.store.getState().snapshotMeta?.roomId },
-          { roomId: nextHandle.store.getState().snapshotMeta?.roomId },
-        ) &&
-        destinationCarriesRootWrites()
-      );
-    }
-
-    function destinationCarriesRootWrites(): boolean {
-      return armCarriesRootWrites(nextHandle.store.getState().installedArm);
-    }
-
-    async function transferLegacyRoot(
-      outgoing: OpenEpicStoreHandle,
-    ): Promise<boolean> {
-      // The candidate's ARM decides whether a root apply is a transfer at
-      // all, RE-READ ACROSS EVERY AWAIT: a lane probe can resolve mid-flight,
-      // and on the lane arm a root apply lands in a document whose outbound
-      // path drops it. The flag is a data-loss guard, so the unknown answer
-      // is the conservative one.
-      try {
-        const update = await outgoing.encodeRootState();
-        return (
-          destinationCarriesRootWrites() &&
-          (await nextHandle.applyRootUpdate(update, true)) &&
-          destinationCarriesRootWrites()
-        );
-      } catch {
-        // The edits still live only in the outgoing handle.
-        return false;
-      }
     }
 
     /**
@@ -3463,7 +3546,6 @@ function createEpicSessionController(): EpicSessionController {
 
     function completeReplacement(
       outgoing: MountedSessionState | null,
-      editsTransferredToReplacement: boolean,
       pendingChatCreations: PendingChatCreationsRead | null,
     ): void {
       const hostId = targetHostId;
@@ -3476,12 +3558,7 @@ function createEpicSessionController(): EpicSessionController {
       }
       if (
         deferUntilHandoffEnds(
-          () =>
-            completeReplacement(
-              outgoing,
-              editsTransferredToReplacement,
-              pendingChatCreations,
-            ),
+          () => completeReplacement(outgoing, pendingChatCreations),
           true,
         )
       )
@@ -3503,11 +3580,7 @@ function createEpicSessionController(): EpicSessionController {
       let installed: boolean;
       installPhase = "installing";
       try {
-        installed = installCandidate(
-          outgoing,
-          editsTransferredToReplacement,
-          pendingChatCreations,
-        );
+        installed = installCandidate(outgoing, pendingChatCreations);
       } finally {
         installPhase = null;
       }
@@ -3561,7 +3634,6 @@ function createEpicSessionController(): EpicSessionController {
 
     function installCandidate(
       outgoing: MountedSessionState | null,
-      editsTransferredToReplacement: boolean,
       pendingChatCreations: PendingChatCreationsRead | null,
     ): boolean {
       const carry = reserveEpicSessionBodyCarry(
@@ -3586,7 +3658,6 @@ function createEpicSessionController(): EpicSessionController {
         {
           hostStamp: getEpicSessionHandleHostId(outgoing.handle),
           ownerIdentityKey: outgoing.ownerIdentityKey,
-          editsTransferredToReplacement,
           ...(carry?.keepsOutgoing ? { keepsBodyCarrySource: true } : {}),
           ...(carry === null ? {} : { heldBodies: carry.heldBodies }),
           ...(args.replacingHost === POOL_HOST_ID
@@ -3644,7 +3715,12 @@ function createEpicSessionController(): EpicSessionController {
     const stopReadinessWatch =
       returnWait !== null && automatic === null
         ? subscribeRemoteSessionReadiness(() => {
-            if (run.cancelled || (settled && !lostReturn)) return;
+            if (
+              run.cancelled ||
+              computerRefusedLanes() ||
+              (settled && !lostReturn)
+            )
+              return;
             if (!settled && returnHeld && isEpicSessionHandleDead(nextHandle)) {
               failPending(false);
               return;
@@ -3689,7 +3765,7 @@ function createEpicSessionController(): EpicSessionController {
      * it: the deadline then runs once that returns without an install.
      */
     function onDeadline(): void {
-      if (run.cancelled) return;
+      if (run.cancelled || computerRefusedLanes()) return;
       if (settled) {
         deadlineMissed = true;
         return;
@@ -3745,6 +3821,7 @@ function createEpicSessionController(): EpicSessionController {
       if (handoffWaitOwnsCandidate || installPhase === "reading")
         settled = false;
       handoffWaitOwnsCandidate = false;
+      pendingChatRead = null;
       installPhase = null;
       disposePending();
       finishReturnLog("cancelled");
@@ -3931,6 +4008,11 @@ function createEpicSessionController(): EpicSessionController {
     }
   });
   subscribeEpicOwnershipReleased(onOwnershipReleased);
+  // Releases first, so a stale owner is gone before this window claims again.
+  subscribeDesktopRestoredRoute(() => {
+    resendRefusedReleases();
+    requestReconcileAll();
+  });
   // A same-host public-key rotation is a ROW change (R-1), observed the same
   // way a host move is.
   subscribeAnyHostRowChanged(requestReconcileAll);
@@ -3959,6 +4041,7 @@ function createEpicSessionController(): EpicSessionController {
     },
     retry,
     openOnOriginalHost,
+    openStatusTransport: (hostId) => environment?.openTransport(hostId) ?? null,
     readEpicHostId: (epicId) => {
       const entry = entries.get(epicId);
       if (entry === undefined) return null;
@@ -4009,6 +4092,7 @@ function createEpicSessionController(): EpicSessionController {
       }
       entries.clear();
       surfaces.clear();
+      refusedReleases.clear();
       registry.owedWrites.clear();
       pendingReconcile.clear();
       reconcileAllPending = false;

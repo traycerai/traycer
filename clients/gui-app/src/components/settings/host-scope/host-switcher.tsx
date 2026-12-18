@@ -1,3 +1,5 @@
+import { HostPickerRefreshControl } from "@/components/settings/host-scope/host-refresh-buttons";
+import { SandboxCapacityWait } from "@/components/hosts/sandbox-capacity-wait";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -40,6 +42,7 @@ import {
   AVAILABLE_HOST_ROW_SURFACE_STATE,
   hostOptionStatusWord,
   hostOptionUpdateBadge,
+  sandboxWaitingForCapacity,
   type HostPickIntent,
 } from "@/components/settings/host-scope/host-option-model";
 import { HOST_SWITCHER_LIST_ATTRIBUTE } from "@/components/settings/host-scope/host-switcher-portal";
@@ -47,7 +50,6 @@ import type { HostScopeOption } from "@/components/settings/host-scope/host-scop
 import { useRefreshHostDirectoryOnOpen } from "@/hooks/host/use-refresh-host-directory-on-open";
 import { useCoarsePointerOpenAutoFocus } from "@/hooks/ui/use-coarse-pointer-open-autofocus";
 import { preserveWhenNestedOverlay } from "@/components/home/host-workspace-selector/preserve-when-nested-overlay";
-import { useHostBinding } from "@/lib/host";
 import type { FleetUpdateView } from "@/lib/host/fleet-update/fleet-update-view";
 import { cn } from "@/lib/utils";
 import { CONFIGURATION_HOSTS_HIDDEN_LINE } from "@/components/settings/host-scope/configuration-hosts-hidden-copy";
@@ -102,7 +104,6 @@ interface HostSwitcherActionPresentation {
 
 /** Staging and transfer actions owned by the composer or new-terminal surface. */
 export interface HostSwitcherComposerMode {
-  readonly viewerUserId: string | null;
   readonly showConnectComputer: boolean;
   /** Already-permitted task hosts in task order. Null for a landing draft. */
   readonly inThisTask: readonly HostScopeOption[] | null;
@@ -342,8 +343,7 @@ export function HostSwitcher(props: HostSwitcherProps): ReactNode {
   const [open, setOpen] = useState(false);
   const { contentRef, onOpenAutoFocus: coarseOpenAutoFocus } =
     useCoarsePointerOpenAutoFocus();
-  const binding = useHostBinding();
-  useRefreshHostDirectoryOnOpen(open, binding?.directory ?? null);
+  useRefreshHostDirectoryOnOpen(open);
   const { hosts, selected } = props;
   const surface = HOST_SWITCHER_SURFACES[props.surface];
 
@@ -358,7 +358,8 @@ export function HostSwitcher(props: HostSwitcherProps): ReactNode {
   if (
     hosts.length === 0 &&
     props.composer === null &&
-    selected?.health.state !== "removed"
+    selected?.health.state !== "removed" &&
+    selected?.sandbox?.state !== "destroyed"
   ) {
     return (
       <HostSwitcherEmptyList
@@ -629,7 +630,8 @@ function unavailableSelection(
       ? null
       : "Staged sandbox unavailable. Choose another destination.";
   }
-  return props.selected?.health.state === "removed"
+  return props.selected?.health.state === "removed" ||
+    props.selected?.sandbox?.state === "destroyed"
     ? "Selected host unavailable. Choose another destination."
     : null;
 }
@@ -762,12 +764,24 @@ function HostSwitcherMenu(
         heading={props.consequence?.heading ?? "Choose a host"}
         alwaysShowSearch={composer !== null || props.intent !== "view"}
         onChoose={choose}
+        refreshControl={<HostPickerRefreshControl />}
         onDismiss={onDismiss}
         getRowDetails={(choice) => composerRowFacts(composer, choice)}
         renderRow={(choice) => {
           const row = byId.get(choice.hostId);
           return row ? (
             <HostOptionRow host={row.host} choiceName={choice.name} />
+          ) : null;
+        }}
+        renderAction={(choice) => {
+          const row = byId.get(choice.hostId);
+          const sandbox = row?.host.sandbox;
+          const summary =
+            sandbox === undefined || sandbox === null
+              ? null
+              : sandboxWaitingForCapacity(sandbox);
+          return row?.surfaceState.kind !== "inert" && summary !== null ? (
+            <SandboxCapacityWait summary={summary} actionOnly />
           ) : null;
         }}
         footer={hostSwitcherMenuFooter(props, unavailable)}

@@ -55,10 +55,10 @@ import {
   type WorkerToMainEvent,
   isStreamProxyEvent,
 } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
+import type { StreamProxyManifest } from "@traycer-clients/shared/replica-runtime/worker/stream-proxy-protocol";
 import type { StreamMethodSupportSource } from "@traycer-clients/shared/host-transport/host-stream-client";
 import { subscribeNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { EPIC_LANE_METHODS } from "@traycer-clients/shared/epic-lanes";
-import { readEpicDocRecordArms } from "@/stores/epics/open-epic/doc-record-arms";
 import {
   NO_TRANSFER,
   takeBytesForTransfer,
@@ -106,27 +106,6 @@ export interface RuntimeWorkerLike extends BridgeMessageTargetLike {
    */
   onWorkerFault(listener: (message: string) => void): void;
 }
-
-/**
- * The CLOSED method set a replicated manifest names.
- *
- * The four stream methods an epic runtime can open, and nothing else. The
- * manifest is a replica of main's negotiation, not a copy of it: the worker's
- * lookup answers `"unknown"` / `null` for anything absent, which is the same
- * answer a relay connection gives forever and which selection already treats as
- * "not a selection". So a method the worker never opens costs a wire entry and
- * buys nothing.
- *
- * `epic.subscribe` is in the set even though it is the arm being retired -
- * the legacy arm is still selectable, and a manifest that named only the lanes
- * would replicate a negotiation the legacy adapter cannot read its own version
- * off.
- *
- * Derived from `EPIC_LANE_METHODS` rather than restating those three, so a
- * fourth lane added there arrives here without a second list to remember.
- */
-const EPIC_MANIFEST_METHODS: readonly (keyof HostStreamRpcRegistry & string)[] =
-  ["epic.subscribe", ...EPIC_LANE_METHODS];
 
 /**
  * Where a worker's log lines and its fatal go.
@@ -591,89 +570,40 @@ export function spawnEpicRuntimeWorker<TProjection>(
     NO_TRANSFER,
   );
 
-  /**
-   * The negotiated manifest, replicated into the worker so it can SELECT an
-   * arm at all.
-   *
-   * The protocol declared `stream/manifest` and the worker host consumed it;
-   * nothing on this side ever emitted one. The consequence is not a missing
-   * optimisation: `support(method)` answers `"unknown"` for every method
-   * against a manifest that is `null` forever, `"unknown"` is deliberately not
-   * a selection, and the fail-closed default is the legacy `@1` arm. So a
-   * worker-hosted runtime held legacy for its entire life on every host,
-   * including one that serves the lanes - the cutover's whole subject, absent,
-   * with a working epic as the symptom. The initial capability PROBE masks part
-   * of it (the status lane's own subscribe settles the verdict for a
-   * connection), which is precisely why it went unnoticed; what the probe
-   * cannot do is move a tab whose host upgraded underneath it, because that
-   * signal only exists in the manifest.
-   *
-   * `docArm` is read here rather than pushed by a caller because it is a MAIN
-   * fact - `readEpicDocRecordArms` consults the ambient negotiated-manifest
-   * registry. Bundling the three into one event is the protocol's own rule, so
-   * that a worker can never read a support verdict from one negotiation beside
-   * a doc arm from another.
-   *
-   * ## TWO subscriptions, because the three fields have two sources
-   *
-   * `methodSupport` is the STREAM client's learned support; `docArm` comes off
-   * the negotiated-UNARY manifest registry. This used to subscribe only to the
-   * first, on the reasoning that one edge moves both - true of a reconnect that
-   * re-handshakes, and false of the first unary handshake completing after this
-   * worker was spawned. That is not a rare interleaving: it is the ordinary
-   * order on a warm tab, and it left the worker holding the fail-closed
-   * `docArm` against a host that serves the record-list methods. The GUI then
-   * asks for the doc remainder with `hasDocReplica: false` while the worker
-   * still unions a live root row with a poll row, and because the record side
-   * wins, a newer rename or reparent stays hidden behind the older poll value
-   * until some later list response dislodges it.
-   *
-   * The registry subscription earns its keep a second time, on the arm
-   * selection. `RemoteStreamClient.subscribeMethodSupport` is a no-op and its
-   * `getMethodSupport` is `"unknown"` forever, so over a relay the first
-   * subscription produces NO edge at all - not a late one. The registry is
-   * written on every session re-attach (`remote-session.ts`), which makes this
-   * the only signal that reaches a worker-hosted runtime when a remote host is
-   * upgraded underneath an open tab. See `applySelection`'s re-probe.
-   *
-   * It fires for any host's change, not just this one's, and re-emitting an
-   * unchanged manifest is deliberately not filtered: the worker's own
-   * `applySelection` is documented idempotent and cheap, and an equality check
-   * here would be a second place that can decide two manifests are the same -
-   * the failure of getting THAT wrong is a verdict that never arrives.
-   */
+  // Keep the worker's method support and versions in sync with negotiation.
   let disposed = false;
 
-  function emitManifest(): void {
-    if (disposed) return;
-    bridge.emit(
-      {
-        kind: "stream/manifest",
-        manifest: {
-          methodVersions: EPIC_MANIFEST_METHODS.map((method) => ({
-            method,
-            version: options.streams.getMethodSchemaVersion(method),
-          })),
-          methodSupport: EPIC_MANIFEST_METHODS.map((method) => ({
-            method,
-            support: options.methodSupport.getMethodSupport(method),
-          })),
-          docArm: readEpicDocRecordArms(options.hostId),
-        },
-      },
-      NO_TRANSFER,
-    );
+  function readManifest(): StreamProxyManifest {
+    return {
+      methodVersions: EPIC_LANE_METHODS.map((method) => ({
+        method,
+        version: options.streams.getMethodSchemaVersion(method),
+      })),
+      methodSupport: EPIC_LANE_METHODS.map((method) => ({
+        method,
+        support: options.methodSupport.getMethodSupport(method),
+      })),
+    };
   }
 
-  // ONCE before any change, because `subscribeMethodSupport` reports movement
-  // and not state: a connection whose handshake resolved before this worker was
-  // spawned - a second tab on a warm transport - would otherwise wait for an
-  // edge that has already happened.
-  emitManifest();
+  function emitManifest(manifest: StreamProxyManifest): void {
+    if (!disposed)
+      bridge.emit({ kind: "stream/manifest", manifest }, NO_TRANSFER);
+  }
+
+  function queueManifest(): void {
+    const manifest = readManifest();
+    // A local handshake publishes support just before its typed close.
+    // Let that close reach the worker first so it retains the upgrade verdict.
+    queueMicrotask(() => emitManifest(manifest));
+  }
+
+  // A worker created on a warm transport needs its initial verdict immediately.
+  emitManifest(readManifest());
   const unsubscribeMethodSupport =
-    options.methodSupport.subscribeMethodSupport(emitManifest);
+    options.methodSupport.subscribeMethodSupport(queueManifest);
   const unsubscribeNegotiatedManifests =
-    subscribeNegotiatedManifests(emitManifest);
+    subscribeNegotiatedManifests(queueManifest);
 
   function detach(): void {
     // The WORKER first, before main's proxy goes away.

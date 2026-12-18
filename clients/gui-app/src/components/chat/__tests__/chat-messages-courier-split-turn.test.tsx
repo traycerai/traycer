@@ -43,6 +43,7 @@ function artifactOp(id: string): ArtifactOperationSegment {
     artifactId: "canvas-deck",
     title: "Seed deck",
     change: null,
+    changedAt: 1,
   };
 }
 
@@ -111,17 +112,12 @@ async function scrollAndEnd(
 }
 
 describe("bot view split-turn reader anchor and block navigation", () => {
-  it("holds a detached scroll inside part 1 of an artifact-plus-send turn without snapping back to part 0", async () => {
+  it("holds a detached scroll inside the later send after a document line", async () => {
     const turn: ChatMessage = {
       ...makeMessageAt(3, "assistant", 210),
       completedAt: 220,
       segments: [
-        {
-          id: "prose-leading",
-          kind: "text",
-          markdown: "Working through the canvas comments.",
-          isStreaming: false,
-        },
+        sendTool("send-first", "Looking at the deck now."),
         artifactOp("art-1"),
         sendTool("send-long", "Version 2 of the deck is ready."),
       ],
@@ -340,12 +336,7 @@ describe("bot view split-turn reader anchor and block navigation", () => {
       ...makeMessageAt(3, "assistant", CUT_AT + 100),
       completedAt: CUT_AT + 110,
       segments: [
-        {
-          id: "prose-leading",
-          kind: "text",
-          markdown: "Working through the canvas comments.",
-          isStreaming: false,
-        },
+        sendTool("send-first", "Looking at the deck now."),
         artifactOp("art-1"),
         sendTool("send-long", "Version 2 of the deck is ready."),
       ],

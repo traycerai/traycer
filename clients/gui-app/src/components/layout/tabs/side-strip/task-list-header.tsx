@@ -1,0 +1,167 @@
+import { useRef, type ReactNode } from "react";
+import { ListFilter, Plus } from "lucide-react";
+import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
+import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuLabel,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import { cn } from "@/lib/utils";
+import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
+import {
+  SIDE_STRIP_INSET_CLASS,
+  SIDE_STRIP_TOP_LABEL_DELAY_MS,
+} from "./side-strip-tokens";
+import { TASK_LIST_GROUPINGS } from "./task-list-grouping";
+
+/**
+ * The line over the task list: "Tasks" and how many rows it lists, then at
+ * its end the view options and the plus. The label stays "Tasks" whatever
+ * the grouping. The plus starts a new task as every other New Task control
+ * does.
+ */
+export function TaskListHeader(props: {
+  /** The rows the list holds, the draft not counted. */
+  readonly count: number;
+  readonly onNewTask: () => void;
+}): ReactNode {
+  const placement = useColumnOverlayPlacement("top");
+  return (
+    // The pointer crosses this line on its way to the list, so its labels
+    // wait as long as the top block's.
+    <TooltipProvider
+      delayDuration={SIDE_STRIP_TOP_LABEL_DELAY_MS}
+      skipDelayDuration={0}
+    >
+      <div
+        data-testid="task-list-header"
+        className={cn(SIDE_STRIP_INSET_CLASS, "flex h-8 shrink-0 items-center")}
+      >
+        {/* Inset as a row's title is, so the label lines up with the names. */}
+        <div className="flex min-w-0 flex-1 items-center gap-1.5 ps-2">
+          <span className="truncate text-ui-xs font-normal tracking-wide text-muted-foreground uppercase">
+            Tasks
+          </span>
+          <span
+            data-testid="task-list-count"
+            className="shrink-0 text-ui-xs text-muted-foreground tabular-nums"
+          >
+            {props.count}
+          </span>
+        </div>
+        <div className="flex shrink-0 items-center gap-0.5 [-webkit-app-region:no-drag]">
+          <TaskListViewOptions />
+          <TooltipWrapper
+            label={NEW_TASK_LABEL}
+            side={placement?.side ?? "bottom"}
+            sideOffset={undefined}
+            align={placement?.align}
+          >
+            <Button
+              type="button"
+              variant="muted"
+              size="icon-xs"
+              aria-label={NEW_TASK_LABEL}
+              data-testid="task-list-new-task"
+              data-layout-passive
+              onClick={props.onNewTask}
+            >
+              <Plus aria-hidden className="size-4" />
+            </Button>
+          </TooltipWrapper>
+        </div>
+      </div>
+    </TooltipProvider>
+  );
+}
+
+const NEW_TASK_LABEL = "New task";
+const VIEW_OPTIONS_LABEL = "View options";
+
+/**
+ * The view icon and its menu: Group by None, Environment or Ownership. The
+ * icon carries a dot while the list is grouped.
+ */
+function TaskListViewOptions(): ReactNode {
+  const placement = useColumnOverlayPlacement("top");
+  const groupBy = useSideTabStripStore((state) => state.groupBy);
+  // Whether the menu was last used with the pointer. A pick made that way
+  // leaves focus where it falls as the menu goes: handed back to the icon,
+  // that focus shows, and opens the icon's label over the list until focus
+  // moves on. A key's pick and Escape still hand focus back. A release marks
+  // it, so a press that starts on the icon and ends on an item counts too.
+  const usedByPointer = useRef(false);
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <TooltipWrapper
+          label={VIEW_OPTIONS_LABEL}
+          side={placement?.side ?? "bottom"}
+          sideOffset={undefined}
+          align={placement?.align}
+        >
+          <Button
+            type="button"
+            variant="muted"
+            size="icon-xs"
+            aria-label={VIEW_OPTIONS_LABEL}
+            data-testid="task-list-view-options"
+            data-grouped={groupBy === "none" ? undefined : true}
+            data-layout-passive
+          >
+            <span className="relative flex">
+              <ListFilter aria-hidden className="size-4" />
+              {groupBy === "none" ? null : (
+                <span
+                  aria-hidden
+                  className="absolute -top-px -right-px size-1.5 rounded-full bg-info"
+                />
+              )}
+            </span>
+          </Button>
+        </TooltipWrapper>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent
+        align="end"
+        className="w-max"
+        onPointerUp={() => {
+          usedByPointer.current = true;
+        }}
+        onKeyDown={() => {
+          usedByPointer.current = false;
+        }}
+        onCloseAutoFocus={(event) => {
+          if (usedByPointer.current) event.preventDefault();
+          usedByPointer.current = false;
+        }}
+      >
+        <DropdownMenuLabel>Group by</DropdownMenuLabel>
+        <DropdownMenuRadioGroup
+          value={groupBy}
+          onValueChange={(value) => {
+            const chosen = TASK_LIST_GROUPINGS.find(
+              (grouping) => grouping === value,
+            );
+            if (chosen !== undefined) {
+              useSideTabStripStore.getState().setGroupBy(chosen);
+            }
+          }}
+        >
+          <DropdownMenuRadioItem value="none">None</DropdownMenuRadioItem>
+          <DropdownMenuRadioItem value="environment">
+            Environment
+          </DropdownMenuRadioItem>
+          <DropdownMenuRadioItem value="ownership">
+            Ownership
+          </DropdownMenuRadioItem>
+        </DropdownMenuRadioGroup>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}

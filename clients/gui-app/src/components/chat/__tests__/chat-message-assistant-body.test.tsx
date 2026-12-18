@@ -1,3 +1,4 @@
+import { NO_EXCHANGE_PEERS } from "@/components/courier/courier-bot-exchanges";
 import {
   cleanup,
   fireEvent,
@@ -1375,6 +1376,7 @@ function courierRenderedSegment(segment: MessageSegment): MessageSegment {
     completedAt: 5_000,
   };
   const projected = projectCourierTranscript({
+    exchangePeers: NO_EXCHANGE_PEERS,
     messages: [message],
     judgingApprovalIds: new Set(),
   });

@@ -246,6 +246,34 @@ afterEach(() => {
 });
 
 describe("wakeSandboxOnPick", () => {
+  it.each([true, false])(
+    "checks transport support (%s) before opting in on a supported row",
+    async (supported) => {
+      const binding = createFakeSandboxBinding();
+      mocks.binding = binding;
+      binding.auth.supportsCapacityWait.mockReturnValue(supported);
+      binding.auth.listSandboxes
+        .mockImplementationOnce(
+          listOf({ state: "suspended", capacityWaitSupported: true }),
+        )
+        .mockImplementation(listOf({ state: "awake" }));
+
+      const wake = wakeSandboxOnPickWithOutcome(
+        sandboxOption("suspended", false),
+        "send",
+      );
+      await settleWake();
+
+      expect(await wake).toEqual({ kind: "awake" });
+      expect(binding.auth.runSandboxVerb).toHaveBeenCalledExactlyOnceWith(
+        "sbx_1",
+        "resume",
+        supported ? { gesture: "send", waitForCapacity: true } : "send",
+        WAKE_BUDGET_MS,
+      );
+    },
+  );
+
   it("reads the list, then resumes a suspended sandbox and starts a stopped or released one", async () => {
     for (const [state, verb] of [
       ["suspended", "resume"],
@@ -746,6 +774,39 @@ describe("wakeSandboxOnPick picker wake terms", () => {
   });
 });
 
+describe("wakeSandboxOnPick a thawed pick", () => {
+  it("sends the verb for a sandbox the list says is thawed while the registry and directory still say frozen", async () => {
+    const binding = createFakeSandboxBinding();
+    mocks.binding = binding;
+    const baseEntry = sandboxHostEntry(HOST_ID, null);
+    const entry = {
+      ...baseEntry,
+      sandbox: {
+        state: "suspended" as const,
+        frozen: true,
+        profile: "agent" as const,
+        ownerTeamName: null,
+        ownerTeamId: null,
+      },
+    };
+    seedRegisteredHosts(
+      binding,
+      sandboxHostListItemFixture(HOST_ID, "suspended", true),
+    );
+    binding.directory.findById.mockReturnValue(entry);
+    scriptListUntilVerb(binding, "suspended");
+
+    const wake = wakeSandboxOnPickWithOutcome(
+      sandboxOptionWithEntry("suspended", false, entry),
+      "open-terminal",
+    );
+    await settleWake();
+
+    expect(await wake).toEqual({ kind: "awake" });
+    expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("startSandboxWake", () => {
   it("resumes a suspended sandbox without comparing a picker offer", async () => {
     const binding = createFakeSandboxBinding();
@@ -1157,6 +1218,16 @@ describe("wakeSandboxOnPick across accounts", () => {
       "suspended",
       "resume:firecracker-node-slot-unavailable",
       "No room to start this sandbox right now. Try again in a few minutes.",
+    ],
+    [
+      "stopped",
+      "start:firecracker-node-template-mismatch",
+      "The sandbox image failed verification. The sandbox was stopped.",
+    ],
+    [
+      "suspended",
+      "resume:firecracker-node-template-mismatch",
+      "The sandbox image failed verification. It couldn't start.",
     ],
   ] as const)(
     "reports a typed refusal when picking a %s sandbox for %s",

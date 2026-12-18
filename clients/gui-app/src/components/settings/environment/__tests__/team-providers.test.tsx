@@ -11,7 +11,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import type { EnvironmentProfileRecords } from "@traycer-clients/shared/host-client/profile-record-actions";
-import { TeamProviders } from "@/components/settings/environment/team-providers";
+import { EnvironmentProviderSource } from "@/components/settings/environment/environment-provider-source";
 import { cloudProviderKeyKeys } from "@/lib/query-keys/cloud-provider-key-keys";
 import {
   registerDetailsProvider,
@@ -21,7 +21,12 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
 import type { ConfigurationSource } from "@/components/settings/environment/configuration-source";
-import { providerState, reachableHost } from "./mcp-skills-test-support";
+import {
+  negotiateMethods,
+  negotiateMethodsOn,
+  providerState,
+  reachableHost,
+} from "./mcp-skills-test-support";
 import type { SettingsSectionId } from "@/lib/settings-sections";
 import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
 import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
@@ -131,7 +136,7 @@ afterAll(() => {
   vi.doUnmock("@/lib/links/open-link");
 });
 
-describe("TeamProviders items", () => {
+describe("Provider settings for an environment", () => {
   it("shows every provider and follows the first configured row until a click", async () => {
     const setSection = vi.fn<(section: SettingsSectionId) => void>();
     publishSettingsApi(setSection);
@@ -154,7 +159,7 @@ describe("TeamProviders items", () => {
       }),
     });
     seedLegacyProviderRecords(harness, source);
-    render(<TeamProviders />, { wrapper: harness.Wrapper });
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
     expect(
       await screen.findByRole("combobox", { name: "Provider" }),
@@ -166,7 +171,10 @@ describe("TeamProviders items", () => {
       name: "Providers",
     });
     expect(rail.className).toContain("hidden");
-    expect(rail.className).toContain("lg:flex");
+    expect(rail.className).toContain("md:flex");
+    expect(
+      within(rail).getByRole("button", { name: "Filter providers" }),
+    ).toBeTruthy();
     await waitFor(() => {
       expect(railButton("Codex").getAttribute("aria-current")).toBe("true");
     });
@@ -186,6 +194,13 @@ describe("TeamProviders items", () => {
       title: "Claude Code",
       subtitle: null,
     });
+    const search = within(rail).getByRole("textbox", {
+      name: "Search providers",
+    });
+    await userEvent.type(search, "Claude");
+    expect(within(rail).queryByRole("button", { name: /^Codex/ })).toBeNull();
+    expect(screen.getByText("OpenAI's Codex CLI.")).toBeTruthy();
+    await userEvent.clear(search);
     await userEvent.click(railButton("Claude Code"));
     expect(railButton("Claude Code").getAttribute("aria-current")).toBe("true");
     expect(railButton("Codex").getAttribute("aria-current")).toBeNull();
@@ -202,7 +217,7 @@ describe("TeamProviders items", () => {
       ...handlers(() => []),
       "environment.plans.list": () => plans.promise,
     });
-    render(<TeamProviders />, { wrapper: harness.Wrapper });
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
     const rail = await screen.findByRole("navigation", {
       name: "Providers",
@@ -238,7 +253,7 @@ describe("TeamProviders items", () => {
         cursorProfile("Cursor Home", 2),
       ]),
     });
-    render(<TeamProviders />, { wrapper: harness.Wrapper });
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
     const rail = await screen.findByRole("navigation", {
       name: "Providers",
@@ -274,7 +289,7 @@ describe("TeamProviders items", () => {
       }),
     });
     seedLegacyProviderRecords(harness, source);
-    render(<TeamProviders />, { wrapper: harness.Wrapper });
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
     const rail = await screen.findByRole("navigation", {
       name: "Providers",
@@ -303,7 +318,7 @@ describe("TeamProviders items", () => {
         ],
       }),
     });
-    render(<TeamProviders />, { wrapper: harness.Wrapper });
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
     const rail = await screen.findByRole("navigation", {
       name: "Providers",
@@ -326,7 +341,7 @@ describe("TeamProviders items", () => {
       ...handlers(() => []),
       "environment.secrets.list": () => secrets.promise,
     });
-    render(<TeamProviders />, { wrapper: harness.Wrapper });
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
     const rail = await screen.findByRole("navigation", {
       name: "Providers",
@@ -348,35 +363,93 @@ describe("TeamProviders items", () => {
     expect(railButton("Claude Code").getAttribute("aria-current")).toBe("true");
   });
 
-  it("orders Plans & limits as Profiles, then rate limits", async () => {
+  it("orders Profiles & Limits as Profiles, then the selected profile's rate limits inside the same card", async () => {
+    apiKeyPageHost.viewerId = "team-test-user";
+    const source = poolSource("editor");
     const harness = mountVerifiedTeamProvidersPage(
-      poolSource("editor"),
+      source,
       {
-        ...handlers(() => [cursorProfile("Cursor Work", 1)]),
+        ...handlers(() => [profile(true, 1)]),
+        "environment.host.list": () => ({ hosts: [reachableHost] }),
         "environment.secrets.list": () => ({
           secrets: [cursorKey],
           removed: [],
         }),
         "providers.list": () => ({
-          providers: [cursorProviderListRow()],
+          providers: [
+            {
+              ...providerState("claude-code", null),
+              enabled: true,
+              profiles: [
+                {
+                  profileId: "prof-1",
+                  kind: "managed",
+                  label: "Work",
+                  accentColor: null,
+                  enabled: true,
+                  authType: "oauth",
+                  auth: {
+                    status: "authenticated",
+                    badgeText: null,
+                    label: null,
+                    detail: null,
+                  },
+                  identity: null,
+                  usageUpdatedAt: null,
+                  rateLimitStatus: "unknown",
+                  rateLimitLimitedScopes: null,
+                  duplicateOfProfileId: null,
+                  ambientDriftNotice: null,
+                },
+              ],
+            },
+            cursorProviderListRow(),
+          ],
           native: null,
         }),
+        "host.getRateLimitUsage": () => ({
+          totalTokens: 0,
+          remainingTokens: 0,
+          providerRateLimits: {
+            provider: "claude-code" as const,
+            available: false as const,
+            reason: "not_signed_in" as const,
+          },
+        }),
       },
-      null,
+      {
+        "providers.list": { major: 10, minor: 20 },
+        "host.getRateLimitUsage": { major: 6, minor: 1 },
+      },
     );
-    render(<TeamProviders />, { wrapper: harness.Wrapper });
+    negotiateMethods({
+      "providers.list": { major: 10, minor: 20 },
+      "host.getRateLimitUsage": { major: 6, minor: 1 },
+    });
+    negotiateMethodsOn(reachableHost.hostId, {
+      "providers.list": { major: 10, minor: 20 },
+      "host.getRateLimitUsage": { major: 6, minor: 1 },
+    });
+    seedLegacyProviderRecords(harness, source);
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
     await waitFor(() => {
-      expect(railButton("Cursor").getAttribute("aria-current")).toBe("true");
+      expect(railButton("Claude Code").getAttribute("aria-current")).toBe(
+        "true",
+      );
     });
     expect(screen.queryByRole("heading", { name: "Key" })).toBeNull();
     expect(screen.queryByText("CURSOR_API_KEY")).toBeNull();
     const panel = screen.getByRole("tabpanel");
-    const labels = ["Profiles", "Rate limits"].map((name) =>
-      within(panel).getByRole("heading", { name }),
+    const profilesHeading = await within(panel).findByRole("heading", {
+      name: "Profiles",
+    });
+    const rateLimitsLabel = await within(panel).findByText("Rate limits");
+    expect(profilesHeading.closest("section")).toBe(
+      rateLimitsLabel.closest("section"),
     );
     expect(
-      labels[0]?.compareDocumentPosition(labels[1] ?? labels[0]) &
+      profilesHeading.compareDocumentPosition(rateLimitsLabel) &
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
     expect(within(panel).queryByRole("region", { name: "Key" })).toBeNull();
@@ -394,7 +467,7 @@ describe("TeamProviders items", () => {
         revision: 8,
       }),
     });
-    render(<TeamProviders />, { wrapper: harness.Wrapper });
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
     await userEvent.click(await screen.findByRole("tab", { name: "Env" }));
     await userEvent.click(
@@ -434,7 +507,7 @@ describe("TeamProviders items", () => {
         revision: 8,
       }),
     });
-    render(<TeamProviders />, { wrapper: harness.Wrapper });
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
     await waitFor(() => expect(railButton("Claude Code")).toBeTruthy());
     await userEvent.click(railButton("Claude Code"));
@@ -472,7 +545,7 @@ describe("TeamProviders items", () => {
         native: null,
       }),
     });
-    render(<TeamProviders />, { wrapper: harness.Wrapper });
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
     await userEvent.click(await screen.findByRole("tab", { name: "Env" }));
 
@@ -485,7 +558,7 @@ describe("TeamProviders items", () => {
       poolSource("editor"),
       handlers(() => [envOverride("https://old.example", 7)]),
     );
-    render(<TeamProviders />, { wrapper: harness.Wrapper });
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
     await userEvent.click(await screen.findByRole("tab", { name: "Env" }));
 
@@ -502,7 +575,7 @@ describe("TeamProviders items", () => {
         native: null,
       }),
     });
-    render(<TeamProviders />, { wrapper: harness.Wrapper });
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
     await userEvent.click(
       await screen.findByRole("button", { name: /^Cursor/ }),
@@ -513,8 +586,33 @@ describe("TeamProviders items", () => {
     expect(subtitle.textContent).toBe("Variables for the selected provider.");
   });
 
-  it("edits a pack policy against its revision for an editor and shows a viewer the text", async () => {
+  it("shows the Managed CLI table without a separate pack-policy input box, and locks viewer enablement", async () => {
     apiKeyPageHost.viewerId = "team-test-user";
+    const claudeWithCli = {
+      ...providerState("claude-code", null),
+      packId: "claude-pack",
+      candidates: [
+        {
+          kind: "bundled" as const,
+          path: "",
+          version: "1.2.0",
+          available: true,
+          versionPending: false,
+        },
+      ],
+      managedVersions: {
+        autoDownload: true,
+        pinnedVersion: null,
+        updateAvailable: null,
+        sharedWithProviders: [],
+        totalSizeBytes: null,
+        available: [],
+      },
+      nativeCapabilities: {
+        ...providerState("claude-code", null).nativeCapabilities,
+        supportedTabs: ["general" as const],
+      },
+    };
     const providerHandlers = {
       ...handlers(() => [
         pack("1.2.0", 3),
@@ -522,47 +620,38 @@ describe("TeamProviders items", () => {
       ]),
       "environment.host.list": () => ({ hosts: [reachableHost] }),
       "providers.list": () => ({
-        providers: [
-          { ...providerState("claude-code", null), packId: "claude-pack" },
-        ],
+        providers: [claudeWithCli],
         native: null,
       }),
     };
+    const negotiated = {
+      "providers.list": { major: 10, minor: 20 },
+      "providers.installPackVersion": { major: 1, minor: 0 },
+      "providers.removePackVersion": { major: 1, minor: 0 },
+      "providers.usePackVersion": { major: 1, minor: 2 },
+      "providers.setPackPolicy": { major: 1, minor: 1 },
+    };
     const editor = mountVerifiedTeamProvidersPage(
       poolSource("editor"),
-      {
-        ...providerHandlers,
-        "environment.configuration.items.put": () => ({
-          outcome: "saved",
-          revision: 4,
-        }),
-      },
-      { "providers.list": { major: 10, minor: 20 } },
+      providerHandlers,
+      negotiated,
     );
-    const { unmount } = render(<TeamProviders />, { wrapper: editor.Wrapper });
+    negotiateMethodsOn(reachableHost.hostId, negotiated);
+    const { unmount } = render(<EnvironmentProviderSource />, {
+      wrapper: editor.Wrapper,
+    });
 
     await userEvent.click(
-      await screen.findByRole("tab", { name: "Pack version" }),
+      await screen.findByRole("tab", { name: "CLI & Args" }),
     );
-    const field = await screen.findByLabelText("claude-pack pinned version");
-    expect(screen.queryByText(/unreported-pack/)).toBeNull();
+    await userEvent.click(
+      await screen.findByRole("button", { name: "claude-pack CLI version" }),
+    );
     expect(
-      screen.queryByLabelText("unreported-pack pinned version"),
-    ).toBeNull();
-    await userEvent.clear(field);
-    await userEvent.type(field, "1.3.0");
-    await userEvent.click(screen.getByRole("button", { name: "Save" }));
-    expect(editor.paramsOf("environment.configuration.items.put")).toEqual([
-      {
-        environmentId: "env-a",
-        kind: "pack_policy",
-        key: "claude-pack",
-        os: null,
-        value: { pinnedVersion: "1.3.0", autoDownload: true },
-        revision: 3,
-        from: null,
-      },
-    ]);
+      await screen.findByRole("switch", { name: "Auto-download updates" }),
+    ).toBeTruthy();
+    expect(screen.queryByLabelText("claude-pack pinned version")).toBeNull();
+    expect(screen.queryByText(/unreported-pack/)).toBeNull();
 
     unmount();
     cleanup();
@@ -570,47 +659,62 @@ describe("TeamProviders items", () => {
     const viewer = mountVerifiedTeamProvidersPage(
       poolSource("viewer"),
       providerHandlers,
-      { "providers.list": { major: 10, minor: 20 } },
+      negotiated,
     );
-    render(<TeamProviders />, { wrapper: viewer.Wrapper });
+    negotiateMethodsOn(reachableHost.hostId, negotiated);
+    render(<EnvironmentProviderSource />, { wrapper: viewer.Wrapper });
     await userEvent.click(
-      await screen.findByRole("tab", { name: "Pack version" }),
+      await screen.findByRole("tab", { name: "CLI & Args" }),
     );
-    expect(
-      await screen.findByText("claude-pack: 1.2.0 · Downloads automatically"),
-    ).toBeTruthy();
-    expect(screen.queryByText(/unreported-pack/)).toBeNull();
+    await userEvent.click(
+      await screen.findByRole("button", { name: "claude-pack CLI version" }),
+    );
+    const autoDownload = await screen.findByRole("switch", {
+      name: "Auto-download updates",
+    });
+    expect(autoDownload.hasAttribute("disabled")).toBe(true);
+    await userEvent.keyboard("{Escape}");
     expect(screen.queryByLabelText("claude-pack pinned version")).toBeNull();
+    const enable = screen.getByRole("switch", { name: "Enabled" });
+    expect(enable.hasAttribute("disabled")).toBe(true);
+    await userEvent.click(enable);
+    expect(viewer.paramsOf("providers.setEnabled")).toEqual([]);
+    await userEvent.click(screen.getByRole("tab", { name: "Env" }));
+    expect(
+      await screen.findByText("Variables for the selected provider."),
+    ).toBeTruthy();
   });
 
-  it("starts a newly selected provider on Plans & limits when the previous provider's Pack version tab is gone", async () => {
+  it("starts a newly selected provider on Profiles & Limits when the previous provider's CLI & Args tab is gone", async () => {
     apiKeyPageHost.viewerId = "team-test-user";
+    const claudeWithGeneral = {
+      ...providerState("claude-code", null),
+      packId: "claude-pack",
+      nativeCapabilities: {
+        ...providerState("claude-code", null).nativeCapabilities,
+        supportedTabs: ["general" as const],
+      },
+    };
     const harness = mountVerifiedTeamProvidersPage(
       poolSource("editor"),
       {
         ...handlers(() => []),
         "environment.host.list": () => ({ hosts: [reachableHost] }),
         "providers.list": () => ({
-          providers: [
-            {
-              ...providerState("claude-code", null),
-              packId: "claude-pack",
-            },
-            providerState("codex", null),
-          ],
+          providers: [claudeWithGeneral, providerState("codex", null)],
           native: null,
         }),
       },
       { "providers.list": { major: 10, minor: 20 } },
     );
-    render(<TeamProviders />, { wrapper: harness.Wrapper });
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
     await userEvent.click(
-      await screen.findByRole("tab", { name: "Pack version" }),
+      await screen.findByRole("tab", { name: "CLI & Args" }),
     );
     expect(
       screen
-        .getByRole("tab", { name: "Pack version" })
+        .getByRole("tab", { name: "CLI & Args" })
         .getAttribute("aria-selected"),
     ).toBe("true");
 
@@ -619,9 +723,9 @@ describe("TeamProviders items", () => {
     );
 
     await waitFor(() => {
-      expect(screen.queryByRole("tab", { name: "Pack version" })).toBeNull();
+      expect(screen.queryByRole("tab", { name: "CLI & Args" })).toBeNull();
     });
-    const plans = screen.getByRole("tab", { name: "Plans & limits" });
+    const plans = screen.getByRole("tab", { name: "Profiles & Limits" });
     expect(plans.getAttribute("aria-selected")).toBe("true");
     expect(screen.getByRole("tabpanel").getAttribute("id")).toBe(
       plans.getAttribute("aria-controls"),
@@ -651,7 +755,7 @@ describe("TeamProviders items", () => {
         },
         null,
       );
-      render(<TeamProviders />, { wrapper: harness.Wrapper });
+      render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
       expect(
         await screen.findByRole("switch", {
@@ -701,14 +805,14 @@ describe("TeamProviders items", () => {
       poolSource("editor"),
       handlers(() => []),
     );
-    render(<TeamProviders />, { wrapper: harness.Wrapper });
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
     const rail = await screen.findByRole("navigation", { name: "Providers" });
     const trigger = screen.getByRole("combobox", { name: "Provider" });
     let wrapper: HTMLElement | null = trigger;
     let phone = false;
     while (wrapper !== null) {
-      if (wrapper.className.includes("lg:hidden")) {
+      if (wrapper.className.includes("md:hidden")) {
         phone = true;
         break;
       }
@@ -717,6 +821,7 @@ describe("TeamProviders items", () => {
     expect(phone).toBe(true);
     const railNames = within(rail)
       .getAllByRole("button")
+      .filter((button) => button.hasAttribute("data-settings-provider-id"))
       .map((button) => accessibleName(button));
     await userEvent.click(trigger);
     const options = (await screen.findAllByRole("option")).map((option) =>
@@ -741,7 +846,7 @@ describe("TeamProviders items", () => {
       profileId: "work",
       startSignIn: true,
     });
-    render(<TeamProviders />, { wrapper: harness.Wrapper });
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
     await screen.findByRole("navigation", { name: "Providers" });
     await userEvent.click(railButton("Cursor"));
     expect(railButton("Cursor").getAttribute("aria-current")).toBe("true");
@@ -770,7 +875,7 @@ describe("TeamProviders items", () => {
       poolSource("editor"),
       handlers(() => []),
     );
-    render(<TeamProviders />, { wrapper: harness.Wrapper });
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
     await screen.findByRole("navigation", { name: "Providers" });
     expect(railButton("Cursor").getAttribute("aria-current")).toBe("true");

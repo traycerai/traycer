@@ -36,6 +36,7 @@ import { HostBelowMinimumError } from "@/lib/host/host-below-minimum-error";
 import { HOST_UPDATE_SKEW_COPY } from "@/lib/host/version-skew-copy";
 import { returnedSandboxMessageLine } from "@/lib/sandboxes/sandbox-strings";
 import {
+  installHostDirectoryRows,
   plainHostEntry,
   resetHostDirectoryRows,
   sandboxHostEntry,
@@ -74,11 +75,12 @@ import {
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useInitialChatHandoffStore } from "@/stores/epics/initial-chat-handoff-store";
+import { useHostLocalTasksStore } from "@/stores/layout/host-local-tasks-store";
 import {
   emptyLandingDraftWorkspaceSnapshot,
-  LANDING_DRAFT_PERSIST_KEY,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
+import { browserLandingDraftKey } from "@/stores/home/__tests__/browser-draft-storage.fixture";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { useRecordSandboxSetupTask } from "@/hooks/sandbox-setup/use-record-sandbox-setup-task";
 import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
@@ -119,6 +121,7 @@ import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { useLandingReturnedSandbox } from "@/hooks/sandboxes/use-returned-sandbox-stage";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
 import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
 import { resetDraftBlobTransportForTests } from "@/lib/drafts/draft-blob-transport";
 import { resetCloudDraftImageRecoveryForTests } from "@/lib/drafts/cloud-draft-image-recovery";
@@ -713,6 +716,10 @@ describe("useLandingComposerActions.startTaskOnStagedSandbox", () => {
     resetLandingImageBudgetReservationsForTesting();
     composerLiveImageRoots.clear();
     useInitialChatHandoffStore.getState().resetForTests();
+    useHostLocalTasksStore.setState(
+      useHostLocalTasksStore.getInitialState(),
+      true,
+    );
     useComposerRunSettingsStore.getState().resetForTests();
     useWorkspaceFoldersStore.setState({ byHost: {} });
     useWorktreeIntentStagingStore.getState().resetForTests();
@@ -784,10 +791,10 @@ describe("useLandingComposerActions.startTaskOnStagedSandbox", () => {
 
   /** A reload: the composer's stage is gone with the window, drafts are read back. */
   async function reloadWindow(): Promise<void> {
-    const saved = localStorage.getItem(LANDING_DRAFT_PERSIST_KEY);
+    const saved = localStorage.getItem(browserLandingDraftKey());
     useStagedSandboxStore.getState().clear(SURFACE);
     useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
-    if (saved !== null) localStorage.setItem(LANDING_DRAFT_PERSIST_KEY, saved);
+    if (saved !== null) localStorage.setItem(browserLandingDraftKey(), saved);
     await useLandingDraftStore.persist.rehydrate();
   }
 
@@ -1091,6 +1098,99 @@ describe("useLandingComposerActions.startTaskOnStagedSandbox", () => {
         request: { taskId: send.epicId, environmentId: "env-team-9" },
       },
     ]);
+    queryClient.clear();
+  });
+
+  /**
+   * A new task on the person's own computer, a sandbox of team-9 staged for
+   * it: the combination a task that is created as Personal and joins the team
+   * as it starts.
+   */
+  function newTaskOnOwnComputerWithTeamSandbox() {
+    // A computer of the person's, on the relay: its owner is read from the
+    // directory row.
+    const ownComputer = {
+      ...sandboxHostEntry(TEST_HOST_ID, null),
+      owner: { kind: "user" as const, id: "user-landing" },
+      sandbox: null,
+    };
+    installHostDirectoryRows([ownComputer]);
+    landingMocks.getActiveHost.mockReturnValue(ownComputer);
+    useAuthStore.setState({
+      shareableTeams: [{ teamId: "team-9", slug: "nine", avatarUrl: null }],
+    });
+    useStagedSandboxStore.getState().stage(SURFACE, TEAM_TARGET);
+    const draftId = useLandingDraftStore
+      .getState()
+      .createDraftWithId("draft-new-task", null);
+    useLandingDraftStore.getState().setDraftIntro(draftId, {
+      kind: "task",
+      badgeColor: null,
+      openedAt: 7,
+      accountId: "user-landing",
+      hostId: TEST_HOST_ID,
+    });
+    const queryClient = newQueryClient();
+    const { result } = renderHook(
+      () => useLandingComposerActions(useTestPlacementTarget()),
+      { wrapper: queryClientWrapper(queryClient) },
+    );
+    const start = () => {
+      act(() => {
+        void result.current.startTaskOnStagedSandbox({
+          draftId,
+          owner: null,
+          sandboxTeamId: "team-9",
+          text: SUBMITTED_PROMPT,
+          hand,
+        });
+      });
+    };
+    return { result, draftId, queryClient, start };
+  }
+
+  it("admits a new task on the person's own computer with a team's sandbox staged, and creates it as Personal before attaching the team's environment", async () => {
+    const { result, draftId, queryClient, start } =
+      newTaskOnOwnComputerWithTeamSandbox();
+
+    expect(
+      await result.current.admitIntroDraft(draftId, { teamId: "team-9" }),
+    ).toBeNull();
+    start();
+
+    await waitFor(() => {
+      expect(
+        landingMocks.request.mock.calls.some(
+          ([method]) => method === "epic.attachEnvironment",
+        ),
+      ).toBe(true);
+    });
+    expect(epicCreatePayload()).toMatchObject({ owner: null });
+    const methods = landingMocks.request.mock.calls.map(([method]) => method);
+    expect(methods.indexOf("epic.create")).toBeLessThan(
+      methods.indexOf("epic.attachEnvironment"),
+    );
+    queryClient.clear();
+  });
+
+  it("lists that task under the sandbox's team from the create, not under Personal until its first sync", async () => {
+    const { queryClient, start } = newTaskOnOwnComputerWithTeamSandbox();
+
+    start();
+
+    await waitFor(() => {
+      expect(hasEpicCreateRequest()).toBe(true);
+    });
+    const epicId = epicIdFromCreatePayload(epicCreatePayload());
+    if (epicId === null) throw new Error("expected the created task's id");
+    await waitFor(() => {
+      expect(
+        useHostLocalTasksStore.getState().syncingTasks.get(epicId),
+      ).toBeDefined();
+    });
+    expect(
+      useHostLocalTasksStore.getState().syncingTasks.get(epicId)?.teamId,
+    ).toBe("team-9");
     queryClient.clear();
   });
 

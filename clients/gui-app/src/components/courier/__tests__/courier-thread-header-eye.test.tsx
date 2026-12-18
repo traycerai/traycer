@@ -101,14 +101,18 @@ function warm(
   anchorMessageId: string | undefined,
 ): OpenEpicStoreHandle {
   warmEpic(EPIC_ID, [
-    chatProjection(BOT, { hostId: HOST, chatKind: "bot", createdAt: 1 }),
+    chatProjection(BOT, {
+      hostId: HOST,
+      chatKind: "bot",
+      oldHistory: { version: 1, state: "new" },
+    }),
     chatProjection(THREAD, {
       hostId: HOST,
       userId: USER,
       chatKind: "thread",
       threadOf: BOT,
       createdAt: 2,
-      oldHistory,
+      oldHistory: oldHistory ?? { version: 1, state: "new" },
       anchorMessageId,
     }),
   ]);

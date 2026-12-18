@@ -1063,6 +1063,7 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
   );
   zoomController = createdZoomController;
 
+  desktopStateStore.isolateLanding();
   const restorableWindowEntries =
     desktopStateStore.getRestorableWindowEntries();
   if (restorableWindowEntries.length > 0) {
@@ -1079,6 +1080,9 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
 
   const ownership = new EpicWindowOwnership(desktopStateStore);
   const perWindowState = new PerWindowState(desktopStateStore);
+  perWindowState.on("change", ({ snapshot }) => {
+    if (snapshot.landingAccountChanged === true) ownership.restoreMountedTabs();
+  });
   const stopLandingAccounts = perWindowState.followAccounts(
     desktopStateAdmissions,
   );

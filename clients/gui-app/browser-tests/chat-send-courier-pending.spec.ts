@@ -90,8 +90,8 @@ test("a message sent while a turn runs reads sent and waiting for the bot once t
   await expect(statusText(page)).toHaveCount(0);
   await expect(stampOf(page, messageId).locator("time")).toHaveCount(0);
   await expect(
-    rowOf(page, messageId).getByTestId("courier-waiting"),
-  ).toHaveText("Waiting");
+    rowOf(page, messageId).getByTestId("courier-waiting-bar"),
+  ).toBeVisible();
   await expect(page.getByTestId("queued-message-row")).toHaveCount(0);
 });
 
@@ -139,11 +139,11 @@ for (const { name, shot, use } of VIEWPORTS) {
       await expect(liveRegionOf(page, "take this next")).toHaveText(
         `Sent · waiting for ${SHORT_BOT}`,
       );
-      // While the host holds the message, "Waiting" sits in place of the clock.
+      // While the host holds the message, the waiting bar sits in place of the clock.
       await expect(stampOf(page, id).locator("time")).toHaveCount(0);
-      await expect(rowOf(page, id).getByTestId("courier-waiting")).toHaveText(
-        "Waiting",
-      );
+      await expect(
+        rowOf(page, id).getByTestId("courier-waiting-bar"),
+      ).toBeVisible();
       await expect(statusText(page)).toHaveCount(0);
       await expect(sendingBar(page)).toHaveCount(1);
       expect(await contentOpacity(page, id)).toBe(1);
@@ -256,9 +256,9 @@ for (const { name, shot, use } of VIEWPORTS) {
       await expect(sendingBar(page)).toHaveCount(1);
       await expect(stampOf(page, id)).toHaveCount(1);
       await expect(rowOf(page, id).locator("time")).toHaveCount(0);
-      await expect(rowOf(page, id).getByTestId("courier-waiting")).toHaveText(
-        "Waiting",
-      );
+      await expect(
+        rowOf(page, id).getByTestId("courier-waiting-bar"),
+      ).toBeVisible();
       await expect(statusText(page)).toHaveCount(0);
 
       await dropFromHostQueue(page);
@@ -749,7 +749,7 @@ test("a message sent while a turn runs never mounts the queue block, whatever th
   await expect(page.getByText("ship it")).toBeVisible();
   expect(await page.evaluate(() => window.__queueBlockAppearances)).toBe(0);
 
-  // The observer is live: a paused item does mount the block, with Resume.
+  // The observer is live: a paused item does mount the block, without manual playback controls.
   await page.evaluate(() => {
     window.__followDriver?.host.queueStatus(
       "paused-check",
@@ -758,7 +758,11 @@ test("a message sent while a turn runs never mounts the queue block, whatever th
     );
   });
   await expect(page.getByTestId("queued-message-rows")).toBeVisible();
-  await expect(page.getByRole("button", { name: /Resume/ })).toBeVisible();
+  await expect(
+    page.getByRole("button", {
+      name: /^(Pause|Resume(?: queue)?|Keep paused)$/,
+    }),
+  ).toHaveCount(0);
   expect(
     await page.evaluate(() => window.__queueBlockAppearances),
   ).toBeGreaterThan(0);

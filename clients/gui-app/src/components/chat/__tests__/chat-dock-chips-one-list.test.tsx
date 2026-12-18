@@ -89,6 +89,13 @@ import {
   useWorkerListOpen,
 } from "@/stores/task-bots/working-agents-open-store";
 
+vi.mock("@/components/courier/worker-models", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/components/courier/worker-models")
+  >()),
+  WorkerModelsReader: () => null,
+}));
+
 vi.mock("@/components/chat/agent-stop-button", () => ({
   AgentStopButton: (props: { readonly label: string }) => (
     <button type="button">{props.label}</button>
@@ -206,6 +213,7 @@ function UnifiedChipDockHarness(props: {
           epicId={props.epicId}
           chatId={props.chatId}
           self={SAMPLE_SELF_AGENT}
+          surface="dock"
           list={shownWorkerList}
           listId={workerListId}
           workers={WORKERS[shownWorkerList]}
@@ -260,18 +268,15 @@ function UnifiedChipDockHarness(props: {
                     backgroundSessionStopPending={false}
                     activeTurnStatus={null}
                     canAct
-                    queueResumeRequested={false}
-                    queueKeepPausedRequested={false}
                     readOnly={false}
                     editingQueueItemId={null}
                     topSpacing="normal"
                     scrollRegionMaxHeightClass="max-h-96"
-                    onQueuePause={() => null}
-                    onQueueResume={() => null}
                     onQueueEdit={() => undefined}
                     onQueueCancel={() => undefined}
                     onQueueAbortSteer={() => undefined}
                     onQueueReorder={() => undefined}
+                    onQueueLegacyResume={null}
                     onQueueSteerNow={() => undefined}
                     onBackgroundItemClick={() => undefined}
                     onBackgroundItemStop={() => null}
@@ -346,18 +351,15 @@ function DetailedActiveAgentsDock(props: {
                   backgroundSessionStopPending={false}
                   activeTurnStatus={null}
                   canAct
-                  queueResumeRequested={false}
-                  queueKeepPausedRequested={false}
                   readOnly={false}
                   editingQueueItemId={null}
                   topSpacing="normal"
                   scrollRegionMaxHeightClass="max-h-96"
-                  onQueuePause={() => null}
-                  onQueueResume={() => null}
                   onQueueEdit={() => undefined}
                   onQueueCancel={() => undefined}
                   onQueueAbortSteer={() => undefined}
                   onQueueReorder={() => undefined}
+                  onQueueLegacyResume={null}
                   onQueueSteerNow={() => undefined}
                   onBackgroundItemClick={() => undefined}
                   onBackgroundItemStop={() => null}

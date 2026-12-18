@@ -91,7 +91,6 @@ const teardownMocks = vi.hoisted(() => ({
 }));
 const teardownStopMocks = vi.hoisted(() => ({
   stopShell: vi.fn().mockResolvedValue({}),
-  stopAgent: vi.fn().mockResolvedValue({ stoppedAgentIds: [] }),
 }));
 const listByPathsMocks = vi.hoisted(() => ({
   workspaces: [] as WorktreeWorkspaceSummaryV15[],
@@ -164,12 +163,6 @@ vi.mock(
     }),
   }),
 );
-vi.mock("@/hooks/agent/use-stop-agent-mutation", () => ({
-  useAgentStop: () => ({
-    mutateAsync: teardownStopMocks.stopAgent,
-    isPending: false,
-  }),
-}));
 vi.mock("@/hooks/worktree/use-worktree-workspaces-refresh", () => ({
   useWorktreeWorkspacesRefresh: () => ({
     refresh: () => Promise.resolve(),
@@ -443,6 +436,7 @@ const BINDING: WorktreeBinding = {
     bindingEntry({ workspacePath: "/repo/beta", isPrimary: true }),
   ],
 };
+let hasActiveTurn = false;
 let inFlightWorktreeIntent: WorktreeIntent | null = null;
 let failedWorktreePaths: readonly string[] = [];
 let queueEdit: {
@@ -469,8 +463,8 @@ function BoundSurfaceTree(props: {
           tabId: "tab-1",
           ownerId: "owner-1",
           binding: props.binding,
-          isOwnerActive: false,
-          hasActiveTurn: false,
+          isOwnerActive: hasActiveTurn,
+          hasActiveTurn,
           ownerLabel: "Owner",
           inFlightWorktreeIntent,
           failedWorktreePaths,
@@ -525,6 +519,7 @@ function renderBoundSurface(
 }
 
 beforeEach(() => {
+  hasActiveTurn = false;
   inFlightWorktreeIntent = null;
   failedWorktreePaths = [];
   queueEdit = null;
@@ -533,7 +528,6 @@ beforeEach(() => {
   mutationMocks.createWorktree.mockResolvedValue({ perEntry: [] });
   mutationMocks.removeBindingFolder.mockResolvedValue({});
   teardownStopMocks.stopShell.mockResolvedValue({});
-  teardownStopMocks.stopAgent.mockResolvedValue({ stoppedAgentIds: [] });
   teardownMocks.snapshot.mockImplementation(() => ({
     holders: [],
     stopTargets: [],
@@ -548,7 +542,6 @@ afterEach(() => {
   mutationMocks.removeBindingFolder.mockReset();
   mutationMocks.setEntryMode.mockReset();
   teardownStopMocks.stopShell.mockReset();
-  teardownStopMocks.stopAgent.mockReset();
   teardownMocks.snapshot.mockReset();
   listByPathsMocks.workspaces = [];
   listByPathsMocks.isLoading = false;
@@ -1351,7 +1344,8 @@ it("removes a chat folder only after moving it to Recent succeeds", async () => 
   expect(mutationMocks.removeBindingFolder).not.toHaveBeenCalled();
 });
 
-it("lets a chat remove its last folder and commits the folderless rebind", async () => {
+it("allows adding and removing folders during a turn, including the last folder", async () => {
+  hasActiveTurn = true;
   // The host writes the explicit folderless binding on the last removeEntry,
   // so the GUI must not hold the row hostage with a last-folder guard.
   renderBoundSurface("chat", true, null, {
@@ -1366,6 +1360,8 @@ it("lets a chat remove its last folder and commits the folderless rebind", async
   if (!(remove instanceof HTMLButtonElement)) {
     throw new TypeError("Expected a native remove button");
   }
+  const add = screen.getByTestId("folder-add");
+  expect(add instanceof HTMLButtonElement && !add.disabled).toBe(true);
   expect(remove.disabled).toBe(false);
   fireEvent.click(remove);
 
@@ -1930,7 +1926,7 @@ describe("the chat chip is the composer's picker", () => {
     expect(readHostRowFacts(computer).textContent).toContain("This computer");
   });
 
-  it("says whose a sandbox the person started is and what it cost today", () => {
+  it("says whose a sandbox is and what it cost today", () => {
     chipMocks.costs = {
       sandboxes: [
         {

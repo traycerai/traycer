@@ -281,27 +281,6 @@ export function settledComputerCloudPageAt16(
   };
 }
 
-/**
- * A negotiated @1.5 computer list reply. The host producer still returns its
- * completed pre-local-first completeness statement at
- * `traycer-host/src/transport/rpc/resolvers/epic/epic-list-tasks-resolver.ts:199–225`.
- */
-export function legacyComputerPageAt15(
-  cloudRows: readonly ListTaskLightPre16[],
-  position: PagePosition,
-  callerUserId: string,
-): ListTasksResponsePre16 {
-  return {
-    tasks: [...cloudRows],
-    hasMore: position.hasMore,
-    ...(position.nextCursor === undefined
-      ? {}
-      : { nextCursor: position.nextCursor }),
-    completeness: settledCompleteness,
-    facets: facetsForRows(cloudRows, position.hasMore ? 1 : 0, callerUserId),
-  };
-}
-
 /** Host cursor replies reuse the cloud reader's completeness and omit facets. */
 export function settledComputerCloudTailPageAt16(
   cloudRows: readonly ListTaskLightPre16[],

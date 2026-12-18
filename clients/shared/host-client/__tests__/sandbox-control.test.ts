@@ -14,6 +14,7 @@ import {
 } from "../../auth/__tests__/no-native-abort-helpers";
 import {
   SANDBOX_FROZEN_MESSAGE,
+  cancelSandboxWakeViaHttp,
   createSandboxViaHttp,
   createStagingLinuxCandidateViaHttp,
   destroySandboxViaHttp,
@@ -34,6 +35,7 @@ import {
   updateSandboxVersionPolicyViaHttp,
   SANDBOX_VERB_FETCH_TIMEOUT_MS,
   SANDBOX_WAKE_TIMEOUT_DETAIL,
+  sandboxWakeRenewal,
   WINDOWS_SANDBOX_CREATE_READY_TIMEOUT_MS,
   type EnsureSandboxAwakeDeps,
   type SandboxDialFacts,
@@ -47,6 +49,7 @@ const BASE = "https://server.example.test";
 const BEARER = "user-jwt";
 /** A request timeout the tests that do not examine it pass. */
 const VERB_TIMEOUT_MS = 60_000;
+const WAKE_OPERATION_ID = "550e8400-e29b-41d4-a716-446655440000";
 /** The list route's own ceiling (private to the module under test). */
 const LIST_TIMEOUT_MS = 10_000;
 /** A real-shaped sandbox id: the server mints lowercase ULIDs. */
@@ -115,6 +118,132 @@ afterEach(() => {
 });
 
 describe("runSandboxVerbViaHttp", () => {
+  const wake = {
+    ...SUMMARY,
+    id: ULID,
+    state: "starting",
+    wakeOperationId: WAKE_OPERATION_ID,
+  };
+
+  it("opts Resume into capacity waiting and preserves the gesture", async () => {
+    const fetchMock = stubFetch(async () => jsonResponse(202, {}));
+    await runSandboxVerbViaHttp(
+      BASE,
+      BEARER,
+      null,
+      ULID,
+      "resume",
+      "open-terminal",
+      VERB_TIMEOUT_MS,
+      true,
+    );
+    expect(fetchMock.mock.calls[0]?.[1]?.body).toBe(
+      '{"gesture":"open-terminal","waitForCapacity":true}',
+    );
+  });
+
+  it("opts Start in without a gesture and reads the matching wake", async () => {
+    const fetchMock = stubFetch(async () =>
+      jsonResponse(202, { sandbox: wake }),
+    );
+    const result = await runSandboxVerbViaHttp(
+      BASE,
+      BEARER,
+      null,
+      ULID,
+      "start",
+      null,
+      VERB_TIMEOUT_MS,
+      true,
+    );
+    expect(fetchMock.mock.calls[0]?.[1]?.body).toBe('{"waitForCapacity":true}');
+    expect(result).toEqual({
+      kind: "ok",
+      settled: false,
+      state: "starting",
+      sandbox: expect.objectContaining({ id: wake.id, state: "starting" }),
+      wakeOperationId: WAKE_OPERATION_ID,
+    });
+  });
+
+  it.each(["suspend", "stop", "resume", "start"] as const)(
+    "asks %s to answer once recorded, beside the gesture and the capacity opt-in",
+    async (verb) => {
+      const fetchMock = stubFetch(async () =>
+        jsonResponse(202, { sandbox: SUMMARY }),
+      );
+      await runSandboxVerbViaHttp(
+        BASE,
+        BEARER,
+        null,
+        SUMMARY.id,
+        verb,
+        "send",
+        VERB_TIMEOUT_MS,
+        true,
+        true,
+      );
+      expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))).toEqual({
+        gesture: "send",
+        ...(verb === "start" || verb === "resume"
+          ? { waitForCapacity: true }
+          : {}),
+        answerOnceRecorded: true,
+      });
+    },
+  );
+
+  it("sends no answerOnceRecorded unless asked", async () => {
+    const fetchMock = stubFetch(async () =>
+      jsonResponse(200, { sandbox: SUMMARY }),
+    );
+    await runSandboxVerbViaHttp(
+      BASE,
+      BEARER,
+      null,
+      SUMMARY.id,
+      "suspend",
+      null,
+      VERB_TIMEOUT_MS,
+      false,
+      false,
+    );
+    expect(fetchMock.mock.calls[0]?.[1]?.body).toBe("{}");
+  });
+
+  it("ignores the opt-in for suspend", async () => {
+    const fetchMock = stubFetch(async () =>
+      jsonResponse(200, { sandbox: SUMMARY }),
+    );
+    await runSandboxVerbViaHttp(
+      BASE,
+      BEARER,
+      null,
+      SUMMARY.id,
+      "suspend",
+      null,
+      VERB_TIMEOUT_MS,
+      true,
+    );
+    expect(fetchMock.mock.calls[0]?.[1]?.body).toBe("{}");
+  });
+
+  it("discards the state and wake id of a different sandbox", async () => {
+    stubFetch(async () => jsonResponse(202, { sandbox: wake }));
+    await expect(
+      runSandboxVerbViaHttp(
+        BASE,
+        BEARER,
+        null,
+        "sbx_other",
+        "start",
+        null,
+        VERB_TIMEOUT_MS,
+        true,
+      ),
+    ).resolves.toEqual({ kind: "ok", settled: false, state: null });
+  });
+
   it("POSTs the verb to the sandbox's own path with the user bearer, and an empty JSON object without a gesture", async () => {
     const fetchMock = stubFetch(async () =>
       jsonResponse(200, { sandbox: SUMMARY }),
@@ -195,7 +324,12 @@ describe("runSandboxVerbViaHttp", () => {
         null,
         VERB_TIMEOUT_MS,
       ),
-    ).toEqual({ kind: "ok", settled: true, state: SUMMARY.state });
+    ).toEqual({
+      kind: "ok",
+      settled: true,
+      state: SUMMARY.state,
+      sandbox: expect.objectContaining({ id: SUMMARY.id }),
+    });
   });
 
   it("a verb's 200 carries the row's state", async () => {
@@ -212,7 +346,12 @@ describe("runSandboxVerbViaHttp", () => {
         null,
         VERB_TIMEOUT_MS,
       ),
-    ).toEqual({ kind: "ok", settled: true, state: "stopped" });
+    ).toEqual({
+      kind: "ok",
+      settled: true,
+      state: "stopped",
+      sandbox: expect.objectContaining({ state: "stopped" }),
+    });
   });
 
   it("a verb's 2xx with a body that does not parse still succeeds, with no state", async () => {
@@ -242,7 +381,12 @@ describe("runSandboxVerbViaHttp", () => {
         null,
         VERB_TIMEOUT_MS,
       ),
-    ).toEqual({ kind: "ok", settled: false, state: SUMMARY.state });
+    ).toEqual({
+      kind: "ok",
+      settled: false,
+      state: SUMMARY.state,
+      sandbox: expect.objectContaining({ id: SUMMARY.id }),
+    });
   });
 
   it("reads 402 sandbox_frozen as a typed refusal carrying the code and status", async () => {
@@ -426,6 +570,106 @@ describe("runSandboxVerbViaHttp", () => {
   });
 });
 
+describe("cancelSandboxWakeViaHttp", () => {
+  it("posts the operation id to the sandbox cancel-wake route", async () => {
+    const fetchMock = stubFetch(async () =>
+      jsonResponse(200, { outcome: "cancelled" }),
+    );
+
+    await expect(
+      cancelSandboxWakeViaHttp(
+        BASE,
+        BEARER,
+        "proxy-token",
+        ULID,
+        WAKE_OPERATION_ID,
+        null,
+      ),
+    ).resolves.toEqual({ kind: "ok" });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(String(url)).toBe(`${BASE}/api/sandboxes/${ULID}/cancel-wake`);
+    expect(init).toMatchObject({
+      method: "POST",
+      body: JSON.stringify({ operationId: WAKE_OPERATION_ID }),
+      headers: {
+        Authorization: `Bearer ${BEARER}`,
+        "Proxy-Authorization": "Bearer proxy-token",
+        "Content-Type": "application/json",
+      },
+    });
+  });
+
+  it.each([
+    ["transition conflict", 409, "sandbox_transition_conflict"],
+    ["missing sandbox", 404, "sandbox_not_found"],
+  ] as const)("preserves %s", async (_name, status, code) => {
+    stubFetch(async () => jsonResponse(status, { code }));
+    await expect(
+      cancelSandboxWakeViaHttp(
+        BASE,
+        BEARER,
+        null,
+        ULID,
+        WAKE_OPERATION_ID,
+        null,
+      ),
+    ).resolves.toMatchObject({ kind: "refused", status, code });
+  });
+
+  it.each([
+    [200, { outcome: "started" }],
+    [202, { outcome: "cancelled" }],
+  ] as const)(
+    "requires a confirmed cancellation (%i)",
+    async (status, body) => {
+      stubFetch(async () => jsonResponse(status, body));
+      await expect(
+        cancelSandboxWakeViaHttp(
+          BASE,
+          BEARER,
+          null,
+          ULID,
+          WAKE_OPERATION_ID,
+          null,
+        ),
+      ).resolves.toMatchObject({ kind: "network-error" });
+    },
+  );
+
+  it("rejects malformed sandbox and operation ids before making a request", async () => {
+    const fetchMock = stubFetch(async () =>
+      jsonResponse(200, { outcome: "cancelled" }),
+    );
+    for (const sandboxId of UNSAFE_IDS) {
+      await expect(
+        cancelSandboxWakeViaHttp(
+          BASE,
+          BEARER,
+          null,
+          sandboxId,
+          WAKE_OPERATION_ID,
+          null,
+        ),
+      ).resolves.toMatchObject({ kind: "network-error" });
+    }
+    for (const invalidOperationId of ["", "not-a-uuid", "../unsafe"]) {
+      await expect(
+        cancelSandboxWakeViaHttp(
+          BASE,
+          BEARER,
+          null,
+          ULID,
+          invalidOperationId,
+          null,
+        ),
+      ).resolves.toMatchObject({ kind: "network-error" });
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
 describe("updateSandboxVersionPolicyViaHttp", () => {
   it("PATCHes the sandbox route, omits undefined fields, and reads the stored policy", async () => {
     const fetchMock = stubFetch(async () =>
@@ -604,7 +848,11 @@ describe("runSandboxVerbViaHttp request deadline", () => {
         null,
         -5_000,
       ),
-    ).resolves.toEqual({ kind: "ok", settled: true, state: SUMMARY.state });
+    ).resolves.toMatchObject({
+      kind: "ok",
+      settled: true,
+      state: SUMMARY.state,
+    });
   });
 
   it("leaves no timer behind once the request has answered", async () => {
@@ -760,6 +1008,18 @@ describe("sandbox control calls on a fetch that ignores its signal", () => {
         ),
     },
     {
+      name: "cancelSandboxWakeViaHttp",
+      call: () =>
+        cancelSandboxWakeViaHttp(
+          BASE,
+          BEARER,
+          null,
+          ULID,
+          WAKE_OPERATION_ID,
+          null,
+        ),
+    },
+    {
       name: "keepSandboxViaHttp",
       call: () => keepSandboxViaHttp(BASE, BEARER, null, "sbx_1"),
     },
@@ -836,6 +1096,22 @@ describe("destroySandboxViaHttp", () => {
       kind: "ok",
       settled: false,
     });
+  });
+
+  it("asks for the answered row in the body and returns the row the server sends", async () => {
+    const fetchMock = stubFetch(async () =>
+      jsonResponse(202, { sandbox: SUMMARY }),
+    );
+    expect(
+      await destroySandboxViaHttp(BASE, BEARER, null, "sbx_1", false, true),
+    ).toMatchObject({
+      kind: "ok",
+      settled: false,
+      sandbox: expect.objectContaining({ id: SUMMARY.id }),
+    });
+    expect(fetchMock.mock.calls[0][1]?.body).toBe(
+      JSON.stringify({ answerOnceRecorded: true }),
+    );
   });
 
   it("refuses an id that is not one plain path segment before any request", async () => {
@@ -951,6 +1227,46 @@ describe("fetchSandboxViaHttp", () => {
     idleMinutes: 45,
     operation,
   };
+
+  it("rejects a response naming another sandbox", async () => {
+    stubFetch(async () => jsonResponse(200, { sandbox: destroyed }));
+    await expect(
+      fetchSandboxViaHttp(BASE, BEARER, null, ULID),
+    ).resolves.toMatchObject({ kind: "network-error" });
+  });
+
+  it("keeps cancellation on list rows with and without operation details", async () => {
+    const cancelled = {
+      ...SUMMARY,
+      state: "stopped",
+      wakeOperationId: WAKE_OPERATION_ID,
+      failureCode: "capacity-wait-cancelled",
+    };
+    const terminal = {
+      ...operation,
+      cause: "start",
+      fromState: "starting",
+      state: "stopped",
+      outcomeCause: "failure",
+      outcomeDetail: cancelled.failureCode,
+    };
+    stubFetch(async () =>
+      jsonResponse(200, {
+        sandboxes: [cancelled, { ...cancelled, id: ULID, operation: terminal }],
+      }),
+    );
+    await expect(
+      listSandboxesViaHttp(BASE, BEARER, null),
+    ).resolves.toMatchObject({
+      kind: "ok",
+      response: {
+        sandboxes: [
+          { failureCode: cancelled.failureCode, operation: null },
+          { failureCode: cancelled.failureCode, operation: terminal },
+        ],
+      },
+    });
+  });
 
   it("reads a 200 destroyed row, operation included, from GET /api/sandboxes/:id", async () => {
     const fetchMock = stubFetch(async () =>
@@ -1659,7 +1975,7 @@ describe("ensureSandboxAwake", () => {
   function deps(input: {
     readonly initial: SandboxDialFacts;
     readonly wake: EnsureSandboxAwakeDeps["wake"];
-    readonly reads: readonly (SandboxDialFacts | null)[];
+    readonly reads: readonly (SandboxDialFacts | null | undefined)[];
   }): EnsureSandboxAwakeDeps & { readonly clock: { t: number } } {
     const clock = { t: 0 };
     let read = 0;
@@ -1705,7 +2021,7 @@ describe("ensureSandboxAwake", () => {
     return { ...base, limit: budgetLimit(base.clock, startBudget) };
   }
 
-  /** The same wake with no time limit, ended only by `signal`. */
+  /** The same wake with the CLI signal. */
   function untilStopped(
     base: EnsureSandboxAwakeDeps,
     signal: AbortSignal,
@@ -1723,6 +2039,23 @@ describe("ensureSandboxAwake", () => {
   };
   const awake: SandboxDialFacts = { ...suspended, state: "awake" };
   const ok: SandboxVerbFetchResult = { kind: "ok", settled: true };
+  const replacement = "8f14e45f-ea2b-4f4c-9c9b-6a6d8e7f1011";
+  const supported: SandboxDialFacts = {
+    ...suspended,
+    capacityWaitSupported: true,
+  };
+  const launching: SandboxDialFacts = {
+    ...supported,
+    state: "resuming",
+    wakeOperationId: WAKE_OPERATION_ID,
+  };
+  const queued: SandboxDialFacts = {
+    ...launching,
+    capacityWait: {
+      operationId: WAKE_OPERATION_ID,
+      since: suspended.lastTransitionAt,
+    },
+  };
 
   it("answers awake at once for an awake row without calling the wake verb", async () => {
     const wake = vi.fn(async () => ok);
@@ -1784,7 +2117,7 @@ describe("ensureSandboxAwake", () => {
       }),
     );
     expect(resumed).toEqual({ kind: "awake" });
-    expect(wake).toHaveBeenLastCalledWith("sbx_1", "resume", 5_000);
+    expect(wake).toHaveBeenLastCalledWith("sbx_1", "resume", 5_000, false);
 
     const started = await ensureSandboxAwake(
       deps({
@@ -1794,7 +2127,7 @@ describe("ensureSandboxAwake", () => {
       }),
     );
     expect(started).toEqual({ kind: "awake" });
-    expect(wake).toHaveBeenLastCalledWith("sbx_1", "start", 5_000);
+    expect(wake).toHaveBeenLastCalledWith("sbx_1", "start", 5_000, false);
   });
 
   it("starts a released row (the Automations pod) and polls until awake", async () => {
@@ -1808,7 +2141,7 @@ describe("ensureSandboxAwake", () => {
     );
     expect(outcome).toEqual({ kind: "awake" });
     expect(wake).toHaveBeenCalledTimes(1);
-    expect(wake).toHaveBeenLastCalledWith("sbx_1", "start", 5_000);
+    expect(wake).toHaveBeenLastCalledWith("sbx_1", "start", 5_000, false);
   });
 
   it("passes the wake what is left of its budget: the timeout minus the time already spent", async () => {
@@ -1838,7 +2171,7 @@ describe("ensureSandboxAwake", () => {
     expect(outcome).toEqual({ kind: "awake" });
     // timeoutMs 5_000 - 700.
     expect(wake).toHaveBeenCalledTimes(1);
-    expect(wake).toHaveBeenCalledWith("sbx_1", "resume", 4_300);
+    expect(wake).toHaveBeenCalledWith("sbx_1", "resume", 4_300, false);
   });
 
   it("passes the whole budget to a wake sent the moment it starts", async () => {
@@ -1848,7 +2181,7 @@ describe("ensureSandboxAwake", () => {
       deps({ initial: suspended, wake, reads: [awake] }),
     );
 
-    expect(wake).toHaveBeenCalledWith("sbx_1", "resume", 5_000);
+    expect(wake).toHaveBeenCalledWith("sbx_1", "resume", 5_000, false);
   });
 
   it("sends no verb to a row already coming up", async () => {
@@ -1987,7 +2320,7 @@ describe("ensureSandboxAwake", () => {
     { name: "with a failure code", failureCode: "boot_failed" },
     { name: "without a code", failureCode: null },
   ])(
-    "keeps polling a row back at rest $name until the budget ends, without waking it again",
+    "reports a proved return to rest $name without waking again",
     async ({ failureCode }) => {
       const wake = vi.fn(async () => ok);
       const outcome = await ensureSandboxAwake(
@@ -2006,13 +2339,14 @@ describe("ensureSandboxAwake", () => {
       );
       expect(outcome).toEqual({
         kind: "failed",
-        detail: SANDBOX_WAKE_TIMEOUT_DETAIL,
+        detail: "the sandbox stopped before it was awake",
+        ...(failureCode === null ? {} : { failureCode }),
       });
       expect(wake).toHaveBeenCalledTimes(1);
     },
   );
 
-  describe("with no time limit", () => {
+  describe("with the CLI signal", () => {
     const creating: SandboxDialFacts = { ...suspended, state: "creating" };
 
     it("keeps waiting for a create past the longest budget, then answers awake", async () => {
@@ -2126,7 +2460,7 @@ describe("ensureSandboxAwake", () => {
       },
     );
 
-    it("wakes once per new transition back to rest, even if the list repeats it", async () => {
+    it("does not send another verb when a wake returns to rest", async () => {
       const wake = vi.fn(async () => ok);
       const rest: SandboxDialFacts = {
         ...suspended,
@@ -2147,17 +2481,17 @@ describe("ensureSandboxAwake", () => {
               },
               rest,
               rest,
-              { ...awake, lastTransitionAt: rest.lastTransitionAt + 1 },
+              null,
             ],
           }),
           new AbortController().signal,
         ),
       );
-      expect(outcome).toEqual({ kind: "awake" });
-      expect(wake.mock.calls).toEqual([
-        ["sbx_1", "resume", SANDBOX_VERB_FETCH_TIMEOUT_MS],
-        ["sbx_1", "start", SANDBOX_VERB_FETCH_TIMEOUT_MS],
-      ]);
+      expect(outcome).toEqual({
+        kind: "failed",
+        detail: "the sandbox stopped before it was awake",
+      });
+      expect(wake).toHaveBeenCalledTimes(1);
     });
 
     it.each(["wake", "sleep", "read"] as const)(
@@ -2200,7 +2534,571 @@ describe("ensureSandboxAwake", () => {
     expect(outcome.kind).toBe("refused");
   });
 
+  describe("capacity waiting", () => {
+    it.each([
+      { host: false, initial: supported, expected: false },
+      { host: true, initial: suspended, expected: false },
+      { host: true, initial: supported, expected: true },
+    ])(
+      "opts in only with host and row support ($host, $initial.capacityWaitSupported)",
+      async ({ host, initial, expected }) => {
+        const wake = vi.fn(async () => ok);
+        await ensureSandboxAwake({
+          ...deps({ initial, wake, reads: [awake] }),
+          supportsCapacityWait: host,
+        });
+        expect(wake).toHaveBeenCalledWith("sbx_1", "resume", 5_000, expected);
+      },
+    );
+
+    it("joins a matching queue without a verb and reports it once", async () => {
+      const wake = vi.fn(async () => ok);
+      const onCapacityWait = vi.fn();
+      const outcome = await ensureSandboxAwake({
+        ...deps({ initial: queued, wake, reads: [queued, awake] }),
+        supportsCapacityWait: true,
+        onCapacityWait,
+      });
+
+      expect(outcome).toEqual({ kind: "awake" });
+      expect(wake).not.toHaveBeenCalled();
+      expect(onCapacityWait.mock.calls).toEqual([["sbx_1", WAKE_OPERATION_ID]]);
+    });
+
+    it("observes a queue past the launch budget while the POST is pending", async () => {
+      const reply = Promise.withResolvers<SandboxVerbFetchResult>();
+      const wake = vi.fn(() => reply.promise);
+      const base = deps({
+        initial: supported,
+        wake,
+        reads: [...Array.from({ length: 8 }, () => queued), launching, awake],
+      });
+      const onCapacityWait = vi.fn();
+      const outcome = await ensureSandboxAwake({
+        ...base,
+        supportsCapacityWait: true,
+        onCapacityWait,
+      });
+      reply.resolve(ok);
+
+      expect(outcome).toEqual({ kind: "awake" });
+      expect(base.clock.t).toBeGreaterThan(5_000);
+      expect(onCapacityWait.mock.calls).toEqual([["sbx_1", WAKE_OPERATION_ID]]);
+      expect(wake).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      {
+        name: "after claim",
+        reads: [
+          { ...launching, lastTransitionAt: queued.lastTransitionAt + 1 },
+          queued,
+        ],
+      },
+      { name: "after failed reads", reads: [undefined] },
+      {
+        name: "when support disappears",
+        reads: [{ ...queued, capacityWaitSupported: undefined }],
+      },
+    ])("bounds observation $name", async ({ reads }) => {
+      const base = deps({
+        initial: queued,
+        wake: async () => ok,
+        reads: [
+          ...reads,
+          ...Array.from({ length: 7 }, () => reads.at(-1)),
+          awake,
+        ],
+      });
+      expect(
+        await ensureSandboxAwake({ ...base, supportsCapacityWait: true }),
+      ).toEqual({ kind: "failed", detail: SANDBOX_WAKE_TIMEOUT_DETAIL });
+    });
+
+    it("ignores stale, inconsistent and unrelated rows before the exact queue", async () => {
+      const onCapacityWait = vi.fn();
+      const base = deps({
+        initial: launching,
+        wake: async () => ok,
+        reads: [
+          { ...queued, lastTransitionAt: queued.lastTransitionAt - 1 },
+          {
+            ...queued,
+            capacityWait: { operationId: replacement, since: 100 },
+          },
+          { ...queued, id: "sbx_other" },
+          queued,
+          awake,
+        ],
+      });
+      const outcome = await ensureSandboxAwake({
+        ...base,
+        supportsCapacityWait: true,
+        onCapacityWait: (id, op) => onCapacityWait(id, op, base.clock.t),
+      });
+
+      expect(outcome).toEqual({ kind: "awake" });
+      expect(onCapacityWait.mock.calls).toEqual([
+        ["sbx_1", WAKE_OPERATION_ID, 4_000],
+      ]);
+    });
+
+    it("joins an exact queue after a transition-conflict response", async () => {
+      const onCapacityWait = vi.fn();
+      const outcome = await ensureSandboxAwake({
+        ...deps({
+          initial: supported,
+          wake: async () => ({
+            kind: "refused",
+            status: 409,
+            code: "sandbox_transition_conflict",
+            reason: null,
+            shortfallMc: null,
+            creditSource: null,
+            newRateMcPerHour: null,
+            currentAwakeBurnMcPerHour: null,
+            message: null,
+          }),
+          reads: [queued, awake],
+        }),
+        supportsCapacityWait: true,
+        onCapacityWait,
+      });
+
+      expect(outcome).toEqual({ kind: "awake" });
+      expect(onCapacityWait).toHaveBeenCalledTimes(1);
+    });
+
+    describe("a queue that is re-parked, and a stale reply", () => {
+      const BUDGET_MS = 1_754_000; // 29m14s, a supported row's wakeBudgetMs
+      const HEALTHY_MS = 2_309_000; // 38m29s of healthy queue
+      const POLL_MS = 2_000;
+      // A claim advances the clock, and a genuine re-park keeps the claim's.
+      const claimed: SandboxDialFacts = {
+        ...launching,
+        lastTransitionAt: queued.lastTransitionAt + 1,
+      };
+      const parked: SandboxDialFacts = {
+        ...queued,
+        lastTransitionAt: claimed.lastTransitionAt,
+      };
+
+      function repeat<T>(count: number, row: T): T[] {
+        return Array.from({ length: count }, () => row);
+      }
+
+      /** A budget wake with the row's own allowance, polled every two seconds. */
+      function allowance(base: {
+        readonly clock: { readonly t: number };
+      }): Pick<EnsureSandboxAwakeDeps, "limit" | "pollIntervalMs"> {
+        return {
+          pollIntervalMs: POLL_MS,
+          limit: {
+            kind: "budget",
+            timeoutMs: BUDGET_MS,
+            now: () => base.clock.t,
+            startBudget: () => ({
+              elapsed: new Promise<void>(() => undefined),
+              cancel: () => undefined,
+            }),
+          },
+        };
+      }
+
+      it.each([
+        { verb: "resume", from: "suspended", state: "resuming" },
+        { verb: "start", from: "stopped", state: "starting" },
+      ] as const)(
+        "stops an opted-in $verb whose unqueued launch outlasts its allowance plus one renewal",
+        async ({ from, state }) => {
+          const wake = vi.fn<EnsureSandboxAwakeDeps["wake"]>(async () => ok);
+          const base = deps({
+            initial: { ...supported, state: from, wakeBudgetMs: BUDGET_MS },
+            wake,
+            // A healthy queue after the pre-queue time must not rescue it.
+            reads: [
+              ...repeat(Math.ceil((2 * BUDGET_MS) / POLL_MS) + 10, {
+                ...launching,
+                state,
+              }),
+              ...repeat(Math.ceil(HEALTHY_MS / POLL_MS), { ...queued, state }),
+              awake,
+            ],
+          });
+
+          const outcome = await ensureSandboxAwake({
+            ...base,
+            ...allowance(base),
+            supportsCapacityWait: true,
+          });
+
+          expect(outcome).toEqual({
+            kind: "failed",
+            detail: SANDBOX_WAKE_TIMEOUT_DETAIL,
+          });
+          expect(base.clock.t).toBeGreaterThanOrEqual(BUDGET_MS);
+          expect(base.clock.t).toBeLessThan(2 * BUDGET_MS);
+        },
+      );
+
+      it.each([
+        { verb: "resume", from: "suspended", state: "resuming" },
+        { verb: "start", from: "stopped", state: "starting" },
+      ] as const)(
+        "keeps an opted-in $verb past 38m29s while it waits for capacity",
+        async ({ verb, from, state }) => {
+          const reply = Promise.withResolvers<SandboxVerbFetchResult>();
+          const wake = vi.fn<EnsureSandboxAwakeDeps["wake"]>(
+            () => reply.promise,
+          );
+          const polls = Math.ceil(HEALTHY_MS / POLL_MS);
+          const base = deps({
+            initial: { ...supported, state: from, wakeBudgetMs: BUDGET_MS },
+            wake,
+            reads: [...repeat(polls, { ...queued, state }), awake],
+          });
+          const onCapacityWait = vi.fn();
+          const outcome = await ensureSandboxAwake({
+            ...base,
+            ...allowance(base),
+            supportsCapacityWait: true,
+            onCapacityWait,
+          });
+          reply.resolve(ok);
+          expect(outcome).toEqual({ kind: "awake" });
+          expect(base.clock.t).toBeGreaterThan(HEALTHY_MS);
+          expect(wake).toHaveBeenCalledExactlyOnceWith(
+            "sbx_1",
+            verb,
+            expect.any(Number),
+            true,
+          );
+          expect(onCapacityWait).toHaveBeenCalledTimes(1);
+        },
+      );
+
+      describe("which polled rows renew the wait", () => {
+        it.each([
+          {
+            name: "a repeated unqueued supported row does not renew again",
+            rows: [launching, launching, launching],
+            renews: [true, false, false],
+          },
+          {
+            name: "a matching queue keeps renewing",
+            rows: [queued, queued, queued],
+            renews: [true, true, true],
+          },
+          {
+            name: "a claim newer than the queue renews once",
+            rows: [queued, claimed, claimed],
+            renews: [true, true, false],
+          },
+          {
+            name: "a claim replayed after the queue returns does not reset the claim, and the queue keeps renewing",
+            rows: [queued, claimed, parked, claimed, parked],
+            renews: [true, true, true, false, true],
+          },
+        ])("$name", ({ rows, renews }) => {
+          const renew = sandboxWakeRenewal();
+
+          expect(rows.map((row) => renew(row))).toEqual(renews);
+        });
+      });
+
+      it("bounds active reads that lack an affirmative reservation", async () => {
+        const base = deps({
+          initial: supported,
+          wake: async () => ok,
+          reads: [{ ...launching, capacityWaitSupported: undefined }],
+        });
+        expect(
+          await ensureSandboxAwake({ ...base, supportsCapacityWait: true }),
+        ).toEqual({
+          kind: "failed",
+          detail: SANDBOX_WAKE_TIMEOUT_DETAIL,
+        });
+      });
+
+      it("renews once for a re-parked queue newer than the prior queue and as new as the claim, with the same operation and since", async () => {
+        // The claim's whole allowance passes but two seconds, then the queue
+        // is parked again and stays healthy past the old deadline.
+        const base = deps({
+          initial: supported,
+          wake: async () => ok,
+          reads: [
+            queued,
+            claimed,
+            ...repeat(BUDGET_MS / POLL_MS - 2, claimed),
+            ...repeat(6, parked),
+            { ...awake, lastTransitionAt: parked.lastTransitionAt + 1 },
+          ],
+        });
+
+        const outcome = await ensureSandboxAwake({
+          ...base,
+          ...allowance(base),
+          supportsCapacityWait: true,
+        });
+
+        expect(outcome).toEqual({ kind: "awake" });
+      });
+
+      it("never renews from a replay of the prior queue's clock after a claim", async () => {
+        const replay = queued;
+        const base = deps({
+          initial: supported,
+          wake: async () => ok,
+          reads: [
+            queued,
+            claimed,
+            ...repeat(BUDGET_MS / POLL_MS + 2, replay),
+            awake,
+          ],
+        });
+
+        const outcome = await ensureSandboxAwake({
+          ...base,
+          ...allowance(base),
+          supportsCapacityWait: true,
+        });
+
+        expect(outcome).toEqual({
+          kind: "failed",
+          detail: SANDBOX_WAKE_TIMEOUT_DETAIL,
+        });
+      });
+
+      it("does not bind a deliberate new press to the id a stale 202 repeats from the previous wake", async () => {
+        const wake = vi.fn(async () => ({
+          kind: "ok" as const,
+          settled: false,
+          wakeOperationId: WAKE_OPERATION_ID,
+        }));
+        const onCapacityWait = vi.fn();
+        const newer = {
+          ...queued,
+          lastTransitionAt: queued.lastTransitionAt + 1,
+          wakeOperationId: replacement,
+          capacityWait: { operationId: replacement, since: 1 },
+        };
+        const base = deps({
+          initial: { ...supported, wakeOperationId: WAKE_OPERATION_ID },
+          wake,
+          reads: [
+            newer,
+            newer,
+            { ...awake, lastTransitionAt: newer.lastTransitionAt + 1 },
+          ],
+        });
+
+        const outcome = await ensureSandboxAwake({
+          ...base,
+          supportsCapacityWait: true,
+          onCapacityWait,
+        });
+
+        expect(outcome).toEqual({ kind: "awake" });
+        expect(wake).toHaveBeenCalledTimes(1);
+        expect(onCapacityWait.mock.calls).toEqual([["sbx_1", replacement]]);
+      });
+    });
+
+    const cancelledOperation: NonNullable<SandboxDialFacts["operation"]> = {
+      at: queued.lastTransitionAt,
+      fromState: "suspended",
+      state: "suspended",
+      cause: "wake",
+      outcomeCause: "failure",
+      outcomeDetail: "capacity-wait-cancelled",
+      actor: null,
+      gesture: "send",
+    };
+
+    const cancelled = { kind: "stopped", detail: "capacity-wait-cancelled" };
+    const replaced = {
+      kind: "failed",
+      detail: "the sandbox stopped before it was awake",
+    };
+    it.each([
+      { id: WAKE_OPERATION_ID, enriched: true, expected: cancelled },
+      { id: WAKE_OPERATION_ID, enriched: false, expected: cancelled },
+      { id: replacement, enriched: true, expected: replaced },
+      { id: replacement, enriched: false, expected: replaced },
+    ])(
+      "checks the cancelled wake at rest against $id (enriched: $enriched)",
+      async ({ id, enriched, expected }) => {
+        const resting: SandboxDialFacts = {
+          ...supported,
+          wakeOperationId: id,
+          failureCode: "capacity-wait-cancelled",
+          lastTransitionAt: queued.lastTransitionAt + 1,
+          operation: enriched ? cancelledOperation : null,
+        };
+        const wake = vi.fn(async () => ok);
+        const answer = await ensureSandboxAwake({
+          ...untilStopped(
+            deps({ initial: queued, wake, reads: [resting, null] }),
+            new AbortController().signal,
+          ),
+          supportsCapacityWait: true,
+        });
+        expect(answer).toEqual(expected);
+        expect(wake).not.toHaveBeenCalled();
+      },
+    );
+
+    it("ignores a previous cancellation while a new wake starts", async () => {
+      const old: SandboxDialFacts = {
+        ...supported,
+        wakeOperationId: WAKE_OPERATION_ID,
+        failureCode: "capacity-wait-cancelled",
+        operation: cancelledOperation,
+      };
+      const wake = vi.fn(async () => ({ ...ok, wakeOperationId: replacement }));
+      const outcome = await ensureSandboxAwake({
+        ...untilStopped(
+          deps({
+            initial: old,
+            wake,
+            reads: [
+              old,
+              { ...old, operation: null },
+              {
+                ...launching,
+                wakeOperationId: replacement,
+                lastTransitionAt: old.lastTransitionAt + 1,
+              },
+              { ...awake, lastTransitionAt: old.lastTransitionAt + 2 },
+              null,
+            ],
+          }),
+          new AbortController().signal,
+        ),
+        supportsCapacityWait: true,
+      });
+      expect(outcome).toEqual({ kind: "awake" });
+      expect(wake).toHaveBeenCalledTimes(1);
+    });
+
+    it("does not follow a replacement while waiting for the POST's wake", async () => {
+      const wake = vi.fn(async () => ({
+        ...ok,
+        wakeOperationId: replacement,
+      }));
+      const onCapacityWait = vi.fn();
+      const outcome = await ensureSandboxAwake({
+        ...deps({ initial: supported, wake, reads: [queued, awake] }),
+        supportsCapacityWait: true,
+        onCapacityWait,
+      });
+      expect(outcome.kind).toBe("failed");
+      expect(onCapacityWait).not.toHaveBeenCalled();
+      expect(wake).toHaveBeenCalledTimes(1);
+    });
+  });
+
   describe("the wake budget covers the lifecycle verb", () => {
+    it("answers stopped when sign-out aborts a budget wake queued for capacity", async () => {
+      const controller = new AbortController();
+      const controlled = controlledBudget();
+      const entered = Promise.withResolvers<void>();
+      const base = deps({
+        initial: queued,
+        wake: async () => ok,
+        reads: [awake],
+      });
+      const pending = ensureSandboxAwake({
+        ...base,
+        limit: {
+          ...budgetLimit(base.clock, controlled.start),
+          signal: controller.signal,
+        },
+        supportsCapacityWait: true,
+        readFacts: () => {
+          entered.resolve();
+          return new Promise<SandboxDialFacts | null>(() => undefined);
+        },
+      });
+
+      await entered.promise;
+      controller.abort();
+
+      expect(await pending).toEqual({ kind: "stopped" });
+      controlled.spend();
+    });
+
+    it("observes Awake after a single stalled read times out", async () => {
+      vi.useFakeTimers();
+      try {
+        const controller = new AbortController();
+        const base = deps({
+          initial: queued,
+          wake: async () => ok,
+          reads: [awake],
+        });
+        let reads = 0;
+        const pending = ensureSandboxAwake({
+          ...untilStopped(base, controller.signal),
+          supportsCapacityWait: true,
+          sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+          readFacts: () => {
+            reads += 1;
+            return reads === 1
+              ? new Promise<SandboxDialFacts | null>(() => undefined)
+              : Promise.resolve({
+                  ...awake,
+                  lastTransitionAt: queued.lastTransitionAt + 1,
+                });
+          },
+        });
+
+        await vi.advanceTimersByTimeAsync(
+          LIST_TIMEOUT_MS + 2 * base.pollIntervalMs,
+        );
+
+        expect(await pending).toEqual({ kind: "awake" });
+        expect(reads).toBe(2);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("keeps polling after read timeouts until the wake budget expires", async () => {
+      vi.useFakeTimers();
+      try {
+        const controller = new AbortController();
+        const base = deps({
+          initial: queued,
+          wake: async () => ok,
+          reads: [awake],
+        });
+        let settled = false;
+        const pending = ensureSandboxAwake({
+          ...untilStopped(base, controller.signal),
+          supportsCapacityWait: true,
+          sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+          readFacts: () =>
+            new Promise<SandboxDialFacts | null>(() => undefined),
+        }).then((outcome) => {
+          settled = true;
+          return outcome;
+        });
+
+        // One read's 10s timeout is not the wake's limit.
+        await vi.advanceTimersByTimeAsync(LIST_TIMEOUT_MS * 3);
+        expect(settled).toBe(false);
+        await vi.advanceTimersByTimeAsync(SANDBOX_VERB_FETCH_TIMEOUT_MS);
+
+        expect(await pending).toEqual({
+          kind: "failed",
+          detail: "the sandbox did not report awake in time",
+        });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it("starts the budget for the whole timeout before the verb is sent", async () => {
       const order: string[] = [];
       const controlled = controlledBudget();
