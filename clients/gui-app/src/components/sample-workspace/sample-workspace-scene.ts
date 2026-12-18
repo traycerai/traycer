@@ -13,6 +13,7 @@ import type { AccumulatedChangeRow } from "@/lib/chat/accumulated-change-rows";
 import type { ChatRestoreContextValue } from "@/components/chat/chat-restore-context-core";
 import type { PinnedTodoSnapshot } from "@/components/chat/chat-pinned-todos";
 import type { CodexGoal } from "@traycer/protocol/host/agent/gui/codex-goal";
+import { codexGoalChipText } from "@/components/chat/chat-codex-goal";
 import type { AgentRow } from "@/hooks/agent/use-agent-stop-controls";
 import type { RateLimitWindowKind } from "@/lib/rate-limits/rate-limit-window-catalog";
 import type { ResourceMetric } from "@/lib/layout/layout-values";
@@ -221,7 +222,6 @@ export const SAMPLE_BACKGROUND_ITEMS: ReadonlyArray<BackgroundItem> = [
   },
 ];
 
-/** The pinned Todo row, part-done so the panel's counts all have a value. */
 /** The sample chat's Codex goal, for the dock's Goal member. */
 export const SAMPLE_GOAL: CodexGoal = {
   objective: "Make the token refresh survive a retry",
@@ -232,6 +232,7 @@ export const SAMPLE_GOAL: CodexGoal = {
   updatedAt: 0,
 };
 
+/** The pinned Todo row, part-done so the panel's counts all have a value. */
 export const SAMPLE_TODO: PinnedTodoSnapshot = {
   id: "sample-todo",
   items: [
@@ -855,7 +856,7 @@ export const SAMPLE_DOCK = [
     section: "goal",
     glyph: "goal",
     working: false,
-    text: "Active · Make the token refresh surv…",
+    text: codexGoalChipText(SAMPLE_GOAL),
     lineDeltas: null,
     awake: false,
     label: "Sample: an active goal",

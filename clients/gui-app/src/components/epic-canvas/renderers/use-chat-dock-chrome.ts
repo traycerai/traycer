@@ -27,11 +27,11 @@ import {
 import { chatChangesPanelHasContent } from "@/components/chat/chat-pinned-stack-utils";
 import type { PinnedTodoSnapshot } from "@/components/chat/chat-pinned-todos";
 import type { CodexGoal } from "@traycer/protocol/host/agent/gui/codex-goal";
-import { CODEX_GOAL_STATUS_LABEL } from "@/components/chat/chat-codex-goal";
 import {
-  collapseToSingleLine,
-  formatSingleLine,
-} from "@/lib/text/format-single-line";
+  CODEX_GOAL_STATUS_LABEL,
+  codexGoalChipText,
+} from "@/components/chat/chat-codex-goal";
+import { collapseToSingleLine } from "@/lib/text/format-single-line";
 import type { AgentRow } from "@/hooks/agent/use-agent-stop-controls";
 import type { ChatRestoreContextValue } from "@/components/chat/chat-restore-context-core";
 import { accumulatedDiffTotals } from "@/lib/chat/accumulated-change-rows";
@@ -562,7 +562,7 @@ export function useChatDockChrome(input: ChatDockChromeInput): ChatDockChrome {
         awake: false,
         // The status and the objective, cut short: the chip stands in for
         // the row's one line, and the panel it opens has the rest.
-        text: `${status} · ${formatSingleLine(objective, GOAL_CHIP_OBJECTIVE)}`,
+        text: codexGoalChipText(goal),
         label: `Goal. ${status}. ${objective}.`,
         detail: `${status} · ${objective}`,
         // A status change is the news: a goal blocking or completing rings.
@@ -680,9 +680,6 @@ export function useChatDockChrome(input: ChatDockChromeInput): ChatDockChrome {
 
   return { folded, openSection, strip, dockOrder, hotspots };
 }
-
-/** How much of the objective the Goal chip prints before it cuts it short. */
-const GOAL_CHIP_OBJECTIVE = { maxLength: 32, ellipsis: "…" } as const;
 
 /** How many agents the chip's sentence names before it starts counting. */
 const ROSTER_NAME_LIMIT = 3;

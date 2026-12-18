@@ -4,6 +4,10 @@ import type {
 } from "@traycer/protocol/host/agent/gui/codex-goal";
 import { formatTokens } from "@/components/chat/context-usage";
 import { formatClockDuration } from "@/lib/format-duration";
+import { collapseToSingleLine } from "@/lib/text/format-single-line";
+
+/** How much of the objective the Goal chip prints before it cuts it short. */
+const CHIP_OBJECTIVE_MAX_LENGTH = 32;
 
 /** The one status control a goal offers beside Edit and Clear. */
 export type CodexGoalStatusControl = "pause" | "resume" | null;
@@ -40,6 +44,19 @@ export function codexGoalStatusControl(
     case "unknown":
       return null;
   }
+}
+
+/**
+ * The Goal chip's short form: the status and the objective, cut short at a
+ * character count with no space left before the ellipsis.
+ */
+export function codexGoalChipText(goal: CodexGoal): string {
+  const objective = collapseToSingleLine(goal.objective);
+  const cut =
+    objective.length <= CHIP_OBJECTIVE_MAX_LENGTH
+      ? objective
+      : `${objective.slice(0, CHIP_OBJECTIVE_MAX_LENGTH - 1).trimEnd()}…`;
+  return `${CODEX_GOAL_STATUS_LABEL[goal.status]} · ${cut}`;
 }
 
 /** `12.3k tokens · 4m 12s`, or `12.3k of 50.0k tokens · 4m 12s` with a budget. */

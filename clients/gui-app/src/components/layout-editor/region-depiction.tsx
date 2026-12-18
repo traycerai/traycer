@@ -29,6 +29,7 @@ import {
 import { ChatDockCompactChip } from "@/components/chat/chat-dock-compact-chip";
 import { PinnedTodoPanel } from "@/components/chat/chat-pinned-stack";
 import { CodexGoalRow } from "@/components/chat/chat-codex-goal-panel";
+import { codexGoalChipText } from "@/components/chat/chat-codex-goal";
 import { ChatSandboxesHeader } from "@/components/chat/chat-sandboxes-panel";
 import { contextUsageTone } from "@/components/chat/context-usage";
 import {
@@ -898,7 +899,7 @@ function depictGoal(values: SizedValues): ReactNode {
         more={0}
         tone="default"
         icon={<Target className="size-3.5" />}
-        text="Active · Make the token refresh surv…"
+        text={codexGoalChipText(SAMPLE_GOAL)}
         working={false}
         lineDeltas={null}
         awake={false}
