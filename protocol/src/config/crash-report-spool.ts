@@ -29,10 +29,14 @@ import {
 // no query parameter beyond the SDK's own, no credentials and no fragment. It
 // then hands back that address's envelope URL, rebuilt as the SDK builds it,
 // never the record's text. A record addressed anywhere else is `refused`; one
-// that can't be read as a record is `unreadable`. The drainer deletes both, and
-// can count each kind. The spool directory, its records and its temporary
-// files are used only as they are: a symbolic link in their place is refused,
-// never followed.
+// that can't be read as a record (malformed, over the record limit, not a
+// regular file) is `unreadable`. The drainer deletes both, and can count each
+// kind. A read that fails in a way that may pass (too many open files, an I/O
+// or permission error) reports the record as gone, so it stays for the next
+// pass. An allowed address the drainer can't deliver to makes every record for
+// it `refused`: check each with `isUsableReportingAddress` once, at start. The
+// spool directory, its records and its temporary files are used only as they
+// are: a symbolic link in their place is refused, never followed.
 
 /** The spool directory inside a host data directory. */
 export const CRASH_REPORT_SPOOL_DIRNAME = "crash-spool";
@@ -131,8 +135,10 @@ function isSpoolableUrl(url: string): boolean {
 
 // The SDK's reporting address grammar (`dsnFromString` in `@sentry/core`):
 // `<protocol>://<public key>[:<secret>]@<host>[:<port>]/[<path>/]<project id>`.
+// Read as the SDK reads it: the match ends at a line break, and the project id
+// is the leading digits of the last segment.
 const REPORTING_ADDRESS =
-  /^(?:(\w+):)\/\/(?:(\w+)(?::(\w+)?)?@)((?:\[[:.%\w]+\]|[\w.-]+))(?::(\d+))?\/(.+)$/;
+  /^(?:(\w+):)\/\/(?:(\w+)(?::(\w+)?)?@)((?:\[[:.%\w]+\]|[\w.-]+))(?::(\d+))?\/(.+)/;
 // The SDK's envelope API version, the `sentry_version` it sends.
 const SENTRY_API_VERSION = "7";
 // `sentry_client`, `<sdk name>/<sdk version>`, the only value a record keeps.
@@ -154,15 +160,15 @@ interface ReportingAddress {
 }
 
 function parseReportingAddress(address: string): ReportingAddress | null {
-  const match = REPORTING_ADDRESS.exec(address);
+  const match = REPORTING_ADDRESS.exec(address.trim());
   if (match === null) return null;
   const [, protocol, publicKey, , host, port, location] = match;
   if (protocol !== "https" || publicKey === undefined || host === undefined) {
     return null;
   }
   const segments = (location ?? "").split("/");
-  const projectId = segments.pop() ?? "";
-  if (!/^\d+$/.test(projectId)) return null;
+  const projectId = /^\d+/.exec(segments.pop() ?? "")?.[0];
+  if (projectId === undefined) return null;
   const path = segments.join("/");
   const endpoint = `https://${host}${port === undefined ? "" : `:${port}`}${path === "" ? "" : `/${path}`}/api/${projectId}/envelope/`;
   let parsed: URL;
@@ -177,6 +183,16 @@ function parseReportingAddress(address: string): ReportingAddress | null {
     pathname: parsed.pathname,
     publicKey,
   };
+}
+
+/**
+ * Whether the drainer can deliver to `address` at all: an `https:` reporting
+ * address, read as the SDK reads it. Every record for an address that is not
+ * comes back `refused`, like one addressed elsewhere, so check each allowed
+ * address once, at start, and report an unusable one apart.
+ */
+export function isUsableReportingAddress(address: string): boolean {
+  return parseReportingAddress(address) !== null;
 }
 
 /**
@@ -361,7 +377,8 @@ export async function spoolCrashReport(
 /**
  * One record, read for delivery against `allowedReportingAddresses`, the
  * reporting addresses (DSNs) the drainer may post to. See {@link SpooledReport}
- * for the outcomes; `null` when the record is gone. Post only a `deliver`.
+ * for the outcomes. `null` when the record is gone, or its read failed in a
+ * way that may pass: leave it for the next pass. Post only a `deliver`.
  */
 export async function readSpooledCrashReport(
   dir: string,
@@ -378,8 +395,11 @@ export async function readSpooledCrashReport(
       join(dir, entry.name),
       CRASH_REPORT_SPOOL_MAX_RECORD_BYTES,
     );
-  } catch {
-    return { kind: "unreadable" };
+  } catch (error) {
+    // The reader's own error, with no system code, is a record over the limit.
+    // A system error (too many open files, an I/O or permission error) may
+    // pass: the record stays for the next pass.
+    return errorCode(error) === null ? { kind: "unreadable" } : null;
   }
   if (read.kind === "absent") return null;
   if (read.kind === "not-regular") return { kind: "unreadable" };

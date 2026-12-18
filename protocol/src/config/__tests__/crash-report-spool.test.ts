@@ -1,4 +1,5 @@
 import {
+  appendFile,
   mkdir,
   mkdtemp,
   readdir,
@@ -19,6 +20,7 @@ import {
   CRASH_REPORT_SPOOL_MAX_TOTAL_BYTES,
   crashReportSpoolDir,
   isSandboxHostDataDir,
+  isUsableReportingAddress,
   listSpooledCrashReports,
   readSpooledCrashReport,
   recordSpooledCrashReportAttempt,
@@ -31,7 +33,27 @@ import {
 const injected = vi.hoisted(() => ({
   failRename: false,
   failWriteAfterCreate: false,
+  failBoundedRead: false,
 }));
+
+// The bounded reader, failing as a system call does while the flag is on.
+vi.mock("../host-update-attempt-fs", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../host-update-attempt-fs")>();
+  return {
+    ...actual,
+    readRegularFileBytesNoFollowSync: (
+      ...args: Parameters<typeof actual.readRegularFileBytesNoFollowSync>
+    ) => {
+      if (injected.failBoundedRead) {
+        throw Object.assign(new Error("injected read failure"), {
+          code: "EIO",
+        });
+      }
+      return actual.readRegularFileBytesNoFollowSync(...args);
+    },
+  };
+});
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
@@ -71,6 +93,8 @@ beforeEach(async () => {
 afterEach(async () => {
   injected.failRename = false;
   injected.failWriteAfterCreate = false;
+  injected.failBoundedRead = false;
+  vi.restoreAllMocks();
   await rm(root, { recursive: true, force: true });
 });
 
@@ -267,6 +291,18 @@ describe("crash report spool", () => {
       "another API version",
       `${ORIGIN}/api/2/envelope/?sentry_key=hostkey&sentry_version=6`,
     ],
+    [
+      "a sentry_client of more than 64 characters on one side",
+      `${ORIGIN}/api/2/envelope/?sentry_key=hostkey&sentry_client=${"a".repeat(65)}/1`,
+    ],
+    [
+      "a sentry_client with a space",
+      `${ORIGIN}/api/2/envelope/?sentry_key=hostkey&sentry_client=sentry%20javascript/1`,
+    ],
+    [
+      "a sentry_client with a line break",
+      `${ORIGIN}/api/2/envelope/?sentry_key=hostkey&sentry_client=x%0d%0a/1`,
+    ],
     ["a fragment", `${ORIGIN}/api/2/envelope/?sentry_key=hostkey#f`],
     ["an empty fragment", `${ORIGIN}/api/2/envelope/?sentry_key=hostkey#`],
   ])("refuses a record addressed elsewhere: %s", async (_label, url) => {
@@ -363,6 +399,76 @@ describe("crash report spool", () => {
     };
 
     expect(await readSpooledCrashReport(dir, entry, ALLOWED)).toBeNull();
+  });
+
+  it.each([
+    HOST_DSN,
+    `${HOST_DSN}\n`,
+    "https://hostkey@o1.ingest.sentry.io/2?x=1",
+    "https://hostkey@o1.ingest.sentry.io/2#f",
+    "https://hostkey@o1.ingest.sentry.io/2abc",
+    "https://hostkey@o1.ingest.sentry.io:8443/2",
+    "https://hostkey@o1.ingest.sentry.io/prefix/2",
+  ])("reads %j as a usable reporting address", (address) => {
+    expect(isUsableReportingAddress(address)).toBe(true);
+  });
+
+  it.each([
+    "http://hostkey@o1.ingest.sentry.io/2",
+    "not an address",
+    "https://k@o1.ingest.sentry.io/abc",
+  ])("reads %j as an unusable reporting address", (address) => {
+    expect(isUsableReportingAddress(address)).toBe(false);
+  });
+
+  it("delivers a record for an allowed address with a trailing line break", async () => {
+    await placeRecord(
+      recordName(T0, "aaaaaaaaaaaa"),
+      `${ORIGIN}/api/2/envelope/?sentry_key=hostkey\nbody`,
+    );
+
+    expect(await readOnly([`${HOST_DSN}\n`])).toMatchObject({
+      kind: "deliver",
+      url: `${ORIGIN}/api/2/envelope/?sentry_version=7&sentry_key=hostkey`,
+    });
+  });
+
+  it("leaves a record in place and reads it as gone when the read fails with a system error", async () => {
+    expect(await spoolCrashReport(dir, URL_OK, "x", T0)).toBe(true);
+    const [entry] = await listSpooledCrashReports(dir, T0);
+    if (entry === undefined) throw new Error("expected one record");
+    injected.failBoundedRead = true;
+
+    expect(await readSpooledCrashReport(dir, entry, [DSN_OK])).toBeNull();
+
+    injected.failBoundedRead = false;
+    expect(await readdir(dir)).toEqual([entry.name]);
+  });
+
+  it("reads a record that grew past the record limit as unreadable", async () => {
+    expect(await spoolCrashReport(dir, URL_OK, "x", T0)).toBe(true);
+    const [entry] = await listSpooledCrashReports(dir, T0);
+    if (entry === undefined) throw new Error("expected one record");
+    await appendFile(
+      join(dir, entry.name),
+      new Uint8Array(CRASH_REPORT_SPOOL_MAX_RECORD_BYTES),
+    );
+
+    expect(await readSpooledCrashReport(dir, entry, [DSN_OK])).toEqual({
+      kind: "unreadable",
+    });
+  });
+
+  it("does not replace a temporary file another writer already created", async () => {
+    vi.spyOn(Math, "random").mockReturnValue(0.5);
+    await mkdir(dir, { recursive: true });
+    const taken = join(dir, `.tmp-${T0}-i00000000000`);
+    await writeFile(taken, "other");
+
+    expect(await spoolCrashReport(dir, URL_OK, "x", T0)).toBe(false);
+
+    expect(await readFile(taken, "utf8")).toBe("other");
+    expect(await listSpooledCrashReports(dir, T0)).toEqual([]);
   });
 
   it("does not spool into a symlinked folder or touch what it points at", async () => {
