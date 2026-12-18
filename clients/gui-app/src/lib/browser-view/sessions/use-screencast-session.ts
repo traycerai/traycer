@@ -274,7 +274,8 @@ export interface ScreencastSessionOptions {
   readonly sessionId: string;
   readonly tabId: string;
   readonly viewerId?: string;
-  readonly watchOnly?: boolean;
+  /** An agent acts and the host refuses this viewer's input meanwhile. */
+  readonly agentHoldsInput?: boolean;
   readonly visible: boolean;
   readonly hasRetainedPicture?: boolean | undefined;
   readonly suppressSubscription?: boolean | undefined;
@@ -601,8 +602,8 @@ export function useScreencastSession(
     }),
   );
   useLayoutEffect(() => {
-    controller.setInputEnabled(options.watchOnly !== true);
-  }, [controller, options.watchOnly]);
+    controller.setInputEnabled(options.agentHoldsInput !== true);
+  }, [controller, options.agentHoldsInput]);
 
   // No subscription means no plane: the last round's view would otherwise
   // keep a dead `srcObject` painting and keep reporting video geometry until

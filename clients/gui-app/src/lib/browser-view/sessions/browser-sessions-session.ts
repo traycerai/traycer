@@ -29,6 +29,8 @@ export interface BrowserSessionsStatus {
   /** Whether the connection negotiated `reopenTabHere` (`browser.sessions@2.5`). */
   readonly supportsReopenTabHere: boolean;
   readonly supportsNativeBrowserShape?: boolean;
+  /** Whether the host admits every viewer's input while an agent acts (`browser.sessions@2.10`). */
+  readonly supportsSharedAgentInput?: boolean;
 }
 
 export interface BrowserSessionsSessionCallbacks {
@@ -176,6 +178,8 @@ function openDirectSession(
             supportsReopenTabHere: stream?.supportsReopenTabHere() ?? false,
             supportsNativeBrowserShape:
               stream?.supportsNativeBrowserShape() ?? false,
+            supportsSharedAgentInput:
+              stream?.supportsSharedAgentInput() ?? false,
           });
         },
       },
