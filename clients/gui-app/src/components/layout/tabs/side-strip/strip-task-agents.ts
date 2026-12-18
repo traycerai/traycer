@@ -103,7 +103,6 @@ const STATUS_OF_KIND: Readonly<
 > = {
   approval: "waiting",
   interview: "waiting",
-  fork: "waiting",
   failure: "failed",
   running: "turn",
   background: "background",

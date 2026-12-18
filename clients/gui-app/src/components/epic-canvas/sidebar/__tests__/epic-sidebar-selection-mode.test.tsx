@@ -383,6 +383,7 @@ vi.mock(
           readonly hostId: string;
           readonly chatIds: ReadonlyArray<string>;
         }>;
+        readonly unaskedHostIds: ReadonlySet<string>;
         readonly chatEpicIds: Readonly<Record<string, string>> | undefined;
         readonly freshnessMode: "base" | "activity";
         readonly isCloud: boolean;
@@ -412,6 +413,7 @@ vi.mock(
             chatIds: scope.chatIds,
             dead: false,
             reachable: true,
+            asked: !args.unaskedHostIds.has(scope.hostId),
             data,
             hasAnswer: true,
             isPending: false,

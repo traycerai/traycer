@@ -16,6 +16,7 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   clientsByHostId,
   entryForHostId,
+  heldIndicatorRead,
   HOST_A,
   HOST_B,
   indicatorReadBehavior,
@@ -98,6 +99,12 @@ export function createHarnessForHosts(
           params: HostNotificationsIndicatorStateRequest,
         ) => {
           stub.asked.push([...params.chatIds]);
+          const held = heldIndicatorRead.answer;
+          if (heldIndicatorRead.hostId === entry.hostId && held !== null) {
+            heldIndicatorRead.hostId = null;
+            heldIndicatorRead.answer = null;
+            return held;
+          }
           if (
             indicatorReadBehavior.hostId === entry.hostId &&
             indicatorReadBehavior.mode === "pending"
