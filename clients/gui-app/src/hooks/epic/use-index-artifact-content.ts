@@ -78,6 +78,8 @@ export interface IndexShownContent {
    * now.
    */
   readonly answered: boolean;
+  /** Whether `content` is the last answer of a pin now waiting for its next. */
+  readonly awaiting: boolean;
   readonly reader: IndexContentReader;
 }
 
@@ -235,6 +237,9 @@ function createIndexContentReader(input: {
       contentNames(view.content, sha256)
     );
   };
+  const waits = (sha256: string): boolean =>
+    readArtifactPin(session, artifactId, "content").state === "pending" &&
+    authorityHolds(sha256);
   const readSpan = createHostObjectReader({
     epicId: session.epicId,
     request: async (method, params, signal) => {
@@ -277,6 +282,7 @@ function createIndexContentReader(input: {
       client,
       readSpan: fenceArtifactReadSpan(readSpan, authorityHolds),
       maySend,
+      waits,
       holds: authorityHolds,
     },
     setHandedOut: (next) => {
@@ -353,6 +359,8 @@ export function useIndexArtifactContent(
           row: pair.row,
           content: pair.content,
           answered: view.state === "live" && view.content === pair.content,
+          awaiting:
+            view.state === "pending" && answer?.content === pair.content,
           reader,
         },
       };

@@ -40,6 +40,7 @@ import { stampHostRpcMethod } from "@/lib/host-rpc-policy/host-method-policy-tab
 import {
   guardedObjectQuery,
   heldObjectResponse,
+  objectAccess,
   type ArtifactObjectGuard,
 } from "@/lib/sandbox/artifact-serving/artifact-object-guard";
 import type { ArtifactReadSpan } from "@/lib/sandbox/artifact-serving/artifact-server";
@@ -100,6 +101,25 @@ function FileArtifactStatusFallback(props: {
         )}
       </div>
     </>
+  );
+}
+
+/**
+ * Whether a file's preview is read now: one it has a viewer for, small
+ * enough, and not refused by its guard for now. A refused preview is read
+ * again once the object may be read, rather than staying failed.
+ */
+function readsPreview(
+  kind: ArtifactFileViewer | null,
+  mediaKind: "audio" | "video" | null,
+  tooLargeForPreview: boolean,
+  access: "send" | "wait" | "refused",
+): boolean {
+  return (
+    kind !== null &&
+    mediaKind === null &&
+    !tooLargeForPreview &&
+    access !== "refused"
   );
 }
 
@@ -168,6 +188,7 @@ export function FileArtifactViewer(props: {
     gcTime: 60_000,
     retry: false,
   });
+  const access = objectAccess(props.guard, object.sha256);
   const query = useQuery(
     queryOptions({
       queryKey:
@@ -176,7 +197,7 @@ export function FileArtifactViewer(props: {
           : fullBlobOptions.queryKey,
       queryFn: previewQueryFn,
       meta: stampHostRpcMethod(undefined, "epic.readArtifactObject"),
-      enabled: kind !== null && mediaKind === null && !tooLargeForPreview,
+      enabled: readsPreview(kind, mediaKind, tooLargeForPreview, access),
       staleTime: Infinity,
       gcTime: 60_000,
       retry: false,
@@ -286,7 +307,10 @@ export function FileArtifactViewer(props: {
           <FileArtifactStatusFallback
             name={name}
             actions={actions}
-            isError={query.isError}
+            isError={
+              query.isError ||
+              (access === "refused" && query.data === undefined)
+            }
             tooLargeForPreview={tooLargeForPreview}
             kind={kind}
             onRetry={() => {
@@ -378,11 +402,14 @@ function useCloudDownload(input: {
   )
     return null;
   return async () => {
+    const before = url.data;
     const minted = await url.refetch();
     // A host that cannot mint a URL may still read the bytes, so the press
-    // falls through to the byte read; a failed refetch keeps an earlier
-    // press's URL in `data`, which must not be reused.
-    if (minted.isError || minted.data?.kind !== "url") return false;
+    // falls through to the byte read. Only a URL minted for this press is
+    // handed on: a failed refetch, or one withdrawn before it was sent, keeps
+    // an earlier press's URL in `data`, which must not be reused.
+    if (minted.isError || minted.data === before || minted.data?.kind !== "url")
+      return false;
     // An address got for an answer since replaced is not handed on.
     if (guard?.holds(sha256) === false) return false;
     await downloadUrl({

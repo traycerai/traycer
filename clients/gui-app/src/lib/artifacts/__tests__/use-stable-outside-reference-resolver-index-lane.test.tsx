@@ -37,7 +37,10 @@ import {
 import { hostQueryEntryKey } from "@/hooks/host/use-host-query";
 import { readAppServingDecision } from "@/lib/host/app-serving-decision";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
-import { useStableOutsideReferenceResolver } from "@/lib/artifacts/use-stable-outside-reference-resolver";
+import {
+  useStableOutsideReferenceResolver,
+  type OutsideLookup,
+} from "@/lib/artifacts/use-stable-outside-reference-resolver";
 import {
   createIndexLaneRig,
   disposeIndexLaneRig,
@@ -48,6 +51,7 @@ import { setTestEpicSessionHostClientResolver } from "@/lib/registries/test-supp
 import type { ArtifactDocumentOptions } from "@/lib/sandbox/artifact-serving/artifact-document";
 import {
   ArtifactServer,
+  type ArtifactOutsideReference,
   type ArtifactOutsideReferenceResolver,
   type ArtifactServeResult,
 } from "@/lib/sandbox/artifact-serving/artifact-server";
@@ -266,7 +270,19 @@ function Probe(props: { readonly artifacts: ArtifactsSlice }): ReactNode {
   const resolver = useStableOutsideReferenceResolver(
     props.artifacts,
     EPIC_ID,
-    true,
+    "live",
+  );
+  useEffect(() => {
+    probe.resolver = resolver;
+  });
+  return null;
+}
+
+function SteppedProbe(props: { readonly lookup: OutsideLookup }): ReactNode {
+  const resolver = useStableOutsideReferenceResolver(
+    { byId: {}, allIds: [] },
+    EPIC_ID,
+    props.lookup,
   );
   useEffect(() => {
     probe.resolver = resolver;
@@ -296,6 +312,36 @@ async function mountResolver(artifacts: ArtifactsSlice): Promise<void> {
   await waitFor(() => {
     expect(probe.resolver).not.toBeNull();
   });
+}
+
+/** Mounts the resolver in `live` lookup and returns how to change its lookup. */
+async function mountSteppedResolver(): Promise<
+  (lookup: OutsideLookup) => void
+> {
+  const tree = (lookup: OutsideLookup) => (
+    <rig.Wrapper>
+      <WhenSessionOpen>
+        <SteppedProbe lookup={lookup} />
+      </WhenSessionOpen>
+    </rig.Wrapper>
+  );
+  const view = render(tree("live"));
+  await confirmedSession();
+  await waitFor(() => {
+    expect(probe.resolver).not.toBeNull();
+  });
+  return (lookup) => view.rerender(tree(lookup));
+}
+
+/** A resolved reference's currency, which only a bound or missing one has. */
+function currencyOf(reference: ArtifactOutsideReference): () => boolean {
+  if (
+    reference === null ||
+    reference === "unavailable" ||
+    !("isCurrent" in reference)
+  )
+    throw new Error("expected a reference that can lapse");
+  return reference.isCurrent;
 }
 
 /** The task's own question hook, mounted on the key the sandbox reads under. */
@@ -478,6 +524,36 @@ describe("an outside reference from a mounted page, on a task read through the i
     expect(rig.questions.requests("resolvePaths")).toEqual([
       { epicId: EPIC_ID, paths: [OUTSIDE_PATH] },
     ]);
+  });
+
+  it("keeps its resolver through a paused lookup, answers nothing while paused, lapses what was resolved before, and resumes on the lane", async () => {
+    answerWith(outsideObject("local"));
+    const setLookup = await mountSteppedResolver();
+    const resolver = probe.resolver;
+    if (resolver === null) throw new Error("no resolver mounted");
+    const signal = new AbortController().signal;
+    const before = await resolver(OUTSIDE_PATH, signal);
+    const beforeIsCurrent = currencyOf(before);
+    expect(beforeIsCurrent()).toBe(true);
+
+    setLookup("paused");
+
+    expect(probe.resolver).toBe(resolver);
+    expect(await resolver("other.bin", signal)).toBe("unavailable");
+    expect(rig.questions.requests("resolvePaths")).toEqual([
+      { epicId: EPIC_ID, paths: [OUTSIDE_PATH] },
+    ]);
+    expect(beforeIsCurrent()).toBe(false);
+
+    setLookup("live");
+
+    expect(probe.resolver).toBe(resolver);
+    expect(beforeIsCurrent()).toBe(false);
+    expect(currencyOf(await resolver("other.bin", signal))()).toBe(true);
+    expect(rig.questions.requests("resolvePaths")).toContainEqual({
+      epicId: EPIC_ID,
+      paths: ["other.bin"],
+    });
   });
 
   it("keeps an unconfirmed outside path unavailable, reading no bytes, even where the projection names it", async () => {

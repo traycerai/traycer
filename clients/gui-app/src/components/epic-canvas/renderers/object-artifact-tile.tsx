@@ -44,6 +44,7 @@ import type {
   EpicIndexLocalObjectRef,
   EpicIndexPinnedRow,
 } from "@traycer/protocol/host/epic/index-subscribe";
+import { htmlArtifactVersionIdentity } from "@traycer/protocol/host/epic/html-artifact-versions";
 import type { ArtifactHead } from "@traycer/protocol/persistence/epic/artifacts";
 import type { SandboxSource } from "@/components/sandbox/sandbox-frame";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
@@ -61,7 +62,10 @@ import {
   indexArtifactOwnSegment,
   indexArtifactSourcePaths,
 } from "@/lib/artifacts/index-artifact-paths";
-import { useStableOutsideReferenceResolver } from "@/lib/artifacts/use-stable-outside-reference-resolver";
+import {
+  useStableOutsideReferenceResolver,
+  type OutsideLookup,
+} from "@/lib/artifacts/use-stable-outside-reference-resolver";
 import type {
   ArtifactManifest,
   ArtifactReadSpan,
@@ -69,6 +73,7 @@ import type {
 import { isArtifactPath } from "@/lib/sandbox/artifact-serving/artifact-address";
 import { createHostObjectReader } from "@/lib/sandbox/artifact-serving/host-object-reader";
 import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
+import type { IndexPinContentWithRefs } from "@/stores/epics/artifact-index/artifact-index-store";
 import type { EpicArtifactRef } from "@/stores/epics/canvas/types";
 
 type ArtifactSource = Extract<SandboxSource, { kind: "artifact" }>;
@@ -152,7 +157,7 @@ function ProjectedObjectArtifactTile(props: {
   const resolveOutsideReference = useStableOutsideReferenceResolver(
     artifacts,
     props.epicId,
-    latest,
+    latest ? "live" : "none",
   );
   const source = useMemo<SandboxSource | null>(() => {
     if (artifact?.kind !== "html" || version.manifest === null) return null;
@@ -404,6 +409,44 @@ function showsAnswer(content: IndexArtifactContent | null): boolean {
   return content?.state === "shown" && content.shown.answered;
 }
 
+/** Content a tile showed on the pin's live answer, and what it was shown under. */
+interface AnswerShown {
+  readonly scope: string;
+  readonly content: IndexPinContentWithRefs;
+  /** The version the tab had chosen, `null` for none. */
+  readonly selection: string | null;
+}
+
+/**
+ * Whether the content drawn while the pin waits for its next answer is the
+ * one this tile showed on the pin's live answer, under the same reader and
+ * the same chosen version. Such a tile keeps the view it had, so nothing is
+ * mounted or read again. A previous answer alone never stands for what the
+ * artifact serves now: a new mount, a new choice or a new reader takes it
+ * as kept content.
+ */
+function useAnswerThroughGap(
+  content: IndexArtifactContent | null,
+  selection: string | null,
+): boolean {
+  const [kept, setKept] = useState<AnswerShown | null>(null);
+  const shown = content?.state === "shown" ? content.shown : null;
+  const same =
+    shown !== null &&
+    kept !== null &&
+    kept.scope === shown.reader.scope &&
+    kept.content === shown.content &&
+    kept.selection === selection;
+  const continuing = same && shown.awaiting;
+  let next: AnswerShown | null = continuing ? kept : null;
+  if (shown?.answered === true)
+    next = same
+      ? kept
+      : { scope: shown.reader.scope, content: shown.content, selection };
+  if (next !== kept) setKept(next);
+  return continuing;
+}
+
 /**
  * An html artifact on a task read through the index lane: its head, mount
  * folder and entry page from one content pin answer, read through the task
@@ -420,18 +463,25 @@ function IndexedHtmlTile(props: {
   const head = shownHeadOf(content);
   const served = useServedHead(content, head);
   const capturedAt = head?.capturedAt ?? null;
-  // Only an answered head is what the artifact serves now: a kept one is
-  // drawn, but a tab's chosen capture is never taken for it.
   const answered = showsAnswer(content);
+  const pinned = node.htmlVersion ?? null;
+  const continuing = useAnswerThroughGap(
+    content,
+    pinned === null ? null : htmlArtifactVersionIdentity(pinned),
+  );
+  // Only an answered head is what the artifact serves now, or one this tile
+  // showed answered while the pin waits for its next answer: a kept one is
+  // drawn, but a tab's chosen capture is never taken for it.
+  const latest = answered || continuing;
   const live = useMemo(
     () =>
-      !answered || served === null || capturedAt === null
+      !latest || served === null || capturedAt === null
         ? null
         : {
             manifest: { files: served.manifest.files, capturedAt },
             entryPath: served.entryPath,
           },
-    [answered, served, capturedAt],
+    [latest, served, capturedAt],
   );
   const version = useEpicHtmlArtifactVersion({
     epicId,
@@ -440,10 +490,14 @@ function IndexedHtmlTile(props: {
     live,
   });
   const selected = version.selectedVersion;
+  // A location not answered now starts no lookup: what was resolved under
+  // it stops counting until the pin answers again.
+  let lookup: OutsideLookup = "none";
+  if (selected === null) lookup = answered ? "live" : "paused";
   const resolveOutsideReference = useStableOutsideReferenceResolver(
     NO_PROJECTED_ARTIFACTS,
     epicId,
-    selected === null,
+    lookup,
   );
   const tabReadSpan = useTabHostReadSpan(epicId);
   const row = rowOf(content);
@@ -504,11 +558,16 @@ function IndexedFileTile(props: {
   const viewTabId = useEpicViewTabId();
   const content = useIndexArtifactContent(node.id);
   const shown = content?.state === "shown" ? content.shown : null;
+  const pinned = node.fileVersion ?? null;
+  const continuing = useAnswerThroughGap(
+    content,
+    pinned === null ? null : `${pinned.versionNumber}:${pinned.object.sha256}`,
+  );
   const fileVersion = useEpicFileArtifactVersion({
     epicId,
     node,
     file: true,
-    live: showsAnswer(content) ? shownObjectOf(shown) : null,
+    live: showsAnswer(content) || continuing ? shownObjectOf(shown) : null,
   });
   const commentScope = usePresentationCommentScope(
     epicId,

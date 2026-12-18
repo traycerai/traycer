@@ -135,7 +135,7 @@ function LiveCanvasEditorBody({
   const resolveOutsideReference = useStableOutsideReferenceResolver(
     artifacts,
     epicId,
-    true,
+    "live",
   );
   const sourceForBoard = useBoardSource(
     artifact,

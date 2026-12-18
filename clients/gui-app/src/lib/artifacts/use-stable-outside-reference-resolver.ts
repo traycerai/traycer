@@ -21,6 +21,18 @@ type ScopedResolver = (
   isMountedResolver: () => boolean,
 ) => ArtifactOutsideReference | Promise<ArtifactOutsideReference>;
 
+/**
+ * How a page's references outside its artifact resolve:
+ * - `live`: against the tree as it is now.
+ * - `paused`: as unavailable while what the page shows waits for a current
+ *   answer. The page keeps its resolver, and what was resolved before the
+ *   pause no longer counts.
+ * - `none`: not at all, as for a captured version.
+ */
+export type OutsideLookup = "live" | "paused" | "none";
+
+const PAUSED: ScopedResolver = () => "unavailable";
+
 async function resolveBoundReference({
   queryClient,
   source,
@@ -85,19 +97,20 @@ async function resolveBoundReference({
 }
 
 function createScopedResolver({
-  live,
+  lookup,
   projected,
   source,
   epicId,
   queryClient,
 }: {
-  readonly live: boolean;
+  readonly lookup: OutsideLookup;
   readonly projected: ArtifactsSlice | null;
   readonly source: IndexArtifactPathSource | null;
   readonly epicId: string;
   readonly queryClient: QueryClient | null;
 }): ScopedResolver {
-  if (!live) return NO_OUTSIDE_REFERENCE;
+  if (lookup === "none") return NO_OUTSIDE_REFERENCE;
+  if (lookup === "paused") return PAUSED;
   if (projected !== null)
     return createArtifactOutsideReferenceResolver(projected);
   if (source?.session.epicId !== epicId || queryClient === null)
@@ -116,15 +129,15 @@ function createScopedResolver({
 export function useStableOutsideReferenceResolver(
   artifacts: ArtifactsSlice,
   epicId: string,
-  live: boolean,
+  lookup: OutsideLookup,
 ): ArtifactOutsideReferenceResolver {
   const source = useIndexArtifactPathSource();
   const queryClient = use(QueryClientContext) ?? null;
-  const projected = live && source === null ? artifacts : null;
+  const projected = lookup === "live" && source === null ? artifacts : null;
   const resolver = useMemo(
     () =>
-      createScopedResolver({ live, projected, source, epicId, queryClient }),
-    [epicId, live, projected, queryClient, source],
+      createScopedResolver({ lookup, projected, source, epicId, queryClient }),
+    [epicId, lookup, projected, queryClient, source],
   );
   const current = useRef<ScopedResolver>(resolver);
   useLayoutEffect(() => {
@@ -137,5 +150,5 @@ export function useStableOutsideReferenceResolver(
     const resolve = current.current;
     return resolve(path, signal, () => current.current === resolve);
   }, []);
-  return live ? resolveCurrent : NO_OUTSIDE_REFERENCE;
+  return lookup === "none" ? NO_OUTSIDE_REFERENCE : resolveCurrent;
 }

@@ -23,6 +23,7 @@ import { useHostQueryWithResponseMap } from "@/hooks/host/use-host-query";
 import {
   guardedObjectQuery,
   heldObjectResponse,
+  objectAccess,
   type ArtifactObjectGuard,
 } from "@/lib/sandbox/artifact-serving/artifact-object-guard";
 import {
@@ -59,7 +60,12 @@ export function MediaArtifactContent(props: {
   const runnerHost = useRunnerHostOrNull();
   const bridge = runnerHost?.sandboxArtifacts ?? null;
   const source = useMediaSource(props, bridge !== null);
-  if (source === null) return <MediaStatus loading />;
+  if (source === null)
+    return objectAccess(props.guard, props.object.sha256) === "refused" ? (
+      <MediaUnavailable />
+    ) : (
+      <MediaStatus loading />
+    );
   return source === "host" && runnerHost !== null && bridge !== null ? (
     <NativeMediaContent {...props} runnerHost={runnerHost} />
   ) : (
@@ -111,7 +117,7 @@ function useMediaSource(
   const hostClient = useHostClientForHostId(props.hostId);
   // Under a guard, a probe is sent only on an answer naming the object, and
   // while none does the choice waits rather than falling to the cloud.
-  const mayProbe = guard === null || guard.maySend(sha256);
+  const mayProbe = objectAccess(guard, sha256) === "send";
   // Each viewing asks afresh: an earlier viewing's cached answer, or its probe
   // still in flight, says nothing about whether the file is on disk now.
   const [probeViewing] = useState(() => crypto.randomUUID());
@@ -236,6 +242,7 @@ function CloudMediaContent(props: {
 }) {
   const { guard } = props;
   const { sha256, status } = props.object;
+  const access = objectAccess(guard, sha256);
   const hostClient = useHostClientForHostId(props.hostId);
   const viewerUserId = useCloudChatViewerId();
   const query = useHostQueryWithResponseMap({
@@ -254,9 +261,9 @@ function CloudMediaContent(props: {
     ),
     options: {
       // Under a guard, an address is asked for only on an answer naming the
-      // object: while the answer is awaited, this waits too.
-      enabled:
-        status === "published" && (guard === null || guard.maySend(sha256)),
+      // object: while the answer is awaited, this waits too, and while the
+      // current answer does not name it, the file shows as unavailable.
+      enabled: status === "published" && access === "send",
       staleTime: 0,
     },
   });
@@ -271,16 +278,19 @@ function CloudMediaContent(props: {
     return () => clearTimeout(timer);
   }, [expiresAt, refetch]);
   const url = heldUrl(query.data, guard, sha256);
-  return url !== null ? (
-    <MediaElement
-      kind={props.kind}
-      url={url}
-      onRetry={async () => {
-        if (showHostUpdateNeededForGesture(props.hostId)) return;
-        await refetch({ throwOnError: true });
-      }}
-    />
-  ) : (
+  if (url !== null)
+    return (
+      <MediaElement
+        kind={props.kind}
+        url={url}
+        onRetry={async () => {
+          if (showHostUpdateNeededForGesture(props.hostId)) return;
+          await refetch({ throwOnError: true });
+        }}
+      />
+    );
+  if (access === "refused") return <MediaUnavailable />;
+  return (
     <MediaStatus
       loading={
         (query.isPending &&
@@ -303,6 +313,15 @@ function heldUrl(
 ): string | null {
   if (answer?.kind !== "url" || guard?.holds(sha256) === false) return null;
   return answer.url;
+}
+
+/** Media the current answer for it does not name: it plays once one does. */
+function MediaUnavailable() {
+  return (
+    <p role="status" className="p-4 text-muted-foreground">
+      This file isn't available right now.
+    </p>
+  );
 }
 
 function MediaStatus({ loading }: { readonly loading: boolean }) {

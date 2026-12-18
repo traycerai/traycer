@@ -17,8 +17,25 @@ export interface ArtifactObjectGuard {
   readonly client: HostClient<HostRpcRegistry>;
   /** Whether a new request for the object may be sent now. */
   readonly maySend: (sha256: string) => boolean;
+  /**
+   * Whether a request that may not be sent now waits for an answer still to
+   * come, rather than being refused by the current one.
+   */
+  readonly waits: (sha256: string) => boolean;
   /** Whether what was got for the object may still be used or handed on. */
   readonly holds: (sha256: string) => boolean;
+}
+
+/**
+ * Whether a request for `sha256` under `guard` may be sent now, waits for an
+ * answer still to come, or is refused by the current one.
+ */
+export function objectAccess(
+  guard: ArtifactObjectGuard | null,
+  sha256: string,
+): "send" | "wait" | "refused" {
+  if (guard === null || guard.maySend(sha256)) return "send";
+  return guard.waits(sha256) ? "wait" : "refused";
 }
 
 /**

@@ -356,7 +356,7 @@ function useCardSource(props: {
   const resolveOutsideReference = useStableOutsideReferenceResolver(
     props.artifacts,
     scope.epicId,
-    props.shown?.outsideReferences ?? false,
+    props.shown?.outsideReferences === true ? "live" : "none",
   );
   const treePath = props.location?.treePath;
   const entryPath = props.shown?.entryPath ?? props.location?.entryPath;

@@ -7,7 +7,7 @@
  * `use-stable-outside-reference-resolver-index-lane.test.tsx`.
  */
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
-import type { ReactNode } from "react";
+import { useEffect, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import {
@@ -92,6 +92,8 @@ const NO_FILE_VERSIONS: EpicListFileArtifactVersionsResponse = {
 };
 
 const mocks = vi.hoisted(() => ({
+  // How many times a frame has been mounted, not rendered.
+  frameMounts: 0,
   // The file's version history on the tile's host: which version is current.
   fileVersionsPage: null as EpicListFileArtifactVersionsResponse | null,
   // The tile's own reader: a different requester from the task session's.
@@ -107,6 +109,9 @@ const mocks = vi.hoisted(() => ({
 vi.mock("@/components/sandbox/sandbox-frame", () => ({
   SandboxFrame: (props: { readonly source: SandboxSource }) => {
     mocks.sandboxProps.push(props);
+    useEffect(() => {
+      mocks.frameMounts += 1;
+    }, []);
     return <div data-testid="sandbox-frame" />;
   },
 }));
@@ -415,17 +420,20 @@ function WhenSessionOpen(props: { readonly children: ReactNode }): ReactNode {
   return useMaybeOpenEpicHandle() === null ? null : props.children;
 }
 
-function mountTile(node: EpicArtifactRef): void {
-  const tree = (
+function mountTile(node: EpicArtifactRef): {
+  readonly show: (next: EpicArtifactRef) => void;
+} {
+  const tree = (shown: EpicArtifactRef) => (
     <rig.Wrapper>
       <WhenSessionOpen>
         <TabHostContext.Provider value="host-tile">
-          <ObjectArtifactTile node={node} epicId={EPIC_ID} />
+          <ObjectArtifactTile node={shown} epicId={EPIC_ID} />
         </TabHostContext.Provider>
       </WhenSessionOpen>
     </rig.Wrapper>
   );
-  render(tree);
+  const view = render(tree(node));
+  return { show: (next) => view.rerender(tree(next)) };
 }
 
 type ArtifactSource = Extract<SandboxSource, { kind: "artifact" }>;
@@ -541,11 +549,38 @@ function holdPinPending(): void {
 
 const HEAD_WITH_SCRIPT = { "index.html": PAGE_SHA, "app.js": SHA_B };
 
+/** The index names `outside.bin` as a file on the task peer. */
+function answerOutsideFile(): void {
+  rig.questions.answer("resolvePaths", (request) => ({
+    kind: "answer",
+    paths: request.paths.map((path) => ({
+      path,
+      resolved: {
+        result: "artifact",
+        artifactId: "outside-file",
+        artifactKind: "file",
+        title: OUTSIDE_PATH,
+        naming: "local",
+        object: {
+          coverage: "local",
+          object: {
+            sha256: OUTSIDE_SHA,
+            byteLength: CONTENT.length,
+            mediaType: "application/octet-stream",
+            status: "published",
+          },
+        },
+      },
+    })),
+  }));
+}
+
 describe("<ObjectArtifactTile /> on a task read through the index lane", () => {
   beforeEach(() => {
     window.localStorage.clear();
     mocks.tabHostReads = [];
     mocks.fileVersionsPage = null;
+    mocks.frameMounts = 0;
     mocks.sandboxProps = [];
     sessionReads.length = 0;
     payloads.clear();
@@ -568,28 +603,7 @@ describe("<ObjectArtifactTile /> on a task read through the index lane", () => {
   });
 
   it("serves a file outside the page from the task peer, through the session's requester and not the tile's reader", async () => {
-    rig.questions.answer("resolvePaths", (request) => ({
-      kind: "answer",
-      paths: request.paths.map((path) => ({
-        path,
-        resolved: {
-          result: "artifact",
-          artifactId: "outside-file",
-          artifactKind: "file",
-          title: OUTSIDE_PATH,
-          naming: "local",
-          object: {
-            coverage: "local",
-            object: {
-              sha256: OUTSIDE_SHA,
-              byteLength: CONTENT.length,
-              mediaType: "application/octet-stream",
-              status: "published",
-            },
-          },
-        },
-      })),
-    }));
+    answerOutsideFile();
     rig.lane.upsert([
       pageEntry(confirmedHead({ "index.html": PAGE_SHA }, 1), {}),
     ]);
@@ -1136,51 +1150,222 @@ describe("<ObjectArtifactTile /> on a task read through the index lane", () => {
     expect(rig.questions.requests("resolvePaths")).toEqual([]);
   });
 
-  it("reads a tab's stored capture through the tile's host while the pin waits with that head as its previous answer, and through the session once the answer names it again", async () => {
-    rig.lane.upsert([
-      pageEntry(confirmedHead({ "index.html": PAGE_SHA }, 1), {}),
-    ]);
-    mountTile({
-      ...NODE,
-      htmlVersion: {
+  describe("a tile that showed the head as the artifact's Latest, while the pin waits for its next answer", () => {
+    const PAGE_ONLY = { "index.html": PAGE_SHA };
+    const SIGNAL = new AbortController().signal;
+
+    /** A stored capture equal to the live head, so the tile shows Latest. */
+    function captureOf(files: Record<string, string>) {
+      return {
         manifest: {
-          files: {
-            "index.html": {
-              sha256: PAGE_SHA,
-              byteLength: PAGE_BYTES.length,
-              mediaType: "text/html",
-            },
-          },
+          files: Object.fromEntries(
+            Object.entries(files).map(([path, sha]) => [
+              path,
+              {
+                sha256: sha,
+                byteLength: bytesOf(sha).length,
+                mediaType: path.endsWith(".js")
+                  ? "text/javascript"
+                  : "text/html",
+              },
+            ]),
+          ),
           capturedAt: 1,
         },
         entryPath: "index.html",
+      };
+    }
+
+    async function showLatest(files: Record<string, string>) {
+      rig.lane.upsert([pageEntry(confirmedHead(files, 1), {})]);
+      const view = mountTile({ ...NODE, htmlVersion: captureOf(files) });
+      await screen.findByTestId("sandbox-frame");
+      return { view, answered: latestSource() };
+    }
+
+    it("keeps its source and mount through the gap, with no outside lookups and no reads of the tile's host, and resumes them on the live answer", async () => {
+      const { answered } = await showLatest(PAGE_ONLY);
+      answerOutsideFile();
+
+      holdPinPending();
+
+      expect(latestSource()).toBe(answered);
+      expect(mocks.frameMounts).toBe(1);
+      expect(mocks.tabHostReads).toEqual([]);
+      expect(
+        await answered.resolveOutsideReference("outside.bin", SIGNAL),
+      ).toBe("unavailable");
+      expect(rig.questions.requests("resolvePaths")).toEqual([]);
+
+      act(() => {
+        rig.lane.flush();
+      });
+
+      expect(latestSource()).toBe(answered);
+      expect(mocks.frameMounts).toBe(1);
+      expect(
+        await answered.resolveOutsideReference("outside.bin", SIGNAL),
+      ).not.toBe("unavailable");
+      expect(rig.questions.requests("resolvePaths")).toEqual([
+        { epicId: EPIC_ID, paths: ["outside.bin"] },
+      ]);
+    });
+
+    it("shows the stored capture through the tile's host, with no outside lookup, once the live answer moves to another head", async () => {
+      await showLatest(PAGE_ONLY);
+      holdPinPending();
+
+      rig.lane.upsert([
+        pageEntry(confirmedHead({ "index.html": SHA_B }, 2), {}),
+      ]);
+      act(() => {
+        rig.lane.flush();
+      });
+
+      const advanced = latestSource();
+      expect(advanced.manifest.files["index.html"]?.sha256).toBe(PAGE_SHA);
+      expect(await read(advanced, PAGE_SHA)).toEqual({
+        unavailable: "missing",
+      });
+      expect(mocks.tabHostReads).toHaveLength(1);
+      expect(sessionReads).toEqual([]);
+      expect(
+        await advanced.resolveOutsideReference("outside.bin", SIGNAL),
+      ).toBeNull();
+      expect(rig.questions.requests("resolvePaths")).toEqual([]);
+    });
+
+    it("shows the stored capture through the tile's host, with no outside lookup, for a tile mounted during the gap", async () => {
+      rig.lane.upsert([pageEntry(confirmedHead(PAGE_ONLY, 1), {})]);
+      mountTile(NODE);
+      await screen.findByTestId("sandbox-frame");
+      holdPinPending();
+
+      mountTile({
+        ...NODE,
+        instanceId: "instance-page-2",
+        htmlVersion: captureOf(PAGE_ONLY),
+      });
+
+      const mounted = latestSource();
+      expect(await read(mounted, PAGE_SHA)).toEqual({
+        unavailable: "missing",
+      });
+      expect(mocks.tabHostReads).toHaveLength(1);
+      expect(sessionReads).toEqual([]);
+      expect(
+        await mounted.resolveOutsideReference("outside.bin", SIGNAL),
+      ).toBeNull();
+    });
+
+    it("gives no continuity to a tab whose chosen version changed and changed back during the gap, until the pin answers", async () => {
+      const { view } = await showLatest(PAGE_ONLY);
+      holdPinPending();
+
+      view.show(NODE);
+      view.show({ ...NODE, htmlVersion: captureOf(PAGE_ONLY) });
+
+      expect(await read(latestSource(), PAGE_SHA)).toEqual({
+        unavailable: "missing",
+      });
+      expect(mocks.tabHostReads).toHaveLength(1);
+      act(() => {
+        rig.lane.flush();
+      });
+      expect(deliveredBytes(await read(latestSource(), PAGE_SHA))).toEqual(
+        FIRST_PAGE_BYTES,
+      );
+      expect(sessionReads.map((r) => r.sha256)).toEqual([PAGE_SHA]);
+    });
+
+    it("sends a read of a page file never loaded only once the live answer arrives", async () => {
+      const { answered } = await showLatest(HEAD_WITH_SCRIPT);
+      holdPinPending();
+
+      const waiting = read(answered, SHA_B);
+
+      expect(sessionReads.filter((r) => r.sha256 === SHA_B)).toEqual([]);
+      act(() => {
+        rig.lane.flush();
+      });
+      expect(deliveredBytes(await waiting)).toEqual(FIRST_PAGE_BYTES);
+      expect(sessionReads.filter((r) => r.sha256 === SHA_B)).toHaveLength(1);
+      expect(mocks.tabHostReads).toEqual([]);
+    });
+  });
+
+  describe("a file tile that showed its object as the artifact's Latest, while the pin waits for its next answer", () => {
+    const stored = {
+      id: "version-1",
+      versionNumber: 1,
+      object: {
+        sha256: FILE_SHA,
+        byteLength: FILE_BYTES.length,
+        mediaType: "text/plain",
       },
+      capturedAt: 1,
+    };
+
+    async function showLatestFile() {
+      mocks.fileVersionsPage = {
+        versions: [stored],
+        nextCursor: null,
+        currentVersionNumber: 1,
+      };
+      rig.lane.upsert([notesEntry(textObject())]);
+      const view = mountTile({ ...FILE_NODE, fileVersion: stored });
+      await screen.findByText(/hello file/);
+      return view;
+    }
+
+    it("keeps the preview and reads nothing more through the gap and after the live answer", async () => {
+      await showLatestFile();
+
+      holdPinPending();
+
+      expect(screen.getByText(/hello file/)).toBeTruthy();
+      expect(sessionReads).toHaveLength(1);
+      expect(mocks.tabHostReads).toEqual([]);
+      act(() => {
+        rig.lane.flush();
+      });
+      expect(screen.getByText(/hello file/)).toBeTruthy();
+      expect(sessionReads).toHaveLength(1);
+      expect(mocks.tabHostReads).toEqual([]);
     });
-    await screen.findByTestId("sandbox-frame");
-    const answered = latestSource();
 
-    holdPinPending();
+    it("shows the stored capture through the tile's host once the live answer moves to another object", async () => {
+      await showLatestFile();
+      holdPinPending();
 
-    const waiting = latestSource();
-    expect(waiting.readSpan).not.toBe(answered.readSpan);
-    expect(await read(waiting, PAGE_SHA)).toEqual({ unavailable: "missing" });
-    expect(mocks.tabHostReads).toHaveLength(1);
-    expect(sessionReads).toEqual([]);
-    const outside = await serverOf(waiting).serve(
-      requestOf("report/outside.bin"),
-    );
-    expect(outside.kind).toBe("unavailable");
-    expect(rig.questions.requests("resolvePaths")).toEqual([]);
+      rig.lane.upsert([
+        notesEntry({
+          refs: "object",
+          object: objectRef(SHA_B, "text/plain", "published"),
+        }),
+      ]);
+      act(() => {
+        rig.lane.flush();
+      });
 
-    act(() => {
-      rig.lane.flush();
+      expect(await screen.findByText("Couldn't load this file.")).toBeTruthy();
+      expect(mocks.tabHostReads.length).toBeGreaterThan(0);
+      expect(sessionReads.filter((r) => r.sha256 === SHA_B)).toEqual([]);
     });
 
-    expect(deliveredBytes(await read(latestSource(), PAGE_SHA))).toEqual(
-      FIRST_PAGE_BYTES,
-    );
-    expect(sessionReads.map((r) => r.sha256)).toEqual([PAGE_SHA]);
-    expect(mocks.tabHostReads).toHaveLength(1);
+    it("shows the stored capture through the tile's host for a tile mounted during the gap", async () => {
+      await showLatestFile();
+      holdPinPending();
+
+      mountTile({
+        ...FILE_NODE,
+        instanceId: "instance-doc-2",
+        fileVersion: stored,
+      });
+
+      expect(await screen.findByText("Couldn't load this file.")).toBeTruthy();
+      expect(mocks.tabHostReads.length).toBeGreaterThan(0);
+    });
   });
 
   it("reads a tab's stored file capture through the tile's host once the live object is kept rather than answered", async () => {
