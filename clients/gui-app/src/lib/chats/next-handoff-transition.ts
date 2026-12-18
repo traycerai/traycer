@@ -105,12 +105,7 @@ export function nextHandoffTransition(
     return { kind: "noop" };
   }
 
-  if (
-    (handoff.status === "pending" || handoff.status === "waitingProjection") &&
-    handoff.importedPending !== true &&
-    ctx.snapshotLoaded &&
-    deliveryViewNamesHandoff(handoff, ctx)
-  ) {
+  if (canConsumeBeforeWaitingChat(handoff, ctx)) {
     return { kind: "consume", clientActionId: null };
   }
 
@@ -136,6 +131,18 @@ export function nextHandoffTransition(
   }
 
   return { kind: "noop" };
+}
+
+function canConsumeBeforeWaitingChat(
+  handoff: InitialChatHandoff,
+  ctx: HandoffTransitionContext,
+): boolean {
+  return (
+    (handoff.status === "pending" || handoff.status === "waitingProjection") &&
+    handoff.importedPending !== true &&
+    ctx.snapshotLoaded &&
+    deliveryViewNamesHandoff(handoff, ctx)
+  );
 }
 
 function failedSendStep(

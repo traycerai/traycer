@@ -2,7 +2,7 @@ import type { EpicArtifactRef } from "@/stores/epics/canvas/types";
 import type { FileArtifactVersionState } from "@/hooks/epic/use-epic-file-artifact-version";
 import { createContext, useMemo } from "react";
 
-export interface PresentationCommentScope {
+export interface FileCommentScope {
   readonly epicId: string;
   readonly artifactId: string;
   readonly viewTabId: string;
@@ -10,15 +10,14 @@ export interface PresentationCommentScope {
   readonly sha256: string;
 }
 
-export const PresentationCommentContext =
-  createContext<PresentationCommentScope | null>(null);
+export const FileCommentContext = createContext<FileCommentScope | null>(null);
 
-export function usePresentationCommentScope(
+export function useFileCommentScope(
   epicId: string,
   node: EpicArtifactRef,
   viewTabId: string | null,
   version: FileArtifactVersionState,
-): PresentationCommentScope | null {
+): FileCommentScope | null {
   const { id: artifactId, instanceId: tileId } = node;
   const sha256 =
     version.selectedVersion === null ? version.object?.sha256 : undefined;

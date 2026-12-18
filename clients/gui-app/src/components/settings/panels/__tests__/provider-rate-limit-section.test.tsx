@@ -200,6 +200,7 @@ describe("ProviderRateLimitForProvider", () => {
   it("renders the embedded variant as an integrated section with its Refresh usage limits control", () => {
     const { container } = render(
       <EmbeddedProviderRateLimitForProvider
+        manualRefresh
         providerId="codex"
         profileId="work-profile"
         usageUpdatedAt={123}
@@ -348,6 +349,7 @@ describe("ProviderRateLimitForProvider", () => {
   it("omits a host clause when the page carries no host name", () => {
     render(
       <EmbeddedProviderRateLimitForProvider
+        manualRefresh={false}
         providerId="codex"
         profileId={null}
         usageUpdatedAt={null}
@@ -358,6 +360,23 @@ describe("ProviderRateLimitForProvider", () => {
 
     expect(screen.getByText("Rate limits")).toBeTruthy();
     expect(screen.queryByText(/as reported by/)).toBeNull();
+  });
+
+  it("carries no Refresh of its own on a computer's own page", () => {
+    render(
+      <EmbeddedProviderRateLimitForProvider
+        manualRefresh={false}
+        providerId="codex"
+        profileId="work-profile"
+        usageUpdatedAt={123}
+        canResetCredit
+        fetchEligible
+      />,
+    );
+
+    expect(
+      screen.queryByRole("button", { name: "Refresh usage limits" }),
+    ).toBeNull();
   });
 
   it("routes turn-completion refreshes through the current profile id", () => {
@@ -814,6 +833,7 @@ describe("ProviderRateLimitForProvider", () => {
     const view = render(
       <QueryClientProvider client={queryClient}>
         <EmbeddedProviderRateLimitForProvider
+          manualRefresh={false}
           providerId="codex"
           profileId="work-profile"
           usageUpdatedAt={null}
@@ -840,6 +860,7 @@ describe("ProviderRateLimitForProvider", () => {
     view.rerender(
       <QueryClientProvider client={queryClient}>
         <EmbeddedProviderRateLimitForProvider
+          manualRefresh={false}
           providerId="codex"
           profileId="work-profile"
           usageUpdatedAt={null}
@@ -866,6 +887,7 @@ describe("ProviderRateLimitForProvider", () => {
         }}
       >
         <EmbeddedProviderRateLimitForProvider
+          manualRefresh
           providerId="codex"
           profileId="work-profile"
           usageUpdatedAt={null}

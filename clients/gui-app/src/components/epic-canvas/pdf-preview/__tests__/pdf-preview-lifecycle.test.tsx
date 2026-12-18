@@ -7,6 +7,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
+import { resetReadingPositionServiceForTests } from "@/lib/reading-position";
 import type { PdfOutlineEntry } from "../pdf-outline-panel";
 
 interface FakePdfDocument {
@@ -195,6 +196,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  resetReadingPositionServiceForTests();
   vi.unstubAllGlobals();
   vi.clearAllMocks();
 });
@@ -256,6 +258,37 @@ describe("<PdfPreview /> document lifecycle", () => {
     expect(screen.queryByTestId("pdf-outline-panel")).toBeNull();
     expect(firstDestroy).toHaveBeenCalledTimes(1);
     expect(onRenderFailure).not.toHaveBeenCalled();
+  });
+
+  it("restores reading position when the PDF remounts with a new blob URL", async () => {
+    const loaded = Promise.resolve(makeDocument(Promise.resolve(null)));
+    state.getDocument.mockImplementation(() =>
+      makeTask(loaded, () => Promise.resolve()),
+    );
+    const geometry = {
+      clientHeight: { value: 400 },
+      clientWidth: { value: 500 },
+      scrollHeight: { value: 2400 },
+      scrollWidth: { value: 800 },
+    };
+    const scrollInstanceId = "pdf-tile-position";
+    const first = render(<PdfPreview {...baseProps({ scrollInstanceId })} />);
+    const scroller = screen.getByTestId("pdf-preview-container");
+    Object.defineProperties(scroller, geometry);
+    await screen.findByText("/ 2");
+    scroller.scrollTop = 970;
+    scroller.scrollLeft = 80;
+    fireEvent.scroll(scroller);
+    first.unmount();
+
+    render(
+      <PdfPreview {...baseProps({ scrollInstanceId, url: "blob:reopened" })} />,
+    );
+    const reopened = screen.getByTestId("pdf-preview-container");
+    Object.defineProperties(reopened, geometry);
+    await screen.findByText("/ 2");
+    expect(reopened.scrollTop).toBe(970);
+    expect(reopened.scrollLeft).toBe(80);
   });
 
   it("holds a typed zoom level to the largest size the viewer allows", async () => {

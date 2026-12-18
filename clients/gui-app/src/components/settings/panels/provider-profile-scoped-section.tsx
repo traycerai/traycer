@@ -559,6 +559,7 @@ function SelectedProfileUsage(props: {
         profileId={profileCommitId(props.profile)}
         usageUpdatedAt={props.profile.usageUpdatedAt}
         canResetCredit
+        manualRefresh={false}
         fetchEligible={profileRateLimitFetchEligible(
           props.state,
           props.profile,
