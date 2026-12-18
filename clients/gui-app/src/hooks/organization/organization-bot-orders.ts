@@ -29,7 +29,7 @@ const BOT_ORDER_READ_VERSION = { major: 1, minor: 2 } as const;
  * `held`, the requests made so far. A request whose tasks are all still open
  * is the same array, so its subscription and the answer it holds are left
  * alone; a closed task changes only its own request; a newly open task joins
- * the last request with room, or starts one. No request is ever empty, as
+ * the latest request with room, or starts one. No request is ever empty, as
  * History's account-wide read is.
  */
 export function nextBotOrderRequests(
@@ -47,10 +47,11 @@ export function nextBotOrderRequests(
   }
   for (const taskId of taskIds) {
     if (placed.has(taskId)) continue;
-    const last = requests.at(-1);
-    if (last !== undefined && last.length < BOT_ORDER_TASKS_PER_REQUEST)
-      requests[requests.length - 1] = [...last, taskId];
-    else requests.push([taskId]);
+    const roomAt = requests.findLastIndex(
+      (request) => request.length < BOT_ORDER_TASKS_PER_REQUEST,
+    );
+    if (roomAt === -1) requests.push([taskId]);
+    else requests[roomAt] = [...requests[roomAt], taskId];
   }
   return requests;
 }
@@ -75,6 +76,61 @@ export function mergeBotOrders(
     ...(held ?? []).filter((order) => !asked.has(order.taskId)),
     ...answered.filter((order) => asked.has(order.taskId)),
   ];
+}
+
+/**
+ * Which answer to one Bots-order request is the latest, for one computer and
+ * one person (`source`): a refresh answer counts only when no stream answer
+ * carrying orders arrived after that refresh was sent. It outlives a stream
+ * reopened on the same computer; another computer or person starts it over.
+ */
+export interface BotOrderAnswers {
+  /** A refresh leaves now. */
+  readonly refreshSent: (source: string) => void;
+  /** A stream answer arrived; one with no `botOrders` says nothing of them. */
+  readonly streamed: (
+    source: string,
+    orders: OrganizationView["botOrders"],
+  ) => void;
+  /** Whether the last refresh sent is newer than every stream answer. */
+  readonly refreshIsLatest: (source: string) => boolean;
+  /** The orders of the last stream answer, `undefined` before any. */
+  readonly lastStreamed: (source: string) => OrganizationView["botOrders"];
+}
+
+export function createBotOrderAnswers(): BotOrderAnswers {
+  let current: string | null = null;
+  let streamedOrders: OrganizationView["botOrders"] = undefined;
+  let streamAnswers = 0;
+  // How many stream answers had arrived when the last refresh left.
+  let refreshSentAfter: number | null = null;
+  const from = (source: string): void => {
+    if (current === source) return;
+    current = source;
+    streamedOrders = undefined;
+    streamAnswers = 0;
+    refreshSentAfter = null;
+  };
+  return {
+    refreshSent: (source) => {
+      from(source);
+      refreshSentAfter = streamAnswers;
+    },
+    streamed: (source, orders) => {
+      from(source);
+      if (orders === undefined) return;
+      streamedOrders = orders;
+      streamAnswers += 1;
+    },
+    refreshIsLatest: (source) => {
+      from(source);
+      return refreshSentAfter === streamAnswers;
+    },
+    lastStreamed: (source) => {
+      from(source);
+      return streamedOrders;
+    },
+  };
 }
 
 /**
@@ -206,6 +262,7 @@ function servedBotOrder(
   view: OrganizationView | undefined,
   taskId: string,
 ): ReadonlyArray<string> | null {
+  if (taskId === "") return null;
   return (
     view?.botOrders?.find((order) => order.taskId === taskId)?.entries ?? null
   );

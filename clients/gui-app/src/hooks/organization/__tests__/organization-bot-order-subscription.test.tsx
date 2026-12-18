@@ -451,7 +451,7 @@ describe("organization bot order subscriptions", () => {
     );
   });
 
-  it("applies a pool frame without botOrders and retains the held order", async () => {
+  it("ignores catalog changes on an order frame and retains the held order", async () => {
     enableBotOrderGate(2, 2);
     openTask("task-a");
     render(<Harness />);
@@ -467,9 +467,7 @@ describe("organization bot order subscriptions", () => {
       session,
       view([definition("new-label", "New label")], [], undefined),
     );
-    await waitFor(() =>
-      expect(screen.getByTestId("catalog").textContent).toBe("New label"),
-    );
+    expect(screen.getByTestId("catalog").textContent).toBe("");
     expect(screen.getByTestId("order").textContent).toBe("me:x");
   });
 
@@ -491,7 +489,18 @@ describe("organization bot order subscriptions", () => {
     enableBotOrderGate(2, 2);
     openTask("task-a");
     render(<Harness />);
-    const session = await readyOrderSession();
+    await waitFor(() => expect(historySessions().length).toBeGreaterThan(0));
+    await waitFor(() =>
+      expect(
+        state.refreshes.some(
+          (params) =>
+            params.botOrderTaskIds === undefined && params.taskIds.length === 0,
+        ),
+      ).toBe(true),
+    );
+    const session = historySessions().at(0);
+    if (session === undefined)
+      throw new Error("expected account-wide History session");
     const queryKey = hostQueryKeys.methodScope(
       "host-1",
       "organization.history",

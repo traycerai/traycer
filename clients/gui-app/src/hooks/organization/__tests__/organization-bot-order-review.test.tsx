@@ -303,6 +303,7 @@ function historyRefreshes(): RequestParams[] {
 function sessionFor(ids: ReadonlyArray<string>): FakeSession | undefined {
   return state.sessions.find(
     (session) =>
+      !session.closed &&
       orderTaskIds(session.params)?.length === ids.length &&
       orderTaskIds(session.params)?.every((id, index) => id === ids[index]),
   );
