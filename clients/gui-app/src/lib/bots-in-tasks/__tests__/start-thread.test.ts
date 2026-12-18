@@ -31,11 +31,7 @@ async function clearToasts(): Promise<void> {
 }
 
 /** Types `text` into the stored draft `id`, as its tile's editor saves it. */
-async function typeInto(
-  app: App,
-  id: string,
-  text: string,
-): Promise<void> {
+async function typeInto(app: App, id: string, text: string): Promise<void> {
   const { editChatDraft } = await import("@/stores/task-bots/chat-draft-store");
   const draft = await app.storedDraft(id);
   if (draft === undefined) throw new Error("expected the draft to be stored");
@@ -48,9 +44,7 @@ async function typeInto(
 }
 
 /** The instance id of the tab the task's focused pane shows. */
-async function focusedInstanceId(
-  app: App,
-): Promise<string | null> {
+async function focusedInstanceId(app: App): Promise<string | null> {
   const { useEpicCanvasStore } = await import("@/stores/epics/canvas/store");
   const { collectPanes } = await import("@/stores/epics/canvas/tile-tree");
   const canvas = useEpicCanvasStore.getState().canvasByTabId[app.tabId];
@@ -105,6 +99,19 @@ describe("Add a bot", () => {
       expect(await focusedInstanceId(app)).toBe(bot.ref.instanceId);
     });
     expect(app.draftTabs()).toHaveLength(2);
+  });
+
+  it("creates one draft for two presses made before the first tab is open", async () => {
+    const app = await boot();
+    const { createChatDraft } =
+      await import("@/stores/task-bots/chat-draft-store");
+
+    app.createTaskBot();
+    app.createTaskBot();
+    await app.draftTabsOpen(1);
+
+    expect(createChatDraft).toHaveBeenCalledTimes(1);
+    expect(app.draftTabs()).toHaveLength(1);
   });
 
   it("opens a draft of its own once the first has anything typed in it", async () => {
