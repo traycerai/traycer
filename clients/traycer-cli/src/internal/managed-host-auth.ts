@@ -16,6 +16,7 @@ import {
   type ManagedCliIdentity,
 } from "@traycer/protocol/host/managed-cli-auth";
 import type { HostTransportEndpoint } from "@traycer-clients/shared/host-transport/host-messenger";
+import { Agent } from "undici";
 import { z } from "zod";
 import { config } from "../config";
 import {
@@ -159,6 +160,20 @@ export async function readManagedHostToken(): Promise<string | null> {
   }
 }
 
+const doorDispatcher = new Agent();
+
+/**
+ * A request to the door on this machine's loopback address. It carries the
+ * host's key, so it goes to the door directly and never through a configured
+ * proxy, as the local WebSockets do. Node's `fetch` reads undici's
+ * `dispatcher`, which `RequestInit` does not declare.
+ */
+function doorRequest(
+  init: RequestInit,
+): RequestInit & { readonly dispatcher: Agent } {
+  return { ...init, dispatcher: doorDispatcher };
+}
+
 function managedAuthUrl(endpoint: HostTransportEndpoint): URL | null {
   const { websocketUrl } = endpoint;
   if (websocketUrl === null || !isValidLocalHostWebsocketUrl(websocketUrl))
@@ -211,11 +226,14 @@ export async function readManagedActor(
   if (url === null || stored.actorId === null) throw managedUnavailable(false);
   let response: Response;
   try {
-    response = await fetch(url, {
-      headers: { authorization: `Bearer ${stored.token}` },
-      redirect: "error",
-      signal: managedDeadline(signal),
-    });
+    response = await fetch(
+      url,
+      doorRequest({
+        headers: { authorization: `Bearer ${stored.token}` },
+        redirect: "error",
+        signal: managedDeadline(signal),
+      }),
+    );
   } catch {
     throw managedUnavailable(true);
   }
@@ -250,11 +268,14 @@ async function managedDoorAvailability(
   hostId: string,
   signal: AbortSignal | null,
 ): Promise<"available" | "unsupported" | "unreachable"> {
-  const probe = await fetch(url, {
-    method: "HEAD",
-    redirect: "error",
-    signal: managedDeadline(signal),
-  }).catch(() => null);
+  const probe = await fetch(
+    url,
+    doorRequest({
+      method: "HEAD",
+      redirect: "error",
+      signal: managedDeadline(signal),
+    }),
+  ).catch(() => null);
   if (probe === null || probe.status >= 500) return "unreachable";
   return probe.status === 204 &&
     probe.headers.get(MANAGED_CLI_HOST_HEADER) === hostId
@@ -358,11 +379,14 @@ async function readManagedAccount(local: boolean): Promise<ManagedAccount> {
     };
   }
   try {
-    const response = await fetch(url, {
-      headers: { authorization: `Bearer ${stored.token}` },
-      redirect: "error",
-      signal: managedDeadline(null),
-    });
+    const response = await fetch(
+      url,
+      doorRequest({
+        headers: { authorization: `Bearer ${stored.token}` },
+        redirect: "error",
+        signal: managedDeadline(null),
+      }),
+    );
     if (!response.ok) {
       await response.body?.cancel();
       if (
