@@ -6,14 +6,14 @@
  */
 import { act, screen, waitFor } from "@testing-library/react";
 import { expect, vi } from "vitest";
+import { forgetChatCreatedHere } from "@/lib/bots-in-tasks/created-here";
+import type { ChatRoleFact } from "@traycer/protocol/host/agent/gui/chat-subscribe-access-publication";
 import type {
   ChatKind,
-  ChatRecordSummaryV17,
-  ChatRecordSummaryV110,
+  CompatibleChatRecordSummary,
 } from "@traycer/protocol/host/epic/chat-records";
 import { getEpicSessionHandleHostId } from "@/lib/registries/epic-session-registry";
 import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
-import type { ChatMigrationResult } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 import {
   CHAT_ARTIFACT,
   hostState,
@@ -21,9 +21,8 @@ import {
   resetQueueEditTileTest,
 } from "./chat-tile-queue-edit-harness";
 import {
+  emitHostVerdict,
   liveHandle,
-  NAMED_UNCHECKED,
-  setResult,
   UNCHECKED_NOTICE,
   UPDATING_NOTICE,
 } from "./chat-tile-migration-reason-harness";
@@ -41,8 +40,8 @@ vi.mock("@/providers/use-resolved-theme", () => ({
 }));
 
 export const REASONS = [
-  ["being updated", { kindlessAreUpdating: true }, UPDATING_NOTICE],
-  ["not checked", { uncheckedChatIds: NAMED_UNCHECKED }, UNCHECKED_NOTICE],
+  ["being updated", "updating", UPDATING_NOTICE],
+  ["not checked", "unchecked-no-evidence", UNCHECKED_NOTICE],
 ] as const;
 
 /** Before each case: the harness put back, with no turn under way, on a desktop layout, in the classic view. */
@@ -58,36 +57,55 @@ export function publishRecord(kind: ChatKind | null, revision: number): void {
   const handle = liveHandle();
   const laneHostId = getEpicSessionHandleHostId(handle);
   if (laneHostId === null) throw new Error("expected the session's host");
-  const record: ChatRecordSummaryV17 & Pick<ChatRecordSummaryV110, "chatKind"> =
-    {
-      chatId: CHAT_ARTIFACT.id,
-      ownerUserId: "owner-1",
-      originHostId: laneHostId,
-      title: CHAT_ARTIFACT.name,
-      isTitleEditedByUser: false,
-      parentChatId: null,
-      createdAt: 0,
-      updatedAt: 0,
-      archived: false,
-      archivedAt: null,
-      runSettingsSummary: null,
-      revision,
-      visibility: "private",
-      origin: "own",
-      docResident: false,
-      head: null,
-      evicted: false,
-      pendingMove: false,
-      ...(kind === null ? {} : { chatKind: kind }),
-    };
+  const record: CompatibleChatRecordSummary = {
+    chatId: CHAT_ARTIFACT.id,
+    ownerUserId: "owner-1",
+    originHostId: laneHostId,
+    title: CHAT_ARTIFACT.name,
+    isTitleEditedByUser: false,
+    parentChatId: null,
+    createdAt: 0,
+    updatedAt: 0,
+    archived: false,
+    archivedAt: null,
+    runSettingsSummary: null,
+    revision,
+    visibility: "private",
+    origin: "own",
+    docResident: false,
+    head: null,
+    evicted: false,
+    pendingMove: false,
+    ownerEpoch: 0,
+    ...(kind === null ? {} : { chatKind: kind }),
+  };
   act(() => {
     handle.store.getState().applyChatRecords([record], null);
   });
 }
 
-export function giveReason(result: Partial<ChatMigrationResult>): void {
+export function giveReason(
+  code: "updating" | "unchecked-no-evidence" | "unchecked-unreachable",
+): void {
+  act(() => {
+    forgetChatCreatedHere(CHAT_ARTIFACT.id);
+  });
   publishRecord(null, 2);
-  setResult(result);
+  const roleByCode: Record<
+    "updating" | "unchecked-no-evidence" | "unchecked-unreachable",
+    ChatRoleFact
+  > = {
+    updating: { kind: "historical", historical: { state: "updating" } },
+    "unchecked-unreachable": {
+      kind: "historical",
+      historical: { state: "unchecked", reason: "unreachable" },
+    },
+    "unchecked-no-evidence": {
+      kind: "historical",
+      historical: { state: "unchecked", reason: "no-evidence" },
+    },
+  };
+  emitHostVerdict(roleByCode[code], { kind: "refused", code });
 }
 
 export async function openTile(): Promise<void> {

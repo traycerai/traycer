@@ -6,7 +6,7 @@ import type {
   ChatRecordSummaryV110,
   ChatRecordSummaryV111,
   ChatRecordSummaryV17,
-  ChatRecordSummaryStreamV16,
+  ChatRecordSummaryStreamV112,
 } from "@traycer/protocol/host/epic/chat-records";
 import {
   answeringWorkspaceContext,
@@ -21,15 +21,19 @@ import {
   type OpenedStoreForTest,
 } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 
+/** A listed row that also states the public id and watermark the stream's rows state. */
+type ListedWatermark = Pick<
+  ChatRecordSummaryStreamV112,
+  "publicId" | "ownerEpoch"
+>;
+type ListedRow = ChatRecordSummaryV17 & ListedWatermark;
 /**
  * An `epic.listChatRecords@1.7` row. `docResident: false` by default because
  * that is what this builder models - a row the host's chat REGISTRY answered
  * with. Doc-resident cases override it explicitly, so a fixture never inherits
  * a home it did not mean to claim.
  */
-function record(
-  overrides: Partial<ChatRecordSummaryV17>,
-): ChatRecordSummaryV17 {
+function record(overrides: Partial<ListedRow>): ListedRow {
   return {
     chatId: "chat-1",
     ownerUserId: "user-a",
@@ -48,6 +52,8 @@ function record(
     docResident: false,
     evicted: false,
     pendingMove: false,
+    publicId: null,
+    ownerEpoch: 0,
     ...overrides,
   };
 }
@@ -57,8 +63,8 @@ function record(
  * shape, which states neither `docResident` nor `evicted` (both are the list's).
  */
 function streamRecord(
-  overrides: Partial<ChatRecordSummaryStreamV16>,
-): ChatRecordSummaryStreamV16 {
+  overrides: Partial<ChatRecordSummaryStreamV112>,
+): ChatRecordSummaryStreamV112 {
   const { docResident: _docResident, evicted: _evicted, ...row } = record({});
   return { ...row, ...overrides };
 }
@@ -505,6 +511,9 @@ describe("applyChatRecordDelta pushes into the same table the poll fills", () =>
       kind: "remove",
       epicId: "epic-test",
       chatId: "gone",
+      ownerUserId: "user-a",
+      originHostId: "host-1",
+      ownerEpoch: 0,
       reason: "revoked",
     });
 
@@ -514,7 +523,9 @@ describe("applyChatRecordDelta pushes into the same table the poll fills", () =>
     // do anything, the row simply stops being in the tree it renders from.
     expect(state.tree.rootIds).toEqual(["a"]);
     expect(state.tree.nodeById.gone).toBeUndefined();
-    expect(state.chatRetractions).toEqual({ gone: "revoked" });
+    expect(state.chatRetractions).toEqual({
+      gone: { "host-1": { "user-a": "revoked" } },
+    });
     session.handle.dispose();
   });
 
@@ -528,10 +539,13 @@ describe("applyChatRecordDelta pushes into the same table the poll fills", () =>
       kind: "remove",
       epicId: "epic-test",
       chatId: "never-held",
+      ownerUserId: "user-a",
+      originHostId: "host-1",
+      ownerEpoch: 0,
       reason: "deleted",
     });
     expect(session.handle.store.getState().chatRetractions).toEqual({
-      "never-held": "deleted",
+      "never-held": { "host-1": { "user-a": "deleted" } },
     });
     session.handle.dispose();
   });
@@ -549,6 +563,9 @@ describe("applyChatRecordDelta pushes into the same table the poll fills", () =>
       kind: "remove",
       epicId: "epic-test",
       chatId: "gone",
+      ownerUserId: "user-a",
+      originHostId: "host-1",
+      ownerEpoch: 0,
       reason: "deleted",
     });
 
@@ -564,7 +581,9 @@ describe("applyChatRecordDelta pushes into the same table the poll fills", () =>
       .getState()
       .applyChatRecords([record({ chatId: "gone", revision: 1 })], null);
     expect(store.getState().chats.allIds).toEqual([]);
-    expect(store.getState().chatRetractions).toEqual({ gone: "deleted" });
+    expect(store.getState().chatRetractions).toEqual({
+      gone: { "host-1": { "user-a": "deleted" } },
+    });
     session.handle.dispose();
   });
 
@@ -580,6 +599,9 @@ describe("applyChatRecordDelta pushes into the same table the poll fills", () =>
       kind: "remove",
       epicId: "epic-test",
       chatId: "b",
+      ownerUserId: "user-a",
+      originHostId: "host-1",
+      ownerEpoch: 0,
       reason: "deleted",
     });
     // The FIRST removal re-projects even though it changed no row - that is the
@@ -593,6 +615,9 @@ describe("applyChatRecordDelta pushes into the same table the poll fills", () =>
       kind: "remove",
       epicId: "epic-test",
       chatId: "b",
+      ownerUserId: "user-a",
+      originHostId: "host-1",
+      ownerEpoch: 0,
       reason: "deleted",
     });
     expect(store.getState().chats).toBe(afterFirstRemove);
@@ -809,10 +834,15 @@ describe("pending chat creations", () => {
       kind: "remove",
       epicId: "epic-test",
       chatId: "doomed",
+      ownerUserId: "user-a",
+      originHostId: "host-1",
+      ownerEpoch: 0,
       reason: "deleted",
     });
     expect(store.getState().chats.allIds).toEqual([]);
-    expect(store.getState().chatRetractions).toEqual({ doomed: "deleted" });
+    expect(store.getState().chatRetractions).toEqual({
+      doomed: { "host-1": { "user-a": "deleted" } },
+    });
 
     store.getState().beginPendingChatCreation({
       chatId: "doomed",
@@ -1033,15 +1063,16 @@ describe("chatRecordHeads merges on publishedAt, independently of revision", () 
   };
 
   /** A `@1.2` list row - `record()` plus whatever it says about a head. */
-  function published(
-    overrides: Partial<ChatRecordSummaryV17>,
-  ): ChatRecordSummaryV17 {
+  function published(overrides: Partial<ListedRow>): ListedRow {
     const { head, ...rest } = overrides;
     return { ...record(rest), head };
   }
 
-  const keyOf = (ownerUserId: string, chatId: string): string =>
-    `${ownerUserId}\u001f${chatId}`;
+  const keyOf = (
+    ownerUserId: string,
+    originHostId: string,
+    chatId: string,
+  ): string => chatRecordKey(ownerUserId, originHostId, chatId);
 
   it("keys a served head on the record identity, not the chat id alone", () => {
     const session = newLaneSession();
@@ -1060,7 +1091,7 @@ describe("chatRecordHeads merges on publishedAt, independently of revision", () 
     // `chatId` is host-minted and two owners can hold the same one, so keying
     // on it alone would let one collaborator's row answer for the other's.
     expect(store.getState().chatRecordHeads).toEqual({
-      [keyOf("user-a", "shared")]: HEAD,
+      [keyOf("user-a", "host-1", "shared")]: HEAD,
     });
     session.handle.dispose();
   });
@@ -1089,9 +1120,9 @@ describe("chatRecordHeads merges on publishedAt, independently of revision", () 
       }),
     });
 
-    expect(store.getState().chatRecordHeads[keyOf("user-a", "c")]).toEqual(
-      next,
-    );
+    expect(
+      store.getState().chatRecordHeads[keyOf("user-a", "host-1", "c")],
+    ).toEqual(next);
     // Ablation: the metadata half must still be governed by `revision`, so the
     // stale title on that same frame is still refused.
     expect(store.getState().chats.byId["c"].title).toBe(titleBefore);
@@ -1118,9 +1149,9 @@ describe("chatRecordHeads merges on publishedAt, independently of revision", () 
       .getState()
       .applyChatRecords([record({ chatId: "c", revision: 3 })], null);
 
-    expect(store.getState().chatRecordHeads[keyOf("user-a", "c")]).toEqual(
-      HEAD,
-    );
+    expect(
+      store.getState().chatRecordHeads[keyOf("user-a", "host-1", "c")],
+    ).toEqual(HEAD);
     session.handle.dispose();
   });
 
@@ -1159,6 +1190,9 @@ describe("chatRecordHeads merges on publishedAt, independently of revision", () 
       kind: "remove",
       epicId: "epic-test",
       chatId: "c",
+      ownerUserId: "user-a",
+      originHostId: "host-1",
+      ownerEpoch: 0,
       reason: "deleted",
     });
 
@@ -1173,7 +1207,7 @@ describe("chatRecordStarters follows the served chat rows", () => {
     readonly ownerUserId: string;
     readonly revision: number;
     readonly starterUserId: string | null;
-  }): ChatRecordSummaryV17 {
+  }): ListedRow {
     const { starterUserId, ...overrides } = input;
     return {
       ...record(overrides),
@@ -1187,7 +1221,7 @@ describe("chatRecordStarters follows the served chat rows", () => {
     readonly ownerUserId: string;
     readonly revision: number;
     readonly starterUserId: string;
-  }): ChatRecordSummaryStreamV16 {
+  }): ChatRecordSummaryStreamV112 {
     return {
       chatId: input.chatId,
       ownerUserId: input.ownerUserId,
@@ -1206,11 +1240,16 @@ describe("chatRecordStarters follows the served chat rows", () => {
       head: null,
       starterUserId: input.starterUserId,
       pendingMove: false,
+      publicId: null,
+      ownerEpoch: 0,
     };
   }
 
-  const keyOf = (ownerUserId: string, chatId: string): string =>
-    `${ownerUserId}\u001f${chatId}`;
+  const keyOf = (
+    ownerUserId: string,
+    originHostId: string,
+    chatId: string,
+  ): string => chatRecordKey(ownerUserId, originHostId, chatId);
 
   it("folds starter ids from both the list answer and a stream upsert", () => {
     const session = newLaneSession();
@@ -1239,8 +1278,8 @@ describe("chatRecordStarters follows the served chat rows", () => {
     });
 
     expect(store.getState().chatRecordStarters).toEqual({
-      [keyOf("owner-list", "listed")]: "u-priya",
-      [keyOf("owner-stream", "streamed")]: "u-kai",
+      [keyOf("owner-list", "host-1", "listed")]: "u-priya",
+      [keyOf("owner-stream", "host-1", "streamed")]: "u-kai",
     });
     session.handle.dispose();
   });
@@ -1285,22 +1324,52 @@ describe("chatRecordStarters follows the served chat rows", () => {
     session.handle.dispose();
   });
 
-  it("drops every owner's starter for a chat when its stream removes that chat", () => {
+  it("drops only the removed (ownerUserId, originHostId, chatId) across heads, starters, and initial permission modes", () => {
     const session = newLaneSession();
     const store = session.handle.store;
+    const headA1: ChatRecordHeadStamp = {
+      headSha256: "a".repeat(64),
+      throughRecordSeq: 1,
+      publishedAt: 1_000,
+    };
+    const headB1: ChatRecordHeadStamp = {
+      headSha256: "b".repeat(64),
+      throughRecordSeq: 2,
+      publishedAt: 2_000,
+    };
+    const headA2: ChatRecordHeadStamp = {
+      headSha256: "c".repeat(64),
+      throughRecordSeq: 3,
+      publishedAt: 3_000,
+    };
     store.getState().applyChatRecords(
       [
-        starterRecord({
+        record({
           chatId: "shared-chat-id",
           ownerUserId: "owner-a",
+          originHostId: "host-1",
           revision: 1,
+          head: headA1,
           starterUserId: "u-priya",
+          initialPermissionMode: "full_access",
         }),
-        starterRecord({
+        record({
           chatId: "shared-chat-id",
           ownerUserId: "owner-b",
+          originHostId: "host-1",
           revision: 1,
+          head: headB1,
           starterUserId: "u-kai",
+          initialPermissionMode: "auto",
+        }),
+        record({
+          chatId: "shared-chat-id",
+          ownerUserId: "owner-a",
+          originHostId: "host-2",
+          revision: 1,
+          head: headA2,
+          starterUserId: "u-sam",
+          initialPermissionMode: "full_access",
         }),
       ],
       null,
@@ -1310,10 +1379,26 @@ describe("chatRecordStarters follows the served chat rows", () => {
       kind: "remove",
       epicId: "epic-test",
       chatId: "shared-chat-id",
+      ownerUserId: "owner-a",
+      originHostId: "host-1",
+      ownerEpoch: 0,
       reason: "deleted",
     });
 
-    expect(store.getState().chatRecordStarters).toEqual({});
+    const keyB1 = keyOf("owner-b", "host-1", "shared-chat-id");
+    const keyA2 = keyOf("owner-a", "host-2", "shared-chat-id");
+    expect(store.getState().chatRecordHeads).toEqual({
+      [keyB1]: headB1,
+      [keyA2]: headA2,
+    });
+    expect(store.getState().chatRecordStarters).toEqual({
+      [keyB1]: "u-kai",
+      [keyA2]: "u-sam",
+    });
+    expect(store.getState().chatRecordInitialPermissionModes).toEqual({
+      [keyB1]: "auto",
+      [keyA2]: "full_access",
+    });
     session.handle.dispose();
   });
 });
@@ -1324,7 +1409,7 @@ describe("chatRecordInitialPermissionModes follows the served chat rows", () => 
     const store = session.handle.store;
     const chatId = "settings-less-chat";
     const ownerUserId = "owner-a";
-    const key = chatRecordKey(ownerUserId, chatId);
+    const key = chatRecordKey(ownerUserId, "host-1", chatId);
 
     store.getState().applyChatRecords(
       [
@@ -1370,6 +1455,8 @@ describe("chatRecordInitialPermissionModes follows the served chat rows", () => 
         starterUserId: ownerUserId,
         pendingMove: false,
         initialPermissionMode: "full_access",
+        publicId: null,
+        ownerEpoch: 0,
       },
     });
     expect(store.getState().chatRecordInitialPermissionModes).toEqual({
@@ -1380,9 +1467,106 @@ describe("chatRecordInitialPermissionModes follows the served chat rows", () => 
       kind: "remove",
       epicId: "epic-test",
       chatId,
+      ownerUserId,
+      originHostId: "host-1",
+      ownerEpoch: 0,
       reason: "deleted",
     });
     expect(store.getState().chatRecordInitialPermissionModes).toEqual({});
+    session.handle.dispose();
+  });
+
+  it("ignores a late ownerEpoch: 0 removal after A -> B -> A lands at ownerEpoch: 2 across heads, starters, and initial permission modes", () => {
+    const session = newLaneSession();
+    const store = session.handle.store;
+    const headEpoch2: ChatRecordHeadStamp = {
+      headSha256: "d".repeat(64),
+      throughRecordSeq: 5,
+      publishedAt: 4_000,
+    };
+
+    store.getState().applyChatRecordDelta({
+      kind: "upsert",
+      epicId: "epic-test",
+      record: streamRecord({
+        chatId: "chat-1",
+        ownerUserId: "owner-a",
+        originHostId: "host-1",
+        ownerEpoch: 0,
+        revision: 1,
+        starterUserId: "u-old",
+        initialPermissionMode: "auto",
+      }),
+    });
+    store.getState().applyChatRecordDelta({
+      kind: "upsert",
+      epicId: "epic-test",
+      record: streamRecord({
+        chatId: "chat-1",
+        ownerUserId: "owner-a",
+        originHostId: "host-2",
+        ownerEpoch: 1,
+        revision: 2,
+      }),
+    });
+    store.getState().applyChatRecordDelta({
+      kind: "remove",
+      epicId: "epic-test",
+      chatId: "chat-1",
+      ownerUserId: "owner-a",
+      originHostId: "host-1",
+      ownerEpoch: 1,
+      reason: "moved",
+    });
+    store.getState().applyChatRecordDelta({
+      kind: "upsert",
+      epicId: "epic-test",
+      record: streamRecord({
+        chatId: "chat-1",
+        ownerUserId: "owner-a",
+        originHostId: "host-1",
+        ownerEpoch: 2,
+        revision: 3,
+        head: headEpoch2,
+        starterUserId: "u-priya",
+        initialPermissionMode: "full_access",
+      }),
+    });
+    store.getState().applyChatRecordDelta({
+      kind: "remove",
+      epicId: "epic-test",
+      chatId: "chat-1",
+      ownerUserId: "owner-a",
+      originHostId: "host-2",
+      ownerEpoch: 2,
+      reason: "moved",
+    });
+
+    store.getState().applyChatRecordDelta({
+      kind: "remove",
+      epicId: "epic-test",
+      chatId: "chat-1",
+      ownerUserId: "owner-a",
+      originHostId: "host-1",
+      ownerEpoch: 0,
+      reason: "moved",
+    });
+    store.getState().applyChatRecordDelta({
+      kind: "remove",
+      epicId: "epic-test",
+      chatId: "chat-1",
+      ownerUserId: "owner-a",
+      originHostId: "host-1",
+      ownerEpoch: 0,
+      reason: "deleted",
+    });
+
+    const key = chatRecordKey("owner-a", "host-1", "chat-1");
+    expect(store.getState().chatRecordHeads).toEqual({ [key]: headEpoch2 });
+    expect(store.getState().chatRecordStarters).toEqual({ [key]: "u-priya" });
+    expect(store.getState().chatRecordInitialPermissionModes).toEqual({
+      [key]: "full_access",
+    });
     session.handle.dispose();
   });
 });
@@ -1396,8 +1580,8 @@ describe("a chat's old-history state follows its record", () => {
   };
 
   function recordWith(
-    overrides: Partial<ChatRecordSummaryV110>,
-  ): ChatRecordSummaryV110 {
+    overrides: Partial<ChatRecordSummaryV110 & ListedWatermark>,
+  ): ChatRecordSummaryV110 & ListedWatermark {
     return { ...record({}), publicId: null, ...overrides };
   }
 
@@ -1518,8 +1702,8 @@ describe("a chat's old-history state follows its record", () => {
 
 describe("a bot's description follows its record", () => {
   function recordWith(
-    overrides: Partial<ChatRecordSummaryV111>,
-  ): ChatRecordSummaryV111 {
+    overrides: Partial<ChatRecordSummaryV111 & ListedWatermark>,
+  ): ChatRecordSummaryV111 & ListedWatermark {
     return { ...record({}), publicId: null, ...overrides };
   }
 
@@ -1552,6 +1736,63 @@ describe("a bot's description follows its record", () => {
     const changed = store.getState().chats.byId["chat-1"];
     expect(changed).not.toBe(first);
     expect(changed.description).toBe("Triages issues");
+    session.handle.dispose();
+  });
+});
+
+describe("applyChatRecordEvictions watermark fencing", () => {
+  it("ignores a stale lower-epoch evicted row after the chat moves to a higher epoch elsewhere", () => {
+    const session = newLaneSession();
+    const { store } = session.handle;
+
+    // Chat moves to host-2 at ownerEpoch 1 (not evicted).
+    store.getState().applyChatRecordDelta({
+      kind: "upsert",
+      epicId: "epic-test",
+      record: record({
+        chatId: "chat-1",
+        ownerUserId: "user-a",
+        originHostId: "host-2",
+        ownerEpoch: 1,
+      }),
+    });
+
+    // A delayed snapshot still lists host-1's old ownerEpoch 0 copy with evicted: true.
+    const staleRow = record({
+      chatId: "chat-1",
+      ownerUserId: "user-a",
+      originHostId: "host-1",
+      ownerEpoch: 0,
+      evicted: true,
+    });
+    store.getState().applyChatRecords([staleRow], null);
+    store.getState().applyChatRecordEvictions([staleRow]);
+
+    expect(store.getState().evictedChatIds.has("chat-1")).toBe(false);
+
+    // An admitted eviction at ownerEpoch 2 lands and survives a stale ownerEpoch 1 non-evicted snapshot.
+    const currentEvicted = record({
+      chatId: "chat-1",
+      ownerUserId: "user-a",
+      originHostId: "host-2",
+      ownerEpoch: 2,
+      evicted: true,
+    });
+    store.getState().applyChatRecords([currentEvicted], null);
+    store.getState().applyChatRecordEvictions([currentEvicted]);
+    expect(store.getState().evictedChatIds.has("chat-1")).toBe(true);
+
+    const staleUnevicted = record({
+      chatId: "chat-1",
+      ownerUserId: "user-a",
+      originHostId: "host-2",
+      ownerEpoch: 1,
+      evicted: false,
+    });
+    store.getState().applyChatRecords([staleUnevicted], null);
+    store.getState().applyChatRecordEvictions([staleUnevicted]);
+    expect(store.getState().evictedChatIds.has("chat-1")).toBe(true);
+
     session.handle.dispose();
   });
 });

@@ -192,6 +192,7 @@ SESSION.store.getState().applyChatRecordRefs(
     chatId,
     ownerUserId: VIEWER_ID,
     originHostId: HOST_ID,
+    ownerEpoch: 0,
     title,
     publicId,
     pendingMove: false,

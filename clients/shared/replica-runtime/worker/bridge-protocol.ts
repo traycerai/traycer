@@ -613,7 +613,7 @@ export type WorkerToMainEvent =
  * have ZERO production callers on either side of the boundary - minting them
  * would be dead wire with a test-only reader.
  */
-/** Renderer-confirmed results; separate from the host stream's coarser deltas. */
+/** Renderer-confirmed results of this person's own writes, apart from the host stream's deltas. */
 export type ConfirmedChatMutation =
   | { readonly kind: "upsert"; readonly record: CompatibleChatRecordSummary }
   | {

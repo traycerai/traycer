@@ -372,6 +372,7 @@ function applyListedChats(
         chatId: row.chatId,
         ownerUserId: row.ownerUserId,
         originHostId: HOST_ID,
+        ownerEpoch: 0,
         title: "A teammate's chat",
         publicId: null,
         pendingMove: row.pendingMove,

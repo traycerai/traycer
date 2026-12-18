@@ -90,6 +90,7 @@ export function noopCallbacks(
     onManagedCommandsChanged: () => undefined,
     onHeldUpdatesChanged: () => undefined,
     onPersonWriteChanged: () => undefined,
+    onAccessPublicationChanged: () => undefined,
     onPortForwardsChanged: () => undefined,
     onThinkingTokens: () => undefined,
     onConnectionStatus: () => undefined,

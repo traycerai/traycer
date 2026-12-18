@@ -346,6 +346,10 @@ export function publishedChatSessionState(
     portForwards: [],
     // The chat's own host answers a person's write; a copy is not that host.
     personWrite: null,
+    chatRole: { kind: "pending" },
+    accessVerdict: { kind: "inapplicable" },
+    publication: { kind: "published" },
+    accessVerdictEpoch: 0,
     runStatus: "idle",
     activeTurn: null,
     turnLifecycleRevision: 0,

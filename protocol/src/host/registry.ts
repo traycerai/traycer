@@ -6,6 +6,7 @@ import {
   CHAT_SUBSCRIBE_TRIGGER_PROPOSAL_MINOR,
 } from "./agent/gui/chat-subscribe-connector-minors";
 import { CHAT_SUBSCRIBE_HELD_RECORDS_MINOR } from "./agent/gui/chat-subscribe-held-records";
+import { CHAT_SUBSCRIBE_ACCESS_PUBLICATION_MINOR } from "./agent/gui/chat-subscribe-access-publication";
 import { epicSetTaskKindV10 } from "./epic/task-kind";
 import { hostAccountSettingsRefreshV10 } from "@traycer/protocol/host/account-settings/contracts";
 import {
@@ -56,6 +57,7 @@ import {
   chatSubscribeV160,
   chatSubscribeV161,
   chatSubscribeV162,
+  chatSubscribeV163,
 } from "./agent/gui/subscribe";
 import type { RequiredHostMethodVersion } from "../host-transport/remote/rpc-types";
 import { chatPrestartRuntimeV10 } from "./agent/gui/prestart-runtime";
@@ -938,6 +940,8 @@ import {
   epicListChatRecordsV111,
   epicListChatRecordsUpgradeV111ToV112,
   epicListChatRecordsV112,
+  epicListChatRecordsUpgradeV112ToV113,
+  epicListChatRecordsV113,
   epicSetChatAppearanceV10,
   epicSetChatDescriptionV10,
   epicReadThreadStartsV10,
@@ -1446,6 +1450,7 @@ import {
   hostChatRecordsSubscribeV19,
   hostChatRecordsSubscribeV110,
   hostChatRecordsSubscribeV111,
+  hostChatRecordsSubscribeV112,
 } from "@traycer/protocol/host/epic/chat-records";
 import {
   editorOpenPathsUpgradeV10ToV11,
@@ -11224,10 +11229,12 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   // @1.10 says on each row what the chat is as a bot (appearance, thread
   // origin, its kind), optional added keys; a @1.9 peer's rows upgrade
   // unchanged. @1.11 adds the bot's description and @1.12 the external
-  // conversation of a thread, each an optional added key.
+  // conversation of a thread, each an optional added key. @1.13 adds each
+  // row's transfer watermark; a @1.12 peer's rows upgrade with `null`, which
+  // the app records nothing from.
   "epic.listChatRecords": {
     1: {
-      latestMinor: 12,
+      latestMinor: 13,
       versions: {
         7: {
           contract: epicListChatRecordsV17,
@@ -11256,6 +11263,11 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
           contract: epicListChatRecordsV112,
           upgradeFromPreviousVersion: epicListChatRecordsUpgradeV111ToV112,
           // No `responseGrowthProjectionGated`: zod strips the optional external conversation for a 1.11 peer.
+        },
+        13: {
+          contract: epicListChatRecordsV113,
+          upgradeFromPreviousVersion: epicListChatRecordsUpgradeV112ToV113,
+          // No `responseGrowthProjectionGated`: zod strips the watermark for a 1.12 peer.
         },
       },
       downgradePathsFromLatest: {},
@@ -16972,10 +16984,12 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
   // @1.7: the chat row states its `publicId`. @1.9 adds the bot facts to the
   // chat row, optional keys a @1.8 subscriber's schema strips. @1.10 adds the
   // bot's description and @1.11 the external conversation of a thread, each an
-  // optional key an older subscriber's schema strips.
+  // optional key an older subscriber's schema strips. @1.12 states each row's
+  // transfer watermark and has every `remove` name the whole chat identity it
+  // ends, with the `moved` reason.
   "host.chatRecords.subscribe": {
     1: {
-      latestMinor: 11,
+      latestMinor: 12,
       versions: {
         6: {
           contract: hostChatRecordsSubscribeV16,
@@ -16987,6 +17001,7 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
         9: { contract: hostChatRecordsSubscribeV19 },
         10: { contract: hostChatRecordsSubscribeV110 },
         11: { contract: hostChatRecordsSubscribeV111 },
+        12: { contract: hostChatRecordsSubscribeV112 },
       },
     },
   },
@@ -17254,7 +17269,7 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
   ...HOST_STREAM_RPC_REGISTRY_OTHER_DEFINITION,
   "chat.subscribe": {
     1: {
-      latestMinor: CHAT_SUBSCRIBE_TRIGGER_PROPOSAL_MINOR,
+      latestMinor: CHAT_SUBSCRIBE_ACCESS_PUBLICATION_MINOR,
       versions: {
         0: {
           contract: chatSubscribeV10,
@@ -17527,6 +17542,10 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
         },
         [CHAT_SUBSCRIBE_TRIGGER_PROPOSAL_MINOR]: {
           contract: chatSubscribeV162,
+        },
+        // @1.63: per-subscriber `chatRole`, `accessVerdict` and `publication`, and `accessPublicationChanged` (stripped/dropped below).
+        [CHAT_SUBSCRIBE_ACCESS_PUBLICATION_MINOR]: {
+          contract: chatSubscribeV163,
         },
       },
     },

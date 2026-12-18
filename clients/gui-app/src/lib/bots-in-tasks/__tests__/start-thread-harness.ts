@@ -9,7 +9,11 @@ import { IDBFactory } from "fake-indexeddb";
 import { afterEach, beforeEach, vi } from "vitest";
 import { cleanup } from "@testing-library/react";
 import type { JsonContent } from "@traycer/protocol/common/registry";
-import type { ChatRecordSummaryV110 } from "@traycer/protocol/host/epic/chat-records";
+import type {
+  ChatRecordSummaryV110,
+  ChatRecordWatermark,
+  CompatibleChatRecordSummary,
+} from "@traycer/protocol/host/epic/chat-records";
 import type { ChatDraft } from "@/stores/task-bots/chat-draft-store";
 import type { ChatDraftTileRef } from "@/stores/epics/canvas/types";
 import type {
@@ -31,9 +35,11 @@ export const OTHER_HOST_ID = "other-host";
 
 export function chatRow(
   chatId: string,
-  overrides: Partial<ChatRecordSummaryV110>,
+  overrides: Partial<
+    ChatRecordSummaryV110 & { readonly ownerEpoch: ChatRecordWatermark }
+  >,
   hostId: string,
-): ChatRecordSummaryV110 {
+): ChatRecordSummaryV110 & { readonly ownerEpoch: ChatRecordWatermark } {
   return {
     chatId,
     ownerUserId: OWNER_ID,
@@ -54,6 +60,7 @@ export function chatRow(
     pendingMove: false,
     publicId: null,
     chatKind: "bot",
+    ownerEpoch: 0,
     ...overrides,
   };
 }
@@ -99,7 +106,9 @@ export interface App {
     hostId: string,
   ) => SideConversation;
   readonly putRows: (
-    rows: ReadonlyArray<(hostId: string) => ChatRecordSummaryV110>,
+    rows: ReadonlyArray<
+      (hostId: string) => ChatRecordSummaryV110 | CompatibleChatRecordSummary
+    >,
   ) => void;
   /** Every chat the task's store shows. */
   readonly taskChatIds: () => string[];
@@ -260,7 +269,7 @@ async function bootApp(): Promise<App> {
     putRows: (rows) => {
       const state = epic.store.getState();
       state.applyChatRecords(
-        rows.map((row) => row(hostId)),
+        rows.map((row) => ({ ownerEpoch: 0, ...row(hostId) })),
         state.peekChatIngestSeq(),
       );
     },

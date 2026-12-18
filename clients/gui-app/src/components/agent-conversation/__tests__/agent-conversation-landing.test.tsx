@@ -428,6 +428,7 @@ describe("agent conversation landing and tile context", () => {
           chatId: "shared-bot",
           ownerUserId: "owner-a",
           hostId: "host-a",
+          ownerEpoch: 0,
           title: "Shared bot",
           publicId: null,
           pendingMove: false,
@@ -439,6 +440,7 @@ describe("agent conversation landing and tile context", () => {
           chatId: "ambiguous-thread",
           ownerUserId: "owner-b",
           hostId: "host-b",
+          ownerEpoch: 0,
           title: "Other owner copy",
           publicId: null,
           pendingMove: false,
@@ -450,6 +452,7 @@ describe("agent conversation landing and tile context", () => {
           chatId: "shared-bot",
           ownerUserId: "owner-b",
           hostId: "host-b",
+          ownerEpoch: 0,
           title: "Foreign bot",
           publicId: null,
           pendingMove: false,
@@ -520,7 +523,11 @@ describe("agent conversation landing and tile context", () => {
     });
     const listBefore = screen.getByTestId("conversation-list");
     act(() => {
-      handle.store.setState({ chatRetractions: { changelog: "deleted" } });
+      handle.store.setState({
+        chatRetractions: {
+          changelog: { "host-other": { "user-1": "deleted" } },
+        },
+      });
     });
     expect(
       screen.getByText(

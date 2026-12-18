@@ -2,10 +2,10 @@ import "./chat-tile-queue-edit-stubs";
 import {
   giveReason,
   openTile,
-  publishRecord,
   REASONS,
   resetMigrationReadOnlyTile,
 } from "./chat-tile-migration-read-only-test-support";
+import { emitHostVerdict } from "./chat-tile-migration-reason-harness";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import type { ChatSubscribeClientFrame } from "@traycer/protocol/host/agent/gui/subscribe";
@@ -89,7 +89,7 @@ describe("what a chat with a reason refuses", () => {
       expect(await saveEdit(sendBefore)).toBe(false);
       expect(personWritesSent()).toEqual([]);
 
-      publishRecord("bot", 2);
+      emitHostVerdict({ kind: "bot" }, { kind: "allowed" });
 
       expect(await saveEdit(submitCapture.onSubmitMessage)).toBe(true);
       expect(personWritesSent().map((frame) => frame.kind)).toEqual(["send"]);

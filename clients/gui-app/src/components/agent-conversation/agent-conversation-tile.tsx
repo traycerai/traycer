@@ -41,7 +41,7 @@ import { chatRow, threadParentId } from "@/components/task-bots/chat-rows";
 import { TaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
-import { useEpicChatRetraction } from "@/lib/epic-selectors";
+import { useEpicChatRetractedOnAnyHost } from "@/lib/epic-selectors";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { useCloseCanvasTileWithNestedFocus } from "@/components/epic-canvas/renderers/use-close-canvas-tile-with-nested-focus";
@@ -411,11 +411,12 @@ function mergedPairEvents(
 /**
  * Whether a side of the conversation is gone: its record was retracted while
  * this app knew it, deleted or no longer shared. A chat simply missing from
- * this device's lists is not gone; its messages still show.
+ * this device's lists is not gone; its messages still show. A conversation
+ * names its chats by id alone, so a retraction on any host counts.
  */
 function useConversationSideGone(from: string, to: string): boolean {
-  const fromRetracted = useEpicChatRetraction(from) !== null;
-  const toRetracted = useEpicChatRetraction(to) !== null;
+  const fromRetracted = useEpicChatRetractedOnAnyHost(from);
+  const toRetracted = useEpicChatRetractedOnAnyHost(to);
   return fromRetracted || toRetracted;
 }
 

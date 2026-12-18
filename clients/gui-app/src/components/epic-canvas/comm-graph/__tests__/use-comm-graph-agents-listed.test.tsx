@@ -38,7 +38,7 @@ import {
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import {
   GET_CHAT_RUN_SETTINGS_BATCH_MAX_IDS,
-  type ChatRecordSummaryV17,
+  type CompatibleChatRecordSummary,
 } from "@traycer/protocol/host/epic/chat-records";
 import type { ChatRunSettings } from "@traycer/protocol/persistence/epic/foundation";
 import type { CommGraphAgentNode } from "@/lib/comm-graph/comm-graph-model";
@@ -269,7 +269,7 @@ function listedRow(
   harness: string | null,
   ownerUserId: string,
   hostId: string,
-): ChatRecordSummaryV17 {
+): CompatibleChatRecordSummary {
   return {
     ...chatListRow(chatId, chatId, 1),
     ownerUserId,
@@ -279,7 +279,10 @@ function listedRow(
 }
 
 /** The viewer's `claude` chats `chat-000` upward, on `hostId`. */
-function viewerChats(count: number, hostId: string): ChatRecordSummaryV17[] {
+function viewerChats(
+  count: number,
+  hostId: string,
+): CompatibleChatRecordSummary[] {
   return Array.from({ length: count }, (_unused, index) =>
     listedRow(
       `chat-${String(index).padStart(3, "0")}`,
@@ -290,7 +293,7 @@ function viewerChats(count: number, hostId: string): ChatRecordSummaryV17[] {
   );
 }
 
-async function listRows(rows: ReadonlyArray<ChatRecordSummaryV17>) {
+async function listRows(rows: ReadonlyArray<CompatibleChatRecordSummary>) {
   await act(async () => {
     session.store.getState().applyChatRecords(rows, null);
     await session.flush();
@@ -1118,6 +1121,9 @@ describe("useCommGraphAgents model read", () => {
         kind: "remove",
         epicId: EPIC_ID,
         chatId: "chat-b",
+        ownerUserId: VIEWER,
+        originHostId: HOST_A,
+        ownerEpoch: 0,
         reason: "deleted",
       });
       await session.flush();

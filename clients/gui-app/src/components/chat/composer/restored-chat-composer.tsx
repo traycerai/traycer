@@ -10,13 +10,12 @@ import {
 import { createPortal } from "react-dom";
 import { shallow } from "zustand/shallow";
 import { useStore } from "zustand";
+import type { ChatReadOnlyReason } from "@/components/epic-canvas/renderers/chat-read-only-reason-context";
+import type { ChatAccessVerdict } from "@traycer/protocol/host/agent/gui/chat-subscribe-access-publication";
 import {
-  answersAsAgent,
-  type ChatReadOnlyReason,
-} from "@/components/epic-canvas/renderers/chat-read-only-reason-context";
-import type {
-  ChatSessionState,
-  ChatSessionStoreHandle,
+  effectiveChatAccessVerdict,
+  type ChatSessionState,
+  type ChatSessionStoreHandle,
 } from "@/stores/chats/chat-session-store";
 import {
   ChatAttachmentScopeContext,
@@ -750,32 +749,63 @@ export function RestoredChatLiveVerdict(props: {
 }): ReactNode {
   const { handle, hostId, isCopy, readOnlyReason, messageInput, tile } = props;
   // Another host can show the chat without answering for this local draft.
-  const local = handle.servingHostId === hostId && handle.readOnlyPool !== true;
-  const verdict = useStore(handle.store, (state) => {
-    if (!local) return "pending";
-    if (state.fatalClose !== null) {
-      return state.fatalClose.retryable === true ||
-        state.fatalClose.restartIntent !== undefined
+  const local = handle.servingHostId === hostId;
+  const verdict = useStore(handle.store, (state) =>
+    resolveRestoredChatLiveVerdict(state, {
+      local,
+      isCopy,
+      readOnlyReason,
+      messageInput,
+    }),
+  );
+  return <RestoredChatComposerSnapshot tile={tile} verdict={verdict} />;
+}
+
+function resolveRestoredChatLiveVerdict(
+  state: ChatSessionState,
+  options: {
+    readonly local: boolean;
+    readonly isCopy: boolean;
+    readonly readOnlyReason: ChatReadOnlyReason | null;
+    readonly messageInput: boolean;
+  },
+): "pending" | "writable" | "refused" {
+  const accessVerdict = effectiveChatAccessVerdict(state);
+  if (accessVerdict.kind === "inapplicable") return "refused";
+  if (!options.local) return "pending";
+  if (state.fatalClose !== null) {
+    return state.fatalClose.retryable === true ||
+      state.fatalClose.restartIntent !== undefined
+      ? "pending"
+      : "refused";
+  }
+  if (!hasCurrentSnapshot(state)) return "pending";
+  if (options.isCopy) return "refused";
+  return restoredVerdictForSnapshotAccess(
+    accessVerdict,
+    options.readOnlyReason === null && options.messageInput,
+  );
+}
+
+function restoredVerdictForSnapshotAccess(
+  accessVerdict: ChatAccessVerdict,
+  composerOpen: boolean,
+): "pending" | "writable" | "refused" {
+  switch (accessVerdict.kind) {
+    case "pending":
+    case "unavailable":
+      return "pending";
+    case "allowed":
+      return composerOpen ? "writable" : "refused";
+    case "inapplicable":
+      return "refused";
+    case "refused":
+      return accessVerdict.code === "read-only-pool" ||
+        accessVerdict.code === "updating" ||
+        accessVerdict.code === "unchecked-unreachable"
         ? "pending"
         : "refused";
-    }
-    if (!hasCurrentSnapshot(state)) return "pending";
-    if (state.access === null) return "pending";
-    if (
-      isCopy ||
-      state.access.role !== "owner" ||
-      state.access.ownerUserId !== handle.userId ||
-      !state.access.canAct ||
-      answersAsAgent(state.personWrite)
-    )
-      return "refused";
-    // The task's migration check can finish after the transcript snapshot.
-    // A temporary lock must not consume the draft's single verdict.
-    if (awaitsWriteAnswer(readOnlyReason, state.personWrite === null))
-      return "pending";
-    return readOnlyReason === null && messageInput ? "writable" : "refused";
-  });
-  return <RestoredChatComposerSnapshot tile={tile} verdict={verdict} />;
+  }
 }
 
 function hasCurrentSnapshot(state: ChatSessionState): boolean {
@@ -784,16 +814,6 @@ function hasCurrentSnapshot(state: ChatSessionState): boolean {
     state.snapshotLoaded &&
     state.transcriptBaselineEpoch === state.connectionEpoch
   );
-}
-
-function awaitsWriteAnswer(
-  reason: ChatReadOnlyReason | null,
-  missingAnswer: boolean,
-): boolean {
-  if (typeof reason !== "string") return false;
-  return reason === "unknown" || reason === "unknown-elsewhere"
-    ? missingAnswer
-    : true;
 }
 
 export function ChatComposerInSlot(props: ChatComposerProps): ReactNode {

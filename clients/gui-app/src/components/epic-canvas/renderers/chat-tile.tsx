@@ -1,20 +1,17 @@
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { cn } from "@/lib/utils";
-import { useMaybeEpicStore } from "@/hooks/use-epic-store";
-import { chatPowersNotice } from "@/lib/bots-in-tasks/chat-powers";
 import {
-  chatPowersWithNoTask,
-  readChatPowersForAddress,
-  readChatPowersFacts,
-  statedKindOn,
-  useChatPowersForAddress,
-} from "@/lib/bots-in-tasks/use-chat-powers";
+  chatPowersNotice,
+  conflictChatNotice,
+  unavailableAccessNotice,
+  unconfirmedAccessNotice,
+} from "@/lib/bots-in-tasks/chat-powers";
 import {
   ChatReadOnlyReasonContext,
-  answersAsAgent,
-  chatReadOnlyReasonAnswered,
+  closedInputFromAccessVerdict,
   type ChatReadOnlyReason,
 } from "./chat-read-only-reason-context";
+import type { ChatAccessVerdict } from "@traycer/protocol/host/agent/gui/chat-subscribe-access-publication";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { getEpicSessionHandleHostId } from "@/lib/registries/epic-session-registry";
 import { isTeamSandboxHostDirectoryEntry } from "@traycer-clients/shared/host-client/host-rpc-routing";
@@ -325,6 +322,7 @@ import {
   projectQueueWithPendingCancellations,
   seededWorktreeIntentForDisplay,
   unansweredActionIds,
+  effectiveChatAccessVerdict,
   unconfirmedSendActionIdsOf,
   withdrawnMessageDeliveryId,
   type ChatSessionState,
@@ -680,20 +678,28 @@ const NO_REMOVED_PROFILES: readonly RemovedProviderProfile[] = [];
  * write is refused; the notice in place of the box names the computer.
  */
 function personWriteRefusalNotice(
-  agent: boolean,
+  verdict: ChatAccessVerdict,
   reason: ChatReadOnlyReason | null,
   chatKind: ChatTitleKind,
 ): string | null {
-  if (agent) return AGENT_CHAT_NOTICE;
-  if (reason === null) return null;
-  if (reason === "unknown-elsewhere")
-    return chatPowersNotice("unknown", chatKind);
-  if (reason === "unchecked-elsewhere")
-    return chatPowersNotice("unchecked", chatKind);
-  return chatPowersNotice(
-    typeof reason === "string" ? reason : "older",
-    chatKind,
-  );
+  if (verdict.kind === "allowed") return null;
+  if (verdict.kind === "pending")
+    return "Checking access. Try again in a moment.";
+  if (verdict.kind === "refused" && verdict.code === "agent")
+    return AGENT_CHAT_NOTICE;
+  if (reason !== null) {
+    if (reason === "unchecked" || reason === "unchecked-elsewhere")
+      return chatPowersNotice("unchecked", chatKind);
+    if (reason === "updating" || reason === "set-aside")
+      return chatPowersNotice(reason, chatKind);
+    if (reason === "conflict") return conflictChatNotice(chatKind);
+    if (reason === "access-unconfirmed")
+      return unconfirmedAccessNotice(chatKind);
+    if (reason === "access-unavailable")
+      return unavailableAccessNotice(chatKind);
+    return chatPowersNotice("older", chatKind);
+  }
+  return "You don't have permission to send.";
 }
 
 function tombstonedProfileListProps(list: ProvidersListResponse | undefined): {
@@ -1716,7 +1722,9 @@ function useChatTileSandboxPresentation(input: {
       ) === "none",
     );
   const clickedPoolOwner =
-    handle?.readOnlyPool === true && node.type === "chat"
+    handle?.poolOwnerUserId !== undefined &&
+    handle.poolOwnerUserId !== null &&
+    node.type === "chat"
       ? node.ownerUserId
       : undefined;
   const copyFacts = useChatOwnerCopyFacts(
@@ -2050,19 +2058,65 @@ function SandboxEndActionButtons(props: {
   );
 }
 
+function evictedSendAccessDisposition(
+  verdict: ChatAccessVerdict,
+): "allow" | "wait" | "refuse" {
+  if (verdict.kind === "allowed") return "allow";
+  if (
+    verdict.kind === "pending" ||
+    verdict.kind === "unavailable" ||
+    verdict.kind === "inapplicable" ||
+    verdict.code === "read-only-pool" ||
+    verdict.code === "updating"
+  ) {
+    return "wait";
+  }
+  return "refuse";
+}
+
 interface ChatTileAccessFlags {
   readonly isOwner: boolean;
   readonly isViewer: boolean;
 }
 
-function chatTileAccessFlags(
-  access: ChatSessionState["access"],
-): ChatTileAccessFlags {
-  const isOwner = access?.role === "owner";
+function chatTileAccessFlags(verdict: ChatAccessVerdict): ChatTileAccessFlags {
+  const isViewer =
+    verdict.kind === "inapplicable" ||
+    (verdict.kind === "refused" &&
+      (verdict.code === "not-owner" ||
+        verdict.code === "task-denied" ||
+        verdict.code === "not-live-owner" ||
+        verdict.code === "read-only-pool"));
   return {
-    isOwner,
-    isViewer: access !== null && !isOwner,
+    isOwner: verdict.kind === "allowed",
+    isViewer,
   };
+}
+
+/**
+ * Whether the signed-in owner may still stop turns, answer approvals, or
+ * cancel/reorder queued items even when person writes (`messageInput`) are
+ * closed by the verdict. Ownership refusals, pending, inapplicable, and
+ * unavailable states still refuse every owner control.
+ */
+function ownerMayControlChat(verdict: ChatAccessVerdict): boolean {
+  if (verdict.kind === "allowed") return true;
+  if (verdict.kind !== "refused") return false;
+  switch (verdict.code) {
+    case "agent":
+    case "updating":
+    case "unchecked-team":
+    case "unchecked-unreachable":
+    case "unchecked-no-evidence":
+    case "set-aside":
+    case "conflict":
+      return true;
+    case "not-owner":
+    case "task-denied":
+    case "not-live-owner":
+    case "read-only-pool":
+      return false;
+  }
 }
 
 interface BackgroundClickTarget {
@@ -3835,13 +3889,19 @@ function waitsForOpeningSend(
   opening: ChatTileOpening | null,
   session: Pick<
     ChatSessionState,
-    "snapshotLoaded" | "queue" | "messageDelivery" | "access" | "fatalClose"
+    | "snapshotLoaded"
+    | "queue"
+    | "messageDelivery"
+    | "accessVerdict"
+    | "accessVerdictEpoch"
+    | "connectionEpoch"
+    | "fatalClose"
   >,
 ): boolean {
   if (opening === null || session.fatalClose !== null) return false;
   if (!session.snapshotLoaded) return true;
   return (
-    session.access?.canAct === true &&
+    effectiveChatAccessVerdict(session).kind === "allowed" &&
     session.queue.status !== "paused" &&
     withdrawnMessageDeliveryId(session.messageDelivery) === null &&
     (opening.awaitingDispatch || opening.rows.followUps.length > 0)
@@ -3926,122 +3986,49 @@ function useChatTileSessionViewModel(
   // and switches in place when the record is labelled. A chat of
   // the same id on another host is not this chat.
   const laneHostId = useEpicSessionHostId();
-  // What the chat's own host says of a person's write, on its stream: it wins
-  // over the task's view of the chat, short of set aside. `null` while that
-  // host has not said.
-  const personWrite = useStore(handle.store, (s) => s.personWrite);
-  const recordStatesAgent = useMaybeEpicStore(
-    (state) =>
-      statedKindOn(
-        state,
-        { chatId: node.id, hostId: chatHostId, ownerUserId: sourceOwnerUserId },
-        laneHostId,
-      ) === "agent",
-    false,
-  );
-  const statedAgent = recordStatesAgent || answersAsAgent(personWrite);
-  // The same, read from the record at the moment of a dispatch: what every
-  // person's write checks, so a dialog armed before the label cannot send.
   const openEpic = useMaybeOpenEpicHandle();
-  const statedAgentNow = useCallback(
-    (): boolean =>
-      answersAsAgent(handle.store.getState().personWrite) ||
-      (openEpic !== null &&
-        statedKindOn(
-          openEpic.store.getState(),
-          {
-            chatId: node.id,
-            hostId: chatHostId,
-            ownerUserId: sourceOwnerUserId,
-          },
-          laneHostId,
-        ) === "agent"),
-    [chatHostId, handle, laneHostId, node.id, openEpic, sourceOwnerUserId],
-  );
-  // A chat with a reason, or one its own host has not said is open, takes no
-  // person's message either, read the same two ways and closed at the same
-  // points. A stated kind never carries one.
-  const migrationPowers = useChatPowersForAddress({
-    chatId: node.id,
-    hostId: chatHostId,
-    ownerUserId: sourceOwnerUserId,
-  });
-  const mayActOnChat = useStore(
-    handle.store,
-    (s) => handle.readOnlyPool !== true && s.access?.canAct === true,
-  );
-  const readOnlyReason = useMemo(
+  const accessVerdict = useStore(handle.store, effectiveChatAccessVerdict);
+  const closedInput = useMemo(
     () =>
-      chatReadOnlyReasonAnswered(migrationPowers, personWrite, {
-        live: props.isLiveSession,
-        mayAct: mayActOnChat,
+      closedInputFromAccessVerdict(accessVerdict, {
         hostId: chatHostId,
         onLaneHost: chatHostId === laneHostId,
       }),
-    [
-      chatHostId,
-      laneHostId,
-      mayActOnChat,
-      migrationPowers,
-      personWrite,
-      props.isLiveSession,
-    ],
+    [accessVerdict, chatHostId, laneHostId],
   );
-  const inputClosed = statedAgent || readOnlyReason !== null;
-  const migrationPowersNow = useCallback(
-    () =>
-      openEpic === null
-        ? chatPowersWithNoTask(
-            node.id,
-            chatHostId,
-            readChatPowersFacts(node.id, chatHostId, null),
-          )
-        : readChatPowersForAddress(openEpic, {
-            chatId: node.id,
-            hostId: chatHostId,
-            ownerUserId: sourceOwnerUserId,
-          }),
-    [chatHostId, node.id, openEpic, sourceOwnerUserId],
-  );
-  const readOnlyReasonNow = useCallback(
-    () =>
-      chatReadOnlyReasonAnswered(
-        migrationPowersNow(),
-        handle.store.getState().personWrite,
-        {
-          live: props.isLiveSession,
-          mayAct:
-            handle.readOnlyPool !== true &&
-            handle.store.getState().access?.canAct === true,
-          hostId: chatHostId,
-          onLaneHost:
-            openEpic !== null &&
-            chatHostId === getEpicSessionHandleHostId(openEpic),
-        },
-      ),
-    [chatHostId, handle, migrationPowersNow, openEpic, props.isLiveSession],
-  );
-  const inputClosedNow = useCallback(
+  const readOnlyReason = closedInput.reason;
+  const inputClosed = closedInput.closed;
+  const closedInputNow = useCallback(() => {
+    const verdictNow = effectiveChatAccessVerdict(handle.store.getState());
+    return {
+      verdict: verdictNow,
+      decision: closedInputFromAccessVerdict(verdictNow, {
+        hostId: chatHostId,
+        onLaneHost:
+          openEpic !== null &&
+          chatHostId === getEpicSessionHandleHostId(openEpic),
+      }),
+    };
+  }, [chatHostId, handle, openEpic]);
+  const personWriteBlockedNow = useCallback(
     (): boolean =>
-      statedAgentNow() ||
-      migrationPowersNow() === "set-aside" ||
-      readOnlyReasonNow() !== null,
-    [statedAgentNow, migrationPowersNow, readOnlyReasonNow],
+      effectiveChatAccessVerdict(handle.store.getState()).kind !== "allowed",
+    [handle],
   );
-  const personWriteRefusal = useCallback(
-    (): string | null =>
-      personWriteRefusalNotice(statedAgentNow(), readOnlyReasonNow(), chatKind),
-    [statedAgentNow, readOnlyReasonNow, chatKind],
-  );
-  // The same sentence as the chat renders now, for the controls that restore
-  // a checkpoint or revert files: closed with it while the chat takes no
-  // person's write, a set-aside one included.
+  const personWriteRefusal = useCallback((): string | null => {
+    const current = closedInputNow();
+    return personWriteRefusalNotice(
+      current.verdict,
+      current.decision.reason,
+      chatKind,
+    );
+  }, [closedInputNow, chatKind]);
   const restoreReadOnlyNotice = useMemo(
     () =>
-      migrationPowers === "set-aside"
-        ? chatPowersNotice("set-aside", chatKind)
-        : personWriteRefusalNotice(statedAgent, readOnlyReason, chatKind),
-    [chatKind, migrationPowers, readOnlyReason, statedAgent],
+      inputClosed
+        ? personWriteRefusalNotice(accessVerdict, readOnlyReason, chatKind)
+        : null,
+    [accessVerdict, chatKind, inputClosed, readOnlyReason],
   );
   // Surface visibility for the stream-flush coordinator's tiered flush rate:
   // on screen = the pane is shown AND this tab is the pane's front tab. Pane
@@ -4205,6 +4192,7 @@ function useChatTileSessionViewModel(
     handle.store,
     useShallow((s) => ({
       connectionStatus: s.connectionStatus,
+      connectionEpoch: s.connectionEpoch,
       fatalClose: s.fatalClose,
       snapshotLoaded: s.snapshotLoaded,
       // Written only while `snapshotLoaded` is false and cleared by the
@@ -4212,6 +4200,8 @@ function useChatTileSessionViewModel(
       preSnapshotRetries: s.preSnapshotRetries,
       chat: s.chat,
       access: s.access,
+      accessVerdict: s.accessVerdict,
+      accessVerdictEpoch: s.accessVerdictEpoch,
       queue: s.queue,
       messageDelivery: s.messageDelivery,
       runStatus: s.runStatus,
@@ -4279,7 +4269,7 @@ function useChatTileSessionViewModel(
       (opening.awaitingDispatch &&
         state.queue.status !== "paused" &&
         state.messageDelivery === null &&
-        state.access?.canAct === true));
+        effectiveChatAccessVerdict(state).kind === "allowed"));
   const transcript = useStore(
     surfaceView.store,
     useShallow(selectTranscriptFields),
@@ -4731,6 +4721,7 @@ function useChatTileSessionViewModel(
   const initialPermissionMode = useEpicChatInitialPermissionMode(
     currentEpicId,
     state.chat?.userId ?? null,
+    chatHostId,
     node.id,
   );
   const {
@@ -4782,8 +4773,11 @@ function useChatTileSessionViewModel(
     ChatSandboxFooterBlocksComposerContext,
   );
   const composerTakesRestore = useCallback(
-    () => !sandboxFooterBlocksComposer && !inputClosed && !inputClosedNow(),
-    [inputClosed, inputClosedNow, sandboxFooterBlocksComposer],
+    () =>
+      !sandboxFooterBlocksComposer &&
+      !inputClosed &&
+      !closedInputNow().decision.closed,
+    [closedInputNow, inputClosed, sandboxFooterBlocksComposer],
   );
   // The one slot every restorer below writes: the one this tile's composer
   // writes, a restored editor's included.
@@ -4854,13 +4848,12 @@ function useChatTileSessionViewModel(
   // read-only. During the optimistic create-flow window `access` is null
   // (unknown) - the creator owns the chat, so we must not flash a viewer banner
   // then; the real snapshot resolves the role.
-  const readOnlyPool = handle.readOnlyPool === true;
-  const accessFlags = readOnlyPool
-    ? { isOwner: false, isViewer: true }
-    : chatTileAccessFlags(state.access);
+  const isPoolAtRest =
+    accessVerdict.kind === "refused" && accessVerdict.code === "read-only-pool";
+  const accessFlags = chatTileAccessFlags(accessVerdict);
   const canAct = chatTileCanAct(
     state.connectionStatus,
-    !readOnlyPool && state.access?.canAct === true,
+    handle.servingHostId !== POOL_HOST_ID && ownerMayControlChat(accessVerdict),
     profile !== null,
   );
   const stopPending = Object.values(state.pendingActions).some(
@@ -4876,8 +4869,8 @@ function useChatTileSessionViewModel(
   const stopDisabled = turnStopBusy || (!canAct && !drawsOpening);
   const sessionChatActions = useChatActions(handle);
   const chatActions = useMemo(
-    () => refusingPersonWrites(sessionChatActions, inputClosedNow),
-    [sessionChatActions, inputClosedNow],
+    () => refusingPersonWrites(sessionChatActions, personWriteBlockedNow),
+    [sessionChatActions, personWriteBlockedNow],
   );
   // Restore bytes on the chat's own host. Only that host can tell whether
   // the original hold still belongs to the repaired message.
@@ -5724,6 +5717,7 @@ function useChatTileSessionViewModel(
   const recordedStarter = useEpicChatStarter(
     currentEpicId,
     state.chat?.userId ?? null,
+    chatHostId,
     node.id,
   );
   const teamEnvironments = useEnvironmentListQuery(isAtRest);
@@ -5740,8 +5734,9 @@ function useChatTileSessionViewModel(
     recordedStarter === profile?.userId;
   const canParkCreatorMessage =
     isAtRest &&
+    !inputClosed &&
     profile !== null &&
-    (!readOnlyPool ||
+    (!isPoolAtRest ||
       (props.restingSandbox?.configuration.kind === "team" &&
         handle.poolOwnerUserId !== undefined &&
         handle.poolOwnerUserId === state.chat?.userId &&
@@ -5763,11 +5758,10 @@ function useChatTileSessionViewModel(
         waitsForOpeningSend(opening, handle.store.getState())
       )
         return queueOpeningFollowUp(openingChat, input);
-      if (
-        handle.store.getState().access?.role !== "owner" &&
-        !canParkCreatorMessage
-      )
+      const liveVerdict = effectiveChatAccessVerdict(handle.store.getState());
+      if (liveVerdict.kind !== "allowed" && !canParkCreatorMessage) {
         return false;
+      }
       if (activeEditingQueueItemId !== null) {
         const editSessionId = uiState.queueEditSessionId;
         const messageId = activeEditingMessageId;
@@ -5872,16 +5866,18 @@ function useChatTileSessionViewModel(
   );
   // A host snapshot, not the at-rest hint, decides whether locally captured messages go.
   useEffect(() => {
-    if (evictedSend === null || !evictedSend.ready) return;
     if (
+      evictedSend === null ||
+      !evictedSend.ready ||
       evictedSend.served ||
       !state.snapshotLoaded ||
       state.connectionStatus !== "open" ||
       handle.userId !== profile?.userId
     )
       return;
-    if (!canAct) {
-      if (state.access?.role !== "viewer") return;
+    const disposition = evictedSendAccessDisposition(accessVerdict);
+    if (disposition === "wait") return;
+    if (disposition === "refuse") {
       for (;;) {
         const refused = evictedSend.take().at(0);
         if (refused === undefined) break;
@@ -5889,6 +5885,7 @@ function useChatTileSessionViewModel(
       }
       return;
     }
+    if (!canAct) return;
     for (;;) {
       const send = evictedSend.take().at(0);
       if (send === undefined) break;
@@ -5908,13 +5905,13 @@ function useChatTileSessionViewModel(
     }
   }, [
     evictedSend,
+    accessVerdict,
     canAct,
     submitLiveMessage,
     handle.userId,
     profile?.userId,
     state.snapshotLoaded,
     state.connectionStatus,
-    state.access?.role,
   ]);
   useEvictedSendAckRefusals(handle, evictedSend?.refuse ?? null);
   // `/btw` / `/side`: fork this chat and ask there, in a bot's or a thread's
@@ -6073,14 +6070,15 @@ function useChatTileSessionViewModel(
   // reading the stores imperatively is the point, not a shortcut.
   const nextStepSendRefusal = useCallback((): string | null => {
     const live = handle.store.getState();
+    const liveVerdict = effectiveChatAccessVerdict(live);
     if (
       !chatTileCanAct(
         live.connectionStatus,
-        live.access?.canAct === true,
+        liveVerdict.kind === "allowed",
         useAuthStore.getState().profile !== null,
       )
     ) {
-      return "You don't have permission to send.";
+      return personWriteRefusal() ?? "You don't have permission to send.";
     }
     const liveStopPending = Object.values(live.pendingActions).some(
       (action) => action.action === "stop",
@@ -6101,7 +6099,7 @@ function useChatTileSessionViewModel(
       return "Resolve the pending approval before sending.";
     }
     return null;
-  }, [handle.store]);
+  }, [handle.store, personWriteRefusal]);
   const sendNextStep = useCallback(
     (option: TraycerNextStepOption): boolean => {
       if (!canSendNextStep) return false;
@@ -6458,29 +6456,49 @@ function useChatTileSessionViewModel(
     [state.snapshotLoaded, drawsOpening],
   );
 
+  const retryAccessFromUser = useCallback(() => {
+    handle.store.getState().retryKeepingTranscript();
+  }, [handle.store]);
+  const accessPending =
+    state.snapshotLoaded &&
+    state.connectionStatus === "open" &&
+    accessVerdict.kind === "pending";
+  const restingViewer =
+    isAtRest &&
+    accessVerdict.kind === "pending" &&
+    state.snapshotLoaded &&
+    profile !== null;
+  const sandboxesReadOnly = !ownerMayControlChat(accessVerdict);
   const lowerAccess = useMemo(
     () => ({
       ownerHostId: props.ownerHostId,
       ownerUserId: sourceOwnerUserId,
-      isCopy: isCopy || readOnlyPool,
-      isViewer: accessFlags.isViewer && !canParkCreatorMessage,
-      sandboxesReadOnly: accessFlags.isViewer,
+      isCopy: isCopy || isPoolAtRest,
+      isViewer:
+        (accessFlags.isViewer || restingViewer) && !canParkCreatorMessage,
+      sandboxesReadOnly,
       canAct,
       readOnlyNotice: props.readOnlyNotice,
       messageInput: !inputClosed,
+      accessPending,
+      onRetryAccess: retryAccessFromUser,
       restingSandbox: props.restingSandbox,
       parksEvictedSend: evictedSend?.parks,
     }),
     [
       isCopy,
-      readOnlyPool,
+      isPoolAtRest,
       accessFlags.isViewer,
+      restingViewer,
+      sandboxesReadOnly,
       canParkCreatorMessage,
       canAct,
       props.ownerHostId,
       sourceOwnerUserId,
       props.readOnlyNotice,
       inputClosed,
+      accessPending,
+      retryAccessFromUser,
       props.restingSandbox,
       evictedSend?.parks,
     ],
@@ -6916,22 +6934,22 @@ function useChatTileSessionViewModel(
       open: teardownDialog !== null,
       choice: teardownDialog?.choice ?? "submit",
       holders: teardownDialog?.holders ?? [],
-      immediateDisabled: !canAct || profile === null,
+      immediateDisabled: (!canAct && !inputClosed) || profile === null,
       refusalReason: teardownSendRefusalReason(canAct, profile !== null),
       onImmediate: () => {
-        if (!canAct) {
-          toast("You don't have permission to send.");
-          return;
-        }
         if (profile === null) {
           toast("Sign in to send this message.");
           return;
         }
-        // Labelled an agent's chat while the dialog sat open: it takes no
-        // person's message, and is answered as a lost permission is above.
-        const agentRefusal = personWriteRefusal();
-        if (agentRefusal !== null) {
-          toast(agentRefusal);
+        // Labelled an agent's chat or closed by a verdict while the dialog sat
+        // open: it takes no person's message and says why.
+        const writeRefusal = personWriteRefusal();
+        if (writeRefusal !== null) {
+          toast(writeRefusal);
+          return;
+        }
+        if (!canAct) {
+          toast("You don't have permission to send.");
           return;
         }
         // The armed path's OWN eligibility, re-read from live state: a
