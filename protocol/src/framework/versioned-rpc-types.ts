@@ -127,7 +127,7 @@ export const RPC_ERROR_CODES = [
   // be read safely. Distinct from FORBIDDEN: the caller may hold editor access
   // while the document itself is intentionally read-only.
   "E_EPIC_READ_ONLY",
-  // `environment.host.bind` refused: a live bot of the host's current
+  // Host binding refused: a live bot of the host's current
   // environment is bound to it, and a host belongs to exactly one
   // environment. Same additive degrade story as E_INVALID_ARGUMENT.
   "E_HOST_HAS_BOTS_OF_ANOTHER_ENVIRONMENT",
