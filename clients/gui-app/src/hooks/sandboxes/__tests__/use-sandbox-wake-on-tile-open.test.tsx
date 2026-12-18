@@ -4,9 +4,8 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
-import { ACQUISITION_TIMEOUT_MS } from "@traycer-clients/shared/auth/google-token-exchange";
 import {
-  SANDBOX_CONTROL_FETCH_TIMEOUT_MS,
+  SANDBOX_LIST_READ_LIMIT_MS,
   type SandboxListFetchResult,
 } from "@traycer-clients/shared/host-client/sandbox-control";
 import {
@@ -707,10 +706,8 @@ describe("useSandboxWakeForOpenedTile", () => {
       await act(async () => {
         await vi.advanceTimersByTimeAsync(7_000);
       });
-      const readLimitMs =
-        ACQUISITION_TIMEOUT_MS + SANDBOX_CONTROL_FETCH_TIMEOUT_MS;
       await act(async () => {
-        await vi.advanceTimersByTimeAsync(readLimitMs - 1);
+        await vi.advanceTimersByTimeAsync(SANDBOX_LIST_READ_LIMIT_MS - 1);
       });
       expect(mocks.toastError).not.toHaveBeenCalled();
       await act(async () => {

@@ -3,13 +3,12 @@ import {
   type QueryClient,
 } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { ACQUISITION_TIMEOUT_MS } from "@traycer-clients/shared/auth/google-token-exchange";
 import {
   ensureSandboxAwake,
   sandboxCapacityWait,
   isSandboxAsleep,
   isSandboxFrozenInEffect,
-  SANDBOX_CONTROL_FETCH_TIMEOUT_MS,
+  SANDBOX_LIST_READ_LIMIT_MS,
   SANDBOX_OUT_OF_CREDITS,
   sandboxWakeRefusalMessage,
   type SandboxWakeBudget,
@@ -356,16 +355,9 @@ async function runSharedWake(call: SharedWakeCall): Promise<SandboxWakeRun> {
 }
 
 /**
- * The longest a list read can take: the desktop's proxy token step, then the
- * request's own limit.
- */
-const LIST_READ_LIMIT_MS =
-  ACQUISITION_TIMEOUT_MS + SANDBOX_CONTROL_FETCH_TIMEOUT_MS;
-
-/**
  * Whether the list showed a capacity wait when the wake ended. A read still
  * out then decides by its answer; one that has not answered within
- * {@link LIST_READ_LIMIT_MS} counts as failed.
+ * {@link SANDBOX_LIST_READ_LIMIT_MS} counts as failed.
  */
 async function waitListedAtEnd(
   observed: WakeListObservation,
@@ -373,7 +365,7 @@ async function waitListedAtEnd(
   const answered = await new Promise<boolean>((resolve) => {
     const timer = setTimeout(() => {
       resolve(false);
-    }, LIST_READ_LIMIT_MS);
+    }, SANDBOX_LIST_READ_LIMIT_MS);
     void observed.lastRead.then(() => {
       clearTimeout(timer);
       resolve(true);

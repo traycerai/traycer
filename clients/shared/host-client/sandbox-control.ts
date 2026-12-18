@@ -52,6 +52,7 @@ import type {
   HostVersionPolicyResult,
   UpdateHostVersionPolicyInput,
 } from "./host-version-policy-fetcher";
+import { ACQUISITION_TIMEOUT_MS } from "../auth/google-token-exchange";
 import { composeRequestAbort, untilAborted } from "../auth/request-abort";
 
 /**
@@ -69,6 +70,14 @@ import { composeRequestAbort, untilAborted } from "../auth/request-abort";
 
 /** Per-request budget of the reads. */
 export const SANDBOX_CONTROL_FETCH_TIMEOUT_MS = 10_000;
+
+/**
+ * The longest a list read can take: the proxy token step a request may take
+ * first, then the request's own budget. It holds where each step's fetch
+ * honours its abort signal.
+ */
+export const SANDBOX_LIST_READ_LIMIT_MS =
+  ACQUISITION_TIMEOUT_MS + SANDBOX_CONTROL_FETCH_TIMEOUT_MS;
 
 /**
  * A create waits for the provider's capacity, its boot and the boot-token
