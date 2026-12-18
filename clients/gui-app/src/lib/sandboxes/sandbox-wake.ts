@@ -157,11 +157,11 @@ async function wakeSandboxHost(
   origin: WakeOrigin & { readonly gesture: SandboxVerbGesture | null },
   observed: { capacityWaitListed: boolean },
 ): Promise<SandboxWakeOutcome> {
-  // Whether the last row this wake read showed a capacity wait.
+  // Whether this wake's last list read showed a capacity wait. A read that
+  // failed (`undefined`) showed none.
   const note = (row: SandboxSummary | null | undefined): void => {
-    if (row === undefined) return;
     observed.capacityWaitListed =
-      row !== null && sandboxCapacityWait(row) !== null;
+      row !== undefined && row !== null && sandboxCapacityWait(row) !== null;
   };
   const first = await readSandboxFacts(auth, hostId, origin.current);
   // The directory already said this host is a sandbox, so a failed first
@@ -293,7 +293,7 @@ async function runSharedWake(call: SharedWakeCall): Promise<SandboxWakeRun> {
     if (joined.kind === "joined") return joined.run;
     return runSharedWake({
       ...call,
-      afterTermsRefusal: joined.afterTermsRefusal,
+      afterTermsRefusal: call.afterTermsRefusal || joined.afterTermsRefusal,
     });
   }
   const observed = { capacityWaitListed: false };

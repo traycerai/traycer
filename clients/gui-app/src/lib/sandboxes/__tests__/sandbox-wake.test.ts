@@ -70,6 +70,7 @@ import { sandboxMutationKeys } from "@/lib/query-keys";
 import {
   startSandboxWake,
   wakeSandboxOnPick,
+  wakeSandboxOnPickWithNotice,
   wakeSandboxOnPickWithOutcome,
 } from "@/lib/sandboxes/sandbox-wake";
 import { authQueryKeys } from "@/lib/query-keys";
@@ -850,6 +851,59 @@ describe("wakeSandboxOnPick picker wake terms", () => {
     ]);
   });
 
+  it("reports a stale offer's refusal once when the second pick next joined a Pool start that then ended", async () => {
+    const { binding, pick, answerFirstRead } = stalePick();
+    const poolRead = deferred<SandboxListFetchResult>();
+    binding.auth.listSandboxes.mockImplementationOnce(() => poolRead.promise);
+    const entry = sandboxHostEntry(HOST_ID, { id: "team_1", name: "Acme" });
+    if (entry.sandbox === null)
+      throw new Error("Expected a sandbox directory row");
+    const suspendedEntry = {
+      ...entry,
+      sandbox: { ...entry.sandbox, state: "suspended" as const },
+    };
+    let poolCurrent = true;
+
+    const first = wakeSandboxOnPickWithOutcome(pick, "open-terminal");
+    await vi.advanceTimersByTimeAsync(0);
+    // The Pool start joins the first pick; it has no offer of its own.
+    const pool = wakeSandboxOnPickWithNotice(
+      suspendedEntry,
+      sandboxSummaryFixture({
+        id: "sbx_1",
+        hostId: HOST_ID,
+        state: "suspended",
+      }),
+      (show) => show(),
+      () => poolCurrent,
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    const second = wakeSandboxOnPickWithOutcome(pick, "open-terminal");
+    await vi.advanceTimersByTimeAsync(0);
+    // The first pick's terms refuse the wake. The Pool start wakes for itself,
+    // and the second pick joins that wake.
+    await answerFirstRead();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(2);
+    // The Pool start's own guard ends while its first read is out.
+    poolCurrent = false;
+    poolRead.resolve(
+      await listOf({
+        state: "suspended",
+        priceMcPerHour: { awakeMc: 150, suspendedMc: 4, stoppedMc: 2 },
+      })(),
+    );
+    await settleWake();
+
+    expect(await first).toEqual(TERMS_CHANGED);
+    expect(await second).toEqual(TERMS_CHANGED);
+    expect(await pool).toBeNull();
+    expect(binding.auth.runSandboxVerb).not.toHaveBeenCalled();
+    expect(mocks.toastError.mock.calls).toEqual([
+      ["Couldn't wake this sandbox", { description: "Try again in a moment." }],
+    ]);
+  });
+
   it("sends the verb when the pick's wake terms still match the live row", async () => {
     const binding = createFakeSandboxBinding();
     mocks.binding = binding;
@@ -1286,9 +1340,6 @@ describe("startSandboxWake joins only a wake that can still answer for it", () =
       .mockReturnValueOnce(held.promise)
       .mockResolvedValueOnce(refusal(402, "insufficient_credit"))
       .mockReturnValue(held.promise);
-    onTestFinished(() => {
-      held.resolve({ kind: "ok", settled: false, state: "starting" });
-    });
     scriptRows(binding, [resting]);
     const live = liveBinding();
     const tab = {
@@ -1297,10 +1348,20 @@ describe("startSandboxWake joins only a wake that can still answer for it", () =
       automaticTileOpen: true as const,
     };
 
-    void startSandboxWake(queryClient, tab, HOST_ID, "open-terminal");
+    const firstTab = startSandboxWake(
+      queryClient,
+      tab,
+      HOST_ID,
+      "open-terminal",
+    );
     await vi.advanceTimersByTimeAsync(0);
     await startSandboxWake(queryClient, live, HOST_ID, "send");
-    void startSandboxWake(queryClient, tab, HOST_ID, "open-terminal");
+    const secondTab = startSandboxWake(
+      queryClient,
+      tab,
+      HOST_ID,
+      "open-terminal",
+    );
     await vi.advanceTimersByTimeAsync(0);
 
     expect(binding.auth.runSandboxVerb.mock.calls).toEqual([
@@ -1312,6 +1373,13 @@ describe("startSandboxWake joins only a wake that can still answer for it", () =
         WAKE_BUDGET_MS,
       ],
     ]);
+    // The held request answers and the sandbox is up: both tab opens end
+    // here, leaving no wake for the next test to join.
+    scriptRows(binding, [awakeB]);
+    held.resolve({ kind: "ok", settled: false, state: "starting" });
+    await settleWake();
+    expect(await firstTab).toEqual({ kind: "awake" });
+    expect(await secondTab).toEqual({ kind: "awake" });
   });
 });
 
