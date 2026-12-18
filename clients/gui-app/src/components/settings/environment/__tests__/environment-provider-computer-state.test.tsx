@@ -27,6 +27,7 @@ import {
   mountTeamPageThroughBoundary,
   mountVerifiedTeamProvidersPage,
   personalPoolSource,
+  registerBorrowableRemoteSession,
   teamAwaitLoginSignInRequestAnswer,
   teamLoginStartedAnswer,
   teamProfileRecord,
@@ -161,6 +162,10 @@ async function mountEnvironmentWith(
   };
   negotiateMethods(methods);
   negotiateMethodsOn(reachableHost.hostId, methods);
+  // host-a is a remote directory row. It is readable without a new dial only
+  // when a borrowable session is already open, which is what shows Refresh
+  // and the version menu.
+  registerBorrowableRemoteSession(reachableHost.hostId);
   await admit();
   render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
   return harness;
@@ -664,6 +669,7 @@ describe("Profiles & Limits scopes config and rate limits to the selected profil
       "providers.list": { major: 10, minor: 20 },
       "host.getRateLimitUsage": { major: 6, minor: 1 },
     });
+    registerBorrowableRemoteSession(reachableHost.hostId);
     await admit();
     render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
@@ -748,18 +754,20 @@ describe("Profiles & Limits scopes config and rate limits to the selected profil
       ],
       "viewer",
       {
-        "host.getRateLimitUsage": (params: unknown) => {
-          const profileId =
-            typeof params === "object" &&
-            params !== null &&
-            "profileId" in params &&
-            typeof params.profileId === "string"
-              ? params.profileId
-              : null;
-          return claudeRateLimitAnswer(profileId === "team-b" ? 41 : 88);
+        extraHandlers: {
+          "host.getRateLimitUsage": (params: unknown) => {
+            const profileId =
+              typeof params === "object" &&
+              params !== null &&
+              "profileId" in params &&
+              typeof params.profileId === "string"
+                ? params.profileId
+                : null;
+            return claudeRateLimitAnswer(profileId === "team-b" ? 41 : 88);
+          },
         },
+        listVersion: { major: 10, minor: 20 },
       },
-      { major: 10, minor: 20 },
     );
 
     const panel = await screen.findByRole("tabpanel");

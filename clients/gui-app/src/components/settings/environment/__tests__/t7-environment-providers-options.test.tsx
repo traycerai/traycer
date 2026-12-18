@@ -21,13 +21,18 @@ import { cloudProviderKeyKeys } from "@/lib/query-keys/cloud-provider-key-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { configurationPackValueSchema } from "@/hooks/environment/team/configuration-item-values";
 import { jsonEnvironmentAnswer } from "../../../../../__tests__/create-fake-runner-host";
-import { reachableHost } from "./mcp-skills-test-support";
+import {
+  negotiateMethodsOn,
+  providerState,
+  reachableHost,
+} from "./mcp-skills-test-support";
 import {
   admitCurrentUserToTeamWindow,
   configurationItem,
   hostIdsOf,
   mountSignedInTeamPage,
   poolSource,
+  registerBorrowableRemoteSession,
   requireTeamEnvironmentAuthnBinding,
   requireTeamHostClient,
   resetTeamPageHarness,
@@ -338,7 +343,14 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
     );
 
     const zeroHostHarness = await mountProvidersPage({
-      items: () => [],
+      items: () => [
+        configurationItem({
+          kind: "pack_policy",
+          key: "claude",
+          value: { pinnedVersion: "2.1.0", autoDownload: true },
+          revision: 4,
+        }),
+      ],
       extraHandlers: {
         "environment.host.list": () => ({ hosts: [] }),
         "environment.configuration.items.put": () => ({
@@ -371,22 +383,17 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
       screen.getByRole("switch", { name: "Download updates automatically" }),
     ).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Add custom path" })).toBeNull();
+    expect(within(managed).getByText("2.1.0")).toBeTruthy();
     expect(
       screen.queryByRole("button", { name: "claude CLI version" }),
     ).toBeNull();
-    const pinnedInput = within(managed).getByLabelText("claude pinned version");
-    await userEvent.type(pinnedInput, "2.1.0");
-    await userEvent.click(within(managed).getByRole("button", { name: "Save" }));
+    await userEvent.click(
+      screen.getByRole("switch", { name: "Download updates automatically" }),
+    );
     await waitFor(() => {
-      expect(
-        zeroHostHarness.paramsOf("environment.configuration.items.put"),
-      ).toContainEqual(
-        expect.objectContaining({
-          kind: "pack_policy",
-          key: "claude",
-          value: { pinnedVersion: "2.1.0", autoDownload: true },
-        }),
-      );
+      expect(packPutValues(zeroHostHarness)).toEqual([
+        { pinnedVersion: "2.1.0", autoDownload: false },
+      ]);
     });
 
     // Shared-pack Differs on: cli_path on traycer surfaces on OpenRouter because both share pack "opencode".
@@ -453,10 +460,49 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
       }),
     ];
     let revisionSeq = 3;
+    const installed = (
+      version: string,
+      current: boolean,
+    ): {
+      readonly version: string;
+      readonly sizeBytes: number;
+      readonly certification: "eligible";
+      readonly recommended: false;
+      readonly current: boolean;
+      readonly installState: { readonly status: "installed" };
+    } => ({
+      version,
+      sizeBytes: 1,
+      certification: "eligible",
+      recommended: false,
+      current,
+      installState: { status: "installed" },
+    });
     const harness = await mountProvidersPage({
       items: () => items,
       extraHandlers: {
-        "environment.host.list": () => ({ hosts: [] }),
+        "environment.host.list": () => ({ hosts: [reachableHost] }),
+        "providers.list": () => ({
+          providers: [
+            {
+              ...providerState("claude-code", null),
+              packId: "claude",
+              managedVersions: {
+                autoDownload: false,
+                pinnedVersion: "9.0.0",
+                updateAvailable: null,
+                sharedWithProviders: [],
+                totalSizeBytes: null,
+                available: [
+                  installed("1.2.0", false),
+                  installed("9.0.0", true),
+                  installed("3.0.0", false),
+                ],
+              },
+            },
+          ],
+          native: null,
+        }),
         "environment.configuration.items.put": (raw) => {
           const put = environmentConfigurationItemPutRequestSchema.parse(raw);
           revisionSeq += 1;
@@ -476,6 +522,14 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
         },
       },
     });
+    negotiateMethodsOn(reachableHost.hostId, {
+      "providers.list": { major: 10, minor: 20 },
+      "providers.installPackVersion": { major: 1, minor: 0 },
+      "providers.removePackVersion": { major: 1, minor: 0 },
+      "providers.usePackVersion": { major: 1, minor: 2 },
+      "providers.setPackPolicy": { major: 1, minor: 1 },
+    });
+    registerBorrowableRemoteSession(reachableHost.hostId);
 
     render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
     await waitFor(() => {
@@ -503,13 +557,30 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
     });
     expect(updatesSwitch.getAttribute("aria-checked")).toBe("false");
     expect(updatesSwitch.hasAttribute("disabled")).toBe(false);
+    expect(within(managed).getByText("1.2.0")).toBeTruthy();
 
-    const versionField = within(managed).getByLabelText("claude pinned version");
-    if (!(versionField instanceof HTMLInputElement)) {
-      throw new Error("expected HTMLInputElement");
-    }
-    await userEvent.clear(versionField);
-    await userEvent.type(versionField, "9.9.9");
+    await userEvent.click(
+      await screen.findByRole("button", { name: "claude CLI version" }),
+    );
+    const menu = await screen.findByTestId("provider-pack-version-manager");
+    expect(
+      within(menu).queryByRole("switch", { name: "Auto-download updates" }),
+    ).toBeNull();
+    expect(
+      within(within(menu).getByTestId("provider-pack-version-row-1.2.0")).getByTestId(
+        "version-row-chip-current",
+      ).textContent,
+    ).toBe("Current");
+    expect(
+      within(within(menu).getByTestId("provider-pack-version-row-9.0.0")).queryByTestId(
+        "version-row-chip-current",
+      ),
+    ).toBeNull();
+    expect(
+      within(menu).getByTestId("provider-pack-pinned-banner").textContent,
+    ).toContain("1.2.0");
+
+    await userEvent.keyboard("{Escape}");
     await userEvent.click(updatesSwitch);
     await waitFor(() => {
       expect(packPutValues(harness)).toEqual([
@@ -517,19 +588,22 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
       ]);
       expect(updatesSwitch.getAttribute("aria-checked")).toBe("true");
     });
-    const drafted = screen.getByLabelText("claude pinned version");
-    if (!(drafted instanceof HTMLInputElement)) {
-      throw new Error("expected HTMLInputElement");
-    }
-    expect(drafted.value).toBe("9.9.9");
 
-    await userEvent.click(within(managed).getByRole("button", { name: "Save" }));
+    await userEvent.click(
+      screen.getByRole("button", { name: "claude CLI version" }),
+    );
+    const reopened = await screen.findByTestId("provider-pack-version-manager");
+    await userEvent.click(
+      within(reopened).getByRole("button", { name: "Use 3.0.0" }),
+    );
     await waitFor(() => {
       expect(packPutValues(harness)).toEqual([
         { pinnedVersion: "1.2.0", autoDownload: true },
-        { pinnedVersion: "9.9.9", autoDownload: true },
+        { pinnedVersion: "3.0.0", autoDownload: true },
       ]);
     });
+    expect(harness.paramsOf("providers.usePackVersion")).toEqual([]);
+    expect(harness.paramsOf("providers.setPackPolicy")).toEqual([]);
   });
 
   it("reads and writes all 6 cloud provider_options groups and Claude Code Permissions vs non-Claude read-only", async () => {

@@ -143,6 +143,7 @@ function overrideRow(input: {
 function storeSkillList(): SkillList {
   return {
     reviewer: false,
+    newSkillsFrozen: false,
     skills: [
       {
         skillId: "skill-1",

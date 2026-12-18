@@ -35,6 +35,7 @@ import {
   mountVerifiedTeamProvidersPage,
   personalPoolSource,
   poolSource,
+  registerBorrowableRemoteSession,
   requireTeamEnvironmentAuthnBinding,
   requireTeamHostClient,
   resetTeamPageHarness,
@@ -428,6 +429,7 @@ describe("Provider settings for an environment", () => {
       "providers.list": { major: 10, minor: 20 },
       "host.getRateLimitUsage": { major: 6, minor: 1 },
     });
+    registerBorrowableRemoteSession(reachableHost.hostId);
     seedLegacyProviderRecords(harness, source);
     render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
@@ -635,6 +637,7 @@ describe("Provider settings for an environment", () => {
       negotiated,
     );
     negotiateMethodsOn(reachableHost.hostId, negotiated);
+    registerBorrowableRemoteSession(reachableHost.hostId);
     const { unmount } = render(<EnvironmentProviderSource />, {
       wrapper: editor.Wrapper,
     });
@@ -646,8 +649,11 @@ describe("Provider settings for an environment", () => {
       await screen.findByRole("button", { name: "claude-pack CLI version" }),
     );
     expect(
-      await screen.findByRole("switch", { name: "Auto-download updates" }),
+      await screen.findByTestId("provider-pack-version-manager"),
     ).toBeTruthy();
+    expect(
+      screen.queryByRole("switch", { name: "Auto-download updates" }),
+    ).toBeNull();
     expect(screen.queryByLabelText("claude-pack pinned version")).toBeNull();
     expect(screen.queryByText(/unreported-pack/)).toBeNull();
     await userEvent.keyboard("{Escape}");
@@ -675,6 +681,7 @@ describe("Provider settings for an environment", () => {
       negotiated,
     );
     negotiateMethodsOn(reachableHost.hostId, negotiated);
+    registerBorrowableRemoteSession(reachableHost.hostId);
     render(<EnvironmentProviderSource />, { wrapper: viewer.Wrapper });
     await userEvent.click(
       await screen.findByRole("tab", { name: "CLI & Args" }),
@@ -697,10 +704,12 @@ describe("Provider settings for an environment", () => {
     await userEvent.click(
       await screen.findByRole("button", { name: "claude-pack CLI version" }),
     );
-    const autoDownload = await screen.findByRole("switch", {
-      name: "Auto-download updates",
-    });
-    expect(autoDownload.hasAttribute("disabled")).toBe(true);
+    expect(
+      await screen.findByTestId("provider-pack-version-manager"),
+    ).toBeTruthy();
+    expect(
+      screen.queryByRole("switch", { name: "Auto-download updates" }),
+    ).toBeNull();
     await userEvent.keyboard("{Escape}");
     const enable = screen.getByRole("switch", {
       name: "Claude Code enabled",

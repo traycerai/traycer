@@ -1,10 +1,12 @@
 import { useRef, useState, type ReactNode } from "react";
 import { ChevronDown } from "lucide-react";
-import { z } from "zod";
 import { SettingsGroup } from "@/components/settings/settings-group";
 import { SettingsRow } from "@/components/settings/settings-row";
 import { PROVIDERS } from "@/components/settings/panels/providers-settings.definitions";
-import { ProviderPackVersionManagerPanel } from "@/components/settings/panels/provider-pack-version-manager-panel";
+import {
+  ProviderPackVersionManagerPanel,
+  type EnvironmentPackPinSelection,
+} from "@/components/settings/panels/provider-pack-version-manager-panel";
 import { useProviderPackVersionManagerSupport } from "@/components/settings/panels/provider-pack-version-manager-capability";
 import { managedVersionsUnavailableMessage } from "@/components/settings/panels/provider-pack-version-manager-model";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
@@ -16,6 +18,7 @@ import {
 import { Switch } from "@/components/ui/switch";
 import type { EnvironmentConfigurationItemWriteResponse } from "@traycer/protocol/host/environment/configuration-contracts";
 import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
+import { configurationPackValueSchema } from "@/hooks/environment/team/configuration-item-values";
 import { useConfigurationItemMutations } from "@/hooks/environment/team/use-configuration-item-mutations";
 import type { ConfigurationItem } from "@/hooks/environment/team/use-configuration-items-query";
 import { useWriteSlot } from "@/hooks/use-write-slot";
@@ -24,15 +27,6 @@ import {
   useCanEditConfigurationNow,
   useConfigurationSource,
 } from "./configuration-source";
-
-/**
- * The pack value main stopped exporting from configuration-item-values.
- * Kept local so this row still parses the environment item.
- */
-const configurationPackValueSchema = z.object({
-  pinnedVersion: z.string().nullable(),
-  autoDownload: z.boolean(),
-});
 
 interface PackPolicyValue {
   readonly pinnedVersion: string | null;
@@ -177,6 +171,7 @@ function revisionIsNewer(
 function VersionMenuTrigger(props: {
   readonly data: VersionMenuData;
   readonly hostId: string;
+  readonly environmentPin: EnvironmentPackPinSelection;
 }): ReactNode {
   const triggerRef = useRef<HTMLButtonElement>(null);
   const [dialogContainer, setDialogContainer] = useState<HTMLElement | null>(
@@ -228,6 +223,7 @@ function VersionMenuTrigger(props: {
             refusedVersions={props.data.refusedVersions}
             runningMacos={props.data.runningMacos}
             hostId={props.hostId}
+            environmentPin={props.environmentPin}
           />
         )}
       </PopoverContent>
@@ -240,6 +236,7 @@ function ManagedVersionMenu(props: {
   readonly pinnedVersion: string | null;
   readonly host: EnvironmentPackHostMenu | null;
   readonly radioDisabled: boolean;
+  readonly environmentPin: EnvironmentPackPinSelection;
 }): ReactNode {
   const hostId = props.host?.hostId ?? null;
   const supportsVersionManager = useProviderPackVersionManagerSupport(hostId);
@@ -264,7 +261,11 @@ function ManagedVersionMenu(props: {
         data === null || hostId === null ? (
           <span />
         ) : (
-          <VersionMenuTrigger data={data} hostId={hostId} />
+          <VersionMenuTrigger
+            data={data}
+            hostId={hostId}
+            environmentPin={props.environmentPin}
+          />
         )
       }
     />
@@ -330,10 +331,11 @@ export function TeamPackItem(props: {
   const revision = propsAreNewer ? itemRevision : accepted.revision;
   const pending = slot.holder !== null;
 
-  // The switch sends the environment item's stored pin with the new
-  // autoDownload. The version menu sends the viewed computer's stored
-  // autoDownload with the new pin, through the menu's own host write.
-  const writeUpdates = (autoDownload: boolean): void => {
+  // Both controls write this environment pack_policy item. The switch sends
+  // the stored pin with the new autoDownload. Choosing a version sends the
+  // stored autoDownload with the new pin. The viewed computer supplies only
+  // the list of versions.
+  const writePack = (sent: PackPolicyValue): void => {
     const release = slot.take("updates");
     if (release === null) return;
     if (!mayWrite() || source.kind !== "pool") {
@@ -341,10 +343,6 @@ export function TeamPackItem(props: {
       return;
     }
     const environmentId = source.environmentId;
-    const sent: PackPolicyValue = {
-      pinnedVersion: stored.pinnedVersion,
-      autoDownload,
-    };
     void (async () => {
       try {
         if (!mayWrite()) return;
@@ -374,6 +372,12 @@ export function TeamPackItem(props: {
       }
     })();
   };
+  const writeUpdates = (autoDownload: boolean): void => {
+    writePack({ pinnedVersion: stored.pinnedVersion, autoDownload });
+  };
+  const writePin = (pinnedVersion: string | null): void => {
+    writePack({ pinnedVersion, autoDownload: stored.autoDownload });
+  };
 
   return (
     <>
@@ -382,6 +386,11 @@ export function TeamPackItem(props: {
         pinnedVersion={stored.pinnedVersion}
         host={props.host}
         radioDisabled={!canEdit || pending}
+        environmentPin={{
+          pinnedVersion: stored.pinnedVersion,
+          onSelectVersion: writePin,
+          pending,
+        }}
       />
       <PackUpdatesGroup
         checked={stored.autoDownload}

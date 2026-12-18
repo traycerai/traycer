@@ -108,6 +108,7 @@ function seedLegacyProfileRecords(
 function twoSkillList(): SkillList {
   return {
     reviewer: false,
+    newSkillsFrozen: false,
     skills: [
       {
         skillId: "skill-release",
@@ -603,6 +604,8 @@ describe("OS-scoped diffs, #6571 Connectors split, #6420 Skills, Viewer & demoti
         taskId: "task-1",
         chatId: "bot-1",
         name: "Helper bot",
+        appearance: null,
+        taskName: null,
         environment: { environmentId: "env-a", name: "Acme", personal: false },
       });
     });

@@ -102,6 +102,20 @@ export type ProviderPackVersionManagerPanelProps = {
   readonly managedVersions: ProviderManagedVersions;
   readonly refusedVersions: readonly ProviderMacosRequirement["refusedVersions"][number][];
   readonly runningMacos: string | null;
+  /**
+   * Set on an environment page. The menu then selects this pin, writes it
+   * through `onSelectVersion`, and hides its auto-download switch. Omitted
+   * on a computer's own CLI page, which keeps the host write and the footer
+   * switch.
+   */
+  readonly environmentPin?: EnvironmentPackPinSelection;
+};
+
+/** The environment item's pin, written by the page that owns that item. */
+export type EnvironmentPackPinSelection = {
+  readonly pinnedVersion: string | null;
+  readonly onSelectVersion: (pinnedVersion: string | null) => void;
+  readonly pending: boolean;
 };
 
 type ScopedPinNotice = {
@@ -511,6 +525,10 @@ function ProviderPackVersionManagerPanelInner(
     (version: string) => {
       if (!canEdit) return;
       clearNotice();
+      if (props.environmentPin !== undefined) {
+        props.environmentPin.onSelectVersion(version);
+        return;
+      }
       setPendingVersion(version);
       useVersion.mutate(
         {
@@ -544,6 +562,7 @@ function ProviderPackVersionManagerPanelInner(
       managedVersions.autoDownload,
       packId,
       panelToken,
+      props.environmentPin,
       useVersion,
     ],
   );
@@ -551,6 +570,10 @@ function ProviderPackVersionManagerPanelInner(
   const onClearPin = useCallback(() => {
     if (!canEdit) return;
     clearNotice();
+    if (props.environmentPin !== undefined) {
+      props.environmentPin.onSelectVersion(null);
+      return;
+    }
     setPendingVersion(CLEAR_PIN_PENDING_KEY);
     useVersion.mutate(
       {
@@ -588,6 +611,7 @@ function ProviderPackVersionManagerPanelInner(
     managedVersions.autoDownload,
     packId,
     panelToken,
+    props.environmentPin,
     useVersion,
   ]);
 
@@ -637,9 +661,19 @@ function ProviderPackVersionManagerPanelInner(
   );
   if (unavailable !== null) return unavailable;
 
-  const rows = [...managedVersions.available].sort((a, b) =>
-    comparePackVersionsDescending(a.version, b.version),
-  );
+  const environmentPin = props.environmentPin;
+  const rows = managedVersions.available
+    .map((row) =>
+      environmentPin === undefined
+        ? row
+        : {
+            ...row,
+            current:
+              environmentPin.pinnedVersion !== null &&
+              row.version === environmentPin.pinnedVersion,
+          },
+    )
+    .sort((a, b) => comparePackVersionsDescending(a.version, b.version));
 
   // `check.isPending` is deliberately NOT a member. Every other action here
   // mutates the pack, so one in flight is a reason to hold the rest; a check
@@ -652,7 +686,8 @@ function ProviderPackVersionManagerPanelInner(
     install.isPending ||
     remove.isPending ||
     useVersion.isPending ||
-    setPolicy.isPending;
+    setPolicy.isPending ||
+    (environmentPin !== undefined && environmentPin.pending);
   const actionsDisabled = !canEdit || anyPending;
 
   // Both scoped to the identity that DISPATCHED the check, so a request still
@@ -688,7 +723,11 @@ function ProviderPackVersionManagerPanelInner(
     >
       <VersionManagerBanners
         sharedLine={sharedLine}
-        pinnedVersion={managedVersions.pinnedVersion}
+        pinnedVersion={
+          environmentPin === undefined
+            ? managedVersions.pinnedVersion
+            : environmentPin.pinnedVersion
+        }
         pinNotice={pinNoticeWithin(pinNotice, panelToken)}
         clearPinPending={
           pendingVersion === CLEAR_PIN_PENDING_KEY && useVersion.isPending
@@ -769,6 +808,7 @@ function ProviderPackVersionManagerPanelInner(
         checkPending={checkPendingHere}
         checkDisabled={actionsDisabled || checkPendingHere}
         checkNotice={visibleCheckNotice}
+        showAutoDownload={environmentPin === undefined}
         onToggleAutoDownload={onToggleAutoDownload}
         onCheckForUpdates={onCheckForUpdates}
       />
@@ -916,9 +956,15 @@ function VersionManagerFooter(props: {
   readonly checkPending: boolean;
   readonly checkDisabled: boolean;
   readonly checkNotice: PackDiscoveryCheckNotice | null;
+  /** False on an environment page, where Updates is the only auto-download control. */
+  readonly showAutoDownload: boolean;
   readonly onToggleAutoDownload: (next: boolean) => void;
   readonly onCheckForUpdates: () => void;
 }): JSX.Element {
+  const showControls = props.showAutoDownload || props.canCheckForUpdates;
+  if (!showControls && props.checkNotice === null) {
+    return <VersionManagerCheckLiveStatus notice={null} />;
+  }
   return (
     <div className="flex w-full shrink-0 flex-col gap-1.5 border-t border-border bg-foreground/5 px-4 py-2.5 text-ui-xs text-muted-foreground">
       {/*
@@ -944,23 +990,25 @@ function VersionManagerFooter(props: {
             Check for updates
           </Button>
         ) : null}
-        <label
-          className={cn(
-            "flex cursor-pointer items-center gap-2",
-            props.canCheckForUpdates
-              ? "ml-auto shrink-0"
-              : "w-full justify-between",
-          )}
-        >
-          <span>Auto-download updates</span>
-          {props.policyPending ? <MutedAgentSpinner /> : null}
-          <Switch
-            checked={props.autoDownload}
-            onCheckedChange={props.onToggleAutoDownload}
-            disabled={props.policyDisabled}
-            aria-label="Auto-download updates"
-          />
-        </label>
+        {props.showAutoDownload ? (
+          <label
+            className={cn(
+              "flex cursor-pointer items-center gap-2",
+              props.canCheckForUpdates
+                ? "ml-auto shrink-0"
+                : "w-full justify-between",
+            )}
+          >
+            <span>Auto-download updates</span>
+            {props.policyPending ? <MutedAgentSpinner /> : null}
+            <Switch
+              checked={props.autoDownload}
+              onCheckedChange={props.onToggleAutoDownload}
+              disabled={props.policyDisabled}
+              aria-label="Auto-download updates"
+            />
+          </label>
+        ) : null}
       </div>
       {props.checkNotice !== null ? (
         // `aria-hidden` because the permanently mounted live region below is

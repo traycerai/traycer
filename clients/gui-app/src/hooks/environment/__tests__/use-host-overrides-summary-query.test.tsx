@@ -49,6 +49,7 @@ afterEach(() => {
 function skillListFixture(): SkillList {
   return {
     reviewer: false,
+    newSkillsFrozen: false,
     skills: [
       {
         skillId: "skill-1",
