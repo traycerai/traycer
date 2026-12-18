@@ -333,32 +333,44 @@ describe("the New skills control on the Skills page", () => {
     expect(noticeIsShown("New skills start Self-evolving")).toBe(false);
   });
 
-  it("disables the trigger while a save is in flight and re-enables it with the new value once the store answers", async () => {
-    const shell = new SkillStoreShell();
+  it("disables the trigger and Needs approval Change while a save is in flight and updates cleanly once the store answers", async () => {
+    const shell = shellWithNewSkillWaiting(true);
+    shell.newSkillsFrozen = true;
     const answer = shell.hold("new-skills");
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
-    await openNewSkillsDropdown(user, "Acme", "Self-evolving");
+    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    const change = within(strip).getByRole("button", { name: "Change" });
+    expect(change.hasAttribute("disabled")).toBe(false);
+    await openNewSkillsDropdown(user, "Acme", "Frozen");
 
-    await user.click(await findOption("Frozen", false));
+    await user.click(await findOption("Self-evolving", false));
 
-    const pendingTrigger = await findNewSkillsTrigger("Acme", "Self-evolving");
+    const pendingTrigger = await findNewSkillsTrigger("Acme", "Frozen");
     await waitFor(() => {
       expect(pendingTrigger.hasAttribute("disabled")).toBe(true);
+      expect(change.hasAttribute("disabled")).toBe(true);
     });
     await user.click(pendingTrigger);
+    await user.click(change);
     expect(screen.queryByRole("menu")).toBeNull();
     expect(shell.callsTo("new-skills")).toHaveLength(1);
 
     answer();
 
-    await findNotice("New skills start Frozen");
-    const settledTrigger = await findNewSkillsTrigger("Acme", "Frozen");
+    await findNotice("New skills start Self-evolving");
+    const settledTrigger = await findNewSkillsTrigger("Acme", "Self-evolving");
     await waitFor(() => {
       expect(settledTrigger.hasAttribute("disabled")).toBe(false);
     });
+    expect(
+      within(
+        screen.getByRole("region", { name: "Needs approval" }),
+      ).queryByRole("button", { name: "Change" }),
+    ).toBeNull();
+    expect(shell.callsTo("new-skills")).toHaveLength(1);
     await user.click(settledTrigger);
-    expect(await findOption("Frozen", true)).toBeTruthy();
+    expect(await findOption("Self-evolving", true)).toBeTruthy();
   });
 
   it("renders no control while the list is loading, then shows the store's value once it answers", async () => {
