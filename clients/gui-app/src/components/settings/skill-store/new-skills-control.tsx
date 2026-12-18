@@ -16,13 +16,11 @@ import {
   DropdownMenuRadioItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { useIsMutatingOf } from "@/hooks/use-mutation-state-of";
-import { useNewSkillsSettingChange } from "@/hooks/skill-store/use-new-skills-setting-mutation";
 import {
-  useSkillListQuery,
-  useSkillStoreViewer,
-} from "@/hooks/skill-store/use-skill-store-reads";
-import { skillStoreMutationKeys } from "@/lib/query-keys";
+  useNewSkillsSettingChange,
+  useNewSkillsSettingChanging,
+} from "@/hooks/skill-store/use-new-skills-setting-mutation";
+import { useSkillListQuery } from "@/hooks/skill-store/use-skill-store-reads";
 import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
 import { InfoTip } from "./info-tip";
 
@@ -48,12 +46,7 @@ export function NewSkillsControl({
   const [open, setOpen] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const change = useNewSkillsSettingChange(environmentId);
-  const { userId } = useSkillStoreViewer();
-  // Counted by key so an in-flight write stays locked across pick switches.
-  const changing =
-    useIsMutatingOf({
-      mutationKey: skillStoreMutationKeys.newSkills(userId, environmentId),
-    }) > 0;
+  const changing = useNewSkillsSettingChanging(environmentId);
   const list = useSkillListQuery(environmentId);
   const disabled = changing || list.isError;
   const canOpen =
