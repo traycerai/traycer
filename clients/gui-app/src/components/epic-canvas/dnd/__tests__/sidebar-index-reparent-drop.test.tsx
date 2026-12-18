@@ -35,6 +35,7 @@ import type {
   FakeIndexEntry,
 } from "@traycer-clients/shared/epic-lanes/__testing__/fake-epic-index-lane";
 import type { EpicIndexSubscribeServerFrameV10 } from "@traycer/protocol/host/epic/index-subscribe";
+import { identityOf } from "@/stores/epics/open-epic/lane-write-evidence";
 import { listedArtifactsOf } from "@/lib/registries/artifact-record-port";
 import { readArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
@@ -95,7 +96,23 @@ import {
   openPoolSeam,
   type LaneSeam,
 } from "@/stores/epics/open-epic/__tests__/lane-seam-rig";
-import { readWriteCommandIntent } from "@/stores/epics/open-epic/runtime/epic-write-command";
+import {
+  isLaneWriteIntent,
+  readWriteCommandIntent,
+} from "@/stores/epics/open-epic/runtime/epic-write-command";
+import type { LaneArtifactIdentity } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
+
+/** The artifact identity the seam's first enqueued lane write was made on. */
+function enqueuedIdentity(seam: LaneSeam): LaneArtifactIdentity | null {
+  const [request] = seam.enqueued;
+  const intent =
+    typeof request === "object" && request !== null
+      ? readWriteCommandIntent(Reflect.get(request, "intent"))
+      : null;
+  return intent !== null && isLaneWriteIntent(intent)
+    ? (intent.lane?.identity ?? null)
+    : null;
+}
 
 /** The destination path the seam's first enqueued move carried, by id. */
 function enqueuedChain(seam: LaneSeam): readonly string[] | null {
@@ -1441,5 +1458,234 @@ describe("the hover effects of an artifact drag that no longer holds", () => {
 
     expect(useEpicDndStore.getState().dropPreview).toBeNull();
     expect(useEpicDndStore.getState().headerStripDropIndex).toBeNull();
+  });
+});
+
+describe("a drop needs positive evidence of the source, and the source pin is held across admission", () => {
+  beforeEach(() => {
+    useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+  });
+
+  it("refuses every drop when the pin has no answer and no current range lists the row, though the sidebar still draws it", async () => {
+    const canvas = openCanvas();
+    const { seam } = await openTask();
+    holdPin(seam, "s");
+    const source = beginDrag("s", HOST_A);
+    const refs = refsOf();
+    updateSidebarReparentPreview(held(source), rowTarget("b"), refs);
+    expect(lit()).toBe("b");
+
+    act(() => {
+      seam.records.lane.session.drop();
+      seam.records.settle();
+    });
+
+    const session = seam.records.session;
+    expect(listedArtifactsOf(session.store.getState(), "s")).toEqual([]);
+    expect(readArtifactPin(session, "s", "row").state).not.toBe("live");
+    expectRefusedEverywhere(held(source), canvas);
+    release(refs);
+    await settled(seam);
+    expect(seam.enqueued).toEqual([]);
+    expect(seam.requests).toEqual([]);
+  });
+
+  it("takes a listed row alone as evidence, with the pin still unanswered", async () => {
+    const { seam } = await openTask();
+    holdPin(seam, "s");
+    const source = beginDrag("s", HOST_A);
+    const refs = refsOf();
+    updateSidebarReparentPreview(held(source), rowTarget("b"), refs);
+    expect(lit()).toBe("b");
+
+    act(() => seam.records.reopenHoldingPins(entries()));
+
+    const session = seam.records.session;
+    expect(listedArtifactsOf(session.store.getState(), "s")).toHaveLength(1);
+    expect(readArtifactPin(session, "s", "row").state).not.toBe("live");
+    release(refs);
+    await vi.waitFor(() => expect(seam.requests).toHaveLength(1));
+  });
+
+  it("admits the move on the identity the drop was judged on, though a listener releases the only other hold on the pin during the reservation", async () => {
+    const { seam } = await openTask();
+    const otherHold = seam.records.session.acquirePin("s", "row");
+    act(() => seam.records.settle());
+    // No current range lists the target's path below either, so its links
+    // are proven by their own pins.
+    for (const id of ["b", "p2", "p1", "p0"]) holdPin(seam, id);
+    const source = beginDrag("s", HOST_A);
+    const refs = refsOf();
+    updateSidebarReparentPreview(held(source), rowTarget("b"), refs);
+    expect(lit()).toBe("b");
+    // No current range lists the row now, so only the live pin names it.
+    seam.records.lane.mode = "queued";
+    act(() =>
+      seam.records.lane.upsert([
+        entryOf("s", { parentId: "p2", title: "renamed" }),
+      ]),
+    );
+    const session = seam.records.session;
+    expect(listedArtifactsOf(session.store.getState(), "s")).toEqual([]);
+    expect(readArtifactPin(session, "s", "row").state).toBe("live");
+    const released = { once: false };
+    const stop = seam.handle.store.subscribe(() => {
+      if (released.once) return;
+      released.once = true;
+      otherHold();
+      // The session sends the release on its next flush: run it here, as a
+      // flush falling inside the reservation would.
+      seam.records.settle();
+    });
+
+    release(refs);
+    stop();
+
+    await vi.waitFor(() => expect(seam.enqueued).toHaveLength(1));
+    expect(released.once).toBe(true);
+    expect(enqueuedIdentity(seam)).toEqual(
+      identityOf(entryOf("s", { parentId: "p2" }).artifact),
+    );
+  });
+});
+
+async function mountGesture(
+  first: RowDrag,
+  paneId: string | null,
+): Promise<{ readonly row: HTMLElement; readonly over: HTMLElement }> {
+  const router = createRouter({
+    routeTree: createRootRoute({
+      component: () => <GestureHarness first={first} paneId={paneId} />,
+    }).addChildren([]),
+    history: createMemoryHistory({ initialEntries: ["/"] }),
+  });
+  render(<RouterProvider router={router} />);
+  const row = await screen.findByTestId("gesture-row");
+  const over = await screen.findByTestId(
+    paneId === null ? "gesture-target" : "gesture-canvas-target",
+  );
+  vi.spyOn(over, "getBoundingClientRect").mockReturnValue({
+    x: 200,
+    y: 0,
+    left: 200,
+    top: 0,
+    right: 400,
+    bottom: 50,
+    width: 200,
+    height: 50,
+    toJSON: () => ({}),
+  });
+  return { row, over };
+}
+
+function dragOver(row: HTMLElement): void {
+  pointer(row, "pointerDown", 10);
+  pointer(row, "pointerMove", 30);
+  pointer(row, "pointerMove", 300);
+}
+
+/** The held pin answers the replacement alone, with the pointer at rest. */
+function pinAnswersReplacement(seam: LaneSeam): void {
+  act(() =>
+    seam.records.lane.session.deliver(
+      pinFrameAnswering(seam.records.lane.session, "s", 2),
+    ),
+  );
+}
+
+describe("a stationary drag that stops holding withdraws its hover at once", () => {
+  beforeEach(() => {
+    useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+    useEpicSidebarExpansionStore.setState({
+      userExpandedByScope: {},
+      userCollapsedByScope: {},
+      collapseResetOccasionByScope: {},
+    });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("clears the canvas preview and the header index, marks the drag stale, and refuses the release", async () => {
+    const canvas = openCanvas();
+    const { seam } = await openTask();
+    holdPin(seam, "s");
+    const { row } = await mountGesture(sourceOn("s", HOST_A), canvas.paneId);
+    dragOver(row);
+    expect(useEpicDndStore.getState().dropPreview).not.toBeNull();
+    act(() => useEpicDndStore.getState().headerStripDropIndexChanged(1));
+    expect(useEpicDndStore.getState().headerStripDropIndex).toBe(1);
+    expect(useEpicDndStore.getState().activeSourceStale).toBe(false);
+
+    pinAnswersReplacement(seam);
+
+    expect(useEpicDndStore.getState().dropPreview).toBeNull();
+    expect(useEpicDndStore.getState().headerStripDropIndex).toBeNull();
+    expect(useEpicDndStore.getState().activeSourceStale).toBe(true);
+    pointer(row, "pointerUp", 300);
+    expect(openedIds(canvas.tabId)).toEqual(["anchor"]);
+  });
+
+  it("clears a lit reparent highlight and a pending spring-load", async () => {
+    const { seam } = await openTask();
+    holdPin(seam, "s");
+    const { row } = await mountGesture(sourceOn("s", HOST_A), null);
+    vi.useFakeTimers();
+    dragOver(row);
+    expect(lit()).toBe("b");
+
+    pinAnswersReplacement(seam);
+    vi.advanceTimersByTime(SPRING_MS);
+
+    expect(lit()).toBeNull();
+    expect(isOpen("b")).toBe(false);
+    pointer(row, "pointerUp", 300);
+    expect(seam.enqueued).toEqual([]);
+  });
+
+  it("marks the drag holding again when the pin answers the artifact it began on", async () => {
+    const canvas = openCanvas();
+    const { seam } = await openTask();
+    holdPin(seam, "s");
+    const { row } = await mountGesture(sourceOn("s", HOST_A), canvas.paneId);
+    dragOver(row);
+    pinAnswersReplacement(seam);
+    expect(useEpicDndStore.getState().activeSourceStale).toBe(true);
+
+    act(() =>
+      seam.records.lane.session.deliver(
+        pinFrameAnswering(seam.records.lane.session, "s", 1),
+      ),
+    );
+
+    expect(useEpicDndStore.getState().activeSourceStale).toBe(false);
+  });
+
+  it("marks the drag stale when the tab's sidebar registers again without its row", async () => {
+    const { seam, sidebar } = await openTask();
+    const { row } = await mountGesture(sourceOn("s", HOST_A), null);
+    dragOver(row);
+    expect(useEpicDndStore.getState().activeSourceStale).toBe(false);
+
+    act(() => sidebar.drawWithout(new Set(["s"])));
+
+    expect(useEpicDndStore.getState().activeSourceStale).toBe(true);
+    expect(lit()).toBeNull();
+    pointer(row, "pointerUp", 300);
+    expect(seam.enqueued).toEqual([]);
+  });
+
+  it("starts no watch for a chat row", async () => {
+    const { seam } = await openTask();
+    holdPin(seam, "s");
+    const chatRow: RowDrag = { ...sourceOn("s", HOST_A), chatRow: true };
+    const { row } = await mountGesture(chatRow, null);
+    dragOver(row);
+
+    pinAnswersReplacement(seam);
+
+    expect(useEpicDndStore.getState().activeSourceStale).toBe(false);
+    pointer(row, "pointerUp", 300);
   });
 });

@@ -14,14 +14,30 @@ interface SidebarIndexSource {
 }
 
 const sidebars = new Map<string, SidebarIndexSource>();
+const listeners = new Set<() => void>();
+
+function notifySidebarIndexSources(): void {
+  for (const listener of [...listeners]) listener();
+}
 
 export function registerSidebarIndexSource(
   tabId: string,
   source: SidebarIndexSource,
 ): () => void {
   sidebars.set(tabId, source);
+  notifySidebarIndexSources();
   return () => {
-    if (sidebars.get(tabId) === source) sidebars.delete(tabId);
+    if (sidebars.get(tabId) !== source) return;
+    sidebars.delete(tabId);
+    notifySidebarIndexSources();
+  };
+}
+
+/** Calls `listener` whenever a tab's sidebar registers or leaves. */
+export function subscribeSidebarIndexSources(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
   };
 }
 

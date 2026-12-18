@@ -46,6 +46,7 @@ import {
 import {
   bindSidebarDrag,
   isStaleSidebarArtifactDrag,
+  watchSidebarDrag,
 } from "@/components/epic-canvas/dnd/sidebar-index-drag";
 import {
   canDropOnHeaderStrip,
@@ -255,6 +256,30 @@ function restorePromotedPreview(): void {
   useEpicCanvasStore
     .getState()
     .restorePreviewInTab(promoted.viewTabId, promoted.groupId, promoted.tileId);
+}
+
+/**
+ * Stops watching the active sidebar artifact drag (`watchSidebarDrag`), so a
+ * drag that stops holding while the pointer rests withdraws its hover
+ * effects at once.
+ */
+let stopSidebarDragWatch: () => void = () => undefined;
+
+function stopWatchingSidebarDrag(): void {
+  stopSidebarDragWatch();
+  stopSidebarDragWatch = () => undefined;
+}
+
+/**
+ * Withdraws every hover effect of a sidebar drag that stopped holding: its
+ * next move or its release refuses it anyway.
+ */
+function withdrawSidebarDragHover(refs: ReparentRefs): void {
+  clearSidebarReparentPreview(refs);
+  refs.lastResolved.current = null;
+  const dndStore = useEpicDndStore.getState();
+  dndStore.dropPreviewChanged(null);
+  dndStore.headerStripDropIndexChanged(null);
 }
 
 /** Prevent a measurement failure from flooding the log on every pointer move. */
@@ -1480,6 +1505,7 @@ export function RootDndProvider(props: RootDndProviderProps) {
       lastReparentDropRef.current = null;
       clearSpringLoad(springLoadRef);
       clearKeptSidebarNodeDragSource();
+      stopWatchingSidebarDrag();
       const dndStore = useEpicDndStore.getState();
       const source = readActiveDragSource(event.active);
       if (source !== null) {
@@ -1489,7 +1515,13 @@ export function RootDndProvider(props: RootDndProviderProps) {
         // tab reads now, before anything reads the source.
         if (source.kind === SIDEBAR_NODE_DND_TYPE) {
           keepSidebarNodeDragSource(String(event.active.id), source);
-          if (!source.chatRow) bindSidebarDrag(source);
+          if (!source.chatRow) {
+            bindSidebarDrag(source);
+            stopSidebarDragWatch = watchSidebarDrag(source, (holds) => {
+              useEpicDndStore.getState().activeSourceStaleChanged(!holds);
+              if (!holds) withdrawSidebarDragHover(reparentRefs);
+            });
+          }
         }
         dndStore.canvasDragStarted(source, resolveOverlayTileForSource(source));
         if (source.kind === ARTIFACT_TAB_DND_TYPE) {
@@ -1633,6 +1665,7 @@ export function RootDndProvider(props: RootDndProviderProps) {
     lastReparentDropRef.current = null;
     clearLastCollisionPointerPoint();
     clearKeptSidebarNodeDragSource();
+    stopWatchingSidebarDrag();
     activeHeaderStripSession = null;
     activeTileDrag = null;
     promotedPreviewOnDrag = null;

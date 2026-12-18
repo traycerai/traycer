@@ -15,6 +15,7 @@ import { sameLaneIdentity } from "@/stores/epics/open-epic/runtime/epic-write-co
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import {
   readSidebarIndexRow,
+  subscribeSidebarIndexSources,
   type IndexedArtifactRow,
 } from "./sidebar-index-reparent";
 
@@ -113,11 +114,12 @@ export function sidebarDragBinding(drag: SidebarNodeDrag): SidebarDragBinding {
 /**
  * Whether what the session already holds for the artifact names `identity`
  * and nothing else: the answer of its row pin, held by any reader, and every
- * row a current range lists for it. These are what the write queue's lane
- * admission takes the artifact's identity from (`artifact-record-port.ts`),
- * so a drop checked here in the same turn cannot be admitted on another
- * artifact under the id. A pin answering `deleted` or `unknownId` disagrees,
- * and one with no answer says nothing. It takes no pin.
+ * row a current range lists for it, at least one of which must exist. These
+ * are what the write queue's lane admission takes the artifact's identity
+ * from (`artifact-record-port.ts`: the live pin's row, else the first listed
+ * row), so admission cannot take another artifact under the id, nor none. A
+ * pin answering `deleted` or `unknownId` disagrees, and one with no answer
+ * adds nothing. It takes no pin.
  */
 function heldAnswersName(
   session: ArtifactIndexSession,
@@ -126,15 +128,11 @@ function heldAnswersName(
 ): boolean {
   const view = readArtifactPin(session, artifactId, "row");
   if (view.state === "deleted" || view.state === "unknownId") return false;
-  if (
-    view.state === "live" &&
-    !sameLaneIdentity(identityOf(view.row.artifact), identity)
-  ) {
-    return false;
-  }
-  return listedArtifactsOf(session.store.getState(), artifactId).every(
-    (artifact) => sameLaneIdentity(identityOf(artifact), identity),
-  );
+  const named = (artifact: EpicIndexArtifact): boolean =>
+    sameLaneIdentity(identityOf(artifact), identity);
+  if (view.state === "live" && !named(view.row.artifact)) return false;
+  const listed = listedArtifactsOf(session.store.getState(), artifactId);
+  return listed.every(named) && (view.state === "live" || listed.length > 0);
 }
 
 /**
@@ -179,6 +177,62 @@ export function sidebarDragHolds(drag: SidebarNodeDrag): boolean {
   const binding = sidebarDragBinding(drag);
   if (binding.kind === "index") return boundSidebarRow(binding, drag) !== null;
   return binding.kind === "projection";
+}
+
+/**
+ * Calls `onChange` with whether a drag bound to the index holds, each time
+ * that answer changes: watched on its bound session's index store, the
+ * session controller, the registry and the sidebars' registrations, so a
+ * hover effect it no longer earns is withdrawn with no pointer movement. A
+ * drag bound otherwise never changes. Returns the stop.
+ */
+export function watchSidebarDrag(
+  drag: SidebarNodeDrag,
+  onChange: (holds: boolean) => void,
+): () => void {
+  const binding = sidebarDragBinding(drag);
+  if (binding.kind !== "index") return () => undefined;
+  let holds = boundSidebarRow(binding, drag) !== null;
+  const check = (): void => {
+    const next = boundSidebarRow(binding, drag) !== null;
+    if (next === holds) return;
+    holds = next;
+    onChange(next);
+  };
+  const stops = [
+    binding.session.store.subscribe(check),
+    getEpicSessionController().subscribe(check),
+    getOpenEpicRegistry().subscribe(check),
+    subscribeSidebarIndexSources(check),
+  ];
+  return () => {
+    for (const stop of stops) stop();
+  };
+}
+
+/**
+ * Keeps the bound source's row pin held across `admit`, where the drop holds
+ * on a live pin answer. The write queue's admission reads that answer after
+ * the field reservation it makes first has published to listeners; a
+ * listener releasing the last other hold there would drop the answer this
+ * drop was judged on. A drop judged on listed rows needs no pin: the levels
+ * change only on frames from the lane.
+ */
+export function withBoundSourcePin<Result>(
+  binding: Extract<SidebarDragBinding, { readonly kind: "index" }>,
+  artifactId: string,
+  admit: () => Result,
+): Result {
+  const live =
+    readArtifactPin(binding.session, artifactId, "row").state === "live";
+  const release = live
+    ? binding.session.acquirePin(artifactId, "row")
+    : () => undefined;
+  try {
+    return admit();
+  } finally {
+    release();
+  }
 }
 
 /**

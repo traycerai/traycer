@@ -1,6 +1,7 @@
 import {
   boundSidebarRow,
   readDraggedSidebarArtifact,
+  withBoundSourcePin,
   type SidebarDragBinding,
 } from "./sidebar-index-drag";
 import { readSidebarIndexDrop } from "./sidebar-index-reparent";
@@ -789,11 +790,17 @@ export function commitSidebarReparentDrop(
   // rejects on a worker-handler or bridge-response fault, and a bare `void`
   // turned every one of those into an unhandled rejection that also lost the
   // only record that this drop recorded no command at all.
-  const submission = handle.store.getState().submitWriteCommand({
-    kind: "reparent-artifact",
-    artifactId: input.sourceNodeId,
-    parentId: input.newParentId,
-  });
+  const submit = (): "busy" | Promise<string | null> =>
+    handle.store.getState().submitWriteCommand({
+      kind: "reparent-artifact",
+      artifactId: input.sourceNodeId,
+      parentId: input.newParentId,
+    });
+  const { binding } = input;
+  const submission =
+    binding.kind === "index"
+      ? withBoundSourcePin(binding, input.sourceNodeId, submit)
+      : submit();
   if (submission === "busy") return;
   void submission.then(
     (commandId) => {
