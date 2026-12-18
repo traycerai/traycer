@@ -374,9 +374,11 @@ export interface ScreencastTouchGestures {
   readonly selection: ScreencastTouchSelection | null;
   readonly drag: ScreencastTouchDrag | null;
   /**
-   * How many page `touchStart`s the tile has sent: a menu or selection that
-   * appears carries the press that made it, so its haptic tick plays once per
-   * press however often the host resends it. Only ever grows.
+   * How many page `touchStart`s the tile has made, whether or not the page
+   * got them (held for the arm, refused by the host, a second finger). A menu
+   * or selection that appears carries the press that made it, so its haptic
+   * tick plays once per press however often the host resends it. Only ever
+   * grows, from 0.
    */
   readonly gesture: number;
 }
@@ -655,6 +657,7 @@ export interface ScreencastController {
    */
   readonly beginTouchSelectionHandle: (
     which: ScreencastSelectionHandle,
+    pointerId: number,
     point: ScreencastClientPoint,
   ) => void;
   /** At most one `touchSelectionHandle` per animation frame, the latest. */
@@ -668,11 +671,6 @@ export interface ScreencastController {
   readonly chooseTouchMenuAction: (action: ScreencastTouchMenuAction) => void;
   /** The menu closed with no action: a press outside it, Back, or an `Open`. */
   readonly dismissTouchMenu: () => void;
-  /**
-   * An ordinary tap at the long press behind the menu, which is on its link,
-   * for iOS's `Open`. The tap closes the menu.
-   */
-  readonly tapTouchMenuTarget: () => void;
   /**
    * Back with a selection up: it goes at once here, and the page collapses
    * it (`clearSelection`). Selections the host made before the clear are
@@ -1858,10 +1856,6 @@ export function createScreencastController(options: {
 
   let touchGestures = NO_TOUCH_GESTURES;
   let touchGesture = 0;
-  /** The last page `touchStart` sent: the press behind a menu that opens. */
-  let lastPress: ScreencastPointerInput | null = null;
-  /** The press the open menu answers, for its `Open`. */
-  let menuPress: ScreencastPointerInput | null = null;
   /** Clears sent that the host's `touchSelection: null` has not answered yet. */
   let pendingClears = 0;
   /**
@@ -1876,6 +1870,7 @@ export function createScreencastController(options: {
    */
   let heldSelectionHandle: {
     readonly which: ScreencastSelectionHandle;
+    readonly pointerId: number;
     readonly offsetX: number;
     readonly offsetY: number;
   } | null = null;
@@ -1890,6 +1885,28 @@ export function createScreencastController(options: {
       sendInput(frame);
     },
   );
+
+  /**
+   * Ends the hold on a handle: with its last move sent (`send`), or dropped
+   * with the selection it moved. The overlay takes contacts again.
+   */
+  const releaseSelectionHandle = (send: boolean): void => {
+    if (heldSelectionHandle === null) return;
+    heldSelectionHandle = null;
+    window.removeEventListener("pointerup", onHandleFingerLifted, true);
+    window.removeEventListener("pointercancel", onHandleFingerLifted, true);
+    if (send) selectionHandleInput.flush();
+    else selectionHandleInput.cancel();
+  };
+
+  /**
+   * The handle's finger lifting anywhere ends its hold, though the handle that
+   * took it lost capture or unmounted; the last move given is where it ends.
+   */
+  function onHandleFingerLifted(event: PointerEvent): void {
+    if (heldSelectionHandle?.pointerId === event.pointerId)
+      releaseSelectionHandle(true);
+  }
 
   /** A new press alone renders nothing: its count rides the next state shown. */
   const publishTouchGestures = (next: ScreencastTouchGestures): void => {
@@ -1910,19 +1927,16 @@ export function createScreencastController(options: {
   };
 
   /** The next touch the page gets closes the menu and the selection's UI. */
-  const notePageTouchStart = (frame: ScreencastPointerInput): void => {
+  const notePageTouchStart = (): void => {
     touchGesture += 1;
-    lastPress = frame;
-    heldSelectionHandle = null;
-    selectionHandleInput.cancel();
+    releaseSelectionHandle(false);
     publishTouchGestures({ ...touchGestures, menu: null, selection: null });
   };
 
   /** The view the touch state was measured in is gone: nothing of it stays up. */
   const clearTouchGestures = (): void => {
-    heldSelectionHandle = null;
+    releaseSelectionHandle(false);
     pendingClears = 0;
-    selectionHandleInput.cancel();
     publishTouchGestures(NO_TOUCH_GESTURES);
   };
 
@@ -1958,7 +1972,9 @@ export function createScreencastController(options: {
           documentRevision: _document,
           ...menu
         } = frame;
-        menuPress = lastPress;
+        // A menu answers a long press made after every clear sent before it,
+        // so no selection still on its way predates a clear.
+        pendingClears = 0;
         publishTouchGestures({ ...touchGestures, menu });
         return;
       }
@@ -1969,10 +1985,7 @@ export function createScreencastController(options: {
           if (frame.selection !== null) return;
           pendingClears -= 1;
         }
-        if (frame.selection === null) {
-          heldSelectionHandle = null;
-          selectionHandleInput.cancel();
-        }
+        if (frame.selection === null) releaseSelectionHandle(false);
         publishTouchGestures({ ...touchGestures, selection: frame.selection });
         return;
       case "touchDrag": {
@@ -2015,6 +2028,7 @@ export function createScreencastController(options: {
 
   const beginTouchSelectionHandle = (
     which: ScreencastSelectionHandle,
+    pointerId: number,
     point: ScreencastClientPoint,
   ): void => {
     const selection = touchGestures.selection;
@@ -2028,8 +2042,12 @@ export function createScreencastController(options: {
       return;
     // The end's caret box centre, so the selection holds still at the grab.
     const end = selection[which];
+    releaseSelectionHandle(false);
+    window.addEventListener("pointerup", onHandleFingerLifted, true);
+    window.addEventListener("pointercancel", onHandleFingerLifted, true);
     heldSelectionHandle = {
       which,
+      pointerId,
       offsetX: (end.x + end.width / 2) / frameSize.width - finger.normalizedX,
       offsetY: (end.y + end.height / 2) / frameSize.height - finger.normalizedY,
     };
@@ -2053,9 +2071,9 @@ export function createScreencastController(options: {
   };
 
   const endTouchSelectionHandle = (point: ScreencastClientPoint): void => {
+    if (heldSelectionHandle === null) return;
     moveTouchSelectionHandle(point);
-    selectionHandleInput.flush();
-    heldSelectionHandle = null;
+    releaseSelectionHandle(true);
   };
 
   /** Starts the clipboard write now, for the text the host answers with. */
@@ -2114,40 +2132,9 @@ export function createScreencastController(options: {
     sendTouchMenuAction({ kind: "touchMenuAction", action, text: null });
   };
 
-  const tapTouchMenuTarget = (): void => {
-    const press = menuPress;
-    const token = correlationToken();
-    if (
-      !readTouchGestures() ||
-      touchGestures.menu === null ||
-      press === null ||
-      token === null ||
-      activeArmEpoch === null ||
-      inputAccess !== "all"
-    )
-      return;
-    // The menu's view is the one painted now, or the menu would be gone: the
-    // press is aimed at what is painted now, as a finger's would be.
-    const onVideo = captureMode === "video";
-    const touchId = allocateNativeTouchId();
-    nextNativeTouchId = (touchId + 1) % NATIVE_TOUCH_ID_SLOTS;
-    const contact = landedContact();
-    const start: ScreencastPointerInput = {
-      ...press,
-      type: "touchStart",
-      castSequence: onVideo ? null : token,
-      viewportEpoch: onVideo ? token : null,
-      touchId,
-      clientTimeMs: performance.now(),
-    };
-    sendNativeTouch(contact, start);
-    sendNativeTouch(contact, { ...start, type: "touchEnd", buttons: 0 });
-  };
-
   const dismissTouchSelection = (): void => {
     if (!readTouchGestures() || touchGestures.selection === null) return;
-    heldSelectionHandle = null;
-    selectionHandleInput.cancel();
+    releaseSelectionHandle(false);
     publishTouchGestures({ ...touchGestures, selection: null });
     if (activeArmEpoch === null || inputAccess !== "all") return;
     pendingClears += 1;
@@ -2418,12 +2405,13 @@ export function createScreencastController(options: {
    */
 
   /**
-   * Input that can change the page's text, a paste included: an arrow or a
-   * modifier cannot.
+   * Input that can change the page's text, a paste or a cut included: an
+   * arrow or a modifier cannot.
    */
   const typesText = (input: ControllerInput): boolean =>
     input.kind === "insertText" ||
-    (input.kind === "touchMenuAction" && input.text !== null) ||
+    (input.kind === "touchMenuAction" &&
+      (input.text !== null || input.action === "cut")) ||
     (input.kind === "key" &&
       input.frame.type !== "keyUp" &&
       keyChangesText(input.frame.key));
@@ -4315,6 +4303,9 @@ export function createScreencastController(options: {
     unconsumedReliableSeq = null;
     preArmDenied = false;
     adoptPendingTransport();
+    // A re-grant to this viewer comes with no revocation, and the host refuses
+    // what was sent under the epoch it replaced: a clear may get no answer.
+    if (armEpoch !== activeArmEpoch) pendingClears = 0;
     activeArmEpoch = armEpoch;
     publishGrant();
     settleTyping({ kind: "release" });
@@ -6065,7 +6056,7 @@ export function createScreencastController(options: {
     frame: ScreencastPointerInput,
   ): void => {
     const input: NativeTouchInput = { kind: "touch", contact, frame };
-    if (frame.type === "touchStart") notePageTouchStart(frame);
+    if (frame.type === "touchStart") notePageTouchStart();
     // The arm grant can precede the field snapshot. Both fingers must
     // follow the first start, including every sample of a buffered flick.
     if (
@@ -7358,7 +7349,6 @@ export function createScreencastController(options: {
     dismissTouchMenu: () => {
       publishTouchGestures({ ...touchGestures, menu: null });
     },
-    tapTouchMenuTarget,
     dismissTouchSelection,
     noteArmDisplaced: () => {
       resetLocalArmRefs("displaced");
