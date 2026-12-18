@@ -43,6 +43,7 @@ import {
   SANDBOX_LIST_FAILED,
   WAITING_FOR_CAPACITY,
   formatSandboxCost,
+  sandboxAfterFailedWake,
 } from "@/lib/sandboxes/sandbox-strings";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
@@ -291,14 +292,16 @@ const OUTCOME_MOVE_UNARMED = "move-unarmed";
 /**
  * A request refused or rolled back to the state it left: a Suspend or Stop
  * that found the guest in use, a move that stopped before it began, a Resume
- * that failed back to suspended. The row never moved. A wake rolled back to
- * stopped is not one: its line says the wake failed.
+ * that failed back to suspended. The row never moved, so the request holds no
+ * span of its own. A cancelled wake and a wake rolled back to stopped are not
+ * ones: their lines keep their own spans.
  */
 function returnedUnmoved(entry: SandboxOperation): boolean {
   const detail = entry.outcomeDetail ?? "";
   return (
     entry.state === entry.fromState &&
     entry.state !== "stopped" &&
+    detail !== SANDBOX_CAPACITY_WAIT_CANCELLED &&
     (entry.outcomeCause === "failure" ||
       detail === OUTCOME_GUEST_IN_USE ||
       detail === OUTCOME_MOVE_UNARMED ||
@@ -307,9 +310,20 @@ function returnedUnmoved(entry: SandboxOperation): boolean {
 }
 
 /**
+ * What a request that returned unmoved says: a Resume that failed back to
+ * suspended says so, since the person pressed it and it did not work. The
+ * others did nothing to say.
+ */
+function unmovedVerb(entry: SandboxOperation): string | null {
+  return entry.state === "suspended" && entry.outcomeCause === "failure"
+    ? sandboxAfterFailedWake("Suspended")
+    : null;
+}
+
+/**
  * What an operation did: `Created`, `Resumed`, `Suspended`, `Stopped`, or
  * `Failed to start (SBX-0412)` for a create or a start that failed, by its
- * support reference. `null` for a request that returned unmoved, which is no
+ * support reference. `null` for a request that returned unmoved and is no
  * line of its own; a cancelled wake keeps the line that says so.
  */
 function operationVerb(entry: SandboxOperation): string | null {
@@ -320,7 +334,7 @@ function operationVerb(entry: SandboxOperation): string | null {
   }
   if (entry.fromState === "creating") return "Created";
   if (entry.cause === "freeze") return HOST_FROZEN_WORD;
-  if (returnedUnmoved(entry)) return null;
+  if (returnedUnmoved(entry)) return unmovedVerb(entry);
   switch (entry.state) {
     case "suspending":
     case "suspended":
@@ -328,7 +342,7 @@ function operationVerb(entry: SandboxOperation): string | null {
     case "stopping":
     case "stopped":
       return entry.outcomeCause === "failure"
-        ? "Stopped after a failed wake"
+        ? sandboxAfterFailedWake("Stopped")
         : "Stopped";
     case "released":
       return "Released";
@@ -373,13 +387,16 @@ function operationCause(
 /**
  * One History line: `Suspended by you until Oct 25 at 09:55 · under $0.01`,
  * `Resumed by you (Open terminal) · awake until Oct 25 at 10:01 · $0.02`, or
- * on the current operation `· resting from then` / `· awake from then`.
+ * on the current operation `· resting from then` / `· awake from then`. A
+ * request that returned unmoved says only what it was: its time and its
+ * charge belong to the line before it.
  */
 function historyEntryEvent(
   entry: SandboxHistoryEntry,
   label: string,
   input: SandboxDetailsInput,
 ): SandboxDetailsEvent {
+  if (returnedUnmoved(entry)) return { at: entry.at, label, value: "" };
   const cause = operationCause(entry, input);
   const resting = RESTING_STATES.has(entry.state);
   const ended = entry.state === "destroying" || entry.state === "destroyed";
@@ -406,26 +423,36 @@ function historyEntryEvent(
   };
 }
 
+interface HistoryLine {
+  entry: SandboxHistoryEntry;
+  readonly label: string;
+}
+
 /**
- * The operations that are lines, oldest first. One that is no line hands its
- * span and its charges to the line before, so the awake time around a
- * refused Suspend reads as one span costing what both cost.
+ * The operations that are lines, oldest first. A request that returned
+ * unmoved hands its span and its charges to the last line that holds one, so
+ * the awake time around a refused Suspend reads as one span costing what both
+ * cost, and the Suspended time around a failed Resume stays one span.
  */
 function historyLines(
   history: readonly SandboxHistoryEntry[],
-): { readonly entry: SandboxHistoryEntry; readonly label: string }[] {
-  const lines: { entry: SandboxHistoryEntry; label: string }[] = [];
+): readonly HistoryLine[] {
+  const lines: HistoryLine[] = [];
+  let spanHolder: HistoryLine | undefined;
   for (const entry of history) {
     const label = operationVerb(entry);
-    const previous = lines.at(-1);
-    if (label !== null) lines.push({ entry, label });
-    else if (previous !== undefined) {
-      previous.entry = {
-        ...previous.entry,
+    const unmoved = returnedUnmoved(entry);
+    if (unmoved && spanHolder !== undefined) {
+      spanHolder.entry = {
+        ...spanHolder.entry,
         untilAt: entry.untilAt,
-        millicredits: previous.entry.millicredits + entry.millicredits,
+        millicredits: spanHolder.entry.millicredits + entry.millicredits,
       };
     }
+    if (label === null) continue;
+    const line: HistoryLine = { entry, label };
+    lines.push(line);
+    if (!unmoved) spanHolder = line;
   }
   return lines;
 }

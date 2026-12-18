@@ -1066,7 +1066,7 @@ describe("sandboxDetailsEntry History from the server's operations", () => {
     },
   );
 
-  describe("a request that returned unmoved is no line of its own", () => {
+  describe("a request that returned unmoved holds no span of its own", () => {
     const created = (overrides: Partial<SandboxHistoryEntry>) =>
       entryOperation({
         fromState: "creating",
@@ -1217,24 +1217,6 @@ describe("sandboxDetailsEntry History from the server's operations", () => {
         value: "by you · awake until Oct 25 at 12:58 · $0.01",
       },
       {
-        name: "a Resume that failed back to suspended",
-        before: () =>
-          entryOperation({
-            at: at(12, 40),
-            untilAt: at(12, 54),
-            millicredits: 5,
-          }),
-        unmoved: {
-          fromState: "suspended",
-          state: "suspended",
-          cause: "wake",
-          outcomeCause: "failure",
-          outcomeDetail: "resume:firecracker-node-slot-unavailable",
-        },
-        line: "Suspended",
-        value: "by you until Oct 25 at 12:58 · $0.01",
-      },
-      {
         name: "a Start that failed back to released",
         before: () =>
           entryOperation({
@@ -1264,6 +1246,51 @@ describe("sandboxDetailsEntry History from the server's operations", () => {
       ]);
       const lines = [{ label: row.line, value: row.value }];
       expect(result).toEqual({ timeline: lines, exported: lines });
+    });
+
+    describe("a Resume that failed back to suspended", () => {
+      const suspended = entryOperation({
+        at: at(12, 40),
+        untilAt: at(12, 54),
+        millicredits: 5,
+      });
+      const failedResume = (overrides: Partial<SandboxHistoryEntry>) =>
+        entryOperation({
+          fromState: "suspended",
+          state: "suspended",
+          cause: "wake",
+          outcomeCause: "failure",
+          outcomeDetail: "resume:firecracker-node-slot-unavailable",
+          at: at(12, 54),
+          untilAt: at(12, 58),
+          millicredits: 5,
+          ...overrides,
+        });
+
+      it("says Suspended after a failed wake with no actor or charge, and the Suspended time stays one span", () => {
+        const lines = [
+          { label: "Suspended", value: "by you until Oct 25 at 12:58 · $0.01" },
+          { label: "Suspended after a failed wake", value: "" },
+        ];
+        expect(readers([suspended, failedResume({})])).toEqual({
+          timeline: lines,
+          exported: lines,
+        });
+      });
+
+      it("keeps the Suspended line current across failed Resumes, each saying it failed", () => {
+        expect(
+          readers([
+            suspended,
+            failedResume({}),
+            failedResume({ at: at(12, 58), untilAt: null, millicredits: 2 }),
+          ]).timeline,
+        ).toEqual([
+          { label: "Suspended", value: "by you · resting from then" },
+          { label: "Suspended after a failed wake", value: "" },
+          { label: "Suspended after a failed wake", value: "" },
+        ]);
+      });
     });
 
     it("guard: a freeze of a suspended row keeps its Out of credits line", () => {
@@ -1337,6 +1364,29 @@ describe("sandboxDetailsEntry History from the server's operations", () => {
       });
       expect(history.some((event) => event.label === "Idle")).toBe(false);
       expect(history.some((event) => /idle/i.test(event.value))).toBe(false);
+    });
+
+    it("says a Resume that failed back to suspended failed, with no actor or charge", () => {
+      expect(
+        fallback(
+          {
+            ...restingSummary,
+            operation: {
+              ...pressedSuspend,
+              at: at(12, 54),
+              fromState: "suspended",
+              cause: "wake",
+              outcomeCause: "failure",
+              outcomeDetail: "resume:firecracker-node-slot-unavailable",
+            },
+          },
+          null,
+        ),
+      ).toContainEqual({
+        at: at(12, 54),
+        label: "Suspended after a failed wake",
+        value: "",
+      });
     });
 
     it("draws the same Suspended line before and after the ledger answers", () => {

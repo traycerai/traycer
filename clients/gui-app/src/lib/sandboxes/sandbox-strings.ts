@@ -34,6 +34,14 @@ export const CONSEQUENCES_WORDING_VERSION = 4;
 
 export const WAITING_FOR_CAPACITY = "Waiting for capacity";
 
+/**
+ * A rest a wake fell back to because it failed: `Stopped after a failed
+ * wake`, `Suspended after a failed wake`.
+ */
+export function sandboxAfterFailedWake(rest: string): string {
+  return `${rest} after a failed wake`;
+}
+
 export const WINDOWS_SANDBOX_LIMITATION =
   "Windows sandboxes have no desktop or Computer Use.";
 

@@ -201,13 +201,12 @@ describe("<SandboxDetailsDrawerHost />", () => {
     expect(mocks.getSandboxCost).toHaveBeenCalledWith(summary.id);
   });
 
-  it("shows the History a person saw: a refused Suspend is no Resumed line", async () => {
-    const summary = sandboxSummaryFixture({
-      id: "sbx-refused-suspend",
-      state: "awake",
-    });
+  describe("the History a ledger reads as", () => {
+    // Local times, so the dates read the same in any zone.
     const local = (hours: number, minutes: number): number =>
       new Date(2026, 9, 25, hours, minutes).getTime();
+    const date = (hours: number, minutes: number): string =>
+      formatSandboxDate(local(hours, minutes), true);
     const entry = (
       from: [number, number],
       until: [number, number] | null,
@@ -218,47 +217,93 @@ describe("<SandboxDetailsDrawerHost />", () => {
       millicredits: 0,
       ...overrides,
     });
-    const ledger = sandboxCostFixture(summary.id, {
-      history: [
-        entry([12, 33], [12, 40], {
-          fromState: "creating",
-          millicredits: 20,
-        }),
-        entry([12, 40], [12, 48], { outcomeDetail: "busy", millicredits: 10 }),
-        entry([12, 48], [12, 50], { state: "suspended", millicredits: 3 }),
-        entry([12, 50], [12, 54], {
-          fromState: "suspended",
-          cause: "wake",
-          outcomeCause: "wake",
-          millicredits: 4,
-        }),
-        entry([12, 54], null, { outcomeDetail: "busy", millicredits: 2 }),
-      ],
-    });
-    mocks.getSandboxCost.mockResolvedValue({ kind: "ok", cost: ledger });
-    useAuthStore.setState({
-      status: "signed-in",
-      contextMetadata: { userId: "u-me", username: "me" },
-    });
-    list.data = { sandboxes: [summary] };
-    setEmptyListCostRow(summary.id);
-    render(<SandboxDetailsDrawerHost />);
 
-    act(() => {
-      openSandboxDetails(summary.id);
+    /** The drawer's History lines for an awake sandbox once `history` is read. */
+    async function ledgerLines(
+      sandboxId: string,
+      history: readonly SandboxHistoryEntry[],
+    ): Promise<(string | null)[]> {
+      const summary = sandboxSummaryFixture({ id: sandboxId, state: "awake" });
+      mocks.getSandboxCost.mockResolvedValue({
+        kind: "ok",
+        cost: sandboxCostFixture(sandboxId, { history }),
+      });
+      useAuthStore.setState({
+        status: "signed-in",
+        contextMetadata: { userId: "u-me", username: "me" },
+      });
+      list.data = { sandboxes: [summary] };
+      setEmptyListCostRow(sandboxId);
+      render(<SandboxDetailsDrawerHost />);
+
+      act(() => {
+        openSandboxDetails(sandboxId);
+      });
+
+      const region = screen.getByRole("region", { name: "History" });
+      // Only the ledger's lines say "from then" here: the drawer has read it.
+      await within(region).findByText(/awake from then/);
+      return within(region)
+        .getAllByRole("listitem")
+        .map((item) => item.textContent);
+    }
+
+    it("shows the History a person saw: a refused Suspend is no Resumed line", async () => {
+      expect(
+        await ledgerLines("sbx-refused-suspend", [
+          entry([12, 33], [12, 40], {
+            fromState: "creating",
+            millicredits: 20,
+          }),
+          entry([12, 40], [12, 48], {
+            outcomeDetail: "busy",
+            millicredits: 10,
+          }),
+          entry([12, 48], [12, 50], { state: "suspended", millicredits: 3 }),
+          entry([12, 50], [12, 54], {
+            fromState: "suspended",
+            cause: "wake",
+            outcomeCause: "wake",
+            millicredits: 4,
+          }),
+          entry([12, 54], null, { outcomeDetail: "busy", millicredits: 2 }),
+        ]),
+      ).toEqual([
+        `${date(12, 33)} · Created by you · awake until ${date(12, 48)} · $0.03`,
+        `${date(12, 48)} · Suspended by you until ${date(12, 50)} · under $0.01`,
+        `${date(12, 50)} · Resumed by you · awake from then`,
+      ]);
     });
 
-    const history = screen.getByRole("region", { name: "History" });
-    // Only the ledger's lines say "from then" here: the drawer has read it.
-    await within(history).findByText(/awake from then/);
-    const lines = within(history)
-      .getAllByRole("listitem")
-      .map((item) => item.textContent);
-    expect(lines).toEqual([
-      `${formatSandboxDate(local(12, 33), true)} · Created by you · awake until ${formatSandboxDate(local(12, 48), true)} · $0.03`,
-      `${formatSandboxDate(local(12, 48), true)} · Suspended by you until ${formatSandboxDate(local(12, 50), true)} · under $0.01`,
-      `${formatSandboxDate(local(12, 50), true)} · Resumed by you · awake from then`,
-    ]);
+    it("says Suspended after a failed wake for a failed Resume, with no actor or charge, and one Suspended span", async () => {
+      expect(
+        await ledgerLines("sbx-failed-resume", [
+          entry([12, 33], [12, 40], {
+            fromState: "creating",
+            millicredits: 20,
+          }),
+          entry([12, 40], [12, 54], { state: "suspended", millicredits: 5 }),
+          entry([12, 54], [12, 58], {
+            fromState: "suspended",
+            state: "suspended",
+            cause: "wake",
+            outcomeCause: "failure",
+            outcomeDetail: "resume:firecracker-node-slot-unavailable",
+            millicredits: 5,
+          }),
+          entry([12, 58], null, {
+            fromState: "suspended",
+            cause: "wake",
+            outcomeCause: "wake",
+          }),
+        ]),
+      ).toEqual([
+        `${date(12, 33)} · Created by you · awake until ${date(12, 40)} · $0.02`,
+        `${date(12, 40)} · Suspended by you until ${date(12, 58)} · $0.01`,
+        `${date(12, 54)} · Suspended after a failed wake`,
+        `${date(12, 58)} · Resumed by you · awake from then`,
+      ]);
+    });
   });
 
   it("names a pressed Suspend, never idle, before and after the ledger answers", async () => {

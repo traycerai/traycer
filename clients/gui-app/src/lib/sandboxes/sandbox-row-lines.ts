@@ -37,6 +37,7 @@ import {
   formatSandboxDollars,
   idleAndRestingLine,
   idleLine,
+  sandboxAfterFailedWake,
   sandboxSizeLabel,
   type SandboxConfigurationCopy,
 } from "@/lib/sandboxes/sandbox-strings";
@@ -888,8 +889,7 @@ function stoppedLead(
     sandboxWakeCancelled(summary)
   )
     return word;
-  if (operation.outcomeCause === "failure")
-    return `${word} after a failed wake`;
+  if (operation.outcomeCause === "failure") return sandboxAfterFailedWake(word);
   if (operation.actor === null) return word;
   const who = facingMemberName(operation.actor, viewerUserId);
   if (who === null) return word;
