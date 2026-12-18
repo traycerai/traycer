@@ -12,10 +12,14 @@ import type {
 import { formatMemory } from "@/lib/sandboxes/sandbox-pricing";
 import {
   facingMemberName,
+  sandboxDestroysWhenIdle,
+  sandboxKeepOffered,
   sandboxRowActions,
   type SandboxRowAction,
+  type SandboxRowActions,
 } from "@/lib/sandboxes/sandbox-row-lines";
 import {
+  SETUP_BUILD_REMOVAL_LINE,
   WAITING_FOR_CAPACITY,
   burstIdleShortLine,
   idleLine,
@@ -213,14 +217,15 @@ export function sandboxIdleClockRuns(
 }
 
 /**
- * What the sandbox does when idle, as a tag, while its idle clock runs: an
- * agent's own sandbox destroys itself where a kept one suspends.
+ * What the sandbox does when idle, as a tag, while its idle clock runs: it
+ * suspends, a failed agent's sandbox destroys itself, and a setup build's is
+ * removed when its build ends.
  * `idleMinutes` is the period in effect, the row's own or else its
  * configuration's default; `null` (neither is known) says nothing, since a
  * period the app made up could be wrong.
  */
 export function sandboxIdleTag(
-  summary: Pick<SandboxSummary, "burst" | "kind" | "state">,
+  summary: Pick<SandboxSummary, "burst" | "kind" | "state" | "setupBuild">,
   idleMinutes: number | null,
 ): string | null {
   if (
@@ -229,9 +234,11 @@ export function sandboxIdleTag(
     !sandboxIdleClockRuns(summary)
   )
     return null;
-  return summary.burst
-    ? sentenceCase(burstIdleShortLine(idleMinutes))
-    : idleLine(idleMinutes);
+  if (sandboxDestroysWhenIdle(summary)) {
+    return sentenceCase(burstIdleShortLine(idleMinutes));
+  }
+  if (summary.setupBuild === true) return SETUP_BUILD_REMOVAL_LINE;
+  return idleLine(idleMinutes);
 }
 
 function sentenceCase(line: string): string {
@@ -254,10 +261,25 @@ export interface SandboxCardOffer {
   readonly destroy: boolean;
 }
 
+/** Settings gives a setup build's awake sandbox no primary where it would offer Keep. */
+function keepWithheld(
+  summary: SandboxSummary,
+  actions: SandboxRowActions,
+): boolean {
+  return (
+    actions.primary === null &&
+    summary.burst &&
+    !sandboxKeepOffered(summary) &&
+    summary.state === "awake" &&
+    !summary.frozen
+  );
+}
+
 /**
  * Open for every listed sandbox; Suspend, Stop, Resume, Start and Destroy
  * where the Settings row offers them. Where Settings offers Keep and Stop (an agent's
- * own awake sandbox) the card offers Suspend instead: a suspended one keeps
+ * own awake sandbox), or withholds Keep from a setup build's awake sandbox,
+ * the card offers Suspend instead: a suspended one keeps
  * all a stopped one keeps and wakes on use the same way, so Stop is left to
  * a sandbox Settings offers Stop alone. The card reads no reachability or
  * settings status, so an awake sandbox whose host is offline or whose
@@ -279,7 +301,8 @@ export function sandboxCardOffer(
   const offered = (action: SandboxRowAction): boolean =>
     actions.primary === action || actions.menu.includes(action);
   let rest: SandboxCardOffer["rest"] = null;
-  if (offered("suspend") || offered("keep")) rest = "suspend";
+  if (offered("suspend") || offered("keep") || keepWithheld(summary, actions))
+    rest = "suspend";
   else if (offered("stop")) rest = "stop";
   let wake: SandboxCardOffer["wake"] = null;
   if (offered("resume")) wake = "resume";

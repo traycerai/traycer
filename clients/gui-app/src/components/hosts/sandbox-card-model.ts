@@ -21,11 +21,15 @@ import {
   SANDBOX_DEFAULT_IDLE_MINUTES,
   formatSandboxDate,
   formatSandboxUtcDay,
+  sandboxDestroysWhenIdle,
   sandboxFailedToStart,
   sandboxFrozenClock,
   sandboxWakeCancelled,
 } from "@/lib/sandboxes/sandbox-row-lines";
-import { teamPossessive } from "@/lib/sandboxes/sandbox-strings";
+import {
+  SETUP_BUILD_REMOVAL_LINE,
+  teamPossessive,
+} from "@/lib/sandboxes/sandbox-strings";
 
 /**
  * The sandbox card's per-state copy and actions, kept free of React so the
@@ -385,8 +389,9 @@ function formatMinutes(minutes: number): string {
 }
 
 /**
- * The idle rule as the card states it. A burst sandbox is destroyed, not
- * suspended, once idle for its period; the Automations
+ * The idle rule as the card states it. A sandbox suspends once idle for its
+ * period; a failed agent's sandbox is destroyed instead, and a setup build's
+ * is removed when its build ends. The Automations
  * row is released, its files kept, once no shell has run for its period.
  * Once released, the state line already says the files are kept and the next
  * shell starts it, so the rule keeps only its period.
@@ -401,9 +406,11 @@ export function sandboxIdleLine(
       ? `Stops after ${formatMinutes(minutes)} idle`
       : `Stops after ${formatMinutes(minutes)} idle · files kept · the next shell starts it`;
   }
-  return summary.burst
-    ? `Destroyed after ${formatMinutes(minutes)} idle`
-    : `Suspends after ${formatMinutes(minutes)} idle`;
+  if (sandboxDestroysWhenIdle(summary)) {
+    return `Destroyed after ${formatMinutes(minutes)} idle`;
+  }
+  if (summary.setupBuild === true) return SETUP_BUILD_REMOVAL_LINE;
+  return `Suspends after ${formatMinutes(minutes)} idle`;
 }
 
 /**

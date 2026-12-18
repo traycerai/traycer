@@ -781,14 +781,18 @@ describe("sandboxIdlePolicyLine", () => {
     ).toBe(`Suspends after ${SANDBOX_DEFAULT_IDLE_MINUTES} idle min`);
   });
 
-  it("keeps the burst sentence for a burst row even once withdrawn: the guard does not swallow it", () => {
+  it("gives a withdrawn agent's row the idle clause alone, and keeps a failed one's own sentence: the guard does not swallow it", () => {
+    const withdrawn = {
+      idleMinutes: null,
+      burst: true,
+      withdrawalEndsAt: Date.UTC(2026, 11, 1),
+    };
+    expect(sandboxIdlePolicyLine(sandboxSummaryFixture(withdrawn))).toBe(
+      `Suspends after ${SANDBOX_DEFAULT_IDLE_MINUTES} idle min`,
+    );
     expect(
       sandboxIdlePolicyLine(
-        sandboxSummaryFixture({
-          idleMinutes: null,
-          burst: true,
-          withdrawalEndsAt: Date.UTC(2026, 11, 1),
-        }),
+        sandboxSummaryFixture({ ...withdrawn, state: "failed" }),
       ),
     ).toBe(
       `destroys itself after ${SANDBOX_DEFAULT_IDLE_MINUTES} idle minutes · files on it are lost then`,

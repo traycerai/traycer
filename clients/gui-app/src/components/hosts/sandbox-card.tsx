@@ -61,6 +61,7 @@ import {
 } from "@/hooks/sandboxes/use-sandbox-operation";
 import { formatRelativeTimestamp, useSampledNow } from "@/lib/relative-time";
 import {
+  sandboxDestroysWhenIdle,
   sandboxRegionLabel,
   type SandboxPageConfiguration,
 } from "@/lib/sandboxes/sandbox-row-lines";
@@ -455,9 +456,13 @@ function SandboxFacts(props: {
       <dt className="text-muted-foreground">Idle policy</dt>
       <dd className="min-w-0 wrap-anywhere" data-testid="sandbox-card-idle">
         {sandboxIdleLine(summary, props.state)}
-        {/* What a suspend keeps: an Automations row is never suspended, and a
-            burst row is destroyed instead. */}
-        {keeps === null || summary.burst || summary.kind === "automation"
+        {/* What a suspend keeps, on every sandbox that suspends when idle: an
+            Automations row is never suspended, a failed agent's sandbox is
+            destroyed, and a setup build's goes with its build. */}
+        {keeps === null ||
+        sandboxDestroysWhenIdle(summary) ||
+        summary.setupBuild === true ||
+        summary.kind === "automation"
           ? null
           : ` · ${keeps}`}
       </dd>

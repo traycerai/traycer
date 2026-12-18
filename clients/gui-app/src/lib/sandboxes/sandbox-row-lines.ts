@@ -36,7 +36,10 @@ import {
   formatSandboxCost,
   formatSandboxDollars,
   idleAndRestingLine,
+  idleClause,
   idleLine,
+  restingClause,
+  SETUP_BUILD_REMOVAL_LINE,
   sandboxSizeLabel,
   type SandboxConfigurationCopy,
 } from "@/lib/sandboxes/sandbox-strings";
@@ -677,28 +680,79 @@ export function sandboxRetentionIsWithdrawn(summary: SandboxSummary): boolean {
 }
 
 /**
+ * A failed agent's sandbox: the server destroys it once idle, so its own
+ * idle sentence still holds. Every other agent sandbox suspends when idle,
+ * as an ordinary one does.
+ */
+export function sandboxDestroysWhenIdle(
+  summary: Pick<SandboxSummary, "burst" | "state">,
+): boolean {
+  return summary.burst && summary.state === "failed";
+}
+
+/**
+ * An agent's sandbox whose server does not say whether a setup build owns it
+ * and gives it no resting period: only its idle rule is known, so nothing is
+ * said about how long it is kept at rest.
+ */
+export function sandboxRestingUnreported(summary: SandboxSummary): boolean {
+  return (
+    summary.burst &&
+    summary.setupBuild === undefined &&
+    summary.destroyAfterRestingMinutes === null
+  );
+}
+
+/** Keep is a person's claim on an agent's sandbox; a setup build's sandbox goes when its build ends. */
+export function sandboxKeepOffered(summary: SandboxSummary): boolean {
+  return summary.burst && summary.setupBuild !== true;
+}
+
+/**
  * What this row does when it goes idle, and what decides how long it is then
- * kept: `destroys itself after 10 idle minutes · files on it are lost then`
- * for a burst row, `Suspends after 10 idle min · destroyed after 7 days suspended or stopped` for an ordinary one, and the idle clause alone for a withdrawn row,
- * where that is decided by its own `destroyAt` if it has one and by the
- * announced date otherwise, never by its resting policy.
+ * kept, read only from what the server reports for it:
+ * - a failed agent's sandbox: `destroys itself after 10 idle minutes · files
+ *   on it are lost then`;
+ * - a setup build's sandbox, kept or not: `Removed when the setup build ends`;
+ * - a withdrawn row, and an agent's sandbox whose resting is unreported
+ *   (`sandboxRestingUnreported`): the idle clause alone, `Suspends after 10
+ *   idle min`. A withdrawn row is kept until its own `destroyAt` if it has one
+ *   and the announced date otherwise, never by its resting policy;
+ * - any other row, an agent's included: `Suspends after 10 idle min ·
+ *   destroyed after 7 days suspended or stopped`.
  *
- * The three readings are one decision about one row, so they are made here
- * rather than at each surface that draws them. What makes that worth
- * centralising is how easily a withdrawn row takes the wrong one: the resting
- * clause would promise a deadline the withdrawal holds, and a withdrawn
- * NON-burst row routed through the burst sentence would promise its files are
- * lost at an idle timeout it does not have.
- *
- * A burst row keeps its burst sentence once withdrawn, which is why `burst`
- * is answered before the withdrawal below. The burst idle destroy is its own
- * policy and is outside the resting hold, so that sentence stays true.
+ * These readings are one decision about one row, so they are made here
+ * rather than at each surface that draws them.
  */
 export function sandboxIdlePolicyLine(summary: SandboxSummary): string {
   const idleMinutes = idleMinutesOf(summary);
-  if (summary.burst) return burstIdleLine(idleMinutes);
-  if (sandboxRetentionIsWithdrawn(summary)) return idleLine(idleMinutes);
+  if (sandboxDestroysWhenIdle(summary)) return burstIdleLine(idleMinutes);
+  if (summary.setupBuild === true) return SETUP_BUILD_REMOVAL_LINE;
+  if (
+    sandboxRetentionIsWithdrawn(summary) ||
+    sandboxRestingUnreported(summary)
+  ) {
+    return idleLine(idleMinutes);
+  }
   return idleAndRestingLine(idleMinutes, summary.destroyAfterRestingMinutes);
+}
+
+/**
+ * An agent's sandbox at rest, which its idle rule no longer describes: the
+ * day it will be removed, else its resting rule (`destroyed after 7 days
+ * suspended or stopped`, `kept until you destroy it`). A setup build's says
+ * the build removes it. `null` where nothing decides it: a withdrawn row,
+ * whose retention the resting policy no longer decides, and a row whose
+ * resting is unreported.
+ */
+export function sandboxRestingPolicyLine(
+  summary: SandboxSummary,
+): string | null {
+  if (summary.setupBuild === true) return SETUP_BUILD_REMOVAL_LINE;
+  if (sandboxRetentionIsWithdrawn(summary)) return null;
+  if (summary.destroyAt !== null) return sandboxRemovalLine(summary.destroyAt);
+  if (sandboxRestingUnreported(summary)) return null;
+  return restingClause(summary.destroyAfterRestingMinutes);
 }
 
 /**
@@ -706,13 +760,16 @@ export function sandboxIdlePolicyLine(summary: SandboxSummary): string {
  * a row that rests forever. `null` while a period is set but its date has not
  * arrived yet: a default drawn before the value would flash the wrong claim,
  * and `null` on a withdrawn row, whose retention the resting policy no longer
- * decides (`sandboxRetentionIsWithdrawn`).
+ * decides (`sandboxRetentionIsWithdrawn`), and on a row whose resting is
+ * unreported. A setup build's sandbox says the build removes it.
  */
 function restingDestroyClause(summary: SandboxSummary): string | null {
+  if (summary.setupBuild === true) return SETUP_BUILD_REMOVAL_LINE;
   if (sandboxRetentionIsWithdrawn(summary)) return null;
   if (summary.destroyAt !== null) {
     return sandboxRemovalLine(summary.destroyAt);
   }
+  if (sandboxRestingUnreported(summary)) return null;
   const period = summary.destroyAfterRestingMinutes;
   // `0` is never, as the server spells it.
   return period === null || period === 0 ? KEPT_UNTIL_YOU_DESTROY_IT : null;
@@ -805,17 +862,13 @@ function awakeClockLine(input: SandboxClockInput): string {
     awakeMs === null
       ? null
       : `${hostSandboxStateWord("awake")} ${formatSandboxDuration(awakeMs)} today`;
-  if (summary.burst) {
-    return joinParts(
-      awake,
-      today,
-      `destroys itself after ${idleMinutesOf(summary)} idle min · files on it are lost then`,
-    );
+  if (summary.burst || summary.setupBuild === true) {
+    return joinParts(awake, today, sandboxIdlePolicyLine(summary));
   }
   return joinParts(
     awake,
     today,
-    `suspends after ${idleMinutesOf(summary)} idle min`,
+    idleClause(idleMinutesOf(summary)),
     input.wakeString,
   );
 }
@@ -1217,7 +1270,7 @@ function matrixRowActions(input: SandboxRowActionInput): SandboxRowActions {
         };
       }
       return {
-        primary: summary.burst ? "keep" : "suspend",
+        primary: awakePrimaryAction(summary),
         menu: [
           "open-tab",
           "open-terminal",
@@ -1229,6 +1282,12 @@ function matrixRowActions(input: SandboxRowActionInput): SandboxRowActions {
       };
   }
   return NO_ROW_ACTIONS;
+}
+
+/** An awake row's rest: Keep for an agent's sandbox, none for a setup build's, else Suspend. */
+function awakePrimaryAction(summary: SandboxSummary): SandboxRowAction | null {
+  if (sandboxKeepOffered(summary)) return "keep";
+  return summary.burst ? null : "suspend";
 }
 
 const SANDBOX_ROW_ACTION_LABEL = {

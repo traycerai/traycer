@@ -1599,11 +1599,42 @@ describe("the sandbox card of a create call", () => {
 
     const shape = ["Linux", "2 vCPU", "4 GB"];
     expect(states.map((state) => tagsOf(`sbx-${state}`))).toEqual([
-      [...shape, "Destroys itself after 12 idle min"],
+      [...shape, "Suspends after 12 idle min"],
       shape,
       shape,
       [...shape, "Destroys itself after 12 idle min"],
     ]);
+  });
+
+  it("tags a setup build's sandbox as removed when the build ends, while its idle clock runs", async () => {
+    serveList([
+      row("sbx-build", {
+        state: "awake",
+        burst: true,
+        setupBuild: true,
+        idleMinutes: 12,
+      }),
+      row("sbx-build-rest", {
+        state: "suspended",
+        burst: true,
+        setupBuild: true,
+        idleMinutes: 12,
+      }),
+    ]);
+    mount(
+      <>
+        <CreateCallRegion sandboxId="sbx-build" />
+        <CreateCallRegion sandboxId="sbx-build-rest" />
+      </>,
+    );
+    await screen.findByRole("button", { name: "View usage for sbx-build" });
+
+    const shape = ["Linux", "2 vCPU", "4 GB"];
+    expect(tagsOf("sbx-build")).toEqual([
+      ...shape,
+      "Removed when the setup build ends",
+    ]);
+    expect(tagsOf("sbx-build-rest")).toEqual(shape);
   });
 
   it.each([
@@ -1616,12 +1647,12 @@ describe("the sandbox card of a create call", () => {
       idleTags: ["Suspends after 12 idle min"],
     },
     {
-      source: "a burst sandbox's own period, as a self-destroy",
+      source: "an agent's sandbox's own period, as a suspend",
       sandboxId: "sbx-idle-burst",
       idleMinutes: 12,
       burst: true,
       savedDefault: null,
-      idleTags: ["Destroys itself after 12 idle min"],
+      idleTags: ["Suspends after 12 idle min"],
     },
     {
       source: "the built-in default when the created row has no idle period",

@@ -318,10 +318,11 @@ describe("sandboxDetailsEntry", () => {
     expect(JSON.stringify(entry.export())).not.toContain("Planner");
   });
 
-  it("gives an agent's sandbox no Resting row beside its self-destroying Idle row", () => {
+  it("gives a failed agent's sandbox no Resting row beside its self-destroying Idle row", () => {
     const entry = sandboxDetailsEntry({
       summary: sandboxSummaryFixture({
         burst: true,
+        state: "failed",
         destroyAfterRestingMinutes: null,
       }),
       cost: null,
