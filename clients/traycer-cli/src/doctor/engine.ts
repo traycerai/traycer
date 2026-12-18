@@ -1783,17 +1783,32 @@ const HOST_RPC_PROBE_FAILED_TITLE = "Host RPC probe failed";
 const LOCAL_RPC_TIMEOUT_REASON =
   /^WebSocket (?:dial|frame) timed out after \d+ms$/;
 
+const STATUS_NOT_READ =
+  "The host's status could not be read. Try again in a moment.";
+
 /**
- * The words for a managed `host.status` the host did not answer. A status
- * check changes nothing, so an answer that is late or lost is simply asked
- * for again; an unreachable host keeps the error's own words.
+ * The error for a managed `host.status` that got no answer, or `null` for a
+ * failure that is not one. No answer came when the host could not be
+ * reached, when the request went out and its answer was late or lost, or
+ * when the host still said "not ready yet" once the retries ran out. A status
+ * check changes nothing, so a late, lost or refused one is simply asked for
+ * again; an unreachable host keeps the error's own words.
  */
-function unansweredStatusMessage(error: CliError): string {
-  if (error.code !== CLI_ERROR_CODES.HOST_REQUEST_OUTCOME_UNKNOWN)
-    return error.message;
-  return isManagedAnswerLate(error)
-    ? "The host is taking longer than expected to answer. Try again in a moment."
-    : "The host's status could not be read. Try again in a moment.";
+function unansweredStatus(
+  error: unknown,
+): { readonly message: string; readonly rpcCode: string } | null {
+  if (error instanceof HostRpcError && isHostNotYet(error))
+    return { message: STATUS_NOT_READ, rpcCode: error.code };
+  if (!(error instanceof CliError)) return null;
+  if (error.code === CLI_ERROR_CODES.HOST_UNREACHABLE)
+    return { message: error.message, rpcCode: error.code };
+  if (error.code !== CLI_ERROR_CODES.HOST_REQUEST_OUTCOME_UNKNOWN) return null;
+  return {
+    message: isManagedAnswerLate(error)
+      ? "The host is taking longer than expected to answer. Try again in a moment."
+      : STATUS_NOT_READ,
+    rpcCode: error.code,
+  };
 }
 
 // Exercise the *real* authenticated RPC path (the cheap, no-arg
@@ -1839,24 +1854,17 @@ async function probeHostRpc(
         (err.code === "INCOMPATIBLE" || err.code === "DOWNGRADE_UNSUPPORTED")
       )
         return incompatibleRpcIssue(endpoint, err, environment);
-      // No answer came from the host: it could not be reached, or the request
-      // went out and its answer never arrived.
-      const unanswered =
-        caught instanceof CliError &&
-        (caught.code === CLI_ERROR_CODES.HOST_UNREACHABLE ||
-          caught.code === CLI_ERROR_CODES.HOST_REQUEST_OUTCOME_UNKNOWN);
+      const unanswered = unansweredStatus(caught);
       return {
         code: DOCTOR_ISSUE_CODES.HOST_RPC_UNVERIFIED,
-        severity: unanswered ? "error" : "info",
+        severity: unanswered === null ? "info" : "error",
         title: "Could not verify the connection",
-        message: unanswered
-          ? unansweredStatusMessage(caught)
-          : MANAGED_ACCOUNT_UNCONFIRMED,
+        message: unanswered?.message ?? MANAGED_ACCOUNT_UNCONFIRMED,
         fixAction: null,
         terminalCommand: null,
         details: {
           websocketUrl,
-          ...(unanswered ? { rpcCode: caught.code } : {}),
+          ...(unanswered === null ? {} : { rpcCode: unanswered.rpcCode }),
         },
       };
     }

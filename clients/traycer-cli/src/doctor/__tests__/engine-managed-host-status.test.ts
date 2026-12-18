@@ -3,7 +3,10 @@ import { createServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { HostRpcRegistry } from "@traycer/protocol/host/registry";
+import type { ResponseOfMethod } from "../../../../shared/host-transport/host-messenger";
 import { LocalGrantRpcSocket } from "../../../../shared/host-transport/__tests__/local-team-grant-test-support";
+import type { DoctorResult } from "../issues";
 import type { IWebSocketFactory } from "../../../../shared/host-transport/ws-factory";
 // Loads the doctor's module graph while this file is collected, outside every
 // test's time budget: on a cold machine that first load alone outlasts it.
@@ -29,6 +32,28 @@ const LATE_ANSWER =
 const DROPPED_ANSWER =
   "The host's status could not be read. Try again in a moment.";
 
+type HostStatusResponse = ResponseOfMethod<HostRpcRegistry, "host.status">;
+
+const READY_STATUS: HostStatusResponse = {
+  ready: true,
+  hostVersion: VERSION,
+  protocolVersion: { major: 1, minor: 2 },
+  busy: false,
+  busySessionCount: null,
+  updateProgress: null,
+  busyBreakdown: null,
+  updateOperation: null,
+  updateTransaction: null,
+  storeFormats: null,
+  install: null,
+  processMemory: null,
+  crossHostMessaging: null,
+  sessions: null,
+  updatesExternallyManaged: null,
+  previousExit: null,
+  recordsHub: false,
+};
+
 let workHome: string;
 let server: Server;
 const listenerSockets: Socket[] = [];
@@ -37,6 +62,8 @@ let port = 0;
 /**
  * A managed door that acks every open and never answers a request, or, when
  * `dropAfterRequest` is set, closes the connection once a request arrives.
+ * While `refusalsLeft` is above zero it instead answers a request with a
+ * retryable fatal, and once it reaches zero it answers with `READY_STATUS`.
  */
 class SilentDoorSocket extends LocalGrantRpcSocket {
   constructor() {
@@ -57,6 +84,36 @@ class SilentDoorSocket extends LocalGrantRpcSocket {
       );
       return;
     }
+    if (frame?.kind === "request" && refusalsLeft !== null) {
+      const { requestId, method, schemaVersion } = frame;
+      if (refusalsLeft > 0) {
+        refusalsLeft -= 1;
+        queueMicrotask(() =>
+          this.fireMessage({
+            kind: "fatalError",
+            details: {
+              code: "RPC_ERROR",
+              reason: "Host is starting",
+              incompatibleMethods: null,
+              upgradeGuidance: null,
+              retryable: true,
+            },
+          }),
+        );
+      } else {
+        queueMicrotask(() =>
+          this.fireMessage({
+            kind: "response",
+            requestId,
+            method,
+            schemaVersion,
+            result: READY_STATUS,
+            error: null,
+          }),
+        );
+      }
+      return;
+    }
     if (frame?.kind !== "open") return;
     const { manifest, optionalManifest } = frame;
     queueMicrotask(() =>
@@ -72,6 +129,9 @@ class SilentDoorSocket extends LocalGrantRpcSocket {
 
 let doorSockets: SilentDoorSocket[];
 let dropAfterRequest = false;
+// Counts across sockets, because every retry dials a new one. Infinity means
+// the door refuses every request; null means it never answers.
+let refusalsLeft: number | null = null;
 
 beforeEach(async () => {
   workHome = mkdtempSync(join(tmpdir(), "traycer-doctor-managed-status-"));
@@ -81,6 +141,7 @@ beforeEach(async () => {
   vi.resetModules();
   doorSockets = [];
   dropAfterRequest = false;
+  refusalsLeft = null;
   server = createServer((socket) => {
     listenerSockets.push(socket);
   });
@@ -260,5 +321,66 @@ describe("runDoctor on a managed machine whose host.status connection drops afte
       result.issues.some((issue) => issue.message.includes(LATE_ANSWER)),
     ).toBe(false);
     expect(hostStatusFrames()).toBe(1);
+  });
+});
+
+async function runDoctorOnFakeClock(): Promise<DoctorResult> {
+  const { runDoctor } = await import("../engine");
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  let settled = false;
+  const pending = runDoctor({
+    environment: "production",
+    portConflictDeps: { platform: "darwin", runCommand: async () => null },
+  }).finally(() => {
+    settled = true;
+  });
+  for (let step = 0; step < 100 && !settled; step += 1) {
+    await vi.advanceTimersByTimeAsync(500);
+    await new Promise<void>((resolve) => {
+      setImmediate(resolve);
+    });
+  }
+  vi.useRealTimers();
+  return pending;
+}
+
+describe("runDoctor on a managed machine whose host keeps answering not yet", () => {
+  it("reports an error saying the status could not be read once the ten tries are spent", async () => {
+    stageManagedHost(`ws://127.0.0.1:${port}/rpc`);
+    refusalsLeft = Infinity;
+
+    const result = await runDoctorOnFakeClock();
+
+    expect(
+      result.issues.find((issue) => issue.code === "HOST_RPC_UNVERIFIED"),
+    ).toMatchObject({ severity: "error", message: DROPPED_ANSWER });
+    for (const sentence of [
+      "Could not confirm this machine's Traycer account",
+      LATE_ANSWER,
+    ])
+      expect(
+        result.issues.some((issue) => issue.message.includes(sentence)),
+      ).toBe(false);
+    expect(hostStatusFrames()).toBe(10);
+  });
+
+  it("reports nothing when one refusal is followed by an answer", async () => {
+    stageManagedHost(`ws://127.0.0.1:${port}/rpc`);
+    refusalsLeft = 1;
+
+    const result = await runDoctorOnFakeClock();
+
+    expect(
+      result.issues.some((issue) => issue.code === "HOST_RPC_UNVERIFIED"),
+    ).toBe(false);
+    for (const sentence of [
+      "Could not confirm this machine's Traycer account",
+      LATE_ANSWER,
+      DROPPED_ANSWER,
+    ])
+      expect(
+        result.issues.some((issue) => issue.message.includes(sentence)),
+      ).toBe(false);
+    expect(hostStatusFrames()).toBe(2);
   });
 });
