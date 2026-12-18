@@ -1146,29 +1146,44 @@ async function requestWithManagedHostAuth<
       frames.note,
     );
   } catch (error) {
-    const failure = managedCallFailure(error, method);
-    throw frames.written() ? failure : markWroteNoRequest(failure);
+    const requestWritten = frames.written();
+    const failure = managedCallFailure(error, method, requestWritten);
+    throw requestWritten ? failure : markWroteNoRequest(failure);
   }
 }
 
-function managedCallFailure(error: unknown, method: string): unknown {
+/**
+ * The person's error for a failed managed call. Once a request frame went
+ * out the host may have carried it out, so nothing but a read leaves with a
+ * retry line or a retry-safe code.
+ */
+function managedCallFailure(
+  error: unknown,
+  method: string,
+  requestWritten: boolean,
+): unknown {
   const refusal = finalRefusalOf(error);
   if (refusal instanceof HostRpcError) {
     if (refusal.fatalDetails?.reason === MANAGED_CLI_REFUSAL)
       return managedSignInRefusal();
-    if (refusal.fatalDetails?.reason === MANAGED_CLI_WAITING)
+    // The door's account verdicts are answers to the open, not to a request
+    // already sent.
+    if (!requestWritten && refusal.fatalDetails?.reason === MANAGED_CLI_WAITING)
       return managedWaiting();
-    if (refusal.fatalDetails?.retryable === true)
+    if (!requestWritten && refusal.fatalDetails?.retryable === true)
       return managedUnavailable(true);
   }
   // The door answered the open, so the account was confirmed; only the
-  // answer to the request itself is late.
+  // answer to the request itself is late or lost.
   if (
+    requestWritten &&
     refusal instanceof HostTransportFailureError &&
-    mayHaveReachedHost(refusal) &&
-    isResponseTimeoutMessage(refusal.message)
+    mayHaveReachedHost(refusal)
   )
-    return managedAnswerLate(method);
+    return isResponseTimeoutMessage(refusal.message) ||
+      method === "agent.listHarnessModels"
+      ? managedAnswerLate(method)
+      : requestOutcomeUnknownCliError(refusal.message);
   if (refusal instanceof HostTransportFailureError)
     return managedUnavailable(true);
   if (refusal instanceof HostRpcError && refusal.code === "UNAUTHORIZED")
@@ -1758,6 +1773,20 @@ const FACTORY_METRIC_REFUSALS: ReadonlyMap<string, CliErrorCode> = new Map([
   ],
 ]);
 
+/**
+ * A request that went out with no answer read: the host may have carried it
+ * out, so it is never offered as a retry. `transportMessage` is the
+ * transport's own text and carries no host text.
+ */
+function requestOutcomeUnknownCliError(transportMessage: string): CliError {
+  return cliError({
+    code: CLI_ERROR_CODES.HOST_REQUEST_OUTCOME_UNKNOWN,
+    message: `traycer: ${transportMessage} - the request was sent and the host may have carried it out; check before sending it again.`,
+    details: null,
+    exitCode: 1,
+  });
+}
+
 function mapHostRpcError(err: HostRpcError): CliError {
   const rejection = rejectionOfRefusal.get(err) ?? null;
   // A released host refused this person's sign-in: its own sentence, as the
@@ -1789,17 +1818,8 @@ function mapHostRpcError(err: HostRpcError): CliError {
   // `agent.sendMessage` whose message was delivered exited
   // `E_HOST_UNREACHABLE`, and the callers that retried on it delivered the same
   // message twice.
-  //
-  // The message keeps the transport's own text (it carries no host text) and
-  // adds what the caller has to do about it.
-  if (mayHaveReachedHost(err)) {
-    return cliError({
-      code: CLI_ERROR_CODES.HOST_REQUEST_OUTCOME_UNKNOWN,
-      message: `traycer: ${err.message} - the request was sent and the host may have carried it out; check before sending it again.`,
-      details: null,
-      exitCode: 1,
-    });
-  }
+  if (mayHaveReachedHost(err))
+    return requestOutcomeUnknownCliError(err.message);
   const hostVersion = refusalHostVersions.get(err);
   const floorError = hostFloorRefusal(err.code, hostVersion);
   if (floorError !== null) return floorError;

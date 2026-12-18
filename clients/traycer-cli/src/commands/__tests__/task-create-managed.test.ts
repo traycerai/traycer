@@ -24,6 +24,7 @@ import { createCliWebSocketFactory } from "../../internal/cli-websocket";
 import { resolveHostAuth } from "../../internal/host-auth";
 import {
   callManagedHostRpcAsActor,
+  FRAME_TIMEOUT_MS,
   resolveManagedEndpoint,
 } from "../../internal/host-rpc";
 import {
@@ -128,6 +129,8 @@ type DoorAnswer =
   | { readonly result: unknown }
   | { readonly lostReply: true }
   | { readonly fatalError: string }
+  | { readonly retryableFatal: string }
+  | { readonly silent: true }
   | { readonly code: string; readonly message: string };
 
 /** A managed door that serves every open and answers each request through `answer`. */
@@ -160,6 +163,22 @@ class DoorSocket extends LocalGrantRpcSocket {
             code: 1006,
             reason: "connection lost",
             wasClean: false,
+          }),
+        );
+        return;
+      }
+      if ("silent" in given) return;
+      if ("retryableFatal" in given) {
+        queueMicrotask(() =>
+          this.fireMessage({
+            kind: "fatalError",
+            details: {
+              code: given.retryableFatal,
+              reason: "host is restarting",
+              incompatibleMethods: null,
+              upgradeGuidance: null,
+              retryable: true,
+            },
           }),
         );
         return;
@@ -561,6 +580,65 @@ describe("traycer task create from a managed sandbox", () => {
     const blocked = await rejection(run(opts));
     expect(blocked.code).toBe(CLI_ERROR_CODES.HOST_REQUEST_OUTCOME_UNKNOWN);
     expect(request).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports a lost reply to an unkeyed create as an unknown outcome, not a retry", async () => {
+    holdTeamActor();
+    door.answer = () => ({ lostReply: true });
+
+    const failure = await rejection(run({ profile: "ambient" }));
+
+    expect(failure.code).toBe(CLI_ERROR_CODES.HOST_REQUEST_OUTCOME_UNKNOWN);
+    expect(failure.message).toContain(
+      "the request was sent and the host may have carried it out; check before sending it again.",
+    );
+    expect(failure.message).toContain("may have been created");
+    expect(failure.message).not.toContain("Try again");
+    expect(createRequests()).toHaveLength(1);
+  });
+
+  it("keeps the record and reports an unknown outcome when the host's retryable fatal follows the send", async () => {
+    holdTeamActor();
+    door.answer = () => ({ retryableFatal: "HOST_RESTARTING" });
+    const opts = { idempotencyKey: "retryable-fatal-1", profile: "ambient" };
+
+    const failure = await rejection(run(opts));
+
+    expect(failure.code).toBe(CLI_ERROR_CODES.HOST_REQUEST_OUTCOME_UNKNOWN);
+    expect(failure.message).not.toContain("Try again");
+    expect(failure.message).toContain("may have been created");
+    expect(createRequests()).toHaveLength(1);
+    expect(await recordFiles()).toHaveLength(1);
+    const sentFrames = allRequestFrames();
+
+    const blocked = await rejection(run(opts));
+    expect(blocked.code).toBe(CLI_ERROR_CODES.HOST_REQUEST_OUTCOME_UNKNOWN);
+    expect(allRequestFrames()).toBe(sentFrames);
+  });
+
+  it("keeps the record and reports a late answer when the host never answers the create", async () => {
+    vi.useFakeTimers();
+    try {
+      door.answer = () => ({ silent: true });
+      const opts = { idempotencyKey: "late-1", profile: "ambient" };
+
+      const pending = rejection(run(opts));
+      await vi.waitFor(() => expect(createRequests()).toHaveLength(1));
+      await vi.advanceTimersByTimeAsync(FRAME_TIMEOUT_MS + 1);
+      const failure = await pending;
+
+      expect(failure.code).toBe(CLI_ERROR_CODES.HOST_REQUEST_OUTCOME_UNKNOWN);
+      expect(
+        failure.message.startsWith(
+          "The host is taking longer than expected to answer. The request was sent and may still be carried out; check before sending it again.",
+        ),
+      ).toBe(true);
+      expect(failure.message).toContain("may have been created");
+      expect(createRequests()).toHaveLength(1);
+      expect(await recordFiles()).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("refuses inside an agent session before reading any sign-in or the door", async () => {
