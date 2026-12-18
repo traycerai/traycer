@@ -152,6 +152,28 @@ const LISTED_CATALOGUE: SandboxCatalogue = {
 };
 
 const mocks = vi.hoisted(() => ({
+  /**
+   * The fakes below stand for reads a row subscribes to (the directory, its
+   * host's status). Rows are memoised, so a change reaches a row only as the
+   * real reads deliver it: announced, never by re-rendering the page.
+   */
+  changes: (() => {
+    let version = 0;
+    const listeners = new Set<() => void>();
+    return {
+      subscribe: (listener: () => void): (() => void) => {
+        listeners.add(listener);
+        return () => {
+          listeners.delete(listener);
+        };
+      },
+      version: (): number => version,
+      announce: (): void => {
+        version += 1;
+        for (const listener of listeners) listener();
+      },
+    };
+  })(),
   binding: null as FakeSandboxBinding | null,
   fallbackBinding: null as FakeSandboxBinding | null,
   entry: null as HostDirectoryEntry | null,
@@ -285,9 +307,15 @@ vi.mock("@/hooks/auth/use-auth-user-query", async (importOriginal) => {
     },
   };
 });
-vi.mock("@/hooks/sandboxes/use-sandbox-settings-status", () => ({
-  useSandboxSettingsStatus: () => ({ data: { items: mocks.settingsItems } }),
-}));
+vi.mock("@/hooks/sandboxes/use-sandbox-settings-status", async () => {
+  const { useSyncExternalStore } = await import("react");
+  return {
+    useSandboxSettingsStatus: () => {
+      useSyncExternalStore(mocks.changes.subscribe, mocks.changes.version);
+      return { data: { items: mocks.settingsItems } };
+    },
+  };
+});
 vi.mock("@/hooks/sandboxes/use-sandbox-costs-query", () => ({
   useSandboxCosts: () => ({ data: mocks.costs }),
 }));
@@ -333,9 +361,15 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostClientForHostId: () =>
     mocks.realSessions ? requireTeamHostClient() : null,
 }));
-vi.mock("@/hooks/host/use-host-directory-entry", () => ({
-  useHostDirectoryEntry: () => mocks.entry,
-}));
+vi.mock("@/hooks/host/use-host-directory-entry", async () => {
+  const { useSyncExternalStore } = await import("react");
+  return {
+    useHostDirectoryEntry: () => {
+      useSyncExternalStore(mocks.changes.subscribe, mocks.changes.version);
+      return mocks.entry;
+    },
+  };
+});
 vi.mock(
   "@/hooks/sandboxes/use-sandbox-session-report",
   async (importOriginal) => {
@@ -343,12 +377,14 @@ vi.mock(
       await importOriginal<
         typeof import("@/hooks/sandboxes/use-sandbox-session-report")
       >();
+    const { useSyncExternalStore } = await import("react");
     return {
       useSandboxSessionReport: () => ({
         report: mocks.report,
         failed: mocks.sessionFailed,
       }),
       useSandboxRowSessionReport: (summary: SandboxSummary) => {
+        useSyncExternalStore(mocks.changes.subscribe, mocks.changes.version);
         const real = original.useSandboxRowSessionReport(summary);
         return mocks.realSessions
           ? real
@@ -447,6 +483,8 @@ vi.mock(
         unreachable: boolean;
         frozenOffersAddCredits: boolean;
         settingsFailed: boolean;
+        live: boolean;
+        now: number;
       }) => {
         if (mocks.realActions) return <original.SandboxRowActions {...props} />;
         const { primary } = sandboxRowActions(props);
@@ -615,9 +653,17 @@ function hostPage(): TeamPageHarness {
   return harness;
 }
 
+/** `rerender` first announces what the test changed in the fakes. */
 function renderUi(ui: ReactElement) {
   const page = harness ?? hostPage();
-  return render(ui, { wrapper: page.Wrapper });
+  const view = render(ui, { wrapper: page.Wrapper });
+  return {
+    ...view,
+    rerender: (next: ReactElement): void => {
+      act(() => mocks.changes.announce());
+      view.rerender(next);
+    },
+  };
 }
 
 function renderPanel(sandboxes: readonly SandboxSummary[]): void {
@@ -1232,7 +1278,7 @@ describe("<SandboxesSettingsPanel />", () => {
     expect(within(element).queryByText("Add credits ↗")).toBeNull();
   });
 
-  it("keeps the charge notice and Stop action when setup failed and the host is unreachable", () => {
+  it("keeps the charge notice and Stop action when setup failed and the host is unreachable", async () => {
     useAuthStore.setState({
       status: "signed-in",
       contextMetadata: { userId: "u-viewer", username: "viewer" },
@@ -1240,15 +1286,23 @@ describe("<SandboxesSettingsPanel />", () => {
     mocks.sessionFailed = true;
     mocks.settingsItems = [{ kind: "setup_script", status: "failed" }];
     const sandbox = row("setup-unreachable", { state: "awake" });
-    mocks.sandboxes = [sandbox];
-
-    const panel = renderUi(<SandboxesSettingsPanel />);
-    panel.rerender(<SandboxesSettingsPanel />);
-
-    const failed = within(rowOf(sandbox.id));
-    expect(failed.getByTestId("sandboxes-row-clock").textContent).toBe(
-      "Running, but Traycer can't connect",
+    const binding = createFakeSandboxBinding();
+    mocks.binding = binding;
+    // The row's own check re-reads the list; that read still lists it awake.
+    binding.auth.listSandboxes.mockImplementation(() =>
+      Promise.resolve({ kind: "ok", response: { sandboxes: [sandbox] } }),
     );
+
+    renderUi(<SandboxesSettingsPanel />);
+
+    await waitFor(() =>
+      expect(
+        within(rowOf(sandbox.id)).getByTestId("sandboxes-row-clock")
+          .textContent,
+      ).toBe("Running, but Traycer can't connect"),
+    );
+    expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(2);
+    const failed = within(rowOf(sandbox.id));
     expect(
       failed.getAllByText("Compute is charged while it is awake."),
     ).toHaveLength(1);

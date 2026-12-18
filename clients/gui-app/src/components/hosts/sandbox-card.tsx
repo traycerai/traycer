@@ -324,6 +324,7 @@ export function SandboxHeaderNotices(props: {
     configurations.complete,
   );
   const failure = sandboxHeaderFailureLine(props.sandbox);
+  const now = useSampledNow();
   return (
     <div className="flex shrink-0 flex-col gap-2 px-5 text-ui-xs">
       {frozen && credits !== null ? (
@@ -348,6 +349,7 @@ export function SandboxHeaderNotices(props: {
             summary={summary}
             state={state}
             filesOutcomeStated={state === "stopped" && !frozen}
+            now={now}
             testId="sandbox-card-session-notice"
           />
           <SandboxWithdrawalNotice summary={summary} />

@@ -429,6 +429,8 @@ describe("a requested terminal and an Automations terminal opening together", ()
               credits={{ kind: "personal" }}
               unreachable={false}
               frozenOffersAddCredits={false}
+              live
+              now={Date.now()}
               settingsFailed={false}
             />
             <SandboxRowActions
@@ -445,6 +447,8 @@ describe("a requested terminal and an Automations terminal opening together", ()
               credits={{ kind: "personal" }}
               unreachable={false}
               frozenOffersAddCredits={false}
+              live
+              now={Date.now()}
               settingsFailed={false}
             />
             <LandingTerminalPanel />
