@@ -8,6 +8,7 @@
 import {
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -72,15 +73,13 @@ import {
 } from "@/components/command-palette/opener-rows";
 import { usePaletteLiveQuery } from "@/lib/commands/palette-query-context";
 import { OPENER_ROOT_GROUPS } from "@/lib/commands/sources/open.source";
-import {
-  useAgentsOpenerItems,
-  useBotsOpenerItems,
-  useThreadsOpenerItems,
-} from "@/lib/commands/sources/open/agents-subpage";
+import { openerChatSliceOf } from "@/lib/commands/sources/open/agents-subpage";
 import {
   OpenerChatPartitionProvider,
+  useOpenerChatSearchServed,
+  useOpenerRootChatHits,
   useSharedOpenerChatPartition,
-  type OpenerChatPartition,
+  type OpenerChatSlice,
 } from "@/lib/commands/sources/open/chats-subpage";
 import type {
   CommandContext,
@@ -480,13 +479,180 @@ function rankForOpener<T>(
   return query === null ? rows : rankRows(rows, query, haystack);
 }
 
+/**
+ * A chat page's items on a host that answers its title searches: its actions,
+ * its chat rows as the host or the held list gives them, the row that loads
+ * more, and its notice.
+ */
+interface ServedChatPageParts {
+  /** Ranked by the query while one is typed, as every other palette row is. */
+  readonly actions: ReadonlyArray<CommandItemShape>;
+  /** Every chat row, in the order the page lists them. */
+  readonly chats: ReadonlyArray<CommandItemShape>;
+  readonly active: ReadonlyArray<CommandItemShape>;
+  readonly archived: ReadonlyArray<CommandItemShape>;
+  readonly continuation: ReadonlyArray<CommandItemShape>;
+  readonly statusItem: CommandItemShape | undefined;
+  /** The row under the notice of a failed search that asks it again. */
+  readonly retry: ReadonlyArray<CommandItemShape>;
+}
+
+function servedChatPageParts(
+  items: ReadonlyArray<CommandItemShape>,
+  query: string,
+): ServedChatPageParts {
+  const chats = items.filter((item) => item.openerChatRow !== undefined);
+  const actions = items.filter(
+    (item) =>
+      item.openerChatRow === undefined &&
+      item.statusNotice === undefined &&
+      item.searchContinuation === undefined &&
+      item.searchRetry === undefined,
+  );
+  return {
+    actions:
+      query.length === 0 ? actions : rankRows(actions, query, itemHaystack),
+    chats,
+    active: chats.filter((item) => item.openerChatRow?.archived !== true),
+    archived: chats.filter((item) => item.openerChatRow?.archived === true),
+    continuation: items.filter((item) => item.searchContinuation !== undefined),
+    statusItem: items.find((item) => item.statusNotice !== undefined),
+    retry: items.filter((item) => item.searchRetry === true),
+  };
+}
+
+/**
+ * The row that loads a search's next page, with a spinner while it loads, or
+ * that asks a failed search again.
+ */
+function SearchContinuationRow(props: {
+  readonly item: CommandItemShape;
+  readonly onSelect: (item: CommandItemShape) => void;
+}) {
+  const { item, onSelect } = props;
+  const openerRows = useOpenerRows();
+  const loading = item.searchContinuation === "loading";
+  return (
+    <PaletteItemRow
+      value={rowValue(openerRows, item)}
+      keywords={[]}
+      disabled={item.disabled === true}
+      aria-busy={loading ? true : undefined}
+      onSelect={() => onSelect(item)}
+    >
+      <SubpageItemLabel label={item.label} />
+      {loading ? (
+        <AgentSpinningDots
+          className="ml-auto size-3.5"
+          tone="muted"
+          testId={undefined}
+          variant={undefined}
+        />
+      ) : null}
+    </PaletteItemRow>
+  );
+}
+
+/**
+ * A chat page on a host that answers its title searches. Typed text shows the
+ * ranked actions, then the host's matches in its order, flat; no text shows the
+ * held rows as today, then the archived rows a page at a time. "No matches"
+ * waits until the host's answer is whole.
+ */
+function ServedChatPageBody(props: {
+  readonly heading: string;
+  readonly items: ReadonlyArray<CommandItemShape>;
+  readonly onSelect: (item: CommandItemShape) => void;
+  readonly renderChats: (
+    list: ReadonlyArray<CommandItemShape>,
+    showArchivedQualifier: boolean,
+  ) => ReactNode;
+  readonly renderAction: (item: CommandItemShape) => ReactNode;
+}) {
+  const query = usePaletteLiveQuery().trim();
+  const { actions, chats, active, archived, continuation, statusItem, retry } =
+    servedChatPageParts(props.items, query);
+  const more = continuation.map((item) => (
+    <SearchContinuationRow
+      key={item.id}
+      item={item}
+      onSelect={props.onSelect}
+    />
+  ));
+  const again = <SearchRetryGroup items={retry} onSelect={props.onSelect} />;
+  if (query.length > 0) {
+    const shown = actions.length + chats.length;
+    return (
+      <>
+        {shown + continuation.length > 0 ? (
+          <CommandGroup>
+            {actions.map((item) => props.renderAction(item))}
+            {props.renderChats(chats, true)}
+            {more}
+          </CommandGroup>
+        ) : null}
+        {statusItem === undefined ||
+        (statusItem.statusNotice === "empty" && shown > 0) ? null : (
+          <FilteredEmptyState statusItem={statusItem} />
+        )}
+        {again}
+      </>
+    );
+  }
+  return (
+    <>
+      {actions.length + active.length > 0 ? (
+        <CommandGroup heading={props.heading}>
+          {actions.map((item) => props.renderAction(item))}
+          {props.renderChats(active, false)}
+        </CommandGroup>
+      ) : (
+        <div className="px-2 py-1.5 text-ui-xs font-medium text-muted-foreground">
+          {props.heading}
+        </div>
+      )}
+      {archived.length + continuation.length > 0 ? (
+        <CommandGroup heading="Archived" className="mt-2">
+          {props.renderChats(archived, false)}
+          {more}
+        </CommandGroup>
+      ) : null}
+      {statusItem !== undefined ? (
+        <OpenerEmptyStatusMessage label={statusItem.label} />
+      ) : null}
+      {again}
+    </>
+  );
+}
+
+/** The rows under a failed search's notice that ask it again, if any. */
+function SearchRetryGroup(props: {
+  readonly items: ReadonlyArray<CommandItemShape>;
+  readonly onSelect: (item: CommandItemShape) => void;
+}) {
+  return props.items.length === 0 ? null : (
+    <CommandGroup>
+      {props.items.map((item) => (
+        <SearchContinuationRow
+          key={item.id}
+          item={item}
+          onSelect={props.onSelect}
+        />
+      ))}
+    </CommandGroup>
+  );
+}
+
 function OpenerChatSubpageView(props: {
   readonly heading: string;
   readonly items: ReadonlyArray<CommandItemShape>;
   readonly onSelect: (item: CommandItemShape) => void;
+  /** The task whose host may answer this page's title searches. */
+  readonly epicId: string | null;
 }) {
   const openerRows = useOpenerRows();
   const filtering = useFlatResults(openerRows);
+  const served = useOpenerChatSearchServed(props.epicId);
   const statusItem = props.items.find(
     (item) => item.statusNotice !== undefined,
   );
@@ -551,6 +717,20 @@ function OpenerChatSubpageView(props: {
       </PaletteItemRow>
     );
   };
+
+  if (served) {
+    return (
+      <ServedChatPageBody
+        heading={props.heading}
+        items={props.items}
+        onSelect={props.onSelect}
+        renderChats={(list, showArchivedQualifier) =>
+          list.map((item) => renderRow(item, showArchivedQualifier))
+        }
+        renderAction={(item) => renderRow(item, false)}
+      />
+    );
+  }
 
   if (filtering) {
     const results = rankForOpener(
@@ -659,6 +839,8 @@ function AgentSubpageView(props: {
   readonly heading: string;
   readonly items: ReadonlyArray<CommandItemShape>;
   readonly onSelect: (item: CommandItemShape) => void;
+  /** The task whose host may answer this page's title searches. */
+  readonly epicId: string | null;
 }) {
   // Expansion belongs to this picker instance. It deliberately does not use
   // the sidebar expansion store: collapsing here must not rearrange the user's
@@ -671,6 +853,7 @@ function AgentSubpageView(props: {
   );
   const openerRows = useOpenerRows();
   const filtering = useFlatResults(openerRows);
+  const served = useOpenerChatSearchServed(props.epicId);
   const ownerMarkerRef = useRef<HTMLSpanElement>(null);
   const statusItem = props.items.find(
     (item) => item.statusNotice !== undefined,
@@ -807,6 +990,21 @@ function AgentSubpageView(props: {
   const archivedItems = selectable.filter(
     (item) => item.openerChatRow?.archived === true,
   );
+
+  if (served) {
+    return (
+      <>
+        <span ref={ownerMarkerRef} className="hidden" />
+        <ServedChatPageBody
+          heading={props.heading}
+          items={props.items}
+          onSelect={props.onSelect}
+          renderChats={renderRows}
+          renderAction={(item) => renderRows([item], false)}
+        />
+      </>
+    );
+  }
 
   if (filtering) {
     const results = rankForOpener(
@@ -1338,6 +1536,7 @@ export function SubpageView(props: SubpageViewProps) {
         heading={subpage.title}
         items={items}
         onSelect={onSelect}
+        epicId={ctx.activeEpicId}
       />
     );
   }
@@ -1347,6 +1546,7 @@ export function SubpageView(props: SubpageViewProps) {
         heading={subpage.title}
         items={items}
         onSelect={onSelect}
+        epicId={ctx.activeEpicId}
       />
     );
   }
@@ -1434,17 +1634,6 @@ function DeepPathLabel(props: {
  * self-referential sub-page can't recurse the renderer to a hang.
  */
 const OPENER_DEEP_MAX_DEPTH = 4;
-
-type SharedChatSlice = keyof OpenerChatPartition;
-
-function sharedChatSliceForSubpage(
-  subpage: CommandSubpage,
-): SharedChatSlice | null {
-  if (subpage.useItems === useBotsOpenerItems) return "bots";
-  if (subpage.useItems === useThreadsOpenerItems) return "threads";
-  if (subpage.useItems === useAgentsOpenerItems) return "workers";
-  return null;
-}
 
 /** A sub-page leaf found by a root query, any number of levels down. */
 interface OpenerDeepRow {
@@ -1603,38 +1792,69 @@ function OpenerDeepRows(props: OpenerDeepSourceProps) {
 }
 
 function OpenerSharedChatDeepRows(
-  props: OpenerDeepSourceProps & { readonly slice: SharedChatSlice },
+  props: OpenerDeepSourceProps & {
+    readonly slice: OpenerChatSlice;
+    /**
+     * The host answers the task's title searches: the page's chats reach the
+     * results through that search, and only its actions are matched here.
+     */
+    readonly served: boolean;
+  },
 ) {
   const partition = useSharedOpenerChatPartition();
-  return <OpenerDeepItemList {...props} items={partition[props.slice]} />;
+  const items = partition[props.slice];
+  return (
+    <OpenerDeepItemList
+      {...props}
+      items={
+        props.served
+          ? items.filter((item) => item.openerChatRow === undefined)
+          : items
+      }
+    />
+  );
 }
 
-/**
- * Mounts every category's deep-row source while a root query is typed. Shares
- * one `OpenerChatPartitionProvider` pass across the real Bots, Threads, and
- * Workers pickers.
- */
+/** A chat page among the opener root's categories. */
+interface OpenerChatCategory {
+  readonly slice: OpenerChatSlice;
+  readonly subpageId: string;
+  readonly label: string;
+}
+
+function openerChatCategories(
+  items: ReadonlyArray<CommandItemShape>,
+): ReadonlyArray<OpenerChatCategory> {
+  return items.flatMap((item) => {
+    const slice =
+      item.subpage === null ? null : openerChatSliceOf(item.subpage);
+    return slice === null || item.subpage === null
+      ? []
+      : [{ slice, subpageId: item.subpage.id, label: item.label }];
+  });
+}
+
+/** Mounts every category's deep-row source while a root query is typed. */
 function OpenerDeepSources(props: {
   readonly items: ReadonlyArray<CommandItemShape>;
   readonly ctx: CommandContext;
   readonly store: OpenerDeepRowStore;
+  readonly chatSearchServed: boolean;
 }) {
   const { items, ctx, store } = props;
   const categories = items.filter(
     (item): item is CommandItemShape & { readonly subpage: CommandSubpage } =>
       item.subpage !== null,
   );
-  const hasSharedChatCategory = categories.some(
-    (item) => sharedChatSliceForSubpage(item.subpage) !== null,
-  );
   const sources = categories.map((item, index) => {
-    const sharedSlice = sharedChatSliceForSubpage(item.subpage);
+    const sharedSlice = openerChatSliceOf(item.subpage);
     if (sharedSlice !== null) {
       return (
         <OpenerSharedChatDeepRows
           key={item.id}
           subpage={item.subpage}
           slice={sharedSlice}
+          served={props.chatSearchServed}
           ctx={ctx}
           path={[item.label]}
           order={[index]}
@@ -1653,13 +1873,6 @@ function OpenerDeepSources(props: {
       />
     );
   });
-  if (hasSharedChatCategory) {
-    return (
-      <OpenerChatPartitionProvider ctx={ctx}>
-        {sources}
-      </OpenerChatPartitionProvider>
-    );
-  }
   return <>{sources}</>;
 }
 
@@ -1869,12 +2082,15 @@ type OpenerSearchResult =
 function OpenerRootSearchResults(props: {
   readonly items: ReadonlyArray<CommandItemShape>;
   readonly store: OpenerDeepRowStore;
+  readonly ctx: CommandContext;
+  readonly chatCategories: ReadonlyArray<OpenerChatCategory>;
+  readonly chatSearchServed: boolean;
   readonly onSelect: (item: CommandItemShape) => void;
 }) {
-  const { items, store, onSelect } = props;
+  const { items, store, ctx, chatCategories, onSelect } = props;
   const deepRows = useSyncExternalStore(store.subscribe, store.snapshot);
   const query = openerFilterQuery(useOpenerRows()) ?? "";
-  const results = rankRows<OpenerSearchResult>(
+  const ranked = rankRows<OpenerSearchResult>(
     [
       ...items.map((item) => ({ kind: "root" as const, item })),
       ...deepRows.map((row) => ({ kind: "deep" as const, row })),
@@ -1883,12 +2099,108 @@ function OpenerRootSearchResults(props: {
     (result) =>
       result.kind === "root" ? itemHaystack(result.item) : result.row.haystack,
   );
+  return props.chatSearchServed && chatCategories.length > 0 ? (
+    <OpenerRootChatResults
+      ranked={ranked}
+      ctx={ctx}
+      query={query}
+      chatCategories={chatCategories}
+      onSelect={onSelect}
+    />
+  ) : (
+    <OpenerRootResultList
+      ranked={ranked}
+      hits={[]}
+      continuation={null}
+      settled
+      onSelect={onSelect}
+    />
+  );
+}
+
+/**
+ * The ranked rows, then the chats a host that answers title searches matches,
+ * each under its category, in the host's order.
+ */
+function OpenerRootChatResults(props: {
+  readonly ranked: ReadonlyArray<OpenerSearchResult>;
+  readonly ctx: CommandContext;
+  readonly query: string;
+  readonly chatCategories: ReadonlyArray<OpenerChatCategory>;
+  readonly onSelect: (item: CommandItemShape) => void;
+}) {
+  const { chatCategories } = props;
+  const slices = useMemo(
+    () => chatCategories.map((category) => category.slice),
+    [chatCategories],
+  );
+  const chatHits = useOpenerRootChatHits(props.ctx, props.query, slices);
+  const hits = (chatHits?.hits ?? []).flatMap((hit): OpenerDeepRow[] => {
+    const category = chatCategories.find((entry) => entry.slice === hit.slice);
+    return category === undefined
+      ? []
+      : [
+          {
+            key: `${category.subpageId}:${hit.item.id}`,
+            order: [],
+            item: hit.item,
+            path: [category.label],
+            haystack: { value: "", keywords: [] },
+          },
+        ];
+  });
+  const continuation = chatHits?.continuation ?? null;
+  const failure = chatHits?.failure ?? null;
   return (
     <>
-      <CommandEmpty>No matches</CommandEmpty>
-      {results.length > 0 ? (
+      <OpenerRootResultList
+        ranked={props.ranked}
+        hits={hits}
+        continuation={continuation}
+        settled={chatHits === null || (!chatHits.undecided && failure === null)}
+        onSelect={props.onSelect}
+      />
+      {failure === null ? null : (
+        <>
+          <OpenerEmptyStatusMessage label={failure.notice} />
+          <SearchRetryGroup items={[failure.retry]} onSelect={props.onSelect} />
+        </>
+      )}
+      {chatHits?.loading === true && continuation === null ? (
+        <div
+          className="flex px-2 py-1.5"
+          data-testid="opener-chat-search-loading"
+        >
+          <AgentSpinningDots
+            className={undefined}
+            tone="muted"
+            testId={undefined}
+            variant={undefined}
+          />
+        </div>
+      ) : null}
+    </>
+  );
+}
+
+/**
+ * The opener root's results list. "No matches" waits for `settled`: every
+ * source of rows has answered whole.
+ */
+function OpenerRootResultList(props: {
+  readonly ranked: ReadonlyArray<OpenerSearchResult>;
+  readonly hits: ReadonlyArray<OpenerDeepRow>;
+  readonly continuation: CommandItemShape | null;
+  readonly settled: boolean;
+  readonly onSelect: (item: CommandItemShape) => void;
+}) {
+  const { ranked, hits, continuation, onSelect } = props;
+  return (
+    <>
+      {props.settled ? <CommandEmpty>No matches</CommandEmpty> : null}
+      {ranked.length + hits.length > 0 || continuation !== null ? (
         <CommandGroup data-opener-results-group="true">
-          {results.map((result) =>
+          {ranked.map((result) =>
             result.kind === "root" ? (
               <OpenerRootOption
                 key={result.item.id}
@@ -1905,6 +2217,12 @@ function OpenerRootSearchResults(props: {
               />
             ),
           )}
+          {hits.map((row) => (
+            <OpenerDeepResultRow key={row.key} row={row} onSelect={onSelect} />
+          ))}
+          {continuation === null ? null : (
+            <SearchContinuationRow item={continuation} onSelect={onSelect} />
+          )}
         </CommandGroup>
       ) : null}
     </>
@@ -1915,19 +2233,36 @@ function OpenerRootSearchResults(props: {
  * Single ranked flat list rendered while typing at the opener root: matching
  * root destinations and every sub-page leaf, any number of levels down, with
  * its full category path, so a root query like "create" surfaces
- * "Bots → New bot" without drilling in.
+ * "Bots → New bot" without drilling in. On a host that answers the task's
+ * title searches, the chats it matches follow those, in the host's order.
  */
 export function OpenerRootSearchView(props: OpenerRootSearchViewProps) {
   const { items, ctx, onSelect } = props;
   const [store] = useState(createOpenerDeepRowStore);
-  return (
+  const chatSearchServed = useOpenerChatSearchServed(ctx.activeEpicId);
+  const chatCategories = useMemo(() => openerChatCategories(items), [items]);
+  const body = (
     <>
-      <OpenerDeepSources items={items} ctx={ctx} store={store} />
+      <OpenerDeepSources
+        items={items}
+        ctx={ctx}
+        store={store}
+        chatSearchServed={chatSearchServed}
+      />
       <OpenerRootSearchResults
         items={items}
         store={store}
+        ctx={ctx}
+        chatCategories={chatCategories}
+        chatSearchServed={chatSearchServed}
         onSelect={onSelect}
       />
     </>
+  );
+  // One read of the task's chats for every chat category and the search.
+  return chatCategories.length > 0 ? (
+    <OpenerChatPartitionProvider ctx={ctx}>{body}</OpenerChatPartitionProvider>
+  ) : (
+    body
   );
 }

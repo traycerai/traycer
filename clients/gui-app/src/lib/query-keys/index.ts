@@ -11,6 +11,7 @@ export {
 export {
   hostQueryKeys,
   isEpicTaskContextsQueryKey,
+  isWholeChatRecordsRead,
 } from "@/lib/query-keys/host-query-keys";
 export { uiQueryKeys } from "@/lib/query-keys/ui-query-keys";
 export { gitQueryKeys } from "@/lib/query-keys/git-query-keys";

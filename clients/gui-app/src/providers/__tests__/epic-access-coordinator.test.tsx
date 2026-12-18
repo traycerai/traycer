@@ -243,6 +243,31 @@ function chatRecordsQueryKey(epicId: string) {
   ] as const;
 }
 
+/** A title search page of the epic's chats, cached beside the whole read. */
+function chatRecordsSearchQueryKey(epicId: string) {
+  return [
+    ...hostQueryKeys.method<HostRpcRegistry, "epic.listChatRecords">(
+      TEST_HOST_ID,
+      "epic.listChatRecords",
+      {
+        epicId,
+        hasDocReplica: false,
+        knownRevision: null,
+        select: {
+          kind: "search",
+          text: "alpha",
+          roles: null,
+          archived: "exclude",
+          after: null,
+          limit: 20,
+        },
+      },
+    ),
+    "user-1",
+    1,
+  ] as const;
+}
+
 const FORBIDDEN_ERROR = {
   code: "FORBIDDEN" as const,
   message: "access to this epic was removed",
@@ -3140,6 +3165,33 @@ describe("EpicAccessCoordinator", () => {
       expect(registry.retainedCountForTests("epic-1")).toBe(1);
       expect(registry.hasUnsyncedEdits("epic-1")).toBe(true);
       expect(registry.peek("epic-1")).toBe(handle);
+    });
+
+    it("does not re-open when a title search read fails and then succeeds", async () => {
+      const { queryClient, requestFreshSnapshotSpy } = await openForbiddenEpic({
+        isDirty: false,
+        unsyncedQueueSize: 0,
+      });
+
+      await act(async () => {
+        await expect(
+          queryClient.fetchQuery({
+            queryKey: chatRecordsSearchQueryKey("epic-1"),
+            queryFn: () => Promise.reject(new Error("search failed")),
+            retry: false,
+          }),
+        ).rejects.toThrow("search failed");
+        await queryClient.fetchQuery({
+          queryKey: chatRecordsSearchQueryKey("epic-1"),
+          queryFn: () => Promise.resolve([]),
+          retry: false,
+        });
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      expect(requestFreshSnapshotSpy).not.toHaveBeenCalled();
     });
 
     it("does not re-open on another epic's chat-records recovery", async () => {

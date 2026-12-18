@@ -676,6 +676,8 @@ function AvailablePaneOpener(props: PaneOpenerProps) {
   const inputRef = useRef<HTMLInputElement>(null);
   const columnRef = useRef<HTMLDivElement>(null);
   const focusedActivation = useRef<string | null>(null);
+  // Whether the Enter now held chose a search's retry or next page.
+  const heldSearchEnter = useRef(false);
   useEffect(() => {
     if (active) return watchEmptyCanvas(tabId, epicId, groupId);
   }, [active, epicId, groupId, tabId]);
@@ -742,10 +744,14 @@ function AvailablePaneOpener(props: PaneOpenerProps) {
 
   const handleSelectItem = (item: CommandItemShape) => {
     runItem(item);
-    // Clicking a category option moves focus onto `[cmdk-list][tabIndex=-1]`;
-    // return it to the search box on fine pointers so immediate typing filters
-    // the opened sub-page without raising a software keyboard on touch devices.
-    if (item.subpage !== null && !coarsePointer) {
+    const asksSearch =
+      item.searchRetry === true || item.searchContinuation !== undefined;
+    heldSearchEnter.current = asksSearch;
+    // Clicking a category option, or a search's retry or next page, moves
+    // focus onto `[cmdk-list][tabIndex=-1]`; return it to the search box on
+    // fine pointers so immediate typing filters the page without raising a
+    // software keyboard on touch devices.
+    if ((item.subpage !== null || asksSearch) && !coarsePointer) {
       inputRef.current?.focus({ preventScroll: true });
     }
   };
@@ -823,6 +829,16 @@ function AvailablePaneOpener(props: PaneOpenerProps) {
   // pointers, including when Back was focused); at the root it does nothing
   // (the pane stays empty/open, still a drop target).
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    // A held Enter that asked a search again, or for its next page, chooses
+    // nothing more: that row is gone or loading, and the selection may have
+    // moved to another row.
+    if (event.key === "Enter") {
+      if (event.repeat && heldSearchEnter.current) {
+        event.preventDefault();
+        return;
+      }
+      heldSearchEnter.current = false;
+    }
     if (event.key === "Escape" && activeSubpage !== null) {
       event.preventDefault();
       event.stopPropagation();
