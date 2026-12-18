@@ -203,7 +203,7 @@ import {
 } from "@/components/settings/host-scope/host-scope-model";
 
 const NAME = "build-box";
-const TEAM_AUTOMATION_PRICE = { awakeMc: 120, suspendedMc: 40, stoppedMc: 20 };
+const AUTOMATION_PRICE = { awakeMc: 120, suspendedMc: 40, stoppedMc: 20 };
 
 function renderCard(sandbox: HostScopeSandbox): void {
   renderCardOnHost(sandbox, null, "online");
@@ -1425,7 +1425,7 @@ describe("Automations row", () => {
     renderCard(
       sandboxOf("awake", false, {
         kind: "automation",
-        priceMcPerHour: TEAM_AUTOMATION_PRICE,
+        priceMcPerHour: AUTOMATION_PRICE,
       }),
     );
 
@@ -1450,7 +1450,7 @@ describe("Automations row", () => {
     const sandbox = {
       ...sandboxOf("awake", false, {
         kind: "automation",
-        priceMcPerHour: TEAM_AUTOMATION_PRICE,
+        priceMcPerHour: AUTOMATION_PRICE,
       }),
       teamOwned: true,
     };
@@ -2390,7 +2390,7 @@ describe("Overview Costs and Secrets tabs", () => {
       kind: "automation",
       state: "awake",
       createdBy: null,
-      priceMcPerHour: TEAM_AUTOMATION_PRICE,
+      priceMcPerHour: AUTOMATION_PRICE,
     });
     const options = buildHostScopeOptions({
       directory: [],
@@ -2562,7 +2562,7 @@ describe("Overview Costs and Secrets tabs", () => {
     renderCosts(
       sandboxOf("awake", false, {
         kind: "automation",
-        priceMcPerHour: TEAM_AUTOMATION_PRICE,
+        priceMcPerHour: AUTOMATION_PRICE,
       }),
     );
 
@@ -2576,7 +2576,7 @@ describe("Overview Costs and Secrets tabs", () => {
     const sandbox = {
       ...sandboxOf("awake", false, {
         kind: "automation",
-        priceMcPerHour: TEAM_AUTOMATION_PRICE,
+        priceMcPerHour: AUTOMATION_PRICE,
       }),
       teamOwned: true,
     };

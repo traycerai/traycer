@@ -1029,7 +1029,10 @@ today's cost (UTC day), or the filter summary while a filter applies. Each row
 gives the full name its own wrapping line, then starter and keeper. The
 next line is **{Linux|Windows} · {n} vCPU · {memory}**, then **{rate} an hour
 while awake** when a price is known, and **created by {agent}** or
-**created by {agent} for {task}** on an agent sandbox. A resting clock appends
+**created by {agent} for {task}** on an agent sandbox. A personal Automations
+row ends with its rate and **uses your credits** when it has a price, **no
+charge** when the server gives it none, and no cost before its first shell
+starts it. A resting clock appends
 **storage uses your credits** on Personal, or **storage uses {team}'s
 credits** on a team: the team's credits pay for a team sandbox whoever wakes
 it. A frozen team row says **{team}'s credits ran out.**, and its primary is
@@ -6772,8 +6775,7 @@ set-state-in-effect` forbids the effect form, and an effect would also
   when the server gives it no price; a priced one reads like any personal
   sandbox. Team Automations hosts show the same rates as team sandboxes.
   During a transition, the header omits the current rate until the ledger
-  supplies it; an unpriced personal Automations host stays Free and frozen
-  sandboxes show Not billing.
+  supplies it; frozen sandboxes show Not billing.
   Installation omits the other rate during transitions.
 
   The header offers Update now when due. A sandbox also offers Suspend while

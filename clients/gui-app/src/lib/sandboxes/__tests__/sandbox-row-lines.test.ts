@@ -1586,8 +1586,15 @@ describe("a row's credits are not the page's", () => {
 
   it("states what an Automations host is for and costs by its owner, and only what it cannot run while that is not known", () => {
     const automations = sandboxSummaryFixture({ kind: "automation" });
+    const unpriced = sandboxSummaryFixture({
+      kind: "automation",
+      priceMcPerHour: null,
+    });
 
     expect(sandboxRowShapeAndCostLine(automations, PERSONAL)).toBe(
+      "Runs your long-running shells · agents can't run here · $0.12 an hour while awake · uses your credits",
+    );
+    expect(sandboxRowShapeAndCostLine(unpriced, PERSONAL)).toBe(
       "Runs your long-running shells · agents can't run here · no charge",
     );
     expect(sandboxRowShapeAndCostLine(automations, ACME)).toBe(
