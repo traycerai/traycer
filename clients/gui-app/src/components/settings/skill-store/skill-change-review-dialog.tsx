@@ -528,67 +528,84 @@ function NewSkillReview(props: {
     typeof entryText.data === "string"
       ? parseSkillMarkdown(entryText.data).description
       : null;
+  // Reveal the summary and files together so late metadata cannot resize the
+  // preview after it appears.
+  const loading =
+    version.isPending ||
+    (version.isSuccess && entry !== null && entryText.isPending);
   // Empty for a member when none of the places applies in their environment.
   const places = version.data?.places ?? [];
   return (
     <>
-      <div className="flex shrink-0 flex-col gap-1 px-4 pb-3">
-        {description === null ? null : (
-          <p className="wrap-anywhere whitespace-pre-wrap">{description}</p>
-        )}
-        <p className="max-h-[20dvh] overflow-y-auto text-muted-foreground wrap-anywhere whitespace-pre-wrap">
-          {whyLine(props.change.reason)}
-        </p>
-        {/* A new skill that waits on no lock is already in use where it was
-            made, and reaches further once accepted. */}
-        {props.skill.reviewer ? (
-          <DecisionNotes
-            change={props.change}
-            otherCount={props.skill.waiting.length - 1}
-            inUseWhereMade={!props.skill.frozen}
-            restores={false}
-          />
-        ) : null}
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 pt-2">
-          {places.length === 0 ? null : (
-            <span className="flex min-w-0 items-center gap-1.5">
-              <span className="shrink-0 text-muted-foreground">
-                {APPLIES_TO}
-              </span>
-              <SkillPlaceChip
-                places={[places[0], ...places.slice(1)]}
-                owner={props.skill.owner}
+      <div aria-busy={loading} className="flex min-h-0 flex-1 flex-col">
+        {loading ? (
+          <div className="px-5 py-4">
+            <MutedAgentSpinner />
+          </div>
+        ) : (
+          <>
+            <div className="flex max-h-[40%] shrink-0 flex-col gap-1 overflow-y-auto px-4 pb-3">
+              {description === null ? null : (
+                <p className="wrap-anywhere whitespace-pre-wrap">{description}</p>
+              )}
+              <p className="text-muted-foreground wrap-anywhere whitespace-pre-wrap">
+                {whyLine(props.change.reason)}
+              </p>
+              {/* A new skill that waits on no lock is already in use where it was
+                  made, and reaches further once accepted. */}
+              {props.skill.reviewer ? (
+                <DecisionNotes
+                  change={props.change}
+                  otherCount={props.skill.waiting.length - 1}
+                  inUseWhereMade={!props.skill.frozen}
+                  restores={false}
+                />
+              ) : null}
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-2 pt-2">
+                {places.length === 0 ? null : (
+                  <span className="flex min-w-0 items-center gap-1.5">
+                    <span className="shrink-0 text-muted-foreground">
+                      {APPLIES_TO}
+                    </span>
+                    <SkillPlaceChip
+                      places={[places[0], ...places.slice(1)]}
+                      owner={props.skill.owner}
+                    />
+                  </span>
+                )}
+                <span className="flex items-center gap-1.5">
+                  <span className="text-muted-foreground">{ONCE_ACCEPTED}</span>
+                  <SettingsSegmentedControl
+                    value={frozen ? "frozen" : "self-evolving"}
+                    options={[
+                      { value: "self-evolving", label: SELF_EVOLVING },
+                      { value: "frozen", label: FROZEN },
+                    ]}
+                    onChange={(next) => setFrozen(next === "frozen")}
+                    ariaLabel={ONCE_ACCEPTED}
+                    disabled={!props.skill.reviewer}
+                  />
+                  <InfoTip
+                    label={
+                      props.skill.reviewer
+                        ? LOCK_TOOLTIP_ADMIN
+                        : LOCK_TOOLTIP_MEMBER
+                    }
+                    mark="info"
+                    side="bottom"
+                  />
+                </span>
+              </div>
+            </div>
+            <div className="flex min-h-0 flex-1 flex-col border-t border-border/60">
+              <SkillFilesTab
+                environmentId={props.environmentId}
+                skillId={props.skill.skillId}
+                version={version}
               />
-            </span>
-          )}
-          <span className="flex items-center gap-1.5">
-            <span className="text-muted-foreground">{ONCE_ACCEPTED}</span>
-            <SettingsSegmentedControl
-              value={frozen ? "frozen" : "self-evolving"}
-              options={[
-                { value: "self-evolving", label: SELF_EVOLVING },
-                { value: "frozen", label: FROZEN },
-              ]}
-              onChange={(next) => setFrozen(next === "frozen")}
-              ariaLabel={ONCE_ACCEPTED}
-              disabled={!props.skill.reviewer}
-            />
-            <InfoTip
-              label={
-                props.skill.reviewer ? LOCK_TOOLTIP_ADMIN : LOCK_TOOLTIP_MEMBER
-              }
-              mark="info"
-              side="bottom"
-            />
-          </span>
-        </div>
-      </div>
-      <div className="flex min-h-0 flex-1 flex-col border-t border-border/60">
-        <SkillFilesTab
-          environmentId={props.environmentId}
-          skillId={props.skill.skillId}
-          version={version}
-        />
+            </div>
+          </>
+        )}
       </div>
       {props.skill.reviewer ? (
         <ReviewerFooter
