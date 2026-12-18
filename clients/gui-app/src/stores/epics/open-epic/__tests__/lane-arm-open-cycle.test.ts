@@ -57,7 +57,11 @@ import type { SchemaVersion } from "@traycer/protocol/framework/index";
 import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import { QosClass } from "@traycer/protocol/host-transport/mux";
+import { createElement, type ReactNode } from "react";
+import { renderHook } from "@testing-library/react";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import { useEpicPermissionRole } from "@/lib/epic-selectors";
+import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import type { EpicMigrationStatus } from "@traycer/protocol/host/epic/status-subscribe";
 import type { PermissionRole } from "@traycer/protocol/host/epic/unary-schemas";
@@ -625,13 +629,14 @@ describe("a lane-selected session completes an open cycle over the remote transp
   });
 });
 
-describe("a lane reconnect returns the task to pending until its own lead frame lands", () => {
-  it("waits for the records resume and then for the reconnecting status stream", async () => {
+describe("a lane reconnect holds the task's writes until its own lead frame lands", () => {
+  it("sends a write made during the reconnect only after the records resume and the reconnecting status stream", async () => {
     const rig = openLaneRig({ unaries: absentLaneUnaries(), migration: null });
     rig.openLanes();
     await settle(rig.handle);
     expect(await enqueueTitle(rig, "before any reconnect")).not.toBeNull();
     await settle(rig.handle);
+    expect(rig.received).toHaveLength(1);
 
     rig.reconnectStateLane();
     await settle(rig.handle);
@@ -639,24 +644,31 @@ describe("a lane reconnect returns the task to pending until its own lead frame 
       permissionRole: null,
       accessLost: false,
     });
-    expect(await enqueueTitle(rig, "before the records lead")).toBeNull();
+    expect(await enqueueTitle(rig, "before the records lead")).not.toBeNull();
+    await settle(rig.handle);
+    expect(rig.received).toHaveLength(1);
 
     rig.emitStateResumed();
     await settle(rig.handle);
-    expect(await enqueueTitle(rig, "after the records lead")).not.toBeNull();
+    expect(rig.received.map(({ intent }) => intent)).toContainEqual(
+      expect.objectContaining({ title: "before the records lead" }),
+    );
+    const afterRecords = rig.received.length;
 
     rig.reconnectControlLane();
     await settle(rig.handle);
     expect(rig.handle.store.getState().accessLost).toBe(false);
-    expect(await enqueueTitle(rig, "before the control snapshot")).toBeNull();
+    expect(
+      await enqueueTitle(rig, "before the control snapshot"),
+    ).not.toBeNull();
+    await settle(rig.handle);
+    expect(rig.received).toHaveLength(afterRecords);
 
     rig.openStatusLane({});
     await settle(rig.handle);
-    expect(
-      await enqueueTitle(rig, "after the control snapshot"),
-    ).not.toBeNull();
-    await settle(rig.handle);
-    expect(rig.received).toHaveLength(3);
+    expect(rig.received.at(-1)?.intent).toMatchObject({
+      title: "before the control snapshot",
+    });
 
     rig.handle.dispose();
   });
@@ -1351,6 +1363,123 @@ describe("the task role is joined with the task state", () => {
       accessLost: true,
     });
     expect(await enqueueTitle(rig, "revoked")).toBeNull();
+    rig.handle.dispose();
+  });
+});
+
+describe("the role the person acts on is the last one confirmed, across a lane reconnect", () => {
+  function actingRole(rig: LaneRig): {
+    readonly current: PermissionRole | null;
+  } {
+    return renderHook(() => useEpicPermissionRole(), {
+      wrapper: (props: { readonly children: ReactNode }) =>
+        createElement(
+          EpicSessionContext,
+          { value: rig.handle },
+          props.children,
+        ),
+    }).result;
+  }
+
+  it("is null until both lanes have answered on first open", async () => {
+    const rig = openLaneRig({
+      unaries: absentLaneUnaries(),
+      migration: null,
+      statusRole: "owner",
+    });
+    const role = actingRole(rig);
+    expect(role.current).toBeNull();
+
+    rig.openStateLane();
+    await settle(rig.handle);
+    expect(role.current).toBeNull();
+
+    rig.openStatusLane({});
+    await settle(rig.handle);
+    expect(role.current).toBe("owner");
+    rig.handle.dispose();
+  });
+
+  it.each([
+    ["records", (rig: LaneRig) => rig.reconnectStateLane()],
+    ["control", (rig: LaneRig) => rig.reconnectControlLane()],
+  ] as const)(
+    "stays in force while the %s lane rejoins, and a write made then is sent once both answer",
+    async (_lane, reconnect) => {
+      const rig = openLaneRig({
+        unaries: absentLaneUnaries(),
+        migration: null,
+        statusRole: "owner",
+      });
+      rig.openLanes();
+      await settle(rig.handle);
+      const role = actingRole(rig);
+      expect(role.current).toBe("owner");
+
+      reconnect(rig);
+      await settle(rig.handle);
+      expect(rig.handle.store.getState().permissionRole).toBeNull();
+      expect(role.current).toBe("owner");
+      expect(await enqueueTitle(rig, "during the reconnect")).not.toBeNull();
+      await settle(rig.handle);
+      expect(rig.received).toHaveLength(0);
+
+      rig.emitStateResumed();
+      rig.openStatusLane({});
+      await settle(rig.handle);
+      expect(role.current).toBe("owner");
+      expect(rig.received.map(({ intent }) => intent)).toEqual([
+        expect.objectContaining({ title: "during the reconnect" }),
+      ]);
+      rig.handle.dispose();
+    },
+  );
+
+  it("is null at once when the reconnected status lane says the role is gone, and no write is sent", async () => {
+    const rig = openLaneRig({
+      unaries: absentLaneUnaries(),
+      migration: null,
+      statusRole: "owner",
+    });
+    rig.openLanes();
+    await settle(rig.handle);
+    const role = actingRole(rig);
+
+    rig.reconnectControlLane();
+    await settle(rig.handle);
+    expect(await enqueueTitle(rig, "during the reconnect")).not.toBeNull();
+    rig.openStatusLane({ permissionRole: null, deletion: { state: "none" } });
+    await settle(rig.handle);
+
+    expect(rig.handle.store.getState().accessLost).toBe(true);
+    expect(role.current).toBeNull();
+    expect(await enqueueTitle(rig, "after the loss")).toBeNull();
+    expect(rig.received).toHaveLength(0);
+    rig.handle.dispose();
+  });
+
+  it("is null when the computer closes the reconnecting status lane as access denied, without marking access lost", async () => {
+    const rig = openLaneRig({
+      unaries: absentLaneUnaries(),
+      migration: null,
+      statusRole: "owner",
+    });
+    rig.openLanes();
+    await settle(rig.handle);
+    const role = actingRole(rig);
+
+    rig.reconnectControlLane();
+    rig.emitStatusFatal({
+      code: "EPIC_ACCESS_DENIED",
+      reason: "The task is no longer available to this viewer",
+      incompatibleMethods: null,
+      upgradeGuidance: null,
+      retryable: false,
+    });
+    await settle(rig.handle);
+
+    expect(role.current).toBeNull();
+    expect(rig.handle.store.getState().accessLost).toBe(false);
     rig.handle.dispose();
   });
 });

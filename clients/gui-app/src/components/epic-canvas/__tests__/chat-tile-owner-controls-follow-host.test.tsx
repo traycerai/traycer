@@ -1,6 +1,6 @@
 import "./chat-tile-queue-edit-stubs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, screen, waitFor } from "@testing-library/react";
 import {
   chatApprovalStateSchema,
   type ChatAccessVerdict,
@@ -54,6 +54,8 @@ interface Stream {
   changeAccess(verdict: ChatAccessVerdict): void;
   /** The connection drops and reopens; no snapshot has arrived on it yet. */
   reconnect(): void;
+  /** The connection opens with no snapshot yet, as a first open does. */
+  open(): void;
 }
 
 function installStream(): Stream {
@@ -123,6 +125,12 @@ function installStream(): Stream {
           accessVerdict: verdict,
           publication: { kind: "published" },
         });
+      });
+    },
+    open: () => {
+      const live = callbacks();
+      act(() => {
+        live.onConnectionStatus("open", null, null, null);
       });
     },
     reconnect: () => {
@@ -197,7 +205,7 @@ describe("ChatTile owner controls follow the host's answer for this subscriber",
     cleanUpQueueEditTileTest();
   });
 
-  it("keeps Stop and an approval's buttons through a reconnect, before the new connection's snapshot", async () => {
+  it("keeps Stop and an approval's buttons through a reconnect, with no Checking access bar", async () => {
     const stream = await openOwnerChat();
     stream.snapshot({ kind: "allowed" }, "owner", true);
     await waitFor(() => {
@@ -206,11 +214,11 @@ describe("ChatTile owner controls follow the host's answer for this subscriber",
 
     stream.reconnect();
 
-    expect(screen.getByTestId("chat-access-pending")).not.toBeNull();
+    expect(screen.queryByTestId("chat-access-pending")).toBeNull();
     expectOwnerControls(true);
   });
 
-  it("holds Send with Checking access through a reconnect, until the new connection's snapshot allows it", async () => {
+  it("keeps Send usable through a reconnect and sends on it", async () => {
     // A running turn puts Stop where Send sits, so Send is read on an idle chat.
     hostState.turnRunning = false;
     const stream = await openOwnerChat();
@@ -225,21 +233,60 @@ describe("ChatTile owner controls follow the host's answer for this subscriber",
 
     stream.reconnect();
 
-    expect(screen.getByTestId("chat-access-pending")).not.toBeNull();
-    const pendingSend = screen.getByRole("button", { name: "Send" });
-    expect(pendingSend.getAttribute("aria-disabled")).toBe("true");
-    fireEvent.focus(pendingSend);
-    expect(screen.getByRole("tooltip").textContent).toContain(
-      "Checking access…",
-    );
-
-    stream.snapshot({ kind: "allowed" }, "owner", false);
     expect(screen.queryByTestId("chat-access-pending")).toBeNull();
     expect(
       screen
         .getByRole("button", { name: "Send" })
         .getAttribute("aria-disabled"),
     ).toBeNull();
+  });
+
+  it("waits on first open: nothing can be sent before the first snapshot, and Send opens with it", async () => {
+    hostState.turnRunning = false;
+    const stream = await openOwnerChat();
+    stream.open();
+
+    const sendBefore = screen.queryByRole("button", { name: "Send" });
+    expect(
+      sendBefore === null ||
+        sendBefore.getAttribute("aria-disabled") === "true",
+    ).toBe(true);
+
+    stream.snapshot({ kind: "allowed" }, "owner", false);
+    await waitFor(() => {
+      expect(
+        screen
+          .getByRole("button", { name: "Send" })
+          .getAttribute("aria-disabled"),
+      ).toBeNull();
+    });
+  });
+
+  it("takes Stop and approvals away at once when the reconnected stream's snapshot revokes the role", async () => {
+    const stream = await openOwnerChat();
+    stream.snapshot({ kind: "allowed" }, "owner", true);
+    await waitFor(() => {
+      expectOwnerControls(true);
+    });
+
+    stream.reconnect();
+    expectOwnerControls(true);
+    stream.snapshot({ kind: "refused", code: "not-owner" }, "viewer", true);
+
+    expectOwnerControls(false);
+  });
+
+  it("takes Stop and approvals away at once when a refusal is stated on the reconnected stream before its snapshot", async () => {
+    const stream = await openOwnerChat();
+    stream.snapshot({ kind: "allowed" }, "owner", true);
+    await waitFor(() => {
+      expectOwnerControls(true);
+    });
+
+    stream.reconnect();
+    stream.changeAccess({ kind: "refused", code: "not-owner" });
+
+    expectOwnerControls(false);
   });
 
   it.each([
@@ -303,7 +350,7 @@ describe("ChatTile owner controls follow the host's answer for this subscriber",
     expectOwnerControls(false);
 
     stream.reconnect();
-    expect(screen.getByTestId("chat-access-pending")).not.toBeNull();
+    expect(screen.queryByTestId("chat-access-pending")).toBeNull();
     expectOwnerControls(false);
   });
 

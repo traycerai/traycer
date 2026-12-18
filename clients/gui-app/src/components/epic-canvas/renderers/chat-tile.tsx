@@ -4857,8 +4857,8 @@ function useChatTileSessionViewModel(
   const accessFlags = chatTileAccessFlags(accessVerdict);
   // Owner controls (Stop, approvals, question cards, the queue, sandbox
   // actions) follow the host's answer for this subscriber. `pending` and
-  // `unavailable` close only the message box: the last answer stays in force
-  // across a reconnect, and none before the first one is no right at all.
+  // `unavailable` close only the message box: the last answer stays in
+  // force, and none before the first one is no right at all.
   const ownerAnswer = ownerControlAnswer(accessVerdict, state.subscriberMayAct);
   const servedByPool = handle.servingHostId === POOL_HOST_ID;
   const canAct = chatTileCanAct(

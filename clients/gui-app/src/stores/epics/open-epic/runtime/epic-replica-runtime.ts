@@ -1260,6 +1260,8 @@ export function createEpicReplicaRuntime(
             applyControlEvent(event);
             return;
           }
+          // A demotion the status lane states applies before the join.
+          if (statusRole !== null) control.lowerConfirmedRole(statusRole);
           reconcileLaneRole();
           return;
         }
@@ -1387,6 +1389,9 @@ export function createEpicReplicaRuntime(
         statusRole = null;
       }
       applyControlEvent({ kind: "control-snapshot", role: null });
+      // A reconnect keeps the last confirmed role in force; a lane the
+      // computer refuses for good does not.
+      if (laneAccessRefused(event)) control.lowerConfirmedRole(null);
     }
     applyControlEvent(event);
     if (onPool) applyPoolLaneStatus(event);
@@ -1398,6 +1403,24 @@ export function createEpicReplicaRuntime(
         event.reason.details.code === "NOT_FOUND")
     )
       applyControlEvent({ kind: "permission-changed", role: null });
+  }
+
+  function laneAccessRefused(
+    event: Extract<EpicControlEvent, { kind: "transport-status" }>,
+  ): boolean {
+    if (
+      event.status !== "closed" ||
+      event.reason?.kind !== "fatalError" ||
+      event.reason.details.retryable === true
+    )
+      return false;
+    const code = event.reason.details.code;
+    return (
+      code === "EPIC_ACCESS_DENIED" ||
+      code === "EPIC_NOT_FOUND" ||
+      code === "FORBIDDEN" ||
+      code === "NOT_FOUND"
+    );
   }
 
   function resetLaneRole(securityReset: boolean): void {

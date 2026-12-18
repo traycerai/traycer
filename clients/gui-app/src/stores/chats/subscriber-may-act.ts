@@ -6,8 +6,8 @@ import type {
 /**
  * The host's decision that this subscriber may act, or `null` when this
  * verdict does not decide it. `pending` and `unavailable` are not decisions:
- * a reconnect has not been answered yet, and an unavailable read has not
- * refused the right. Ownership refusals are the host saying no. Every other
+ * the host has not answered yet, and an unavailable read has not refused the
+ * right. Ownership refusals are the host saying no. Every other
  * refusal is a chat the host already decided this person may act on, with
  * the message box closed for another reason.
  */

@@ -894,8 +894,19 @@ export function useEpicHasFreshCloudSyncStatus(): boolean {
   return useEpicStore((s) => s.hasFreshCloudSyncStatus);
 }
 
+/**
+ * The role the person's own actions follow: this cycle's proved role, else
+ * the one last confirmed, which a reconnect keeps in force until the new
+ * answer. `null` before any answer and once access is lost or refused.
+ */
 export function useEpicPermissionRole(): PermissionRole | null {
-  return useMaybeEpicStore((s) => s.permissionRole, null);
+  return useMaybeEpicStore(actingPermissionRole, null);
+}
+
+function actingPermissionRole(
+  state: Pick<OpenEpicState, "permissionRole" | "confirmedPermissionRole">,
+): PermissionRole | null {
+  return state.permissionRole ?? state.confirmedPermissionRole;
 }
 
 export function useEpicSnapshotLoaded(): boolean {
@@ -1120,7 +1131,7 @@ export function liveEpicTitleFromHandle(
 function liveEpicPermissionRoleFromHandle(
   handle: OpenEpicStoreHandle | null,
 ): PermissionRole | null {
-  return handle?.store.getState().permissionRole ?? null;
+  return handle === null ? null : actingPermissionRole(handle.store.getState());
 }
 
 function liveEpicUpdatedAtFromHandle(

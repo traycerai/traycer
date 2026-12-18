@@ -745,33 +745,28 @@ export const PENDING_CHAT_ROLE_FACT: ChatRoleFact = {
 };
 
 /**
- * The current connection generation's access verdict, or `pending` whenever
- * the active connection has not yet settled its verdict on a snapshot.
+ * The access verdict in force: the last one a connection's snapshot or frame
+ * stated for this chat, kept across a reconnect until the new connection's
+ * answer replaces it; `pending` only before any connection has answered.
  */
 export function effectiveChatAccessVerdict(
-  state: Pick<
-    ChatSessionState,
-    "accessVerdict" | "accessVerdictEpoch" | "connectionEpoch"
-  >,
+  state: Pick<ChatSessionState, "accessVerdict" | "accessVerdictEpoch">,
 ): ChatAccessVerdict {
-  return state.accessVerdictEpoch === state.connectionEpoch
-    ? state.accessVerdict
-    : PENDING_CHAT_ACCESS_VERDICT;
+  return state.accessVerdictEpoch === null
+    ? PENDING_CHAT_ACCESS_VERDICT
+    : state.accessVerdict;
 }
 
 /**
- * The current connection generation's chat role fact, or `pending` whenever
- * the active connection has not yet settled its snapshot.
+ * The chat role fact in force, kept across a reconnect as
+ * {@link effectiveChatAccessVerdict} is; `pending` only before any answer.
  */
 export function effectiveChatRole(
-  state: Pick<
-    ChatSessionState,
-    "chatRole" | "accessVerdictEpoch" | "connectionEpoch"
-  >,
+  state: Pick<ChatSessionState, "chatRole" | "accessVerdictEpoch">,
 ): ChatRoleFact {
-  return state.accessVerdictEpoch === state.connectionEpoch
-    ? state.chatRole
-    : PENDING_CHAT_ROLE_FACT;
+  return state.accessVerdictEpoch === null
+    ? PENDING_CHAT_ROLE_FACT
+    : state.chatRole;
 }
 
 /**
@@ -2308,10 +2303,12 @@ export interface ChatSessionState {
   readonly personWrite: ChatPersonWriteAnswer | null;
   /**
    * The serving host's independent role fact and per-subscriber write verdict
-   * (`chat.subscribe@1.63`), scoped to {@link connectionEpoch} through
-   * {@link accessVerdictEpoch}. Use {@link effectiveChatRole} and
-   * {@link effectiveChatAccessVerdict} so any connection whose snapshot has not
-   * yet landed reads `{ kind: "pending" }`.
+   * (`chat.subscribe@1.63`). {@link accessVerdictEpoch} is the connection
+   * whose snapshot last stated them, `null` before any did. A reconnect keeps
+   * them in force until the new connection's snapshot replaces them, and a
+   * refusal the new connection states applies at once. Use
+   * {@link effectiveChatRole} and {@link effectiveChatAccessVerdict}, which
+   * read `{ kind: "pending" }` only before the first answer.
    */
   readonly chatRole: ChatRoleFact;
   readonly accessVerdict: ChatAccessVerdict;
@@ -2322,8 +2319,7 @@ export interface ChatSessionState {
    * `null` until one has arrived for this account, task and chat. A reconnect
    * leaves it: `pending` and `unavailable` do not decide, and owner controls
    * keep this answer until a deciding verdict, or a snapshot's own
-   * `access.canAct` beside an `unavailable` verdict, replaces it. Send still
-   * waits for the current connection's verdict to be `allowed`.
+   * `access.canAct` beside an `unavailable` verdict, replaces it.
    */
   readonly subscriberMayAct: boolean | null;
   /**
@@ -4878,13 +4874,11 @@ export function createChatSessionStoreWithNotificationDependencies(
     connectionEpoch += 1;
     captureOwnerRefusalAtRead();
     if (!storeReady) return;
+    // The last confirmed role and verdict stay in force: a reconnect waits
+    // for nothing it already knows, and the new snapshot replaces them.
     store.setState({
       connectionEpoch,
       poolSnapshotSubscriptionId: null,
-      chatRole: PENDING_CHAT_ROLE_FACT,
-      accessVerdict: PENDING_CHAT_ACCESS_VERDICT,
-      publication: null,
-      accessVerdictEpoch: null,
     });
   };
   const surfaceVisibility = new Map<string, boolean>();
@@ -12223,7 +12217,14 @@ export function createChatSessionStoreWithNotificationDependencies(
         if (disposed || !matchesChat(options, frame.epicId, frame.chatId)) {
           return;
         }
-        if (get().accessVerdictEpoch !== connectionEpoch) {
+        // Before the new connection's snapshot, only a refusal applies: a
+        // removed access wins at once, and a grant waits for the snapshot.
+        const current = get();
+        if (
+          current.accessVerdictEpoch !== connectionEpoch &&
+          (current.accessVerdictEpoch === null ||
+            frame.accessVerdict.kind === "allowed")
+        ) {
           return;
         }
         set((state) => ({

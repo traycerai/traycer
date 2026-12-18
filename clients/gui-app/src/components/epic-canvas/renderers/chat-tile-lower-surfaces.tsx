@@ -335,7 +335,7 @@ export const AGENT_CHAT_NOTICE =
 
 /**
  * Whether Send is open. Owner controls (`canAct`) keep the host's last answer
- * while an open connection's verdict is pending; Send waits for that verdict.
+ * while the verdict in force is pending; Send waits for that verdict.
  */
 function sendOpen(access: ChatLowerAccessState): boolean {
   return access.canAct && !access.accessPending;
