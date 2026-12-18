@@ -1,7 +1,15 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { useCallback, useEffect, useMemo, useRef, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  type ReactNode,
+} from "react";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
+import { useIndexArtifactPathSource } from "@/hooks/epic/use-index-artifact-path-source";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import { useOpenEpicId } from "@/lib/epic-selectors";
@@ -40,6 +48,11 @@ export function ChatMarkdownLinkProvider({
   const queryClient = useQueryClient();
   const tabHostId = useTabHostId();
   const tabHostClient = useTabHostClient();
+  const indexPathSource = useIndexArtifactPathSource();
+  const currentIndexPathSource = useRef(indexPathSource);
+  useLayoutEffect(() => {
+    currentIndexPathSource.current = indexPathSource;
+  }, [indexPathSource]);
   const computerOutOfReach = useChatComputerOutOfReach();
   const navigate = useNavigate();
   const openEpicId = useOpenEpicId();
@@ -74,7 +87,7 @@ export function ChatMarkdownLinkProvider({
   }, []);
 
   const runChatLink = useMemo(() => {
-    if (tabHostClient === null) return null;
+    if (tabHostClient === null && indexPathSource === null) return null;
     return buildChatLinkPolicy({
       tabId,
       hostId: tabHostId,
@@ -84,6 +97,7 @@ export function ChatMarkdownLinkProvider({
       epicHandle,
       queryClient,
       client: tabHostClient,
+      indexPathSource,
       workspaceClient: tabHostClient,
       computerOutOfReach,
       navigate,
@@ -91,6 +105,7 @@ export function ChatMarkdownLinkProvider({
     });
   }, [
     epicHandle,
+    indexPathSource,
     navigate,
     openEpicId,
     openTile,
@@ -129,13 +144,20 @@ export function ChatMarkdownLinkProvider({
             pendingProjectedOpenCancelRef.current = cancel;
           },
           beginClick: supersedePendingFileLink,
-          isCurrent: (token) => token === clickTokenRef.current,
+          isCurrent: (token) =>
+            token === clickTokenRef.current &&
+            currentIndexPathSource.current === indexPathSource,
           onAsyncFailure: reportFailure,
           onFileMissing: () => toast("This file isn't there anymore"),
         });
       },
     }),
-    [computerOutOfReach, runChatLink, supersedePendingFileLink],
+    [
+      computerOutOfReach,
+      indexPathSource,
+      runChatLink,
+      supersedePendingFileLink,
+    ],
   );
 
   return (
