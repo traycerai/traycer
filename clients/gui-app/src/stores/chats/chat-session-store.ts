@@ -5061,6 +5061,37 @@ export function createChatSessionStoreWithNotificationDependencies(
       ? canSendResponderAction(input.get)
       : canSendAction(input.get);
 
+  /**
+   * A dispatched action a transport dropped unsent because its write lifetime
+   * ended: nothing reached the host, so it settles as the check before
+   * dispatch settles it, handing nothing back.
+   */
+  const settleWithdrawnAction = (
+    input: SendActionInput,
+    clientActionId: string,
+  ): void => {
+    if (pendingActionForId(input.get().pendingActions, clientActionId) === null)
+      return;
+    if (
+      input.frame.kind === "send" &&
+      input.pending.restore?.draftDeliveries !== undefined
+    )
+      settleDesktopChatDraftSend(chatDraftScope, input.frame.messageId, false);
+    input.set((state) => ({
+      pendingActions: withoutPendingAction(
+        state.pendingActions,
+        clientActionId,
+      ),
+      pendingUserMessages: state.pendingUserMessages.filter(
+        (message) => message.clientActionId !== clientActionId,
+      ),
+      queue: removeOptimisticQueuedItemByClientActionId(
+        state.queue,
+        clientActionId,
+      ),
+    }));
+  };
+
   const sendAction = (input: SendActionInput): string | null => {
     if (!canSendInput(input) || input.dispatchIsCurrent?.() === false)
       return null;
@@ -5135,10 +5166,17 @@ export function createChatSessionStoreWithNotificationDependencies(
       }));
       return null;
     }
+    const dispatchIsCurrent = input.dispatchIsCurrent;
     const frame =
-      input.dispatchIsCurrent === undefined
+      dispatchIsCurrent === undefined
         ? input.frame
-        : guardHostDispatch({ ...input.frame }, input.dispatchIsCurrent);
+        : guardHostDispatch({ ...input.frame }, () => {
+            if (dispatchIsCurrent()) return true;
+            // A transport asks just before the frame's first byte and drops
+            // it unsent on `false`; an ended write lifetime never comes back.
+            settleWithdrawnAction(input, pending.clientActionId);
+            return false;
+          });
     client.sendAction(frame);
     if (input.frame.kind === "send") {
       sendTimings.mark(input.frame.messageId, "dispatched");
