@@ -26,8 +26,8 @@ interface FollowedArtifact {
   readonly title: string;
   readonly kind: string;
   readonly createdManually: boolean;
-  /** The artifact its pin answers on the index lane; `null` off it. */
-  readonly identity: LaneArtifactIdentity | null;
+  /** The artifact the row names, as the index lane names one. */
+  readonly identity: LaneArtifactIdentity;
 }
 
 /**
@@ -46,8 +46,9 @@ function readArtifact(
 ): FollowedArtifact | null {
   if (indexSession === null) {
     if (!Object.hasOwn(state.artifacts.byId, artifactId)) return null;
-    const { title, kind, createdManually } = state.artifacts.byId[artifactId];
-    return { title, kind, createdManually, identity: null };
+    const { title, kind, createdManually, createdAt } =
+      state.artifacts.byId[artifactId];
+    return { title, kind, createdManually, identity: { kind, createdAt } };
   }
   const view = readArtifactPin(indexSession, artifactId, "row");
   if (view.state !== "live") return null;
@@ -148,19 +149,26 @@ interface CarriedTitleFollow {
   readonly deferredHeading: boolean;
   readonly lastRequestedTitle: string | null;
   readonly lastFollowBasis: string | null;
-  /** See `boundIdentity`. */
-  readonly identity: LaneArtifactIdentity | null;
 }
 
-/**
- * The artifact a run of the follow binds to as it starts: the one a carried
- * rename was made for, else the one the pin answers live now, if any.
- */
-function initialIdentity(
-  carried: CarriedTitleFollow | null,
-  artifact: FollowedArtifact | null,
+/** The artifact a run bound the tile's body to on the index lane. */
+interface BoundArtifact {
+  readonly epicId: string;
+  readonly artifactId: string;
+  readonly identity: LaneArtifactIdentity;
+}
+
+/** `known`'s artifact where it is the one this run follows the body of. */
+function knownIdentity(
+  known: BoundArtifact | null,
+  epicId: string,
+  artifactId: string,
 ): LaneArtifactIdentity | null {
-  return carried?.identity ?? artifact?.identity ?? null;
+  return known !== null &&
+    known.epicId === epicId &&
+    known.artifactId === artifactId
+    ? known.identity
+    : null;
 }
 
 function initialFollowBasis(
@@ -234,6 +242,8 @@ export function useArtifactDocTitleFollow(params: {
   const renameArtifact = useEpicRenameArtifact(null, false);
   const persistRename = renameArtifact.mutateAsync;
   const carriedFollow = useRef<CarriedTitleFollow | null>(null);
+  /** The last run's `boundIdentity`, kept for every run after it. */
+  const boundArtifact = useRef<BoundArtifact | null>(null);
 
   useEffect(() => {
     if (editor === null || !editable) return;
@@ -272,27 +282,28 @@ export function useArtifactDocTitleFollow(params: {
     let lastRequestedTitle: string | null = carried?.lastRequestedTitle ?? null;
 
     /**
-     * On the index lane, the artifact this run follows: the one a carried
-     * rename was made for, else the first its pin answers live. An answer
-     * naming another artifact under the same id reads as no artifact, so a
-     * heading typed on one never renames its replacement.
+     * The artifact this run follows the body of: the one an earlier run on
+     * this tile bound it to, else the first the pin answers live. Only the
+     * index lane binds; a projection row is compared with a binding already
+     * made. A row naming another artifact under the same id reads as no
+     * artifact, so a heading typed on one never renames its replacement.
      */
-    let boundIdentity = initialIdentity(
-      carried,
-      readArtifact(
-        handle.store.getState(),
-        indexSessionRef.current,
-        artifactId,
-      ),
+    let boundIdentity = knownIdentity(
+      boundArtifact.current,
+      epicId,
+      artifactId,
     );
     const followed = (state: OpenEpicState): FollowedArtifact | null => {
       const artifact = readArtifact(state, indexSessionRef.current, artifactId);
-      if (artifact === null || artifact.identity === null) return artifact;
-      boundIdentity ??= artifact.identity;
-      return sameLaneIdentity(boundIdentity, artifact.identity)
+      if (artifact === null) return null;
+      if (indexSessionRef.current !== null) boundIdentity ??= artifact.identity;
+      return boundIdentity === null ||
+        sameLaneIdentity(boundIdentity, artifact.identity)
         ? artifact
         : null;
     };
+    // Binds to the pin's answer as the run starts, where it is live.
+    followed(handle.store.getState());
 
     // A rename already admitted settles on its original session. New heading
     // changes stay deferred until the current session can accept them.
@@ -386,6 +397,10 @@ export function useArtifactDocTitleFollow(params: {
       const nextDocTitle = leadingDocTitle(editor);
       // Read first: a deferred heading binds the run as a followed one does.
       const artifact = followed(handle.store.getState());
+      // On the index lane, an edit made before any answer named the artifact
+      // has nothing to follow: it stays in the body, and no later first
+      // answer takes it.
+      if (indexSessionRef.current !== null && boundIdentity === null) return;
       if (!canFollow() || busy()) {
         if (nextDocTitle !== lastDocTitle) deferredHeading = true;
         return;
@@ -448,6 +463,9 @@ export function useArtifactDocTitleFollow(params: {
       unsubscribeReadiness();
       editor.off("update", onUpdate);
       if (persistTimer !== null) window.clearTimeout(persistTimer);
+      if (boundIdentity !== null) {
+        boundArtifact.current = { epicId, artifactId, identity: boundIdentity };
+      }
       if (!editableRef.current && !handle.store.getState().writeSessionEnded) {
         carriedFollow.current = null;
         return;
@@ -467,7 +485,6 @@ export function useArtifactDocTitleFollow(params: {
             deferredHeading,
             lastRequestedTitle,
             lastFollowBasis,
-            identity: boundIdentity,
           };
         }
         return;

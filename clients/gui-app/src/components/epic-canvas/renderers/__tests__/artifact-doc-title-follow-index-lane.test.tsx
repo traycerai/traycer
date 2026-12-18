@@ -16,6 +16,7 @@ import {
 } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
 import type { FakeIndexEntry } from "@traycer-clients/shared/epic-lanes/__testing__/fake-epic-index-lane";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
+import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
 import { ArtifactIndexSessionContext } from "@/stores/epics/artifact-index/artifact-index-session-context";
 import { readArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
 import {
@@ -54,12 +55,26 @@ interface Readiness {
   readonly listeners: (() => void)[];
 }
 
+/** What the follow hook is mounted with, which a case changes between runs. */
+interface FollowMount {
+  readonly editor: Editor;
+  /** The index session the tile's context holds; `null` is the projection. */
+  readonly session: { current: ArtifactIndexSession | null };
+  /** Restarts the follow's effect, as its dependencies change. */
+  setEditable(editable: boolean): void;
+  /** Redraws the tile with the context as `session` now holds it. */
+  redraw(): void;
+}
+
 /** The follow hook over `seam`, with the row pin of `t` not yet held. */
-function mountFollow(seam: LaneSeam, readiness: Readiness): Editor {
+function mountFollow(seam: LaneSeam, readiness: Readiness): FollowMount {
   const editor = new Editor({ extensions: [StarterKit], content: "" });
   editors.push(editor);
-  renderHook(
-    () =>
+  const session: { current: ArtifactIndexSession | null } = {
+    current: seam.records.session,
+  };
+  const view = renderHook(
+    ({ editable }: { readonly editable: boolean }) =>
       useArtifactDocTitleFollow({
         editor,
         epicId: EPIC_ID,
@@ -71,7 +86,7 @@ function mountFollow(seam: LaneSeam, readiness: Readiness): Editor {
           hostId: SEAM_HOST,
         },
         viewTabId: "tab-1",
-        editable: true,
+        editable,
         serverReady: true,
         isServerReady: () => readiness.ready,
         subscribeReadiness: (listener) => {
@@ -80,30 +95,38 @@ function mountFollow(seam: LaneSeam, readiness: Readiness): Editor {
         },
       }),
     {
+      initialProps: { editable: true },
       wrapper: ({ children }: { readonly children: ReactNode }) =>
         createElement(
           EpicSessionContext.Provider,
           { value: seam.handle },
           createElement(
             ArtifactIndexSessionContext.Provider,
-            { value: seam.records.session },
+            { value: session.current },
             children,
           ),
         ),
     },
   );
-  return editor;
+  return {
+    editor,
+    session,
+    setEditable: (editable) => view.rerender({ editable }),
+    redraw: () => view.rerender({ editable: true }),
+  };
 }
 
 /** The tile of artifact `t` with its row pin held, as the open tile does. */
-async function openFollow(
-  entry: FakeIndexEntry,
-): Promise<{ readonly seam: LaneSeam; readonly editor: Editor }> {
+async function openFollow(entry: FakeIndexEntry): Promise<{
+  readonly seam: LaneSeam;
+  readonly editor: Editor;
+  readonly mount: FollowMount;
+}> {
   const seam = await openLaneSeam([entry]);
   seams.push(seam);
   seam.records.pin("t");
-  const editor = mountFollow(seam, { ready: true, listeners: [] });
-  return { seam, editor };
+  const mount = mountFollow(seam, { ready: true, listeners: [] });
+  return { seam, editor: mount.editor, mount };
 }
 
 /** The heading is typed and the 800 ms debounce runs out. */
@@ -296,7 +319,7 @@ describe("the title follow of a hand-created artifact read through the index lan
     );
 
     it.each([[true], [false]])(
-      "renames it from a heading typed before its first live answer and deferred until the host is ready, when it was replaced meanwhile: %j",
+      "renames it from a heading typed after the run started with no answer, and deferred until the host is ready, when it was replaced meanwhile: %j",
       async (replaced) => {
         const seam = await openLaneSeam([
           specEntry(DEFAULT_TITLE, true, "spec"),
@@ -304,7 +327,7 @@ describe("the title follow of a hand-created artifact read through the index lan
         seams.push(seam);
         const readiness: Readiness = { ready: false, listeners: [] };
         // The pin has no answer when the follow starts, and the host is not ready.
-        const editor = mountFollow(seam, readiness);
+        const { editor } = mountFollow(seam, readiness);
         act(() => {
           seam.records.pin("t");
         });
@@ -319,6 +342,102 @@ describe("the title follow of a hand-created artifact read through the index lan
         });
 
         if (replaced) {
+          await nothingSent(seam);
+        } else {
+          await sentCount(seam, 1);
+          expect(seam.requests[0].intent).toMatchObject(renameOf("Hello"));
+        }
+      },
+    );
+
+    it.each([
+      ["the original", false],
+      ["a replacement", true],
+    ])(
+      "leaves a heading typed before any answer named the artifact in the body, and follows nothing from it, once %s answers",
+      async (_label, replaced) => {
+        const seam = await openLaneSeam([
+          specEntry(DEFAULT_TITLE, true, "spec"),
+        ]);
+        seams.push(seam);
+        const readiness: Readiness = { ready: false, listeners: [] };
+        const { editor } = mountFollow(seam, readiness);
+        await typeHeading(editor, "Hello");
+
+        if (replaced) deliver(seam, replacement());
+        act(() => {
+          seam.records.pin("t");
+        });
+        act(() => {
+          readiness.ready = true;
+          for (const listener of readiness.listeners) listener();
+        });
+        await nothingSent(seam);
+
+        if (!replaced) {
+          await typeHeading(editor, "Hello world");
+          await sentCount(seam, 1);
+          expect(seam.requests[0].intent).toMatchObject(
+            renameOf("Hello world"),
+          );
+        }
+      },
+    );
+
+    it.each([[true], [false]])(
+      "keeps the artifact an earlier run bound to across a restart of the follow, when it was replaced meanwhile: %j",
+      async (replaced) => {
+        const { seam, editor, mount } = await openFollow(
+          specEntry(DEFAULT_TITLE, true, "spec"),
+        );
+        act(() => mount.setEditable(false));
+        if (replaced) deliver(seam, replacement());
+        act(() => mount.setEditable(true));
+
+        await typeHeading(editor, "Hello");
+
+        if (replaced) {
+          await nothingSent(seam);
+        } else {
+          await sentCount(seam, 1);
+          expect(seam.requests[0].intent).toMatchObject(renameOf("Hello"));
+        }
+      },
+    );
+
+    it.each([[1], [2]])(
+      "compares a projected row with the artifact the lane run bound to, once the tile reads the projection: created at %d",
+      async (createdAt) => {
+        const { seam, editor, mount } = await openFollow(
+          specEntry(DEFAULT_TITLE, true, "spec"),
+        );
+        seam.handle.store.setState({
+          artifacts: {
+            byId: {
+              t: {
+                id: "t",
+                kind: "spec",
+                title: DEFAULT_TITLE,
+                folderName: "t",
+                parentId: null,
+                artifactRoomId: null,
+                createdAt,
+                updatedAt: createdAt,
+                status: null,
+                createdManually: true,
+              },
+            },
+            allIds: ["t"],
+          },
+        });
+        act(() => {
+          mount.session.current = null;
+          mount.redraw();
+        });
+
+        await typeHeading(editor, "Hello");
+
+        if (createdAt === 2) {
           await nothingSent(seam);
         } else {
           await sentCount(seam, 1);
