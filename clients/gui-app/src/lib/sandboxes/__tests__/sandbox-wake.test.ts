@@ -1139,6 +1139,119 @@ describe("startSandboxWake joins only a wake that can still answer for it", () =
     expect(await automatic).toEqual({ kind: "awake" });
     expect(await send).toEqual({ kind: "awake" });
   });
+
+  describe("a person's wake that took a tab open's place", () => {
+    // The tab's wake did not ask to wait, so its row offers no queue.
+    const listedStarting = sandboxSummaryFixture({
+      id: "sbx_1",
+      hostId: HOST_ID,
+      state: "starting",
+      lastTransitionAt: resting.lastTransitionAt + 1,
+      wakeOperationId: OPERATION_A,
+    });
+
+    /** The tab open's wake, then a Send while the list shows it starting. */
+    async function sendBesideTileOpen(
+      binding: FakeSandboxBinding,
+      listed: { row: SandboxSummary },
+    ): Promise<void> {
+      binding.auth.supportsCapacityWait.mockReturnValue(true);
+      binding.auth.listSandboxes.mockImplementation(() =>
+        Promise.resolve({ kind: "ok", response: { sandboxes: [listed.row] } }),
+      );
+      const live = liveBinding();
+      void startSandboxWake(
+        queryClient,
+        { auth: live.auth, directory: live.directory, automaticTileOpen: true },
+        HOST_ID,
+        "open-terminal",
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      listed.row = listedStarting;
+      void startSandboxWake(queryClient, live, HOST_ID, "send");
+      await vi.advanceTimersByTimeAsync(0);
+    }
+
+    it("reports a wake that found no room once", async () => {
+      const binding = createFakeSandboxBinding();
+      mocks.binding = binding;
+      const held = deferred<SandboxLifecycleVerbFetchResult>();
+      binding.auth.runSandboxVerb.mockReturnValue(held.promise);
+      const listed = { row: resting };
+      await sendBesideTileOpen(binding, listed);
+
+      listed.row = {
+        ...resting,
+        lastTransitionAt: resting.lastTransitionAt + 2,
+        wakeOperationId: OPERATION_A,
+        failureCode: "start:firecracker-node-slot-unavailable",
+      };
+      held.resolve({ kind: "ok", settled: true, state: "stopped" });
+      await settleWake();
+      await settleWake();
+
+      expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
+      expect(mocks.toastError.mock.calls).toEqual([
+        [
+          "No room to start this sandbox right now. Try again in a few minutes.",
+        ],
+      ]);
+    });
+
+    it("reports a wake that timed out once", async () => {
+      const binding = createFakeSandboxBinding();
+      mocks.binding = binding;
+      hangVerbUntilItsTimeout(binding, 0);
+      await sendBesideTileOpen(binding, { row: resting });
+
+      await vi.advanceTimersByTimeAsync(WAKE_BUDGET_MS + 5_000);
+      await settleWake();
+
+      expect(mocks.toastError.mock.calls).toEqual([
+        [
+          "Couldn't wake this sandbox",
+          { description: "Try again in a moment." },
+        ],
+      ]);
+    });
+  });
+
+  it("sends a tab open's request once while it is unanswered, though a person's request came between", async () => {
+    const binding = createFakeSandboxBinding();
+    mocks.binding = binding;
+    binding.auth.supportsCapacityWait.mockReturnValue(true);
+    const held = deferred<SandboxLifecycleVerbFetchResult>();
+    binding.auth.runSandboxVerb
+      .mockReturnValueOnce(held.promise)
+      .mockResolvedValueOnce(refusal(402, "insufficient_credit"))
+      .mockReturnValue(held.promise);
+    onTestFinished(() => {
+      held.resolve({ kind: "ok", settled: false, state: "starting" });
+    });
+    scriptRows(binding, [resting]);
+    const live = liveBinding();
+    const tab = {
+      auth: live.auth,
+      directory: live.directory,
+      automaticTileOpen: true as const,
+    };
+
+    void startSandboxWake(queryClient, tab, HOST_ID, "open-terminal");
+    await vi.advanceTimersByTimeAsync(0);
+    await startSandboxWake(queryClient, live, HOST_ID, "send");
+    void startSandboxWake(queryClient, tab, HOST_ID, "open-terminal");
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(binding.auth.runSandboxVerb.mock.calls).toEqual([
+      ["sbx_1", "start", "open-terminal", WAKE_BUDGET_MS],
+      [
+        "sbx_1",
+        "start",
+        { gesture: "send", waitForCapacity: true },
+        WAKE_BUDGET_MS,
+      ],
+    ]);
+  });
 });
 
 // A wake can outlive a sign-out and a sign-in as someone else. It then stops

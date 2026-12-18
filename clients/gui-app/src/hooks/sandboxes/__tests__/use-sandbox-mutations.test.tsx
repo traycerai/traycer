@@ -159,7 +159,16 @@ describe("useSandboxVerb", () => {
     expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
   });
 
-  it("sends a Start's own capacity-wait request while an automatic tile open's Start for the row is unanswered", async () => {
+  /**
+   * A Settings Start pressed while an automatic tile open's Start for the same
+   * stopped row is unanswered; the Start's own request answers `answer`.
+   */
+  async function startBesideTileOpen(
+    answer: SandboxLifecycleVerbFetchResult,
+  ): Promise<{
+    readonly binding: FakeSandboxBinding;
+    readonly press: Promise<SandboxVerbOutcome>;
+  }> {
     const binding = state.binding;
     if (binding === null) throw new Error("Expected a signed-in binding");
     binding.auth.supportsCapacityWait.mockReturnValue(true);
@@ -180,7 +189,9 @@ describe("useSandboxVerb", () => {
       response: { sandboxes: [summary] },
     });
     const automatic = deferred<SandboxLifecycleVerbFetchResult>();
-    binding.auth.runSandboxVerb.mockReturnValueOnce(automatic.promise);
+    binding.auth.runSandboxVerb
+      .mockReturnValueOnce(automatic.promise)
+      .mockResolvedValueOnce(answer);
     const { wrapper } = setup();
     renderHook(
       () => useSandboxWakeForOpenedTile(summary.hostId, "open-terminal"),
@@ -191,17 +202,30 @@ describe("useSandboxVerb", () => {
     );
 
     const settings = renderHook(() => useSandboxVerb(summary), { wrapper });
-    let press: Promise<SandboxVerbOutcome> | undefined;
+    const started: { press: Promise<SandboxVerbOutcome> | null } = {
+      press: null,
+    };
     act(() => {
-      press = settings.result.current.mutateAsync("start");
+      started.press = settings.result.current.mutateAsync("start");
     });
+    const { press } = started;
+    if (press === null) throw new Error("The Start did not run");
     // A sign-in change ends the automatic wake, which never gets an answer.
     onTestFinished(async () => {
       act(() => {
         binding.signIn.accountGeneration += 1;
         useAuthStore.setState({ status: "signed-out", contextMetadata: null });
       });
-      await press;
+      await press.catch(() => undefined);
+    });
+    return { binding, press };
+  }
+
+  it("sends a Start's own capacity-wait request while an automatic tile open's Start for the row is unanswered", async () => {
+    const { binding } = await startBesideTileOpen({
+      kind: "ok",
+      settled: true,
+      state: null,
     });
 
     await waitFor(() =>
@@ -216,6 +240,14 @@ describe("useSandboxVerb", () => {
         SANDBOX_VERB_FETCH_TIMEOUT_MS,
       ],
     ]);
+  });
+
+  it("leaves a conflict on that Start, the tab's wake answering, to the list", async () => {
+    const { press } = await startBesideTileOpen(
+      refusal(409, SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT),
+    );
+
+    await expect(press).resolves.toEqual({ kind: "observed" });
   });
 
   describe("a Start answered while another wake's queue is listed", () => {
@@ -237,12 +269,14 @@ describe("useSandboxVerb", () => {
       const { result } = renderHook(() => useSandboxVerb(summary), {
         wrapper,
       });
-      let press: Promise<SandboxVerbOutcome> = Promise.resolve({
-        kind: "observed",
-      });
+      const started: { press: Promise<SandboxVerbOutcome> | null } = {
+        press: null,
+      };
       act(() => {
-        press = result.current.mutateAsync("start");
+        started.press = result.current.mutateAsync("start");
       });
+      const { press } = started;
+      if (press === null) throw new Error("The Start did not run");
       await waitFor(() =>
         expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1),
       );

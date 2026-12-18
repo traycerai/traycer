@@ -80,13 +80,14 @@ function wakeKey(startedBy: string | null, hostId: string): string {
 }
 
 /**
- * A wake's outcome, and whether this call joined a wake another caller
- * started. Only the starter reports it, so a shared wake toasts once.
+ * A wake's outcome for one caller, and whether that caller reports it. A wake
+ * is reported once: by its starter, never by a caller that joined it, and not
+ * by an automatic wake a person's wake took the place of. `null`: a replaced
+ * wake that ended in an error.
  */
-interface SandboxWakeRun {
-  readonly outcome: SandboxWakeOutcome;
-  readonly joined: boolean;
-}
+type SandboxWakeRun =
+  | { readonly reports: true; readonly outcome: SandboxWakeOutcome }
+  | { readonly reports: false; readonly outcome: SandboxWakeOutcome | null };
 
 /**
  * One read of the sandbox list: `unread` when the read failed, which says
@@ -276,7 +277,7 @@ async function runSharedWake(
     }
     if (current() && (!running.current() || outcome === WAKE_TERMS_CHANGED))
       return runSharedWake(auth, hostId, gesture, origin);
-    return { outcome, joined: true };
+    return { outcome, reports: false };
   }
   const answer = wakeSandboxHost(auth, hostId, { ...origin, gesture });
   const flight = {
@@ -285,11 +286,24 @@ async function runSharedWake(
     automaticTileOpen: origin.automaticTileOpen,
   };
   wakesInFlight.set(key, flight);
+  // Only a person's wake takes an automatic wake's place; it reports for the
+  // sandbox, and the wake it replaced stays silent.
+  const place = { replaced: false };
   const leave = (): void => {
     if (wakesInFlight.get(key) === flight) wakesInFlight.delete(key);
+    else place.replaced = true;
   };
   void answer.then(leave, leave);
-  return { outcome: await answer, joined: false };
+  let outcome: SandboxWakeOutcome;
+  try {
+    outcome = await answer;
+  } catch (error) {
+    if (place.replaced) return { outcome: null, reports: false };
+    throw error;
+  }
+  return place.replaced
+    ? { outcome, reports: false }
+    : { outcome, reports: true };
 }
 
 /** `null`: nothing is said as the person's own credits. */
@@ -537,7 +551,7 @@ function runSandboxWake(input: {
     mutationKey: sandboxMutationKeys.wake(hostId),
     mutationFn: () => runSharedWake(auth, hostId, gesture, origin),
     onSuccess: (run) => {
-      if (run.joined || !current()) return;
+      if (!run.reports || !current()) return;
       void directory.refresh();
       void client.invalidateQueries({
         queryKey: authQueryKeys.registeredHostsAll(),

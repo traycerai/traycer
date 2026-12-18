@@ -12,17 +12,36 @@ import { pressSignIn } from "@/lib/auth/press-sign-in";
 
 interface WakeRequest {
   readonly previousOperationId: string | undefined;
-  readonly waitForCapacity: boolean;
   readonly current: () => boolean;
   readonly answer: Promise<SandboxLifecycleVerbFetchResult>;
 }
 
+/** Pending requests, one per sandbox and capacity-wait choice. */
 const requests = new WeakMap<AuthService, Map<string, WakeRequest>>();
+
+function requestKey(sandboxId: string, waitForCapacity: boolean): string {
+  return JSON.stringify([sandboxId, waitForCapacity]);
+}
+
+/** Whether a request with this capacity-wait choice is unanswered for the sandbox. */
+export function sandboxWakeRequestPending(
+  auth: AuthService,
+  sandboxId: string,
+  waitForCapacity: boolean,
+): boolean {
+  return (
+    requests
+      .get(auth)
+      ?.get(requestKey(sandboxId, waitForCapacity))
+      ?.current() === true
+  );
+}
 
 /**
  * Direct buttons and wake-before-dial can both see the same resting row. A
  * caller joins a pending request only when that request made the same
- * capacity-wait choice: the server queues only a request that opted in.
+ * capacity-wait choice: the server queues only a request that opted in. Each
+ * choice keeps its own request, so neither is sent twice while unanswered.
  */
 export function requestSandboxWake(input: {
   readonly auth: AuthService;
@@ -36,12 +55,9 @@ export function requestSandboxWake(input: {
   const { auth, row, verb, gesture, timeoutMs, waitForCapacity } = input;
   const { id: sandboxId, wakeOperationId } = row;
   const active = requests.get(auth) ?? new Map<string, WakeRequest>();
-  const previous = active.get(sandboxId);
-  if (
-    previous?.current() &&
-    previous.previousOperationId === wakeOperationId &&
-    previous.waitForCapacity === waitForCapacity
-  )
+  const key = requestKey(sandboxId, waitForCapacity);
+  const previous = active.get(key);
+  if (previous?.current() && previous.previousOperationId === wakeOperationId)
     return previous.answer;
   const { isCurrent } = pressSignIn(auth);
   const answer =
@@ -63,12 +79,11 @@ export function requestSandboxWake(input: {
     answer,
     current: isCurrent,
     previousOperationId: wakeOperationId,
-    waitForCapacity,
   };
-  active.set(sandboxId, request);
+  active.set(key, request);
   requests.set(auth, active);
   const release = (): void => {
-    if (active.get(sandboxId) === request) active.delete(sandboxId);
+    if (active.get(key) === request) active.delete(key);
   };
   void answer.then(release, release);
   return answer;
