@@ -1,4 +1,7 @@
-import { INERT_ROOT_STATE_PORT } from "@/stores/epics/open-epic/test-support/root-state-port-fixture";
+import {
+  INERT_ARTIFACT_RECORDS,
+  INERT_ROOT_STATE_PORT,
+} from "@/stores/epics/open-epic/test-support/root-state-port-fixture";
 import * as Y from "yjs";
 import { describe, expect, it, vi } from "vitest";
 import type {
@@ -76,6 +79,7 @@ function createHandle(state: FakeState): OpenEpicStoreHandle {
     isClean: () => true,
     hotArtifactRoomIdsForTests: () => [],
     ...INERT_ROOT_STATE_PORT,
+    ...INERT_ARTIFACT_RECORDS,
   };
 }
 

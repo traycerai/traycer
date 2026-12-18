@@ -53,6 +53,20 @@ export interface ArtifactRecordPort {
   ) => boolean;
   /** The authority the handle's index lane answers for, `null` before it states one. */
   readonly authorityEpoch: () => string | null;
+  /**
+   * Whether the artifact's pin answer arrived under the index confirmation
+   * that holds now (`ArtifactIndexSession.pinAnswerConfirmed`); `false` with
+   * no answer, before the lane opens, or where the handle reads its
+   * projection.
+   */
+  readonly answerConfirmed: (artifactId: string) => boolean;
+  /**
+   * Asks the lane once to answer the artifact's pin again when its answer is
+   * a `deleted` or `unknownId` that came under no confirmation holding now,
+   * and the index is confirmed now: an answer the lane will not send again on
+   * its own. Nothing otherwise.
+   */
+  readonly refreshNegative: (artifactId: string) => void;
   /** Keeps the artifact's record answered until the release. */
   readonly hold: (artifactId: string) => () => void;
   /** Calls `listener` whenever any of the reads above may answer differently. */

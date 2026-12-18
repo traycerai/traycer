@@ -1190,6 +1190,8 @@ describe("the child counts a move in flight shifts", () => {
         listedArtifact: (id) => (id === "q" ? destination : row),
         listedUnder: () => listed,
         authorityEpoch: () => "authority",
+        answerConfirmed: () => true,
+        refreshNegative: () => undefined,
         hold: () => () => undefined,
         subscribe: (listener) => {
           listeners.add(listener);
@@ -2932,6 +2934,8 @@ describe("the last check before a request goes out", () => {
           },
           listedUnder: () => false,
           authorityEpoch: () => "authority",
+          answerConfirmed: () => true,
+          refreshNegative: () => undefined,
           hold: () => () => undefined,
           subscribe: () => () => undefined,
         },

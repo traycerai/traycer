@@ -28,10 +28,13 @@ import {
   useEpicCanvasStore,
   type PlacedFocusTarget,
 } from "@/stores/epics/canvas/store";
+import { agentOpenTaskServed } from "@/components/chat/agent-artifact-record-hold";
 import {
   agentFocusRefusalNoticeId,
   canSpendAgentFocusAnswer,
-  setAgentFocusRequestApplied,
+  latchedAgentFocusMatch,
+  markAgentFocusRequestApplied,
+  returnToAgentFocusRequest,
   useRouteFocusRequest,
   type AgentFocusOpen,
   type AgentFocusTarget,
@@ -88,7 +91,8 @@ import {
 import { TILE_NOT_PLACED } from "@/stores/epics/canvas/actions";
 import { toast } from "sonner";
 import {
-  listedAgentMatch,
+  listedAgentMatchIn,
+  listedRefusesNewOpen,
   type ListedAgentMatch,
 } from "@/components/chat/located-agent-open";
 import {
@@ -164,6 +168,7 @@ import {
   getNestedRouteApplicationDeferralMs,
   lastExplicitNestedFocusIntentSeq,
   lastReturnedToNestedFocusRequestSeq,
+  nestedFocusRequestIdentity,
   subscribeExplicitNestedFocusIntents,
 } from "@/lib/nested-focus-navigation-intent";
 import { shouldYieldPaneActivationRouteFocus } from "@/components/epic-canvas/pane-activation";
@@ -512,15 +517,26 @@ export function useEpicRouteSynchronization(
       [epicId, tabId],
     ),
   );
+  const routeRequest = nestedFocusRequestIdentity({
+    focusArtifactId,
+    focusAgentPublicId,
+    focusedAt,
+  });
   // The other half of the same question, read the same way. Two numbers rather
   // than one object because a snapshot has to be referentially stable between
   // renders; stamped from one sequence so the higher of the two is simply what
-  // happened last.
+  // happened last. Only returns to this route's own request count: a return is
+  // stamped before the router commits where it lands, so the request being
+  // left reads the stamp too, and a return to another must not move its
+  // standing.
   const lastReturnSeq = useSyncExternalStore(
     subscribeExplicitNestedFocusIntents,
     useCallback(
-      () => lastReturnedToNestedFocusRequestSeq(epicId, tabId),
-      [epicId, tabId],
+      () =>
+        routeRequest === null
+          ? 0
+          : lastReturnedToNestedFocusRequestSeq(epicId, tabId, routeRequest),
+      [epicId, tabId, routeRequest],
     ),
   );
   // Sampled the first time this key is RENDERED - before any effect, so before
@@ -867,6 +883,15 @@ export function useEpicRouteSynchronization(
         : null,
     [epicId, tabId, focusArtifactId, focusAgentPublicId, focusedAt],
   );
+  // A public-id request the person moved away from is not placed once its
+  // answer opens: its wait releases its hold at once, even while a nested
+  // target keeps the landing from running. A return to the request restores
+  // it (`retired` is false again) and the landing releases it to decide anew.
+  useEffect(() => {
+    if (focusRequestRetired && agentAnswer !== null) {
+      markAgentFocusRequestApplied(agentRequest);
+    }
+  }, [focusRequestRetired, agentAnswer, agentRequest]);
   useEffect(() => {
     // Each public-id request spends its own key, even when two requests
     // resolve to the same artifact.
@@ -885,7 +910,20 @@ export function useEpicRouteSynchronization(
         offeredFirstOpenable,
       ),
     );
-    if (!snapshotLoaded || agentRequestHoldsLanding) return;
+    if (!snapshotLoaded) return;
+    // A retirement SPENT this key (below), which is what stops a late record
+    // reviving a request the person left. Coming back to the request's own
+    // entry is them asking for it again, so the spend is released - once per
+    // return, tracked by the stamp itself, because `restored` stays true for as
+    // long as that return is the latest signal and clearing on every run would
+    // reopen the artifact endlessly. Ahead of the landing's holds, so a
+    // public-id request whose refusal holds the landing is asked again too.
+    if (focusRequestRestored && lastReturnSeq > honouredReturnSeq.current) {
+      honouredReturnSeq.current = lastReturnSeq;
+      if (lastAutoOpenKey.current === key) lastAutoOpenKey.current = null;
+      returnToAgentFocusRequest(agentRequest);
+    }
+    if (agentRequestHoldsLanding) return;
     if (
       shouldSuppressLegacyAutoOpen({
         agentRequestAsking,
@@ -901,17 +939,6 @@ export function useEpicRouteSynchronization(
     }
 
     const hasExplicitFocus = requestedArtifactId !== undefined;
-    // A retirement SPENT this key (below), which is what stops a late record
-    // reviving a request the person left. Coming back to the request's own
-    // entry is them asking for it again, so the spend is released - once per
-    // return, tracked by the stamp itself, because `restored` stays true for as
-    // long as that return is the latest signal and clearing on every run would
-    // reopen the artifact endlessly.
-    if (focusRequestRestored && lastReturnSeq > honouredReturnSeq.current) {
-      honouredReturnSeq.current = lastReturnSeq;
-      if (lastAutoOpenKey.current === key) lastAutoOpenKey.current = null;
-      setAgentFocusRequestApplied(agentRequest, false);
-    }
     const gate = gateLegacyAutoOpen({
       hasExplicitFocus,
       canvasHoldsTiles,
@@ -1049,11 +1076,17 @@ export function useEpicRouteSynchronization(
           },
           instanceId,
         ),
+      // Read at install and at placement: a match the request's wait latched
+      // since the answer was read stands over it, and a handle no longer
+      // serving the task proves nothing.
       readListed: (answer: AgentFocusOpen): ListedAgentMatch => {
+        const latched = latchedAgentFocusMatch(agentRequest);
+        if (latched !== null) return latched;
+        if (!agentOpenTaskServed(handle)) return "pending";
         const hostId = getEpicSessionHandleHostId(handle) ?? sessionHostId;
         return hostId === null
           ? "absent"
-          : listedRouteAgent(handle.store.getState(), epicId, answer, hostId);
+          : listedRouteAgent(handle, epicId, answer, hostId);
       },
     };
     // A bound request names a chat (`findRequestedRecord`): a stale terminal
@@ -1077,7 +1110,7 @@ export function useEpicRouteSynchronization(
       refusalNoticeId: agentFocusRefusalNoticeId(agentRequest),
       spend: (applied) => {
         lastAutoOpenKey.current = key;
-        if (applied) setAgentFocusRequestApplied(agentRequest, true);
+        if (applied) markAgentFocusRequestApplied(agentRequest);
       },
       open: (authorizedIntent) =>
         // Route landing uses the same gesture mapping as a link click, but
@@ -2054,7 +2087,11 @@ interface FocusRequestState {
 function readFocusRequestState(
   baseline: FocusRequestBaseline | null,
   key: string | null,
-  signals: { readonly lastIntentSeq: number; readonly lastReturnSeq: number },
+  signals: {
+    readonly lastIntentSeq: number;
+    /** The latest return to this route's own request. */
+    readonly lastReturnSeq: number;
+  },
 ): FocusRequestState {
   if (baseline === null || baseline.key !== key) {
     return { retired: false, restored: false, outranksNestedRoute: false };
@@ -2456,7 +2493,8 @@ function installAnswerExpectation(
   if (answer.expected === null) {
     return checkRouteFocusReuse(address, answer, intent, readListed);
   }
-  if (readListed(answer) === "collides") return CHAT_OPEN_EXPECTATION_REFUSED;
+  if (listedRefusesNewOpen(readListed(answer)))
+    return CHAT_OPEN_EXPECTATION_REFUSED;
   return (
     deferOccupiedChatOpenExpectation(
       address,
@@ -2467,13 +2505,13 @@ function installAnswerExpectation(
 }
 
 function listedRouteAgent(
-  state: OpenEpicState,
+  handle: OpenEpicStoreHandle,
   epicId: string,
   answer: AgentFocusOpen,
   sessionHostId: string,
 ) {
-  return listedAgentMatch(
-    state,
+  return listedAgentMatchIn(
+    handle,
     {
       identity: {
         taskId: epicId,
@@ -2597,7 +2635,7 @@ function withRoutePlacementAuthority(
         const listed = readListed(answer);
         if (answer.joinConnection)
           return placement.kind === "created" && listed === "same";
-        if (placement.kind === "created") return listed !== "collides";
+        if (placement.kind === "created") return !listedRefusesNewOpen(listed);
         const canvas = state.canvasByTabId[tabId];
         return (
           listed === "same" &&

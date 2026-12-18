@@ -1,6 +1,9 @@
 import { HELD_BODY_RESTORE_HOLD_MS } from "@/stores/epics/open-epic/held-body-restore-hold";
 import { parseEpicCanvasState } from "@/stores/epics/canvas/migrate-canvas";
-import { INERT_ROOT_STATE_PORT } from "@/stores/epics/open-epic/test-support/root-state-port-fixture";
+import {
+  INERT_ARTIFACT_RECORDS,
+  INERT_ROOT_STATE_PORT,
+} from "@/stores/epics/open-epic/test-support/root-state-port-fixture";
 import {
   afterEach,
   beforeEach,
@@ -134,6 +137,7 @@ function buildHandle(epicId: string, title: string): FakeHandle {
     isClean: () => !state.isDirty,
     hotArtifactRoomIdsForTests: () => [],
     ...INERT_ROOT_STATE_PORT,
+    ...INERT_ARTIFACT_RECORDS,
     setDirty: (isDirty, queueSize) => {
       state.isDirty = isDirty;
       state.unsyncedQueueSize = queueSize;

@@ -1433,6 +1433,9 @@ export interface OpenEpicState {
  */
 const CARRIED_PROOF_WAIT_MS = 30_000;
 
+/** A record hold or subscription on a handle with no index lane: nothing to end. */
+const NO_RECORD_HOLD = (): void => undefined;
+
 interface PendingPoolReplacementAdoption {
   readonly command: AdoptedCommand<EpicWriteCommandIntent>;
   readonly fieldKey: string | null;
@@ -1796,6 +1799,38 @@ export interface OpenEpicStoreHandle {
   readonly confirmedArtifactRecord?: (
     artifactId: string,
   ) => ArtifactRecord | null;
+  /**
+   * The record of `artifactId` from this handle's index lane, for a check that
+   * must not read the projection's silence as absence. `null` where the
+   * projection holds every record: the legacy arm, or a session that does not
+   * read through the lane. Otherwise the row pin's answer, `pending` while the
+   * lane is undecided, chosen but not open, or not answered yet, whether or
+   * not the worker has installed its arm yet. A `deleted` or `unknown` answer
+   * reads `pending` unless it arrived under the index confirmation that holds
+   * now.
+   */
+  readonly pinnedArtifactRecordIn: (
+    state: OpenEpicState,
+    artifactId: string,
+  ) => ArtifactRecord | null;
+  /**
+   * Keeps the artifact's row pin answered on this handle's index lane, moved
+   * to the next index session whenever it changes, until the release. Pins
+   * nothing while the handle does not read through the lane.
+   */
+  readonly holdArtifactRecord: (artifactId: string) => () => void;
+  /**
+   * Asks the lane once to answer the artifact's pin again when a negative
+   * answer reads `pending` in {@link pinnedArtifactRecordIn} only because it
+   * arrived under no confirmation holding now, and the index is confirmed
+   * now. Nothing otherwise.
+   */
+  readonly refreshArtifactRecord: (artifactId: string) => void;
+  /**
+   * Calls `listener` whenever the lane's answers or its decision may change
+   * {@link pinnedArtifactRecordIn}; the arm it reads is the store's.
+   */
+  readonly subscribeArtifactRecords: (listener: () => void) => () => void;
   /** Apply genuine active-handle access loss to this held display. */
   readonly setExternalDisplayedWriterLoss?: (
     artifactId: string,
@@ -7679,6 +7714,24 @@ export function createOpenEpicStore(
       if (shown !== undefined) return { state: "live", kind: shown.kind };
       return grant ?? pinned;
     },
+    pinnedArtifactRecordIn: (state, artifactId) => {
+      const records = options.artifactRecords;
+      if (state.installedArm === "legacy" || records === undefined) return null;
+      const record = records.read(artifactId);
+      // A negative answer proves absence only under the confirmation that
+      // holds now: one kept across a dropped confirmation is stale.
+      return (record?.state === "unknown" || record?.state === "deleted") &&
+        !records.answerConfirmed(artifactId)
+        ? PENDING_ARTIFACT_RECORD
+        : record;
+    },
+    holdArtifactRecord: (artifactId) =>
+      options.artifactRecords?.hold(artifactId) ?? NO_RECORD_HOLD,
+    refreshArtifactRecord: (artifactId) => {
+      options.artifactRecords?.refreshNegative(artifactId);
+    },
+    subscribeArtifactRecords: (listener) =>
+      options.artifactRecords?.subscribe(listener) ?? NO_RECORD_HOLD,
     setExternalDisplayedWriterLoss: (artifactId, lost) => {
       const state = storeApi?.getState();
       if (state === undefined) return;

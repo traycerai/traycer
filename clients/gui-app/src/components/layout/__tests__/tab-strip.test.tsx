@@ -2,7 +2,10 @@ import { useEffect, type ReactNode } from "react";
 import { registerNewTaskTarget } from "@/components/task-bots/new-conversation-actions";
 import type { TaskPinnedState } from "@/hooks/epic/use-epic-task-pinned-states-query";
 import type { StripTabItemInput } from "@/components/layout/tabs/use-strip-tab-item";
-import { INERT_ROOT_STATE_PORT } from "@/stores/epics/open-epic/test-support/root-state-port-fixture";
+import {
+  INERT_ARTIFACT_RECORDS,
+  INERT_ROOT_STATE_PORT,
+} from "@/stores/epics/open-epic/test-support/root-state-port-fixture";
 import {
   SheetJoinBridge,
   SheetJoinScope,
@@ -636,6 +639,7 @@ function buildHeaderEpicHandle(
     isClean: () => true,
     hotArtifactRoomIdsForTests: () => [],
     ...INERT_ROOT_STATE_PORT,
+    ...INERT_ARTIFACT_RECORDS,
   };
 }
 
