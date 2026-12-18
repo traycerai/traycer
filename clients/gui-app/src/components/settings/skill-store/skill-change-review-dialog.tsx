@@ -416,6 +416,24 @@ function useRemovesCopyInUse(
   return changedSkillFiles(traycers.data, proposed.data).length === 0;
 }
 
+function changeMovesFollowsToFrozen(
+  skill: ListedSkill,
+  change: WaitingChange,
+  compared: VersionChange | null,
+  restoresUntouched: boolean | null,
+): boolean {
+  if (
+    skill.mode !== "follows" ||
+    change.by.traycer ||
+    !change.changes.text ||
+    change.gone
+  )
+    return false;
+  if (compared?.restores === true && skill.builtIn !== null)
+    return restoresUntouched === false;
+  return true;
+}
+
 function ChangeSummary(props: {
   readonly environmentId: string;
   readonly skill: ListedSkill;
@@ -435,16 +453,12 @@ function ChangeSummary(props: {
     !props.change.by.traycer &&
     props.compared !== null &&
     !movesOnly(props.compared);
-  const restoresSettledBuiltIn =
-    props.compared?.restores === true &&
-    props.skill.builtIn !== null &&
-    restoresUntouched !== false;
-  const movesFollowsToFrozen =
-    props.skill.mode === "follows" &&
-    !props.change.by.traycer &&
-    props.change.changes.text &&
-    !props.change.gone &&
-    !restoresSettledBuiltIn;
+  const movesFollowsToFrozen = changeMovesFollowsToFrozen(
+    props.skill,
+    props.change,
+    props.compared,
+    restoresUntouched,
+  );
   return (
     <>
       {props.change.by.traycer ? null : (

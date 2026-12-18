@@ -90,6 +90,7 @@ export function BuiltInFollowingDialog(
   const canChange = props.storeStatus === "ready";
   const waitingCount = props.skill?.waiting.length ?? 0;
   const mode: SkillMode = props.skill?.mode ?? "follows";
+  const pinnedFrozen = isPinnedFrozenBuiltIn(props.skill);
   const modePending = action.isPending && action.variables.kind === "set-mode";
   return (
     <SkillDialogView
@@ -120,11 +121,7 @@ export function BuiltInFollowingDialog(
           skill={props.skill}
           reviewer={props.reviewer}
           storeStatus={props.storeStatus}
-          canRead={
-            !props.overridden &&
-            (canRead ||
-              (props.skill?.mode === "frozen" && props.skill.shared !== null))
-          }
+          canRead={!props.overridden && (canRead || pinnedFrozen)}
           read={reread}
         />
       }
@@ -132,7 +129,7 @@ export function BuiltInFollowingDialog(
       modePending={modePending}
       canAct={offersActions(props, { canRead, mode, waitingCount })}
       canChange={canChange}
-      canRemove={canRead || props.skill?.mode === "frozen"}
+      canRemove={canRead || mode === "frozen"}
       files={
         <FollowingFiles
           environmentId={environmentId}
@@ -162,6 +159,10 @@ export function BuiltInFollowingDialog(
       }
     />
   );
+}
+
+function isPinnedFrozenBuiltIn(skill: ListedSkill | null): boolean {
+  return skill !== null && skill.mode === "frozen" && skill.shared !== null;
 }
 
 /**
