@@ -1594,18 +1594,6 @@ describe("Overview updates — CLI floor remedy", () => {
   });
 });
 
-// A FIRST `host.update.check` that settles with no catalog and a
-// failure (`cli-failed` / `invalid-output`) is a SETTLED answer, not a still-
-// pending one. `describeCheckState` used to fall through this exact input
-// shape (`manifest: null`, `checking: false`, `unreachable: false`, failure
-// set) to its "no answer yet" arm, so the card showed "Checking for
-// updates…" and the "Checking…" tag forever, beside a failure line, with
-// nothing running. The settled cases below anchor on the query cache
-// reaching `status: "success"` for `host.update.check` (never on absent
-// text, which a still-loading frame would also satisfy), then read the
-// card, which says the check failed on its line and carries the failure's
-// reason in the footer. The control is a check that never settles, to pin the genuine first-load arm this fix must
-// leave alone: a QUIET answer, so no card, with Check now spinning instead.
 async function waitForCheckSettled(
   queryClient: QueryClient,
   hostId: string,
@@ -1621,6 +1609,18 @@ async function waitForCheckSettled(
   await act(async () => {});
 }
 
+// A FIRST `host.update.check` that settles with no catalog and a
+// failure (`cli-failed` / `invalid-output`) is a SETTLED answer, not a still-
+// pending one. `describeCheckState` used to fall through this exact input
+// shape (`manifest: null`, `checking: false`, `unreachable: false`, failure
+// set) to its "no answer yet" arm, so the card showed "Checking for
+// updates…" and the "Checking…" tag forever, beside a failure line, with
+// nothing running. The settled cases below anchor on the query cache
+// reaching `status: "success"` for `host.update.check` (never on absent
+// text, which a still-loading frame would also satisfy), then read the
+// card, which says the check failed on its line and carries the failure's
+// reason in the footer. The control is a check that never settles, to pin the genuine first-load arm this fix must
+// leave alone: a QUIET answer, so no card, with Check now spinning instead.
 describe("Overview updates — a settled first check with no catalog (T2 fixup 1)", () => {
   it("a first check answering invalid-output settles as check-failed, not Checking…", async () => {
     const fixture = buildOverviewHostFixture({
