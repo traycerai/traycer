@@ -38,7 +38,6 @@ import {
   idleClause,
   restingClause,
   SETUP_BUILD_REMOVAL_CLAUSE,
-  SETUP_BUILD_REMOVAL_LINE,
   sandboxSizeLabel,
   sentenceCase,
   NODE_DELETED_HISTORY_VERB,
@@ -768,14 +767,15 @@ export function sandboxIdlePolicyLine(summary: SandboxSummary): string {
  * ends` for a setup build's, `Will be removed on Nov 1` once a date is set,
  * `kept until you destroy it` on a row that rests forever, else what
  * `pendingPeriod` says of a period whose date has not arrived yet. `null`
- * where nothing decides it: a withdrawn row, whose retention the resting
- * policy no longer decides (`sandboxRetentionIsWithdrawn`), and a row whose
- * resting is unreported.
+ * where nothing decides it: a failed row, which is not at rest; a withdrawn
+ * row, whose retention the resting policy no longer decides
+ * (`sandboxRetentionIsWithdrawn`); and a row whose resting is unreported.
  */
 function restingRetentionClause(
   summary: SandboxSummary,
   pendingPeriod: (minutes: number) => string | null,
 ): string | null {
+  if (summary.state === "failed") return null;
   if (sandboxIdleKind(summary) === "setup-build")
     return SETUP_BUILD_REMOVAL_CLAUSE;
   if (sandboxRetentionIsWithdrawn(summary)) return null;
@@ -796,9 +796,10 @@ function restingRetentionClause(
 export function sandboxRestingPolicyLine(
   summary: SandboxSummary,
 ): string | null {
-  if (sandboxIdleKind(summary) === "setup-build")
-    return SETUP_BUILD_REMOVAL_LINE;
-  return restingRetentionClause(summary, restingClause);
+  const clause = restingRetentionClause(summary, restingClause);
+  return clause !== null && sandboxIdleKind(summary) === "setup-build"
+    ? sentenceCase(clause)
+    : clause;
 }
 
 /**

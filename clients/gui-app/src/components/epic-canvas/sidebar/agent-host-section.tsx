@@ -428,8 +428,12 @@ function HostIdlePolicy(props: {
   const wake = fidelity === undefined ? null : wakeString(fidelity);
   if (sandbox.frozen || sandbox.state === "destroyed") return null;
   // An agent's own sandbox states its idle rule while its idle clock runs and,
-  // at rest, how long it is kept; on its way to rest or gone, nothing.
-  const idleRule = !sandbox.burst || sandboxIdleClockRuns(sandbox);
+  // at rest, how long it is kept; on its way to rest, nothing. A setup build's
+  // removal holds for the sandbox's whole life, so it shows in every state.
+  const idleRule =
+    !sandbox.burst ||
+    sandboxIdleClockRuns(sandbox) ||
+    sandboxIdleKind(sandbox) === "setup-build";
   let line: string | null = null;
   if (idleRule) line = sandboxIdlePolicyLine(sandbox);
   else if (sandbox.state === "suspended" || sandbox.state === "stopped")

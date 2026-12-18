@@ -18,6 +18,7 @@ import {
   sandboxFailedChatLine,
   sandboxDestroyAllIdleOffered,
   sandboxIdlePolicyLine,
+  sandboxRestingPolicyLine,
   sandboxReleasedChatLine,
   sandboxFilterCount,
   sandboxFrozenClock,
@@ -811,6 +812,51 @@ describe("sandboxIdlePolicyLine", () => {
       ),
     ).toBe(
       `Suspends after ${SANDBOX_DEFAULT_IDLE_MINUTES} idle min · destroyed after 7 days suspended or stopped`,
+    );
+  });
+});
+
+describe("a failed agent's sandbox's resting line", () => {
+  const DESTROY_AT = Date.UTC(2027, 0, 15, 12);
+
+  describe.each([
+    { name: "setup build's", setupBuild: true },
+    { name: "ordinary", setupBuild: false },
+  ] as const)("a failed agent's $name row", ({ setupBuild }) => {
+    it.each([
+      { period: "a 7-day period", row: { destroyAfterRestingMinutes: 10_080 } },
+      { period: "no period", row: { destroyAfterRestingMinutes: null } },
+      {
+        period: "a removal date",
+        row: { destroyAfterRestingMinutes: 10_080, destroyAt: DESTROY_AT },
+      },
+    ] as const)("makes no resting promise with $period", ({ row }) => {
+      expect(
+        sandboxRestingPolicyLine(
+          sandboxSummaryFixture({
+            burst: true,
+            setupBuild,
+            state: "failed",
+            ...row,
+          }),
+        ),
+      ).toBeNull();
+    });
+  });
+
+  it("still reads its own idle sentence", () => {
+    expect(
+      sandboxIdlePolicyLine(
+        sandboxSummaryFixture({
+          idleMinutes: null,
+          burst: true,
+          setupBuild: false,
+          state: "failed",
+          destroyAfterRestingMinutes: 10_080,
+        }),
+      ),
+    ).toBe(
+      `destroys itself after ${SANDBOX_DEFAULT_IDLE_MINUTES} idle minutes · files on it are lost then`,
     );
   });
 });

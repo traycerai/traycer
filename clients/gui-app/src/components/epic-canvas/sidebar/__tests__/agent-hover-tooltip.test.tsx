@@ -835,27 +835,64 @@ describe("AgentHoverTooltip host section", () => {
       },
     );
 
-    it.each(["destroying", "suspending", "stopping"] as const)(
-      "shows no at-rest line on an agent's sandbox that is %s",
+    const MOVING_STATES = ["destroying", "suspending", "stopping"] as const;
+
+    it.each(MOVING_STATES)(
+      "says a setup build's removal on an agent's sandbox that is %s",
       (state) => {
+        h.sandboxes = [sandboxRow({ burst: true, setupBuild: true, state })];
+        expect(hostSection().textContent).toContain(
+          "Removed when the setup build ends",
+        );
+      },
+    );
+
+    describe.each([
+      {
+        form: "a removal date",
+        row: {
+          destroyAfterRestingMinutes: WEEK,
+          destroyAt: Date.UTC(2027, 0, 15, 12),
+        },
+        line: "Will be removed on",
+      },
+      {
+        form: "a 7-day resting period",
+        row: { destroyAfterRestingMinutes: WEEK, destroyAt: null },
+        line: "destroyed after 7 days suspended or stopped",
+      },
+      {
+        form: "no resting period",
+        row: { destroyAfterRestingMinutes: null, destroyAt: null },
+        line: "kept until you destroy it",
+      },
+    ] as const)("an agent's sandbox with $form", ({ row, line }) => {
+      it("shows its resting line once suspended", () => {
         h.sandboxes = [
           sandboxRow({
             burst: true,
-            state,
             setupBuild: false,
-            destroyAfterRestingMinutes: WEEK,
+            state: "suspended",
+            ...row,
           }),
         ];
+        expect(hostSection().textContent).toContain(line);
+      });
+
+      it.each(MOVING_STATES)("shows no resting line while %s", (state) => {
+        h.sandboxes = [
+          sandboxRow({ burst: true, setupBuild: false, state, ...row }),
+        ];
         const text = hostSection().textContent;
-        for (const line of [
+        for (const resting of [
           "Will be removed on",
-          "destroyed after 7 days",
+          "destroyed after 7 days suspended or stopped",
           "kept until you destroy it",
         ]) {
-          expect(text).not.toContain(line);
+          expect(text).not.toContain(resting);
         }
-      },
-    );
+      });
+    });
 
     it.each([
       { name: "a setup build's", row: { setupBuild: true }, offered: false },
