@@ -104,6 +104,15 @@ describe("nextBotOrderRequests", () => {
     expect(next[1]).toEqual(["b-0", "b-1"]);
   });
 
+  it("puts a new task in an earlier request with room before starting one", () => {
+    const first = ids(10, "a");
+    const second = ids(10, "b");
+    const open = [...first.slice(1), ...second, "c-0"];
+    const next = nextBotOrderRequests([first, second], open);
+    expect(next).toEqual([[...first.slice(1), "c-0"], second]);
+    expect(next[1]).toBe(second);
+  });
+
   it("changes only the request of a closed task", () => {
     const first = ids(10, "a");
     const second = ["b-0", "b-1"];
