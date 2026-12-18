@@ -922,6 +922,10 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
     expect(boundary.openedHostTargets).toEqual([
       {
         hostId: TEST_HOST_ID,
+        confirmedPlacement: {
+          configuration: { kind: "personal" },
+          hostName: TEST_HOST_NAME,
+        },
         tab: "overview",
         providerId: null,
         segment: null,

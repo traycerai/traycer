@@ -82,7 +82,14 @@ vi.mock("@/stores/tabs/use-system-tab-modal", async (importOriginal) => ({
   }),
 }));
 
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import {
   afterEach,
@@ -95,7 +102,16 @@ import {
 } from "vitest";
 import type { ReactNode } from "react";
 import { reachableHost } from "@/components/settings/environment/__tests__/mcp-skills-test-support";
+import { useHostsRunningConfiguration } from "@/components/settings/environment/use-hosts-running-configuration";
 import { CONFIGURATION_HOSTS_HIDDEN_NOTICE } from "@/components/settings/host-scope/configuration-hosts-hidden-copy";
+import { OnePlanMoveDialog } from "@/components/settings/move/one-plan/one-plan-move-dialog";
+import {
+  buildServerMovePlanResponse,
+  makeEffectiveSnapshot,
+  makeCloudSnapshot,
+  TEST_TEAM_A_ID,
+  TEST_TEAM_B_ID,
+} from "@/components/settings/move/one-plan/__tests__/one-plan-move-test-fixtures";
 import { MoveProgressDialog } from "@/components/settings/move/move-progress-dialog";
 import { followMovedComputer } from "@/components/settings/move/one-plan/follow-moved-computer";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
@@ -112,10 +128,12 @@ import {
   recordNameOf,
   recordRegionManifests,
   resetAwayFixture,
+  savedHost,
   setAccountComputers,
   shownHostName,
   TEAM_ID,
   TEAM_PICK,
+  watchPage,
   WINDOW_HOST_ID,
 } from "@/components/settings/personal/__tests__/local-pick-computer-away-support";
 import { world } from "@/components/settings/personal/__tests__/local-pick-computer-away-mocks";
@@ -199,6 +217,7 @@ afterEach(() => {
   restoreListLayout?.();
   restoreListLayout = null;
   resetAwayFixture();
+  useOnePlanMoveStore.getState().close();
   useOnePlanMoveStore.setState({
     keptLocalByAccount: {},
     keptLocalHostIds: new Set(),
@@ -216,7 +235,7 @@ function teamRow(environmentId: string, label: string) {
     environmentId,
     label,
     ownerKind: "organization" as const,
-    ownerId: `owner-${environmentId}`,
+    ownerId: environmentId === TEAM_ID ? TEST_TEAM_A_ID : TEST_TEAM_B_ID,
     roomId: `room-${environmentId}`,
     effectiveRole: "editor" as const,
     kind: "team" as const,
@@ -261,11 +280,24 @@ const MAC_PLACE_READS = [
   "environment.host.read",
 ] as const;
 
+/** A rendered Personal list can precede this Mac's first status after reload. */
+function PersonalListProbe(): ReactNode {
+  const membership = useHostsRunningConfiguration({ kind: "personal" }, true);
+  return membership.state === "ready" &&
+    membership.thisComputerUnread &&
+    membership.hosts.some((host) => host.hostId === OTHER_HOST_ID) ? (
+    <span data-testid="personal-list-before-mac-status" />
+  ) : null;
+}
+
+type ReviewRoute = "personal_to_team" | "team_to_team" | "team_to_personal";
+
 /**
  * The account's computers (the Mac, which serves the app, and D) and its
  * configurations: Team T runs the Mac, Team U and Personal run D.
  */
 function mountShell(generation: (() => number) | undefined): {
+  readonly reviewMove: (route: ReviewRoute) => void;
   readonly refresh: () => Promise<void>;
   readonly installVerdict: (read: (url: URL) => unknown) => void;
   readonly retryVerdict: () => Promise<void>;
@@ -287,6 +319,8 @@ function mountShell(generation: (() => number) | undefined): {
         "environment.setup.retry",
       ].map((method) => [method, { major: 1, minor: 3 }]),
     ),
+    "host.effectiveSettings.read": { major: 1, minor: 0 },
+    "environment.move.execute": { major: 1, minor: 0 },
     // The progress dialog needs the sharing generation added in 1.4.
     "environment.status": { major: 1, minor: 4 },
     "environment.host.read": { major: 1, minor: 1 },
@@ -312,7 +346,45 @@ function mountShell(generation: (() => number) | undefined): {
   members.set(TEAM_ID, [WINDOW_HOST_ID]);
   members.set(OTHER_TEAM_ID, [OTHER_HOST_ID]);
   members.set(PERSONAL_ENV, [OTHER_HOST_ID]);
+  let review: ReviewRoute = "personal_to_team";
+  let stale = false;
+  const snapshot = () =>
+    makeEffectiveSnapshot({
+      hostId: WINDOW_HOST_ID,
+      hostOs: "macos",
+      bindingKind: review === "personal_to_team" ? "personal" : "team",
+      environmentId: review === "personal_to_team" ? PERSONAL_ENV : TEAM_ID,
+      teamId: review === "personal_to_team" ? null : TEST_TEAM_A_ID,
+      detectedPathVersions: {},
+      declarative: { variables: { SOURCE: stale ? "first" : "current" } },
+    });
   const harness = mountWindowHost({
+    "host.effectiveSettings.read": snapshot,
+    "environment.move.execute": () => {
+      if (stale) {
+        stale = false;
+        return { outcome: "plan_stale", newEnvironmentId: null };
+      }
+      // The host restarts at the commit. Its directory and the account's
+      // old lists can remain visible through the refresh that follows.
+      macRestart = deferred();
+      if (review === "team_to_personal") {
+        members.set(PERSONAL_ENV, [WINDOW_HOST_ID, OTHER_HOST_ID]);
+        return {
+          outcome: "conflict",
+          reason: "owed",
+          newEnvironmentId: null,
+          newSharingGeneration: 3,
+        };
+      }
+      members.set(OTHER_TEAM_ID, [WINDOW_HOST_ID]);
+      return {
+        outcome: "completed",
+        newEnvironmentId: OTHER_TEAM_ID,
+        newSharingGeneration: 3,
+        profileResults: [],
+      };
+    },
     ...personalStatusHandler("moved"),
     "environment.status": async () => {
       await macRestart?.promise;
@@ -342,6 +414,62 @@ function mountShell(generation: (() => number) | undefined): {
       harness.queryClient.refetchQueries({
         predicate: (query) => query.queryKey.includes(ACCEPTANCE),
       }),
+    reviewMove: (route) => {
+      review = route;
+      stale = route === "personal_to_team";
+      const cloud = harness.auth.environmentCloud();
+      harness.auth.environmentCloud = () => ({
+        ...cloud,
+        transport: async (request) => {
+          const path = new URL(request.url).pathname;
+          if (
+            path.endsWith("/move-plan") ||
+            path.endsWith("/move-acceptances")
+          ) {
+            const source = snapshot();
+            const { response } = buildServerMovePlanResponse({
+              planIndex: 1,
+              hostId: WINDOW_HOST_ID,
+              hostName: MAC_NAME,
+              sourceHostOs: "macos",
+              direction: route,
+              sourceEnvironmentId: source.environmentId,
+              sourceEnvironmentLabel:
+                route === "personal_to_team" ? "Personal" : "Team T",
+              sourceTeamId: source.teamId ?? null,
+              sourceSnapshot: source,
+              storedSourceTeamSnapshot: null,
+              destSnapshot:
+                route === "team_to_personal"
+                  ? makeCloudSnapshot({ environmentId: PERSONAL_ENV })
+                  : makeCloudSnapshot({
+                      kind: "team",
+                      teamId: TEST_TEAM_B_ID,
+                      environmentId: OTHER_TEAM_ID,
+                      label: "Team U",
+                    }),
+              isThisHost: true,
+              sourceOnline: true,
+            });
+            if (path.endsWith("/move-plan"))
+              return { status: 200, text: JSON.stringify(response) };
+            return {
+              status: 201,
+              text: JSON.stringify({
+                acceptanceId: stale
+                  ? "22222222-2222-4222-8222-222222222222"
+                  : ACCEPTANCE,
+                expiresAt: "2026-12-19T12:00:00.000Z",
+                planHash: response.planHash,
+                requiresExecutableWrite: false,
+                commit: null,
+              }),
+            };
+          }
+          return cloud.transport(request);
+        },
+      });
+    },
     installVerdict: (read) => {
       const cloud = harness.auth.environmentCloud();
       harness.auth.environmentCloud = () => ({
@@ -408,6 +536,10 @@ function mountShell(generation: (() => number) | undefined): {
           <TooltipProvider>
             <SettingsEnvironmentPickPersistLifecycleBridge />
             <SettingsModalContent section="host" />
+            {review === "team_to_personal" && macRestart !== null ? (
+              <PersonalListProbe />
+            ) : null}
+            <OnePlanMoveDialog />
             <MoveProgressDialog />
           </TooltipProvider>
         </RunnerHostProvider>
@@ -496,7 +628,7 @@ describe("Settings after the window's computer moved out of a team", () => {
   }>([
     {
       name: "team → team",
-      destination: { kind: "team", teamId: `owner-${OTHER_TEAM_ID}` },
+      destination: { kind: "team", teamId: TEST_TEAM_B_ID },
       targetEnvironmentId: OTHER_TEAM_ID,
       listedIn: OTHER_TEAM_ID,
       place: { kind: "team", environmentId: OTHER_TEAM_ID, label: "Team U" },
@@ -1009,6 +1141,124 @@ describe("Settings after the window's computer moved out of a team", () => {
         useOnePlanMoveStore.getState().keptLocalHostIds.has(WINDOW_HOST_ID),
       ).toBe(committed);
       expect(useMoveProgressDialogStore.getState().target).toBeNull();
+    },
+  );
+
+  it.each(["personal_to_team", "team_to_team", "team_to_personal"] as const)(
+    "follows a confirmed move from %s while the source list and binding still name the Mac",
+    async (route) => {
+      const from = route === "personal_to_team" ? "personal" : "team";
+      const toPersonal = route === "team_to_personal";
+      let generation = 2;
+      const { tree, refresh, freshCache, reviewMove } = mountShell(
+        () => generation,
+      );
+      useAuthStore.setState({
+        status: "signed-in",
+        contextMetadata: { userId: "user-me", username: "user-me" },
+      });
+      const sourceId = from === "personal" ? PERSONAL_ENV : TEAM_ID;
+      members.set(OTHER_TEAM_ID, []);
+      if (from === "personal") {
+        macPlace = { kind: "personal" };
+        members.set(TEAM_ID, []);
+        members.set(PERSONAL_ENV, [WINDOW_HOST_ID, OTHER_HOST_ID]);
+      } else saveTeamPick();
+      reviewMove(route);
+      render(tree());
+      await showsMac("source Overview");
+      if (from === "personal") {
+        // The earlier Local → Personal accepted move picked this Mac.
+        act(() =>
+          followMovedComputer({
+            act: useSettingsEnvironmentPickStore.getState().startFollow(),
+            hostId: WINDOW_HOST_ID,
+            hostName: MAC_NAME,
+            destination: { kind: "personal" },
+            targetEnvironmentId: PERSONAL_ENV,
+          }),
+        );
+        await showsMac("automatically selected in Personal");
+      }
+      const picks: (EnvironmentPick | null)[] = [];
+      const unsubscribe = useSettingsEnvironmentPickStore.subscribe(
+        (next, previous) => {
+          if (next.pick !== previous.pick) picks.push(next.pick);
+        },
+      );
+      onTestFinished(unsubscribe);
+      act(() =>
+        useOnePlanMoveStore.getState().open({
+          hostId: WINDOW_HOST_ID,
+          from,
+          to: toPersonal
+            ? { kind: "personal" }
+            : { kind: "team", teamId: TEST_TEAM_B_ID },
+        }),
+      );
+      fireEvent.click(await screen.findByTestId("one-plan-move-confirm"));
+      if (from === "personal") {
+        await screen.findByTestId("one-plan-move-stale-banner");
+        expect(picks).toEqual([]);
+        await waitFor(() =>
+          expect(
+            screen
+              .getByTestId("one-plan-move-confirm")
+              .hasAttribute("disabled"),
+          ).toBe(false),
+        );
+        fireEvent.click(await screen.findByTestId("one-plan-move-confirm"));
+      }
+      await waitFor(() =>
+        expect(useOnePlanMoveStore.getState().request).toBeNull(),
+      );
+      if (toPersonal) {
+        expect(useMoveProgressDialogStore.getState().target).toMatchObject({
+          commitKnown: true,
+          commitGeneration: 3,
+          destinationKind: "personal",
+        });
+        act(() => useMoveProgressDialogStore.getState().closeDialog());
+      }
+      // Only now does the source list catch up with the commit. The host
+      // is still clearing when the person reloads this tab.
+      members.set(sourceId, from === "personal" ? [OTHER_HOST_ID] : []);
+      macPlace = toPersonal
+        ? { kind: "personal" }
+        : {
+            kind: "team",
+            environmentId: OTHER_TEAM_ID,
+            label: "Team U",
+          };
+      generation = 3;
+      await refresh();
+      const expected = toPersonal
+        ? { kind: "personal" }
+        : { kind: "team", environmentId: OTHER_TEAM_ID };
+      unsubscribe();
+      expect(picks).toEqual([expected]);
+      expect(savedHost()).toMatchObject({
+        environment: toPersonal ? "personal" : `team:${OTHER_TEAM_ID}`,
+        hostId: WINDOW_HOST_ID,
+      });
+      const frames = watchPage();
+      reload(tree, freshCache);
+      if (toPersonal)
+        await screen.findByTestId("personal-list-before-mac-status");
+      else await refresh();
+      expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(expected);
+      expectNoDeadEnd();
+      await act(async () => {
+        macRestart?.resolve();
+        await macRestart?.promise;
+      });
+      await showsMac("back in the destination");
+      expect(frames.notices()).toEqual([]);
+      expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(expected);
+      expectNoDeadEnd();
+      reload(tree, freshCache);
+      await showsMac("another reload");
+      expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(expected);
     },
   );
 

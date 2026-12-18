@@ -1,3 +1,4 @@
+import type { ConfigurationPick } from "@/lib/settings-environment-pages";
 import { openHostPage } from "@/stores/settings/hosts-page-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 
@@ -15,16 +16,20 @@ export function followMovedComputer(input: {
   const { hostId, hostName, destination, targetEnvironmentId, act } = input;
   const picks = useSettingsEnvironmentPickStore.getState();
   if (picks.acts !== act) return;
+  let configuration: ConfigurationPick | null = null;
   if (destination.kind === "local") {
     picks.followPick(act, { kind: "local", hostId, hostName });
   } else if (destination.kind === "personal") {
-    picks.followPick(act, { kind: "personal" });
+    configuration = { kind: "personal" };
   } else if (targetEnvironmentId !== null) {
-    picks.followPick(act, { kind: "team", environmentId: targetEnvironmentId });
+    configuration = { kind: "team", environmentId: targetEnvironmentId };
   }
+  if (configuration !== null) picks.followPick(act, configuration);
   if (useSettingsEnvironmentPickStore.getState().acts !== act) return;
   openHostPage({
     hostId,
+    confirmedPlacement:
+      configuration === null ? undefined : { configuration, hostName },
     tab: "overview",
     providerId: null,
     segment: null,

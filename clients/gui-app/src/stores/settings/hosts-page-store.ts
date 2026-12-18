@@ -1,5 +1,7 @@
 import { create } from "zustand";
+import type { ConfigurationPick } from "@/lib/settings-environment-pages";
 import type { SettingsSectionId } from "@/lib/settings-sections";
+import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 import { getSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
 
 /** A host's eight tabs, in the order the Hosts page draws them. */
@@ -212,15 +214,31 @@ export function readNotedDetailHostId(): string | null {
 }
 
 /** Opens Settings ▸ Hosts (section id "host") on this target. */
-export function openHostPage(target: HostPageTarget): void {
+export function openHostPage(
+  target: HostPageTarget & {
+    readonly confirmedPlacement?: {
+      readonly configuration: ConfigurationPick;
+      readonly hostName: string;
+    };
+  },
+): void {
+  const { confirmedPlacement } = target;
+  if (confirmedPlacement !== undefined) {
+    // A confirmed transfer already placed this computer. A named open would
+    // ask again and could restore the cached source while the host restarts.
+    useSettingsHostScopeStore
+      .getState()
+      .selectHost(confirmedPlacement.configuration, {
+        hostId: target.hostId,
+        name: confirmedPlacement.hostName,
+      });
+  }
   useHostsPageStore.getState().openTarget(target);
-  // The open intent carries the host into the Settings scope before the page
-  // paints, the way every named Settings open does.
   getSystemTabModalApi()?.openSettings({
     section: "host",
     resetToGeneral: false,
     tab: target.tab,
     draft: null,
-    hostId: target.hostId,
+    hostId: confirmedPlacement === undefined ? target.hostId : null,
   });
 }
