@@ -1,5 +1,17 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
+import {
+  notifyManager,
+  QueryClient,
+  QueryClientProvider,
+} from "@tanstack/react-query";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import {
@@ -168,9 +180,24 @@ function hostHarness(
       {props.children}
     </QueryClientProvider>
   );
+  /** Resolves when an `environment.status` read lands in the query cache. */
+  const answered = () =>
+    new Promise<void>((resolve) => {
+      const unsubscribe = queryClient.getQueryCache().subscribe((event) => {
+        if (
+          event.type === "updated" &&
+          event.action.type === "success" &&
+          JSON.stringify(event.query.queryKey).includes("environment.status")
+        ) {
+          unsubscribe();
+          resolve();
+        }
+      });
+    });
   return {
     client,
     Wrapper,
+    answered,
     probes: () => probes,
     reads: () => reads,
   };
@@ -203,6 +230,7 @@ function mountGuest(
     { wrapper: harness.Wrapper, initialProps },
   );
   return Object.assign(view, {
+    answered: harness.answered,
     probes: harness.probes,
     reads: harness.reads,
   });
@@ -249,8 +277,15 @@ describe("useSandboxSettingsStatus readiness", () => {
     "keeps a slow receipt across three two-second list polls only during continuous readiness (interrupted=%s)",
     async (interrupted) => {
       vi.useFakeTimers({ toFake: ["Date"] });
+      // Query notifications land inside act, so each step awaits an event, not time.
+      notifyManager.setScheduler((callback) => callback());
+      onTestFinished(() => {
+        notifyManager.setScheduler((callback) => setTimeout(callback, 0));
+      });
       const first = gate();
       const second = gate();
+      const firstAsked = gate();
+      const secondAsked = gate();
       const row = sandboxSummaryFixture({
         hostId: HOST_ID,
         state: "awake",
@@ -260,11 +295,23 @@ describe("useSandboxSettingsStatus readiness", () => {
       });
       recordSetupRead([row], nextListRead());
       const view = mountGuest(
-        [() => first.promise, () => second.promise],
+        [
+          () => {
+            firstAsked.resolve(undefined);
+            return first.promise;
+          },
+          () => {
+            secondAsked.resolve(undefined);
+            return second.promise;
+          },
+        ],
         [() => HOST_STATUS],
         true,
       );
-      await waitFor(() => expect(view.reads()).toBe(1));
+      await act(async () => {
+        await firstAsked.promise;
+      });
+      expect(view.reads()).toBe(1);
       for (let poll = 1; poll <= 3; poll += 1) {
         vi.setSystemTime(Date.now() + 2_000);
         if (interrupted && poll === 2)
@@ -273,17 +320,28 @@ describe("useSandboxSettingsStatus readiness", () => {
         view.rerender({ transitionAt: 1, guestConfigured: true });
         expect(view.result.current.ready).toBe(false);
       }
-      await act(async () => {
-        first.resolve(APPLIED);
-        await first.promise;
-      });
       if (interrupted) {
-        await waitFor(() => expect(view.reads()).toBe(2));
+        await act(async () => {
+          first.resolve(APPLIED);
+          await first.promise;
+          await secondAsked.promise;
+        });
+        expect(view.reads()).toBe(2);
         expect(view.result.current.readyNow()).toBe(false);
         expect(view.result.current.ready).toBe(false);
-        second.resolve(APPLIED);
+        await act(async () => {
+          const landed = view.answered();
+          second.resolve(APPLIED);
+          await landed;
+        });
+      } else {
+        await act(async () => {
+          const landed = view.answered();
+          first.resolve(APPLIED);
+          await landed;
+        });
       }
-      await waitFor(() => expect(view.result.current.ready).toBe(true));
+      expect(view.result.current.ready).toBe(true);
       expect(view.result.current.readyNow()).toBe(true);
       expect(view.reads()).toBe(interrupted ? 2 : 1);
     },

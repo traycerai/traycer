@@ -1775,8 +1775,11 @@ function useWatchedSandboxRow(
   useEffect(() => {
     if (!row.ready || settings.isError || !steps) return;
     if (!stage || !row.row || readStagedSandbox(surfaceKey) !== stage) return;
-    const proof = setup.setupFor(row.row.hostId)?.proof;
-    if (!proof || !setup.admitted(row.row)) return;
+    // A setup changed since this render is a new admission: its own render records its failure.
+    const live = setup.setupFor(row.row.hostId);
+    if (!live?.proof || live.stamp !== stamp || !setup.admitted(row.row))
+      return;
+    const proof = live.proof;
     if (stage.failure) {
       if (stageBlocker(stage) !== "settings" || proof.has(stage.failure))
         return;
@@ -1788,7 +1791,7 @@ function useWatchedSandboxRow(
     };
     proof.add(failure);
     useStagedSandboxStore.getState().report(surfaceKey, { failure });
-  }, [steps, settings.isError, row.ready, row.row, stage, surfaceKey]);
+  }, [steps, settings.isError, row.ready, row.row, stage, stamp, surfaceKey]);
   const environment = sandboxEnvironment(row, {
     ...UNKNOWN_PENDING_SEND_FACTS,
     settingsReady: settingsAnswered(settings),

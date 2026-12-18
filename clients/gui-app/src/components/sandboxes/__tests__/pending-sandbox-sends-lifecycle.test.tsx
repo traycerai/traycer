@@ -1457,6 +1457,50 @@ describe("a send whose created sandbox stalled on settings, on a host with only 
     },
   );
 
+  it("records no settings failure read just before a re-admission onto the new admission", async () => {
+    seed({
+      ...SEEDED,
+      send: SEND_BY_KIND.chat,
+      phase: "handoff",
+      created: true,
+    });
+    const row = sandboxSummaryFixture({
+      id: SANDBOX_ID,
+      hostId: SANDBOX_HOST,
+      state: "awake",
+      guestConfigured: true,
+      phase: "ready",
+      environmentId: PERSONAL_ENVIRONMENT_ID,
+    });
+    mocks.listSandboxes.mockResolvedValue(listAnswers([row]));
+    answerSandboxRows([row], FRESH);
+    // The agent is still downloading, so the send waits on its row throughout.
+    answerHost(SANDBOX_HOST, CODEX_DOWNLOADING);
+    mount();
+    await screen.findByTestId("pending-sandbox-sends");
+    await settleAsyncWork();
+    expect(readStagedSandbox(SURFACE)?.failure).toBeNull();
+
+    // This render reads a failed receipt. Before its effect runs, a list read
+    // re-admits the row and the new admission's settings are applied.
+    mocks.settingsStatus = ENVIRONMENT_FAILED;
+    mocks.settingsReady = false;
+    mocks.afterSettingsRender = () => {
+      recordSetupRead([{ ...row, phase: "starting" }], nextListRead());
+      recordSetupRead([row], nextListRead());
+      mocks.settingsStatus = READY_SETTINGS_STATUS;
+      mocks.settingsReady = true;
+    };
+    notifyAnswerListeners();
+    await settleAsyncWork();
+
+    expect(
+      readStagedSandbox(SURFACE)?.failure,
+      "the earlier admission's failure was recorded on the new one",
+    ).toBeNull();
+    expect(screen.queryByTestId("sandbox-setup-retry-applying")).toBeNull();
+  });
+
   async function mountStalled(
     guestConfigured: boolean | null,
     environmentFailed: boolean,

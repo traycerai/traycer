@@ -17,7 +17,7 @@ import {
   sandboxSettingsReady,
 } from "@traycer/protocol/host/sandbox-settings";
 import { HostRequestAbortedError } from "@traycer-clients/shared/host-transport/host-messenger";
-import { useSyncExternalStore } from "react";
+import { useLayoutEffect, useSyncExternalStore } from "react";
 import { installLegendListTestClock } from "@/components/chat/__tests__/legend-list-test-environment";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
@@ -424,6 +424,8 @@ const mocks = vi.hoisted(() => ({
     | undefined,
   settingsReady: true,
   settingsUnsupported: false,
+  /** Runs once after the next render that reads settings, before passive effects. */
+  afterSettingsRender: null as (() => void) | null,
   /** The held answer of the next sandbox verb; `null` settles it at rest. */
   verbAnswer: null as Promise<SandboxVerbOutcome> | null,
   /** The verb mutation's reactive state, as `useMutation` reports it. */
@@ -1151,6 +1153,11 @@ vi.mock(
     return {
       ...actual,
       useSandboxSettingsStatus: (row: SandboxSummary | null) => {
+        useLayoutEffect(() => {
+          const run = mocks.afterSettingsRender;
+          mocks.afterSettingsRender = null;
+          run?.();
+        });
         const episode = () => {
           const host = row === null ? null : mocks.findById(row.hostId);
           const userId =
@@ -1835,6 +1842,7 @@ beforeEach(() => {
   mocks.settingsStatus = READY_SETTINGS_STATUS;
   mocks.settingsReady = true;
   mocks.settingsUnsupported = false;
+  mocks.afterSettingsRender = null;
   useSetupAfter.setState(new Map(), true);
   mocks.verbState = { isPending: false, error: null };
   mocks.listSandboxes.mockReset();
