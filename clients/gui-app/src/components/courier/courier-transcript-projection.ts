@@ -9,7 +9,10 @@ import {
   skeletonOrdinalByRowId,
   type TranscriptWindow,
 } from "@/stores/chats/transcript-window";
-import type { ToolCallQuotedPersonMessage } from "@traycer/protocol/persistence/epic/content-blocks";
+import type {
+  ToolCallQuotedPersonMessage,
+  ToolCallSkillChange,
+} from "@traycer/protocol/persistence/epic/content-blocks";
 import { isUncheckedCommandNotice } from "@/components/chat/segments/unchecked-command-notice";
 import { requestIdOfAnswerMessage } from "@/components/chat/segments/use-request-session";
 import { isRepeatWaitingOnRequest } from "@/lib/chat/denied-command-attempts";
@@ -30,6 +33,7 @@ import {
   withDocumentChanges,
 } from "@/components/courier/courier-documents";
 import { isCourierLine, isLinesOnly } from "@/components/courier/courier-lines";
+import { markCourierSkillChange } from "@/components/courier/courier-skills";
 import type {
   ApprovalSegment,
   ArtifactOperationSegment,
@@ -84,7 +88,8 @@ export interface CourierTranscriptInput {
  *   {@link joinCourierLinesAcrossRows});
  * - tool calls stamped with an artifact, including the stamped calls a
  *   subagent made, lifted out of its dropped card in order under their own
- *   ids, and the cards the host wrote for changed skills;
+ *   ids, and the cards the host wrote for changed skills, each as a copy
+ *   marked to draw as a line (`courierSkillChangeOf`);
  * - the settled routing card (its error and the notice it absorbs), the error
  *   a failed turn ended on, and the error row a failed send's notification
  *   points at;
@@ -890,9 +895,18 @@ function projectToolSegment(
         ]
       : [];
   }
-  return segment.artifact === null && segment.skillChange === undefined
-    ? []
-    : [timed(segment, segment.startedAt)];
+  if (segment.skillChange !== undefined) {
+    return [timed(skillLine(segment, segment.skillChange), segment.startedAt)];
+  }
+  return segment.artifact === null ? [] : [timed(segment, segment.startedAt)];
+}
+
+/** A copy of a skill card's segment, marked to draw as a line. */
+function skillLine(
+  segment: ToolSegment,
+  change: ToolCallSkillChange,
+): ToolSegment {
+  return markCourierSkillChange({ ...segment }, change);
 }
 
 /**
@@ -1063,9 +1077,10 @@ function nestedKeptCalls(
       for (const send of sends) liftedSendCards.set(send, cardId);
       return sends;
     }
-    return child.artifact === null && child.skillChange === undefined
-      ? []
-      : [child];
+    if (child.skillChange !== undefined) {
+      return [skillLine(child, child.skillChange)];
+    }
+    return child.artifact === null ? [] : [child];
   });
 }
 
