@@ -22,6 +22,7 @@ import { FixtureOrganizationContext } from "./organization-fixture-context";
 import { FIXTURE_ORGANIZATION_OWNER_ID } from "./organization-seed";
 import {
   FIXTURE_LOCAL_HOST,
+  seedFactoryTasks,
   seedListedTasks,
   type SeededTask,
 } from "./listed-tasks-seed";
@@ -198,6 +199,9 @@ const VIEWER =
  */
 const REPLIES =
   new URLSearchParams(window.location.search).get("replies") === "1";
+
+/** `?factory=<id>`, with `viewer=1`: the listing answers that task as a factory. */
+const FACTORY_ID = new URLSearchParams(window.location.search).get("factory");
 
 /** `?drafts=1`: six stored drafts, plus Settings and History. */
 const DRAFT_TABS =
@@ -488,6 +492,7 @@ installTabSyncCoordinator({ readyPromise: Promise.resolve() });
 useSideTabStripStore.getState().resetWidth();
 useSideTabStripStore.getState().setCollapsed(RAIL);
 seedScene();
+if (FACTORY_ID !== null) seedFactoryTasks([FACTORY_ID]);
 if (VIEWER) seedViewerListing();
 if (WAITING_AGENTS) seedSideStripWaitingAgents(PAIRS);
 
