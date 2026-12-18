@@ -1155,11 +1155,16 @@ vi.mock(
           const host = row === null ? null : mocks.findById(row.hostId);
           const userId =
             row === null || mocks.nullClientHosts.has(row.hostId)
-              ? undefined
+              ? null
               : (mocks.requestContextUserId ??
                 useAuthStore.getState().contextMetadata?.userId ??
                 null);
-          return actual.sandboxSettingsEpisode(row, host, userId);
+          return actual.sandboxSettingsEpisode(
+            row,
+            host,
+            userId,
+            useSetupAfter.getState().get(row?.hostId ?? "")?.stamp,
+          );
         };
         const statusNow = (): "ready" | "unready" | "pending" => {
           if (mocks.settingsUnsupported) return "ready";

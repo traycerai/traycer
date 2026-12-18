@@ -1582,8 +1582,8 @@ function usePendingSandboxRowFacts(
       });
   }, [sendId, sandboxId, row, identityMatches, sandboxList.data, mountedAt]);
   const held = setup.useSandboxSetupHeld(row, sandboxList, null);
-  const guard = setup.setupFor(hostId ?? "");
-  const stale = held || !guard;
+  const guarded = setup.useSetupAfter((setups) => setups.has(hostId ?? ""));
+  const stale = held || !guarded;
   const known = identityMatches && !(row && stale && setup.needsSetup(row));
   return {
     ...pendingSandboxRowProjection(send, row, observation, known),
@@ -1667,6 +1667,10 @@ function stageRestedAt(
 
 const readyStamp = (row: SandboxSummary | null) =>
   row && setup.setupFor(row.hostId)?.stamp;
+
+/** The row's setup stamp as a render input: a new admission or a dropped guard re-renders. */
+const useReadyStamp = (row: SandboxSummary | null) =>
+  setup.useSetupAfter((setups) => row && setups.get(row.hostId)?.stamp);
 
 /** Confirming settings episode per send id on this page only; cleared when the claim ends. */
 const confirmedClaimEpisodes = new Map<string, string>();
@@ -1766,7 +1770,7 @@ function useWatchedSandboxRow(
   );
   const settings = useSandboxSettingsStatus(row.row);
   const rowState = row.row?.state ?? null;
-  const stamp = readyStamp(row.row);
+  const stamp = useReadyStamp(row.row);
   const steps = settings.failure;
   useEffect(() => {
     if (!row.ready || settings.isError || !steps) return;

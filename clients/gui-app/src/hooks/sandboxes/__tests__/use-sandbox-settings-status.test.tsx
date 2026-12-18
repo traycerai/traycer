@@ -12,6 +12,8 @@ import { environmentStatusResponseSchemaV13 } from "@traycer/protocol/host/envir
 import { hostStatusV112 } from "@traycer/protocol/host/status/contracts";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
+import { observeSandboxSetup } from "@/lib/host/return-watch";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 
@@ -124,10 +126,10 @@ function mount(
   return mountGuest(answers, hostStatusAnswers, false);
 }
 
-function mountGuest(
+/** A real host client answering `host.status` and `environment.status` from scripts. */
+function hostHarness(
   answers: readonly (() => unknown)[],
   hostStatusAnswers: readonly (() => unknown)[],
-  positive: boolean,
 ) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: 0 } },
@@ -166,6 +168,20 @@ function mountGuest(
       {props.children}
     </QueryClientProvider>
   );
+  return {
+    client,
+    Wrapper,
+    probes: () => probes,
+    reads: () => reads,
+  };
+}
+
+function mountGuest(
+  answers: readonly (() => unknown)[],
+  hostStatusAnswers: readonly (() => unknown)[],
+  positive: boolean,
+) {
+  const harness = hostHarness(answers, hostStatusAnswers);
   interface Props {
     readonly transitionAt: number;
     readonly guestConfigured?: boolean;
@@ -184,9 +200,29 @@ function mountGuest(
           ...(guestConfigured === undefined ? {} : { guestConfigured }),
         }),
       ),
-    { wrapper: Wrapper, initialProps },
+    { wrapper: harness.Wrapper, initialProps },
   );
-  return Object.assign(view, { probes: () => probes, reads: () => reads });
+  return Object.assign(view, {
+    probes: harness.probes,
+    reads: harness.reads,
+  });
+}
+
+/**
+ * The hook as its owner holds it: one row object, and a render on every
+ * change to the host's setup guard, as `useSandboxSetupHeld` gives the
+ * pending send's row.
+ */
+function mountOwnedRow(row: SandboxSummary) {
+  const harness = hostHarness([() => APPLIED], [() => HOST_STATUS]);
+  const view = renderHook(
+    () => {
+      useSetupAfter((setups) => setups.get(row.hostId));
+      return useSandboxSettingsStatus(row);
+    },
+    { wrapper: harness.Wrapper },
+  );
+  return Object.assign(view, { client: harness.client, reads: harness.reads });
 }
 
 function mockEntry() {
@@ -656,6 +692,59 @@ it.each(["a re-admission", "the row leaving the list"] as const)(
     expect(readyNow()).toBe(false);
     view.rerender({ transitionAt: 1, guestConfigured: true });
     await waitFor(() => expect(view.result.current.readyNow()).toBe(true));
+    expect(view.reads()).toBe(2);
+  },
+);
+
+it.each([
+  "a list read re-admits its row",
+  "an outage drops its setup",
+  "the account switches and its setup is cleared",
+] as const)(
+  "starts a new settings episode when %s, with the row, host entry and client unchanged",
+  async (change) => {
+    const row = sandboxSummaryFixture({
+      hostId: HOST_ID,
+      state: "awake",
+      guestConfigured: true,
+      phase: "ready",
+      lastTransitionAt: 1,
+    });
+    recordSetupRead([row], nextListRead());
+    const view = mountOwnedRow(row);
+    await waitFor(() => expect(view.result.current.ready).toBe(true));
+    const before = view.result.current.episode;
+
+    act(() => {
+      if (change === "a list read re-admits its row") {
+        recordSetupRead([{ ...row, phase: "starting" }], nextListRead());
+        recordSetupRead([row], nextListRead());
+      } else if (change === "an outage drops its setup") {
+        observeSandboxSetup([], new Set([HOST_ID]));
+      } else {
+        view.client.setRequestContext(
+          createRequestContextFixture({
+            origin: "renderer",
+            bearerToken: "tok-2",
+            identity: {
+              userId: "user-2",
+              username: "second",
+              providerHandle: null,
+            },
+          }),
+        );
+        // The return watch clears every setup on an account change.
+        useSetupAfter.setState(new Map(), true);
+      }
+    });
+
+    expect(view.result.current.episode).not.toBe(before);
+    expect(view.result.current.ready, "receipt read before the change").toBe(
+      false,
+    );
+    expect(view.result.current.data).toBeUndefined();
+    expect(view.result.current.readyNow()).toBe(false);
+    await waitFor(() => expect(view.result.current.ready).toBe(true));
     expect(view.reads()).toBe(2);
   },
 );

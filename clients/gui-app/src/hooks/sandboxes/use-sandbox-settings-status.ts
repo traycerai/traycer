@@ -1,4 +1,4 @@
-import { setupFor } from "./use-sandbox-setup-held";
+import { setupFor, useSetupAfter } from "./use-sandbox-setup-held";
 import { useId, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
@@ -9,6 +9,7 @@ import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
 import { useHostQuery } from "@/hooks/host/use-host-query";
+import { useRequestContextUserId } from "@/hooks/host/use-request-context-user-id";
 import type { HostRpcRegistry } from "@/lib/host";
 import { sandboxSettingsEvidence } from "@traycer/protocol/host/sandbox-settings";
 import { sandboxSettingsReadiness } from "@/lib/sandboxes/sandbox-readiness";
@@ -18,7 +19,8 @@ export function useSandboxSettingsStatus(sandbox: SandboxSummary | null) {
   const hostId = sandbox?.hostId ?? null;
   const client = useHostClientForHostId(hostId);
   const cache = useQueryClient().getQueryCache();
-  const episode = useSettingsEpisode(sandbox, client);
+  const stamp = useSetupAfter((setup) => setup.get(hostId ?? "")?.stamp);
+  const episode = useSettingsEpisode(sandbox, client, stamp);
   const supported = useHostMethodSupport(hostId, "environment.status");
   const capability = useHostCapabilityProbe({
     client,
@@ -46,7 +48,6 @@ export function useSandboxSettingsStatus(sandbox: SandboxSummary | null) {
     sandbox?.guestConfigured === false
       ? sandboxSettingsEvidence(query.data?.items ?? [], false)
       : readiness.failure;
-  const stamp = setupFor(hostId ?? "")?.stamp;
   // A receipt can change in the cache before React renders the next poll, and a
   // setup change since this render begins an episode this receipt does not answer.
   function statusNow(): SandboxSettingsStatusNow {
@@ -85,13 +86,14 @@ export function sandboxSettingsEpisode(
     HostDirectoryEntry,
     "websocketUrl" | "version" | "transportDialability"
   > | null,
-  userId: string | null | undefined,
+  userId: string | null,
+  stamp: number | undefined,
 ): string {
   const identity = JSON.stringify([
     sandbox?.hostId,
     sandbox?.state === "awake",
     sandbox?.lastTransitionAt,
-    setupFor(sandbox?.hostId ?? "")?.stamp,
+    stamp,
     host?.websocketUrl,
     host?.version,
     host?.transportDialability,
@@ -110,14 +112,12 @@ export function sandboxSettingsEpisode(
 function useSettingsEpisode(
   sandbox: SandboxSummary | null,
   client: HostClient<HostRpcRegistry> | null,
+  stamp: number | undefined,
 ) {
   const host = useHostDirectoryEntry(sandbox?.hostId ?? null);
+  const userId = useRequestContextUserId(client);
   const awake = sandbox?.state === "awake";
-  const identity = sandboxSettingsEpisode(
-    sandbox,
-    host,
-    client?.getRequestContextUserId(),
-  );
+  const identity = sandboxSettingsEpisode(sandbox, host, userId, stamp);
   const mountId = useId();
   const [episode, setEpisode] = useState(() => ({ identity, generation: 0 }));
   let current = episode;

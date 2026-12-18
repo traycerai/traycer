@@ -19,6 +19,7 @@ import {
   answerHost,
   answerSandboxRows,
   answerReadySettings,
+  notifyAnswerListeners,
   READY_SETTINGS_STATUS,
   CODEX_DOWNLOADING,
   CODEX_READY,
@@ -3113,6 +3114,29 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
       claims.mock.calls[0]?.[1].input,
     ]);
     expect(screen.queryByText("Applying settings…")).toBeNull();
+  });
+
+  it("claims on a re-admission's own settings when the re-admitting read keeps the rendered row", async () => {
+    seed(SEEDED);
+    answerHost(SANDBOX_HOST, CODEX_READY);
+    settingsNeverAnswer();
+    const claims = spyClaim(() => undefined);
+    mount();
+    await settleAsyncWork();
+    expect(claims).not.toHaveBeenCalled();
+
+    act(() => {
+      recordSetupRead(
+        [{ ...rowIn("awake"), phase: "starting" }],
+        nextListRead(),
+      );
+      recordSetupRead([rowIn("awake")], nextListRead());
+    });
+    answerReadySettings();
+    notifyAnswerListeners();
+
+    await waitForCreateChats(1);
+    expect(claims).toHaveBeenCalledTimes(1);
   });
 
   it("sends a retried uncertain claim on the claiming page when its episode still holds and settings have not answered", async () => {
