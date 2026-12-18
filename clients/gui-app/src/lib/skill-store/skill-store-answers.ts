@@ -92,6 +92,8 @@ const waitingChangeSchema = z.object({
   gone: z.boolean(),
   /** The name the change gives the skill. */
   name: z.string(),
+  /** The description the change gives the skill. Null from servers before it was sent or versions without one. */
+  description: z.string().nullable().default(null),
   by: authorSchema,
   reason: z.string(),
   at: z.number(),

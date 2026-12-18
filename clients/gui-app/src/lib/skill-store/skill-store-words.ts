@@ -1,6 +1,7 @@
 import { toast } from "sonner";
 import {
   isNewSkill,
+  skillName,
   type Author,
   type ListedSkill,
   type SkillInUse,
@@ -122,6 +123,105 @@ function requestAction(skill: ListedSkill, change: WaitingChange): string {
 export function requestLine(skill: ListedSkill, change: WaitingChange): string {
   const { action, from } = requestWords(skill, change);
   return `${action} · ${from}`;
+}
+
+/**
+ * The source name of an upstream update (`Traycer` for a built-in update), or
+ * null for an agent's or person's change.
+ */
+export function sourceUpdateName(change: WaitingChange): string | null {
+  return change.by.traycer ? "Traycer" : null;
+}
+
+/** Possessive form used on review tabs, Accept buttons, and bulk warnings. */
+export function possessive(name: string): string {
+  return `${name}'s`;
+}
+
+/** Joins items with `, ` and ` and ` before the final item. */
+export function formatNaturalList(items: readonly string[]): string {
+  if (items.length === 0) return "";
+  if (items.length === 1) return items[0];
+  return `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`;
+}
+
+/**
+ * The kind column label on a Needs approval row: `2 changes` (or `<N> changes`)
+ * when competing changes wait on the same skill, `Update · <source>` for an
+ * upstream update, or the single change's kind.
+ */
+export function waitingRowKindLabel(
+  skill: ListedSkill,
+  changes: readonly [WaitingChange, ...WaitingChange[]],
+): string {
+  if (changes.length > 1) return `${String(changes.length)} changes`;
+  const [change] = changes;
+  const source = sourceUpdateName(change);
+  if (source !== null) return `Update · ${source}`;
+  return requestAction(skill, change);
+}
+
+/**
+ * Lowercase kind wording used in `Review with an agent` prompts and bulk
+ * confirmation summaries (`<name> (<kind>)`).
+ */
+export function waitingRowPromptKind(
+  skill: ListedSkill,
+  changes: readonly [WaitingChange, ...WaitingChange[]],
+): string {
+  if (changes.length > 1) return `${String(changes.length)} changes`;
+  const [change] = changes;
+  const source = sourceUpdateName(change);
+  if (source !== null) return `update from ${source}`;
+  if (isNewSkill(skill)) return "new skill";
+  if (change.gone) return "removal";
+  return change.changes.places && !change.changes.text
+    ? "where it applies"
+    : "change";
+}
+
+/** `<name> (<kind>)` summary for a single waiting skill row. */
+export function waitingSkillSummary(
+  skill: ListedSkill,
+  changes: readonly [WaitingChange, ...WaitingChange[]],
+): string {
+  return `${skillName(skill)} (${waitingRowPromptKind(skill, changes)})`;
+}
+
+/** Phrase naming one side of a competing `2 changes` warning (e.g. `Release bot's change`, `Traycer's update`). */
+export function competingChangePhrase(
+  skill: ListedSkill,
+  change: WaitingChange,
+): string {
+  const source = sourceUpdateName(change);
+  if (source !== null) return `${possessive(source)} update`;
+  const who = possessive(authorName(change.by));
+  if (isNewSkill(skill)) return `${who} new skill`;
+  if (change.gone) return `${who} removal`;
+  return `${who} change`;
+}
+
+/** Tooltip when `Review with an agent` / `Merge with an agent` is disabled because no personal computer is online. */
+export const NO_PERSONAL_COMPUTER_FOR_AGENT_REVIEW =
+  "Connect one of your own computers to review with an agent.";
+
+/** Approved prefill for `Review with an agent` across the whole waiting list. */
+export function reviewAllWaitingPrompt(environmentName: string): string {
+  return `Go through the skill changes waiting in ${environmentName} with me. Tell me what each one would change and what you would do with it. Wait for my go-ahead before you settle any of them.`;
+}
+
+/** Approved prefill for `Review with an agent` on selected or single waiting skill(s). */
+export function reviewSelectedWaitingPrompt(
+  environmentName: string,
+  items: readonly {
+    readonly skill: ListedSkill;
+    readonly changes: readonly [WaitingChange, ...WaitingChange[]];
+  }[],
+): string {
+  const listed = formatNaturalList(
+    items.map(({ skill, changes }) => waitingSkillSummary(skill, changes)),
+  );
+  return `Go through these skill changes waiting in ${environmentName} with me: ${listed}. Tell me what each one would change and what you would do with it. Wait for my go-ahead before you settle any of them.`;
 }
 
 export interface PlaceWords {

@@ -51,6 +51,7 @@ import {
   resolveChangedSelection,
   resolveProvisionalReview,
   isListed,
+  reviewPositionOf,
   reviewSteps,
   followingAt,
   followingName,
@@ -82,7 +83,7 @@ import {
   type DeletedRow,
   type ListRow,
   type SkillListsStatus,
-  type WaitingLine,
+  type WaitingRow,
 } from "./skill-list-model";
 
 /**
@@ -131,7 +132,6 @@ export function SkillsForPick(props: {
     shown,
     steps,
     onDecided,
-    openSkill,
     openManually,
     openListed,
     clearReview,
@@ -211,7 +211,6 @@ export function SkillsForPick(props: {
             onSearch={setSearch}
             onPick={props.onPick}
             onOpen={openManually}
-            onOpenSkill={openSkill}
           />
         </TabsContent>
         <TabsContent value="deleted">
@@ -299,6 +298,7 @@ export function SkillsForPick(props: {
         <>
           <SkillChangeReviewDialog
             environmentId={environmentId}
+            environmentName={props.pick.environment.name}
             skill={shown.skill}
             change={shown.change}
             steps={steps}
@@ -550,7 +550,6 @@ function usePageSelection(input: {
   readonly steps: ReviewSteps | null;
   /** The review on screen: its own Accept or Decline landed. */
   readonly onDecided: (review: ReviewShown) => void;
-  readonly openSkill: (skill: ListedSkill, version: string) => void;
   readonly openManually: (selection: OpenOverList) => void;
   /** Opens a listed skill as its row would, clearing any review asked for. */
   readonly openListed: (skill: ListedSkill) => void;
@@ -651,20 +650,12 @@ function usePageSelection(input: {
     clearReview();
     setOpen(selection);
   };
-  const openSkill = (skill: ListedSkill, version: string): void => {
-    openManually(
-      skill.builtIn !== null && skill.inUse === null
-        ? { kind: "built-in-waiting", skillId: skill.skillId, version }
-        : { kind: "skill", skillId: skill.skillId },
-    );
-  };
   return {
     open,
     setOpen,
     shown,
     steps: queue.steps,
     onDecided: queue.onDecided,
-    openSkill,
     openManually,
     openListed: (skill) => {
       clearReview();
@@ -708,7 +699,7 @@ function useReviewQueue(input: {
   readonly deciding: boolean;
   readonly onDecided: (review: ReviewShown) => void;
 } {
-  const lines = input.listing.list?.waiting;
+  const rows = input.listing.list?.waiting;
   const [decided, setDecided] = useState<ReviewShown | null>(null);
   const held = useHeldReview(input.open, input.shown, input.writing, decided);
   if (decided !== null) setDecided(null);
@@ -717,31 +708,36 @@ function useReviewQueue(input: {
   // A held review has left the list, and keeps its place until it moves on.
   const counted =
     review !== null &&
-    lines !== undefined &&
-    (held !== null || isListed(review, lines));
+    rows !== undefined &&
+    (held !== null || isListed(review, rows));
   return {
     shown,
-    steps: counted ? reviewSteps(review, lines) : null,
+    steps: counted
+      ? reviewSteps(reviewPositionOf(review.skill, review.change.at), rows)
+      : null,
     afterDecision:
       decided === null
         ? undefined
-        : reviewAfterDecision(decided, input.listsStatus, lines),
+        : reviewAfterDecision(decided, input.listsStatus, rows),
     deciding: input.writing && reviewOf(review, input.open),
     onDecided: setDecided,
   };
 }
 
 /**
- * The change after `decided` in Needs approval as the decision's reads left
+ * The skill after `decided` in Needs approval as the decision's reads left
  * it, or null, which closes the review, when those reads did not both answer.
  */
 function reviewAfterDecision(
   decided: ReviewShown,
   listsStatus: SkillListsStatus,
-  lines: readonly WaitingLine[] | undefined,
+  rows: readonly WaitingRow[] | undefined,
 ): OpenOverList | null {
-  if (listsStatus !== "ready" || lines === undefined) return null;
-  return reviewSteps(decided, lines)?.next ?? null;
+  if (listsStatus !== "ready" || rows === undefined) return null;
+  return (
+    reviewSteps(reviewPositionOf(decided.skill, decided.change.at), rows)
+      ?.next ?? null
+  );
 }
 
 type ReviewShown = Extract<ShownOverList, { readonly kind: "review" }>;

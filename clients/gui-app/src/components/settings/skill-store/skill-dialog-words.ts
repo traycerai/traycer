@@ -179,9 +179,3 @@ export function alreadyRemovedLine(
 }
 
 export const ACCEPTING_RESTORES = "Accepting restores this skill.";
-
-export function otherChangesLine(otherCount: number): string {
-  return otherCount === 1
-    ? "Another change is waiting on this skill. Either choice drops it."
-    : `${otherCount} other changes are waiting on this skill. Either choice drops them.`;
-}

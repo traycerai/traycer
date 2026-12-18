@@ -3,7 +3,6 @@ import type { UseQueryResult } from "@tanstack/react-query";
 import { Bot, ChevronRight, Lock, Search } from "lucide-react";
 import { skillsReadFailed } from "@/components/settings/environment/mcp-skills-copy";
 import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
-import { UnreadCountBadge } from "@/components/notifications/unread-count-badge";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { ResolvedTaskChatMarkIcon } from "@/components/task-bots/task-chat-mark-icon";
 import type { ResolvedTaskChatMark } from "@/components/task-bots/use-task-chat-mark";
@@ -22,22 +21,20 @@ import {
   type Author,
   type ListedSkill,
   type SkillList,
-  type WaitingChange,
 } from "@/lib/skill-store/skill-store-answers";
 import {
   FROZEN_LOCK_TOOLTIP,
-  WAITING_FOR_AN_ADMIN,
   authorIsAgent,
   authorName,
   authorWhere,
   reachesWholeEnvironment,
-  requestWords,
 } from "@/lib/skill-store/skill-store-words";
 import { skillsPickName, type SkillsPick } from "@/lib/skill-store/skills-pick";
 import { cn } from "@/lib/utils";
 import { useJustAddedSkillStore } from "@/stores/settings/just-added-skill-store";
 import type { OpenOverList } from "./skill-open-selection";
 import { InfoTip } from "./info-tip";
+import { NeedsApproval } from "./needs-approval";
 import {
   FROM_TRAYCER,
   listedRows,
@@ -45,7 +42,6 @@ import {
   type ListRow,
   type PickList,
   type SubGroup,
-  type WaitingLine,
 } from "./skill-list-model";
 import { SkillPlaceChip } from "./skill-place-chip";
 import { SkillWaitingDot } from "./skill-waiting-dot";
@@ -67,7 +63,6 @@ export function SkillListTab(props: {
   readonly onSearch: (search: string) => void;
   readonly onPick: (pick: SkillsPick) => void;
   readonly onOpen: (selection: OpenOverList) => void;
-  readonly onOpenSkill: (skill: ListedSkill, version: string) => void;
 }): ReactNode {
   const { list, listing } = props;
   const readFailure = (
@@ -87,11 +82,15 @@ export function SkillListTab(props: {
             Retry beside it: built-in actions stay off until both read again. */}
         {props.failed ? readFailure : null}
         <NeedsApproval
-          lines={listing.list.waiting}
+          environment={props.pick.environment}
+          rows={listing.list.waiting}
           reviewer={list.data.reviewer}
-          onOpenSkill={props.onOpenSkill}
-          onOpenReview={(skillId, version) =>
-            props.onOpen({ kind: "review", skillId, version })
+          onOpenReview={(row) =>
+            props.onOpen({
+              kind: "review",
+              skillId: row.skill.skillId,
+              version: row.changes[0].version,
+            })
           }
         />
         <SkillSearch value={props.search} onChange={props.onSearch} />
@@ -578,127 +577,4 @@ function authorChatMark(author: Author): ResolvedTaskChatMark | null {
   if (agent !== null && agent.botChatId !== null) return { kind: "thread" };
   if (bot === null || bot.chatId === null || bot.name === null) return null;
   return { kind: "bot", chatId: bot.chatId, appearance: bot.appearance };
-}
-
-/**
- * The strip of changes waiting on the skills the pick lists, shown only while
- * one waits. Its reviewer reviews a change; anyone else may view it.
- */
-function NeedsApproval(props: {
-  readonly lines: readonly WaitingLine[];
-  readonly reviewer: boolean;
-  readonly onOpenSkill: (skill: ListedSkill, version: string) => void;
-  readonly onOpenReview: (skillId: string, version: string) => void;
-}): ReactNode {
-  const { lines } = props;
-  if (lines.length === 0) return null;
-  return (
-    <section
-      aria-label="Needs approval"
-      className="@container/approval flex min-w-0 flex-col rounded-lg border border-border/60 bg-foreground/3 pb-1"
-    >
-      <div className="flex items-center gap-2 px-3 pt-2 pb-1 text-ui-sm font-medium">
-        Needs approval
-        <UnreadCountBadge
-          count={lines.length}
-          size="sm"
-          testId="skills-needs-approval-count"
-          corner={null}
-          noun="waiting"
-        />
-        <InfoTip
-          label={props.reviewer ? "Any admin can decide." : "An admin decides."}
-          mark="info"
-          side="top"
-        />
-      </div>
-      {lines.map((line) => (
-        <WaitingLineRow
-          key={`${line.skill.skillId}:${line.change.version}`}
-          skill={line.skill}
-          change={line.change}
-          opens={line.opens}
-          onOpenSkill={() => props.onOpenSkill(line.skill, line.change.version)}
-          onOpenReview={() =>
-            props.onOpenReview(line.skill.skillId, line.change.version)
-          }
-        />
-      ))}
-    </section>
-  );
-}
-
-function WaitingLineRow(props: {
-  readonly skill: ListedSkill;
-  readonly change: WaitingChange;
-  readonly opens: WaitingLine["opens"];
-  readonly onOpenSkill: () => void;
-  readonly onOpenReview: () => void;
-}): ReactNode {
-  const age = useCompactRelativeTime(props.change.at);
-  const name = skillName(props.skill);
-  const words = requestWords(props.skill, props.change);
-  return (
-    <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 px-3 py-1.5">
-      {/* Below the list rows' breakpoint, Review or View goes under this, so
-          the line has the row's whole width. */}
-      <span className="flex min-w-0 max-w-full grow basis-full flex-wrap items-baseline gap-x-1.5 gap-y-0.5 @min-[28rem]/approval:basis-0">
-        <Button
-          type="button"
-          variant="plain-link"
-          size="inline"
-          className="max-w-full min-w-0"
-          onClick={
-            props.opens === "skill" ? props.onOpenSkill : props.onOpenReview
-          }
-        >
-          <span className="truncate">{name}</span>
-        </Button>
-        {/* A long skill name takes the line and this drops under it. Who
-            asked and the place are one string cut at its end, so the place
-            gives way before the name, and what the change does and when
-            always show. */}
-        <span className="flex max-w-full min-w-0 items-center overflow-hidden whitespace-nowrap text-muted-foreground">
-          <span className="shrink-0">{words.action}&nbsp;·&nbsp;</span>
-          {/* Never cut to nothing: the bot mark or an ellipsis stays between
-              the two separators. */}
-          <span className="flex min-w-4 overflow-hidden">
-            <AuthorName
-              author={props.change.by}
-              words={words.from}
-              chatMark={false}
-            />
-          </span>
-          <span className="shrink-0 tabular-nums">&nbsp;·&nbsp;{age}</span>
-        </span>
-      </span>
-      {props.skill.reviewer ? (
-        <Button
-          type="button"
-          size="sm"
-          className="shrink-0"
-          onClick={props.onOpenReview}
-        >
-          Review
-        </Button>
-      ) : (
-        <span className="flex max-w-full min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-          {/* Bounded by the pane. The words wrap, and View stays a whole
-              control instead of running past a 146px edge. */}
-          <span className="min-w-0 text-ui-xs text-muted-foreground wrap-anywhere">
-            {WAITING_FOR_AN_ADMIN}
-          </span>
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            className="shrink-0"
-            onClick={props.onOpenReview}
-          >
-            View
-          </Button>
-        </span>
-      )}
-    </div>
-  );
 }
