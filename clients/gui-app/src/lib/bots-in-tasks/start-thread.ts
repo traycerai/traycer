@@ -196,98 +196,25 @@ export type SideConversation =
   | { readonly kind: "refused"; readonly message: string }
   | { readonly kind: "fork" };
 
-/** A worker can be forked. Failure to resolve a bot never authorizes a fork. */
+const FORK: SideConversation = { kind: "fork" };
+
+const BOT_ON_ANOTHER_COMPUTER: SideConversation = {
+  kind: "refused",
+  message: "Start the thread from your bot on its own computer.",
+};
+
+/**
+ * Where `/btw`, `/side` and Cross Question send a fork of `chatId`: the same
+ * place as an explicit Fork ({@link forkDestinationOf}), except that the
+ * person's own bot asked from another computer than its own, or from a chat
+ * that is not that person's, is refused rather than forked without a word.
+ */
 export function sideConversationOf(
   taskId: string,
   chatId: string,
   hostId: string,
 ): SideConversation {
-  const handle = getOpenEpicRegistry().peek(taskId);
-  if (!handle)
-    return {
-      kind: "refused",
-      message: "Reopen this conversation and try again.",
-    };
-  const chats = handle.store.getState().chats.byId;
-  if (!Object.hasOwn(chats, chatId))
-    return {
-      kind: "refused",
-      message: "Start a thread from a bot you own in this task.",
-    };
-  const source = chats[chatId];
-  if (source.chatKind === "agent") return { kind: "fork" };
-  const botId = source.chatKind === "thread" ? source.threadOf : source.id;
-  if (!botId || !Object.hasOwn(chats, botId))
-    return {
-      kind: "refused",
-      message: "The bot for this conversation is unavailable.",
-    };
-  const bot = chats[botId];
-  if (!bot.ownedByViewer || bot.userId !== source.userId)
-    return {
-      kind: "refused",
-      message: "You can only start a thread on your own bot.",
-    };
-  if (bot.archivedAt !== null)
-    return {
-      kind: "refused",
-      message: "Restore the bot before starting a thread.",
-    };
-  if (bot.hostId !== hostId || source.hostId !== hostId) {
-    return {
-      kind: "refused",
-      message: "Start the thread from your bot on its own computer.",
-    };
-  }
-  const powers = readChatPowers(handle, bot.id, hostId);
-  if (powers !== "full")
-    return { kind: "refused", message: chatPowersNotice(powers, "bot") };
-  if (bot.chatKind !== "bot")
-    return {
-      kind: "refused",
-      message: "The bot for this conversation is unavailable.",
-    };
-  return threadDestination(taskId, hostId, bot.id);
-}
-
-function threadDestination(
-  taskId: string,
-  hostId: string,
-  botChatId: string,
-): SideConversation {
-  const version = readNegotiatedMethodVersion(hostId, "epic.createChat");
-  if (version === null)
-    return {
-      kind: "refused",
-      message: "Reconnect to the bot's computer and try again.",
-    };
-  if (!createsThreads(version))
-    return { kind: "refused", message: THREAD_NEEDS_NEWER_COMPUTER_MESSAGE };
-  const older = olderComputerCreateRefusal(taskId, hostId);
-  if (older !== null) return { kind: "refused", message: older };
-  return { kind: "thread", botChatId };
-}
-
-function sameHostLiveViewerBot(
-  bot: {
-    readonly ownedByViewer: boolean;
-    readonly userId: string | null;
-    readonly archivedAt: number | null;
-    readonly hostId: string | null;
-  },
-  source: {
-    readonly userId: string | null;
-    readonly hostId: string | null;
-  },
-  hostId: string,
-): boolean {
-  return (
-    bot.ownedByViewer &&
-    bot.userId === source.userId &&
-    bot.archivedAt === null &&
-    bot.hostId === hostId &&
-    source.hostId === hostId
-  );
+  return threadOrForkOf(taskId, chatId, hostId, BOT_ON_ANOTHER_COMPUTER);
 }
 
 /**
@@ -301,25 +228,47 @@ export function forkDestinationOf(
   chatId: string,
   hostId: string,
 ): SideConversation {
+  return threadOrForkOf(taskId, chatId, hostId, FORK);
+}
+
+/**
+ * A fork of the person's own live bot, or of one of its threads, becomes a
+ * thread of that bot. Every other chat is forked as before: a worker, a chat
+ * whose kind or bot is not settled, a teammate's bot, an archived bot, a chat
+ * on a computer that cannot make threads, and any chat of a task with no live
+ * session. `onMismatch` is what the person's own bot gets when it is asked
+ * from another computer or from someone else's chat.
+ */
+function threadOrForkOf(
+  taskId: string,
+  chatId: string,
+  hostId: string,
+  onMismatch: SideConversation,
+): SideConversation {
   const handle = getOpenEpicRegistry().peek(taskId);
-  if (!handle) return { kind: "fork" };
+  if (!handle) return FORK;
   const chats = handle.store.getState().chats.byId;
-  if (!Object.hasOwn(chats, chatId)) return { kind: "fork" };
+  if (!Object.hasOwn(chats, chatId)) return FORK;
   const source = chats[chatId];
-  if (source.chatKind === "agent") return { kind: "fork" };
+  if (source.chatKind === "agent") return FORK;
   const botId = source.chatKind === "thread" ? source.threadOf : source.id;
-  if (!botId || !Object.hasOwn(chats, botId)) return { kind: "fork" };
+  if (!botId || !Object.hasOwn(chats, botId)) return FORK;
   const bot = chats[botId];
-  if (!sameHostLiveViewerBot(bot, source, hostId)) return { kind: "fork" };
+  if (bot.chatKind !== "bot" || !bot.ownedByViewer || bot.archivedAt !== null) {
+    return FORK;
+  }
+  if (
+    bot.userId !== source.userId ||
+    bot.hostId !== hostId ||
+    source.hostId !== hostId
+  ) {
+    return onMismatch;
+  }
+  if (!createsThreads(readNegotiatedMethodVersion(hostId, "epic.createChat")))
+    return FORK;
   const powers = readChatPowers(handle, bot.id, hostId);
   if (powers !== "full")
     return { kind: "refused", message: chatPowersNotice(powers, "bot") };
-  if (
-    bot.chatKind !== "bot" ||
-    !createsThreads(readNegotiatedMethodVersion(hostId, "epic.createChat"))
-  ) {
-    return { kind: "fork" };
-  }
   const older = olderComputerCreateRefusal(taskId, hostId);
   return older === null
     ? { kind: "thread", botChatId: bot.id }
