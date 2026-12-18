@@ -1136,6 +1136,7 @@ export const HOST_STREAM_RPC_ROUTES = {
   "cloud.recovered.subscribe": "target-host",
   "drafts.subscribe": "target-host",
   "epic.communicationGraph.subscribe": "target-host",
+  "epic.create.subscribe": "target-host",
   "epic.state.subscribe": "addressed-peer",
   "epic.status.subscribe": "addressed-peer",
   "epic.subscribe": "target-host",

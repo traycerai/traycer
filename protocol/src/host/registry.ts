@@ -8,6 +8,7 @@ import {
 import { CHAT_SUBSCRIBE_HELD_RECORDS_MINOR } from "./agent/gui/chat-subscribe-held-records";
 import { CHAT_SUBSCRIBE_ACCESS_PUBLICATION_MINOR } from "./agent/gui/chat-subscribe-access-publication";
 import { epicSetTaskKindV10 } from "./epic/task-kind";
+import { epicCreateIntentSubscribeV10 } from "./epic/create-intent-subscribe";
 import { hostAccountSettingsRefreshV10 } from "@traycer/protocol/host/account-settings/contracts";
 import {
   hostPreviousAccountReadV10,
@@ -18,7 +19,9 @@ import {
   epicCreateUpgradeV13ToV14,
   epicCreateV15,
   epicCreateV16,
+  epicCreateV17,
   epicCreateUpgradeV15ToV16,
+  epicCreateUpgradeV16ToV17,
   epicCreateUpgradeV14ToV15,
   epicCreateChatV14,
   epicCreateChatUpgradeV13ToV14,
@@ -9570,7 +9573,7 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
   "epic.create": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 6,
+      latestMinor: 7,
       versions: {
         0: {
           contract: epicCreateV10,
@@ -9614,6 +9617,13 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
           upgradeFromPreviousVersion: epicCreateUpgradeV15ToV16,
           // The host throws on a mismatched opening below this minor.
           responseGrowthProjectionGated: true,
+        },
+        // `@1.7` adds the optional `intent` key; a `< 1.7` peer strips it, and
+        // the host throws on uncommitted pre-chat intents below 1.7 instead of
+        // returning a stripped `{ roomInfo: null }`.
+        7: {
+          contract: epicCreateV17,
+          upgradeFromPreviousVersion: epicCreateUpgradeV16ToV17,
         },
       },
       downgradePathsFromLatest: {},
@@ -17167,6 +17177,16 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
       versions: {
         0: {
           contract: cloudRecoveredV10,
+        },
+      },
+    },
+  },
+  "epic.create.subscribe": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: epicCreateIntentSubscribeV10,
         },
       },
     },
