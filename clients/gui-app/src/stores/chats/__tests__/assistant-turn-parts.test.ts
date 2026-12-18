@@ -193,6 +193,40 @@ describe("assistantTurnPartCuts", () => {
     ).toEqual(["q-0", "t1"]);
   });
 
+  it("does not cut before a known interview display tool even when it carries a request", () => {
+    const askTool: Extract<MessageSegment, { kind: "tool" }> = {
+      ...toolSegment("ask-0", "AskUserQuestion"),
+      request: stampOf(
+        "req-ask",
+        questionInput("Stack", [choiceField("s", {})]),
+        null,
+      ),
+    };
+    const interview: Extract<MessageSegment, { kind: "interview" }> = {
+      id: "iv-0",
+      kind: "interview",
+      status: "completed",
+      toolName: "AskUserQuestion",
+      questions: [],
+      answers: [],
+      draftAnswers: [],
+      outcome: "answered",
+      settlement: null,
+      error: null,
+      delivery: null,
+      forkedWithoutAnswer: false,
+    };
+    expect(
+      assistantTurnPartCuts([
+        textSegment("t0"),
+        askTool,
+        interview,
+        textSegment("t1"),
+      ]),
+    ).toEqual(["iv-0", "t1"]);
+    expect(assistantTurnPartCuts([askTool, textSegment("t0")])).toEqual([]);
+  });
+
   it("cuts before a settled interview following text, not while streaming", () => {
     const base: Extract<MessageSegment, { kind: "interview" }> = {
       id: "iv-0",

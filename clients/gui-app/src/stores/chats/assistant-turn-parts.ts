@@ -169,7 +169,11 @@ const planBySegments = new WeakMap<
 /**
  * Whether `segment` opens its own part when preceded by a drawn segment.
  * Cutting before text bubbles and question cards keeps each bubble's hover
- * actions isolated to its own `data-courier-row-box` row.
+ * actions isolated to its own `data-courier-row-box` row. Interview display
+ * tools are excluded (matching {@link alwaysDrawnSegment}) because the
+ * timeline suppresses them when the turn carries their interview, and an
+ * emitted cut missing from the timeline would stall later cuts in
+ * `assistantTurnPartIndexes`.
  */
 function isTurnCutSegment(segment: MessageSegment): boolean {
   if (segment.kind === "text") return true;
@@ -177,7 +181,8 @@ function isTurnCutSegment(segment: MessageSegment): boolean {
     segment.kind === "tool" &&
     segment.request !== undefined &&
     segment.request.secret === null &&
-    segment.request.input !== null
+    segment.request.input !== null &&
+    !isKnownInterviewDisplayToolName(segment.toolName)
   ) {
     return true;
   }
