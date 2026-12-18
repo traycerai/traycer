@@ -499,7 +499,7 @@ describe("ChatTile T5 access & publication verdicts", () => {
     expect(submitCapture.onSubmitMessage).toBeNull();
   });
 
-  it("holds opening handoffs and follow-ups on read-only-pool and not-owner, including a refusal stated on a reconnect before its snapshot, until allowed on the current epoch", async () => {
+  it("holds opening handoffs and follow-ups on read-only-pool, not-owner, and a reconnect until allowed on the current epoch", async () => {
     const target = listedCloneComputer(CHAT_ARTIFACT.hostId, OWNER_ID);
     liveCloneFixture.current = {
       hostId: CHAT_ARTIFACT.hostId,
@@ -592,21 +592,14 @@ describe("ChatTile T5 access & publication verdicts", () => {
       });
     });
 
-    // Reconnect before generation 2's snapshot lands. The last confirmed
-    // `allowed` stays in force, but the new connection states a refusal first:
-    // it applies at once, so the follow-up must NOT drain when delivery starts.
+    // Reconnect before generation 2's snapshot lands, then transition delivery
+    // to "started": the kept `allowed` keeps the controls usable, but the
+    // follow-ups wait for the new connection's own answer.
     act(() => {
       stream
         .latestCallbacks()
         .onConnectionStatus("reconnecting", null, null, null);
       stream.latestCallbacks().onConnectionStatus("open", null, null, null);
-    });
-    stream.emitAccessChanged(
-      { kind: "bot" },
-      { kind: "refused", code: "not-owner" },
-      { kind: "published" },
-    );
-    act(() => {
       stream.latestCallbacks().onMessageDeliveryChanged({
         kind: "messageDeliveryChanged",
         hasBinaryPayload: false,

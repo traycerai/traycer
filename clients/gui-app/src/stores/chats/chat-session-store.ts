@@ -758,6 +758,24 @@ export function effectiveChatAccessVerdict(
 }
 
 /**
+ * The access verdict the open connection itself stated: its snapshot's, or a
+ * frame's after that snapshot; `pending` until then. A send held for anything
+ * else dispatches only on this, never on a verdict kept from an earlier
+ * connection, so a send made before access was removed is never sent rather
+ * than refused.
+ */
+export function connectionChatAccessVerdict(
+  state: Pick<
+    ChatSessionState,
+    "accessVerdict" | "accessVerdictEpoch" | "connectionEpoch"
+  >,
+): ChatAccessVerdict {
+  return state.accessVerdictEpoch === state.connectionEpoch
+    ? state.accessVerdict
+    : PENDING_CHAT_ACCESS_VERDICT;
+}
+
+/**
  * The chat role fact in force, kept across a reconnect as
  * {@link effectiveChatAccessVerdict} is; `pending` only before any answer.
  */
