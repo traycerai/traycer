@@ -5901,9 +5901,15 @@ export function createScreencastController(options: {
       event.clientY,
     );
     const absorbedByBand = panNativeKeyboardBand(touch, event);
-    // A drag absorbed entirely by the local keyboard band never moved on the
-    // page; cancel the held start so Chromium does not click the start point.
-    if (touch.contact.pannedKeyboard && !touch.contact.movedOnPage) {
+    // A one-finger drag absorbed entirely by the local keyboard band never
+    // moved on the page; cancel the held start so Chromium does not click the
+    // start point. A cancel ends every finger, so a second one that joined
+    // keeps its gesture and each lift ends its own finger.
+    if (
+      touch.contact.pannedKeyboard &&
+      !touch.contact.movedOnPage &&
+      !touch.contact.secondFinger
+    ) {
       cancelNativeTouch(event.timeStamp);
       return;
     }

@@ -3374,6 +3374,80 @@ describe("useBrowserViewport", () => {
     ]);
   });
 
+  it("ends each finger with its own touchEnd when a second finger joins a drag the keyboard band absorbed", () => {
+    const { scroll, mounted } = mountKeyboardUpFrame(
+      {
+        focusRect: null,
+        caretRect: null,
+        focusTarget: null,
+        room: BOX_ROOM_PX,
+      },
+      true,
+    );
+    raiseKeyboard();
+    mounted.sent.length = 0;
+    const first = { pointerId: 3, pointerType: "touch", isPrimary: true };
+    const second = { pointerId: 4, pointerType: "touch", isPrimary: false };
+
+    fireEvent.pointerDown(mounted.overlay, {
+      ...first,
+      clientX: 200,
+      clientY: 400,
+      button: 0,
+      buttons: 1,
+    });
+    for (const clientY of [370, 340])
+      fireEvent.pointerMove(mounted.overlay, {
+        ...first,
+        clientX: 200,
+        clientY,
+        button: 0,
+        buttons: 1,
+      });
+    expect(scroll.scrollTop).toBe(60);
+    fireEvent.pointerDown(mounted.overlay, {
+      ...second,
+      clientX: 240,
+      clientY: 400,
+      button: 0,
+      buttons: 1,
+    });
+    fireEvent.pointerUp(mounted.overlay, {
+      ...first,
+      clientX: 200,
+      clientY: 340,
+      button: 0,
+      buttons: 0,
+    });
+    const afterFirstLift = mounted.sent.flatMap((frame) =>
+      frame.kind === "pointer" ? [[frame.type, frame.touchId] as const] : [],
+    );
+    fireEvent.pointerUp(mounted.overlay, {
+      ...second,
+      clientX: 240,
+      clientY: 400,
+      button: 0,
+      buttons: 0,
+    });
+    const touches = mounted.sent.flatMap((frame) =>
+      frame.kind === "pointer" ? [[frame.type, frame.touchId] as const] : [],
+    );
+
+    const firstId = touches[0]?.[1];
+    const secondId = touches[1]?.[1];
+    expect([firstId, secondId]).toEqual([
+      expect.any(Number),
+      expect.any(Number),
+    ]);
+    expect(firstId).not.toBe(secondId);
+    expect(afterFirstLift).toEqual([
+      ["touchStart", firstId],
+      ["touchStart", secondId],
+      ["touchEnd", firstId],
+    ]);
+    expect(touches).toEqual([...afterFirstLift, ["touchEnd", secondId]]);
+  });
+
   it("resets a manual preview scale when an agent returns the viewport to Fit", async () => {
     const setViewport = vi.fn<BrowserSessionsState["setViewport"]>(() =>
       Promise.resolve(),
