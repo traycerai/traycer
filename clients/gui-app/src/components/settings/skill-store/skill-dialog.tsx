@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { MoreHorizontal, XIcon } from "lucide-react";
 import {
   useSkillHistoryQuery,
@@ -673,8 +673,10 @@ function SkillDialogMenu(props: {
 
 /**
  * An item of the ⋯ menu. While a change waits it is drawn off and says why
- * (`unavailableAria`), and choosing it keeps the menu open and does nothing;
- * otherwise `disabled` turns it off without a word.
+ * (`unavailableAria`), choosing it keeps the menu open and does nothing, and
+ * the pointer neither lights it nor focuses it; the arrow keys still reach
+ * it, lit, with its tooltip. Otherwise `disabled` turns it off without a
+ * word.
  */
 function SkillMenuItem(props: {
   readonly variant: "default" | "destructive";
@@ -684,17 +686,41 @@ function SkillMenuItem(props: {
   readonly children: ReactNode;
 }): ReactNode {
   const reason = props.waiting ? UNAVAILABLE_WHILE_WAITING : null;
+  const [tooltipOpen, setTooltipOpen] = useState(false);
+  const pointerOpened = useRef(false);
+  // A tooltip that went with the wait is not left open for the next one.
+  if (!props.waiting && tooltipOpen) setTooltipOpen(false);
   return (
     <TooltipWrapper
       label={reason}
       side="left"
       sideOffset={undefined}
       align="center"
+      open={tooltipOpen}
+      onOpenChange={setTooltipOpen}
     >
       <DropdownMenuItem
         variant={props.variant}
         disabled={!props.waiting && props.disabled}
         {...unavailableAria(reason)}
+        onPointerMove={(event) => {
+          if (!props.waiting) return;
+          // Radix focuses, so lights, an item the pointer moves over unless
+          // this is prevented, which stops the tooltip opening itself too.
+          event.preventDefault();
+          // So it opens here, once per entry as Radix's own would, so a
+          // click that closed it does not bring it back on the next move.
+          if (pointerOpened.current) return;
+          pointerOpened.current = true;
+          setTooltipOpen(true);
+        }}
+        onPointerLeave={() => {
+          pointerOpened.current = false;
+        }}
+        onMouseDown={(event) => {
+          // A click would focus it, so light it, as a pointer move would.
+          if (props.waiting) event.preventDefault();
+        }}
         onSelect={(event) => {
           if (props.waiting) event.preventDefault();
           else props.onSelect();

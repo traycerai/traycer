@@ -137,14 +137,6 @@ function DropdownMenuGroup({
  * The rows grow on touch only; `items-center` keeps the label and any indicator
  * centred in whatever height that yields, and pointer devices keep the dense
  * list.
- *
- * A soft-disabled item (`aria-disabled` without `disabled`, kept focusable so
- * it can say why it is off) is not lit by the pointer: Radix focuses an item
- * the pointer moves over, so the highlight would read as an offer to press
- * it. Reached by the keyboard it keeps its highlight, so a person stepping
- * through the menu sees where they are. Chromium matches `:focus-visible` on
- * Radix's scripted focus after a key press and not after a pointer move. An
- * item off for good (`disabled`) is never focused, so this never reaches it.
  */
 function DropdownMenuItem({
   className,
@@ -161,7 +153,7 @@ function DropdownMenuItem({
       data-inset={inset}
       data-variant={variant}
       className={cn(
-        "group/dropdown-menu-item relative flex cursor-default items-center gap-1.5 rounded-md px-1.5 py-1 text-ui-sm outline-hidden select-none focus:bg-accent focus:text-accent-foreground not-data-[variant=destructive]:focus:**:text-accent-foreground data-inset:pl-7 data-[variant=muted]:text-muted-foreground data-[variant=destructive]:text-destructive data-[variant=destructive]:focus:bg-destructive/10 data-[variant=destructive]:focus:text-destructive dark:data-[variant=destructive]:focus:bg-destructive/20 data-disabled:pointer-events-none data-disabled:opacity-50 aria-disabled:opacity-50 aria-disabled:focus:not-focus-visible:bg-transparent dark:aria-disabled:focus:not-focus-visible:bg-transparent pointer-coarse:min-h-11 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 data-[variant=destructive]:*:[svg]:text-destructive",
+        "group/dropdown-menu-item relative flex cursor-default items-center gap-1.5 rounded-md px-1.5 py-1 text-ui-sm outline-hidden select-none focus:bg-accent focus:text-accent-foreground not-data-[variant=destructive]:focus:**:text-accent-foreground data-inset:pl-7 data-[variant=muted]:text-muted-foreground data-[variant=destructive]:text-destructive data-[variant=destructive]:focus:bg-destructive/10 data-[variant=destructive]:focus:text-destructive dark:data-[variant=destructive]:focus:bg-destructive/20 data-disabled:pointer-events-none data-disabled:opacity-50 aria-disabled:opacity-50 pointer-coarse:min-h-11 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 data-[variant=destructive]:*:[svg]:text-destructive",
         className,
       )}
       {...props}
