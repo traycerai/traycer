@@ -26,13 +26,18 @@ const VERSION = "1.2.0";
 const HOST_ID = "host-1";
 const LATE_ANSWER =
   "The host is taking longer than expected to answer. Try again in a moment.";
+const DROPPED_ANSWER =
+  "The host's status could not be read. Try again in a moment.";
 
 let workHome: string;
 let server: Server;
 const listenerSockets: Socket[] = [];
 let port = 0;
 
-/** A managed door that acks every open and never answers a request. */
+/**
+ * A managed door that acks every open and never answers a request, or, when
+ * `dropAfterRequest` is set, closes the connection once a request arrives.
+ */
 class SilentDoorSocket extends LocalGrantRpcSocket {
   constructor() {
     super();
@@ -42,6 +47,16 @@ class SilentDoorSocket extends LocalGrantRpcSocket {
   override send(data: string): void {
     super.send(data);
     const frame = this.sent[this.sent.length - 1];
+    if (frame?.kind === "request" && dropAfterRequest) {
+      queueMicrotask(() =>
+        this.onclose?.({
+          code: 1006,
+          reason: "connection lost",
+          wasClean: false,
+        }),
+      );
+      return;
+    }
     if (frame?.kind !== "open") return;
     const { manifest, optionalManifest } = frame;
     queueMicrotask(() =>
@@ -56,6 +71,7 @@ class SilentDoorSocket extends LocalGrantRpcSocket {
 }
 
 let doorSockets: SilentDoorSocket[];
+let dropAfterRequest = false;
 
 beforeEach(async () => {
   workHome = mkdtempSync(join(tmpdir(), "traycer-doctor-managed-status-"));
@@ -64,6 +80,7 @@ beforeEach(async () => {
   process.env.USERPROFILE = workHome;
   vi.resetModules();
   doorSockets = [];
+  dropAfterRequest = false;
   server = createServer((socket) => {
     listenerSockets.push(socket);
   });
@@ -214,6 +231,34 @@ describe("runDoctor on a managed machine whose host.status answer is late", () =
       message: LATE_ANSWER,
       details: { rpcCode: "E_HOST_REQUEST_OUTCOME_UNKNOWN" },
     });
+    expect(
+      result.issues.some((issue) => issue.message.includes(DROPPED_ANSWER)),
+    ).toBe(false);
+    expect(hostStatusFrames()).toBe(1);
+  });
+});
+
+describe("runDoctor on a managed machine whose host.status connection drops after the request", () => {
+  it("reports an error saying the status could not be read, not that the host is slow", async () => {
+    stageManagedHost(`ws://127.0.0.1:${port}/rpc`);
+    dropAfterRequest = true;
+    const { runDoctor } = await import("../engine");
+
+    const result = await runDoctor({
+      environment: "production",
+      portConflictDeps: { platform: "darwin", runCommand: async () => null },
+    });
+
+    expect(
+      result.issues.find((issue) => issue.code === "HOST_RPC_UNVERIFIED"),
+    ).toMatchObject({
+      severity: "error",
+      message: DROPPED_ANSWER,
+      details: { rpcCode: "E_HOST_REQUEST_OUTCOME_UNKNOWN" },
+    });
+    expect(
+      result.issues.some((issue) => issue.message.includes(LATE_ANSWER)),
+    ).toBe(false);
     expect(hostStatusFrames()).toBe(1);
   });
 });

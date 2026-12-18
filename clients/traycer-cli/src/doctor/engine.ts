@@ -1,5 +1,6 @@
 import {
   currentCliAuthMode,
+  isManagedAnswerLate,
   MANAGED_ACCOUNT_UNCONFIRMED,
 } from "../internal/managed-host-auth";
 import { execFileSync } from "node:child_process";
@@ -1782,6 +1783,19 @@ const HOST_RPC_PROBE_FAILED_TITLE = "Host RPC probe failed";
 const LOCAL_RPC_TIMEOUT_REASON =
   /^WebSocket (?:dial|frame) timed out after \d+ms$/;
 
+/**
+ * The words for a managed `host.status` the host did not answer. A status
+ * check changes nothing, so an answer that is late or lost is simply asked
+ * for again; an unreachable host keeps the error's own words.
+ */
+function unansweredStatusMessage(error: CliError): string {
+  if (error.code !== CLI_ERROR_CODES.HOST_REQUEST_OUTCOME_UNKNOWN)
+    return error.message;
+  return isManagedAnswerLate(error)
+    ? "The host is taking longer than expected to answer. Try again in a moment."
+    : "The host's status could not be read. Try again in a moment.";
+}
+
 // Exercise the *real* authenticated RPC path (the cheap, no-arg
 // `host.status`) so doctor catches the WS-handshake / auth / protocol
 // failures a TCP probe is blind to - the layer where "Desktop can't
@@ -1831,18 +1845,13 @@ async function probeHostRpc(
         caught instanceof CliError &&
         (caught.code === CLI_ERROR_CODES.HOST_UNREACHABLE ||
           caught.code === CLI_ERROR_CODES.HOST_REQUEST_OUTCOME_UNKNOWN);
-      // A status check changes nothing, so a late answer is simply asked for
-      // again; an unreachable host keeps the error's own words.
-      const message = unanswered
-        ? caught.code === CLI_ERROR_CODES.HOST_REQUEST_OUTCOME_UNKNOWN
-          ? "The host is taking longer than expected to answer. Try again in a moment."
-          : caught.message
-        : MANAGED_ACCOUNT_UNCONFIRMED;
       return {
         code: DOCTOR_ISSUE_CODES.HOST_RPC_UNVERIFIED,
         severity: unanswered ? "error" : "info",
         title: "Could not verify the connection",
-        message,
+        message: unanswered
+          ? unansweredStatusMessage(caught)
+          : MANAGED_ACCOUNT_UNCONFIRMED,
         fixAction: null,
         terminalCommand: null,
         details: {

@@ -299,6 +299,9 @@ export function managedUnavailable(canRetry: boolean): CliError {
   });
 }
 
+/** The errors {@link managedAnswerLate} made: its code alone does not tell them from a lost answer. */
+const lateAnswers = new WeakSet<CliError>();
+
 /**
  * A request the managed door let through, so the account was confirmed, whose
  * answer did not come back in time. The model list is a read and safe to
@@ -306,7 +309,7 @@ export function managedUnavailable(canRetry: boolean): CliError {
  * plain retry.
  */
 export function managedAnswerLate(method: string): CliError {
-  return cliError({
+  const late = cliError({
     code: CLI_ERROR_CODES.HOST_REQUEST_OUTCOME_UNKNOWN,
     message:
       method === "agent.listHarnessModels"
@@ -315,6 +318,13 @@ export function managedAnswerLate(method: string): CliError {
     details: null,
     exitCode: 1,
   });
+  lateAnswers.add(late);
+  return late;
+}
+
+/** Whether `error` is a managed request whose answer was late, not lost. */
+export function isManagedAnswerLate(error: CliError): boolean {
+  return lateAnswers.has(error);
 }
 
 /**
