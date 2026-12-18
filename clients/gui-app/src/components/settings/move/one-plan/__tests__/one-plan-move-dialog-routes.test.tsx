@@ -656,6 +656,7 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
     });
 
     const keepSection = await screen.findByTestId("one-plan-move-section-keep");
+    expect(keepSection.className).toContain("shrink-0");
     expect(screen.getByText(`Move ${TEST_HOST_NAME} to Local`)).toBeTruthy();
     expect(
       screen.getByText(`${TEST_HOST_NAME} keeps what it uses now`),
@@ -1271,6 +1272,8 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
       expect(body.className).toContain("min-h-0");
       expect(body.className).toContain("flex-1");
       expect(body.className).toContain("overflow-y-auto");
+      const table = within(body).getByTestId("one-plan-move-section-replaced");
+      expect(table.className).toContain("shrink-0");
 
       const cliNode = within(body).getByText(longCliPath);
       const versionNode = within(body).getByText("1.4.2-custom");

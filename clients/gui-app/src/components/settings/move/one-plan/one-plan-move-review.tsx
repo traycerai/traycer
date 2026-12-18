@@ -239,7 +239,7 @@ function ReviewSectionCard(props: {
     case "replaced":
       return (
         <section
-          className="overflow-hidden rounded-xl border border-border/60 bg-foreground/3"
+          className="shrink-0 overflow-hidden rounded-xl border border-border/60 bg-foreground/3"
           data-testid="one-plan-move-section-replaced"
         >
           <div className="grid grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)_minmax(0,1fr)] gap-3 border-b border-border/60 bg-foreground/5 px-3.5 py-2 text-ui-xs font-medium text-muted-foreground">
@@ -302,7 +302,7 @@ function ReviewSectionCard(props: {
       if (section.groups.length === 0 && section.note === null) return null;
       return (
         <section
-          className="overflow-hidden rounded-xl border border-border/60 bg-foreground/3"
+          className="shrink-0 overflow-hidden rounded-xl border border-border/60 bg-foreground/3"
           data-testid={`one-plan-move-section-${section.kind}`}
         >
           <div className="border-b border-border/60 bg-foreground/5 px-3.5 py-2 text-ui-xs font-medium text-muted-foreground">
