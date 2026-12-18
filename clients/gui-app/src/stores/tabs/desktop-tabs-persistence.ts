@@ -417,7 +417,7 @@ export function desktopPendingBindStillCurrent(
   );
 }
 
-/** Whether the pending bind can still preserve the startup neutral layout. */
+/** Whether the pending bind can still lend its navigation's selection. */
 export function desktopPendingBindHasLiveProof(
   pendingBind: DesktopPendingBind,
 ): boolean {
@@ -569,7 +569,8 @@ function hydrateDesktopTabsWithSelection(
  * The account's own strip with a startup navigation's selected item. Before
  * the account is admitted, the window's strip holds only what that navigation
  * opened, so its selected item, split and all, takes the place of the saved
- * items showing the same tabs, and it never stands in for the saved strip.
+ * items that show only its tabs, and it never stands in for the saved strip.
+ * A saved item that also shows another tab stays, focused on the navigation's.
  */
 function withStartupNavigationSelection(
   saved: PersistedTabStripLayout,
@@ -586,6 +587,16 @@ function withStartupNavigationSelection(
   const shown = new Set(flattenStripItemRefs(selected).map(refKey));
   const overlaps = (item: StripItem): boolean =>
     flattenStripItemRefs(item).some((ref) => shown.has(refKey(ref)));
+  const sharesAnother = (item: StripItem): boolean =>
+    overlaps(item) &&
+    flattenStripItemRefs(item).some((ref) => !shown.has(refKey(ref)));
+  if (saved.items.some(sharesAnother)) {
+    const ref = routeBackingRef(selected);
+    const layout = { ...saved, systemTabs };
+    return ref === null
+      ? layout
+      : focusLayoutRef(createLayoutItem(layout, ref), ref);
+  }
   const first = saved.items.findIndex(overlaps);
   const kept = saved.items.filter((item) => !overlaps(item));
   const at = first === -1 ? kept.length : first;
@@ -649,7 +660,7 @@ function landingPlacementsOf(
 function placeLandingDrafts(
   layout: PersistedTabStripLayout,
   placements: readonly LandingPlacement[],
-  preservedLayout: PersistedTabStripLayout | null,
+  navigationLayout: PersistedTabStripLayout | null,
 ): PersistedTabStripLayout {
   const selectionBeforePlacements = layout;
   let placed = sanitizeDesktopLayout(
@@ -662,11 +673,11 @@ function placeLandingDrafts(
         TAB_KIND_SPLIT_ELIGIBILITY[ref.kind] === "eligible",
     ),
   );
-  if (preservedLayout === null)
+  if (navigationLayout === null)
     placed = withPlacementHistory(placed, placements);
   if (
     selectionBeforePlacements.activeItemId !== null ||
-    preservedLayout !== null ||
+    navigationLayout !== null ||
     layoutHomeIsActive(selectionBeforePlacements)
   )
     placed = keepSelectionAfterPlacements(placed, selectionBeforePlacements);

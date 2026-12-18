@@ -1147,12 +1147,27 @@ describe("TabNavigationRouteBridge restart with a startup REPLACE before the acc
     return { draftId };
   }
 
-  function expectTasksDraftAndCanvasKept(draftId: string): void {
+  function expectTasksDraftAndCanvasKept(
+    draftId: string,
+    freshTaskTab: boolean,
+  ): void {
     const refs = flattenLayoutRefs(useTabsStore.getState());
     expect(refs).toContainEqual(taskARef);
     expect(refs).toContainEqual({ kind: "draft", id: draftId });
-    expect(Object.keys(useEpicCanvasStore.getState().tabsById)).toEqual(
+    const { tabsById } = useEpicCanvasStore.getState();
+    expect(Object.keys(tabsById)).toEqual(
       expect.arrayContaining(["tab-a", "tab-b"]),
+    );
+    const others = Object.entries(tabsById)
+      .filter(([id]) => id !== "tab-a" && id !== "tab-b")
+      .map(([, tab]) => tab);
+    // The bind's REPLACE at a task route reaches the tab controller before the
+    // canvas holds that task, and it opens a fresh tab for the epic; main does
+    // the same.
+    expect(others).toEqual(
+      freshTaskTab
+        ? [expect.objectContaining({ epicId: "epic-a", name: "Untitled task" })]
+        : [],
     );
   }
 
@@ -1167,7 +1182,12 @@ describe("TabNavigationRouteBridge restart with a startup REPLACE before the acc
     expect(tabs.systemTabs.history?.openedAsTab).toBe(true);
     expect(flattenLayoutRefs(tabs)).toContainEqual(historyRef);
     expect(tabs.activeItemId).toBe(tabItemId(historyRef));
-    expectTasksDraftAndCanvasKept(draftId);
+    expectTasksDraftAndCanvasKept(draftId, false);
+    // The in-place REPLACE is not a startup navigation, so the bridge replays
+    // the saved route.
+    expect(testState.replaceCalls).toEqual([
+      { path: "/epics", ignoreBlocker: true },
+    ]);
   });
 
   it("keeps Settings opened as a tab, and selected, when the bind REPLACEs in place before hydration", () => {
@@ -1181,7 +1201,7 @@ describe("TabNavigationRouteBridge restart with a startup REPLACE before the acc
     expect(tabs.systemTabs.settings?.openedAsTab).toBe(true);
     expect(flattenLayoutRefs(tabs)).toContainEqual(settingsRef);
     expect(tabs.activeItemId).toBe(tabItemId(settingsRef));
-    expectTasksDraftAndCanvasKept(draftId);
+    expectTasksDraftAndCanvasKept(draftId, false);
   });
 
   it("keeps the saved task tab selected, and the History and Settings tabs, after the in-place REPLACE", () => {
@@ -1203,7 +1223,7 @@ describe("TabNavigationRouteBridge restart with a startup REPLACE before the acc
     const refs = flattenLayoutRefs(tabs);
     expect(refs).toContainEqual(historyRef);
     expect(refs).toContainEqual(settingsRef);
-    expectTasksDraftAndCanvasKept(draftId);
+    expectTasksDraftAndCanvasKept(draftId, true);
   });
 
   it("selects a task the person declared as a startup navigation and keeps the saved strip's other tabs", () => {
@@ -1218,20 +1238,6 @@ describe("TabNavigationRouteBridge restart with a startup REPLACE before the acc
     const refs = flattenLayoutRefs(tabs);
     expect(refs).toContainEqual(historyRef);
     expect(tabs.systemTabs.history?.openedAsTab).toBe(true);
-    expectTasksDraftAndCanvasKept(draftId);
-  });
-
-  it("does not count the bind's in-place REPLACE as a startup navigation, so the saved route is restored", () => {
-    restart({
-      savedStrip: strip([taskARef, historyRef], historyRef, true, false),
-      activeRoute: "/epics",
-      navigation: { pathname: "/epics", declaredIntent: false },
-    });
-
-    // With the saved selection intact the bridge replays it; a counted
-    // startup navigation would have spent the route without replaying it.
-    expect(testState.replaceCalls).toEqual([
-      { path: "/epics", ignoreBlocker: true },
-    ]);
+    expectTasksDraftAndCanvasKept(draftId, false);
   });
 });
