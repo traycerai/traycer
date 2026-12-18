@@ -4,6 +4,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostRpcRegistry } from "@traycer/protocol/host/registry";
+import type {
+  ClientFrame,
+  FatalErrorDetails,
+  HostFrame,
+} from "@traycer/protocol/framework/ws-protocol";
 import type { ResponseOfMethod } from "../../../../shared/host-transport/host-messenger";
 import { LocalGrantRpcSocket } from "../../../../shared/host-transport/__tests__/local-team-grant-test-support";
 import type { DoctorResult } from "../issues";
@@ -29,6 +34,7 @@ const VERSION = "1.2.0";
 const HOST_ID = "host-1";
 const LATE_ANSWER =
   "The host is taking longer than expected to answer. Try again in a moment.";
+const ACCOUNT_SENTENCE = "Could not confirm this machine's Traycer account";
 const DROPPED_ANSWER =
   "The host's status could not be read. Try again in a moment.";
 
@@ -59,10 +65,15 @@ let server: Server;
 const listenerSockets: Socket[] = [];
 let port = 0;
 
+type RequestFrame = Extract<ClientFrame, { kind: "request" }>;
+
 /**
  * A managed door that acks every open and never answers a request, or, when
  * `dropAfterRequest` is set, closes the connection once a request arrives.
- * While `refusalsLeft` is above zero it instead answers a request with a
+ * When `answerRequest` is set it answers a request with that frame instead,
+ * when `errorAfterOpen` is set it errors the connection after the open
+ * frame, before any `openAck`, and while `openRefusalsLeft` is above zero it
+ * answers an open with the `openRefusal` fatal instead of an `openAck`. While `refusalsLeft` is above zero it instead answers a request with a
  * retryable fatal, and once it reaches zero it answers with `READY_STATUS`.
  */
 class SilentDoorSocket extends LocalGrantRpcSocket {
@@ -74,6 +85,11 @@ class SilentDoorSocket extends LocalGrantRpcSocket {
   override send(data: string): void {
     super.send(data);
     const frame = this.sent[this.sent.length - 1];
+    if (frame?.kind === "request" && answerRequest !== null) {
+      const answer = answerRequest(frame);
+      queueMicrotask(() => this.fireMessage(answer));
+      return;
+    }
     if (frame?.kind === "request" && dropAfterRequest) {
       queueMicrotask(() =>
         this.onclose?.({
@@ -115,6 +131,16 @@ class SilentDoorSocket extends LocalGrantRpcSocket {
       return;
     }
     if (frame?.kind !== "open") return;
+    if (openRefusal !== null && openRefusalsLeft > 0) {
+      const details = openRefusal;
+      openRefusalsLeft -= 1;
+      queueMicrotask(() => this.fireMessage({ kind: "fatalError", details }));
+      return;
+    }
+    if (errorAfterOpen) {
+      queueMicrotask(() => this.onerror?.({ message: "connection failed" }));
+      return;
+    }
     const { manifest, optionalManifest } = frame;
     queueMicrotask(() =>
       this.fireMessage({
@@ -129,6 +155,10 @@ class SilentDoorSocket extends LocalGrantRpcSocket {
 
 let doorSockets: SilentDoorSocket[];
 let dropAfterRequest = false;
+let errorAfterOpen = false;
+let openRefusal: FatalErrorDetails | null = null;
+let openRefusalsLeft = 0;
+let answerRequest: ((request: RequestFrame) => HostFrame) | null = null;
 // Counts across sockets, because every retry dials a new one. Infinity means
 // the door refuses every request; null means it never answers.
 let refusalsLeft: number | null = null;
@@ -141,6 +171,10 @@ beforeEach(async () => {
   vi.resetModules();
   doorSockets = [];
   dropAfterRequest = false;
+  errorAfterOpen = false;
+  openRefusal = null;
+  openRefusalsLeft = 0;
+  answerRequest = null;
   refusalsLeft = null;
   server = createServer((socket) => {
     listenerSockets.push(socket);
@@ -269,6 +303,14 @@ function hostStatusFrames(): number {
   );
 }
 
+function openFrames(): number {
+  return doorSockets.reduce(
+    (count, socket) =>
+      count + socket.sent.filter((frame) => frame.kind === "open").length,
+    0,
+  );
+}
+
 describe("runDoctor on a managed machine whose host.status answer is late", () => {
   it("reports an error, not an unconfirmed account, when no answer arrives before the deadline", async () => {
     stageManagedHost(`ws://127.0.0.1:${port}/rpc`);
@@ -334,12 +376,17 @@ async function runDoctorOnFakeClock(): Promise<DoctorResult> {
   }).finally(() => {
     settled = true;
   });
-  for (let step = 0; step < 100 && !settled; step += 1) {
+  // The cap is real time, under the test's 5 s budget: the run also waits on
+  // real file reads, which a count of steps can outrun.
+  const startedAt = performance.now();
+  while (!settled && performance.now() - startedAt < 4_000) {
     await vi.advanceTimersByTimeAsync(500);
     await new Promise<void>((resolve) => {
       setImmediate(resolve);
     });
   }
+  // A run still unsettled here would hang on the real clock to the test limit.
+  expect(settled).toBe(true);
   vi.useRealTimers();
   return pending;
 }
@@ -353,14 +400,12 @@ describe("runDoctor on a managed machine whose host keeps answering not yet", ()
 
     expect(
       result.issues.find((issue) => issue.code === "HOST_RPC_UNVERIFIED"),
-    ).toMatchObject({ severity: "error", message: DROPPED_ANSWER });
-    for (const sentence of [
-      "Could not confirm this machine's Traycer account",
-      LATE_ANSWER,
-    ])
-      expect(
-        result.issues.some((issue) => issue.message.includes(sentence)),
-      ).toBe(false);
+    ).toMatchObject({
+      severity: "error",
+      message: DROPPED_ANSWER,
+      details: { rpcCode: "RPC_ERROR" },
+    });
+    expectNoAccountOrLateSentence(result);
     expect(hostStatusFrames()).toBe(10);
   });
 
@@ -382,5 +427,240 @@ describe("runDoctor on a managed machine whose host keeps answering not yet", ()
         result.issues.some((issue) => issue.message.includes(sentence)),
       ).toBe(false);
     expect(hostStatusFrames()).toBe(2);
+  });
+});
+
+describe("runDoctor on a managed machine whose host fails the host.status request itself", () => {
+  const failures: ReadonlyArray<{
+    readonly name: string;
+    readonly answer: (request: RequestFrame) => HostFrame;
+    readonly rpcCode: string;
+  }> = [
+    {
+      name: "a fatal error the host does not mark retryable",
+      answer: () => ({
+        kind: "fatalError",
+        details: {
+          code: "RPC_ERROR",
+          reason: "Host failed the request",
+          incompatibleMethods: null,
+          upgradeGuidance: null,
+          retryable: false,
+        },
+      }),
+      rpcCode: "RPC_ERROR",
+    },
+    {
+      name: "an error answer of its own",
+      answer: ({ requestId, method, schemaVersion }) => ({
+        kind: "response",
+        requestId,
+        method,
+        schemaVersion,
+        result: null,
+        error: { code: "RPC_ERROR", message: "Host failed the request" },
+      }),
+      rpcCode: "RPC_ERROR",
+    },
+    {
+      name: "its attestation that it timed out waiting for the request",
+      answer: () => ({
+        kind: "fatalError",
+        details: {
+          code: "RPC_REQUEST_TIMEOUT",
+          reason: "Timed out waiting for 'request' frame after openAck",
+          incompatibleMethods: null,
+          upgradeGuidance: null,
+          retryable: false,
+        },
+      }),
+      rpcCode: "E_HOST_UNREACHABLE",
+    },
+    {
+      name: "the managed door's refusal of the method",
+      answer: ({ requestId, method, schemaVersion }) => ({
+        kind: "response",
+        requestId,
+        method,
+        schemaVersion,
+        result: null,
+        error: {
+          code: "MANAGED_NOT_AVAILABLE",
+          message: "This command is not available on a managed machine",
+        },
+      }),
+      rpcCode: "E_AUTH_REJECTED",
+    },
+  ];
+
+  it.each(failures)(
+    "reports an error saying the status could not be read after $name",
+    async ({ answer, rpcCode }) => {
+      stageManagedHost(`ws://127.0.0.1:${port}/rpc`);
+      answerRequest = answer;
+      const { runDoctor } = await import("../engine");
+
+      const result = await runDoctor({
+        environment: "production",
+        portConflictDeps: { platform: "darwin", runCommand: async () => null },
+      });
+
+      expect(
+        result.issues.find((issue) => issue.code === "HOST_RPC_UNVERIFIED"),
+      ).toMatchObject({
+        severity: "error",
+        message: DROPPED_ANSWER,
+        details: { rpcCode },
+      });
+      for (const sentence of [ACCOUNT_SENTENCE, LATE_ANSWER])
+        expect(
+          result.issues.some((issue) => issue.message.includes(sentence)),
+        ).toBe(false);
+      expect(hostStatusFrames()).toBe(1);
+    },
+  );
+
+  it("keeps the error's own words when the door fails before any request is written", async () => {
+    stageManagedHost(`ws://127.0.0.1:${port}/rpc`);
+    errorAfterOpen = true;
+    const { runDoctor } = await import("../engine");
+
+    const result = await runDoctor({
+      environment: "production",
+      portConflictDeps: { platform: "darwin", runCommand: async () => null },
+    });
+
+    expect(
+      result.issues.find((issue) => issue.code === "HOST_RPC_UNVERIFIED"),
+    ).toMatchObject({
+      severity: "error",
+      message: `${ACCOUNT_SENTENCE}. Try again.`,
+    });
+    expect(hostStatusFrames()).toBe(0);
+  });
+});
+
+const SHUTDOWN_CODES = ["HOST_RESTARTING", "HOST_SHUTTING_DOWN"] as const;
+
+function expectNoAccountOrLateSentence(result: DoctorResult): void {
+  for (const sentence of [ACCOUNT_SENTENCE, LATE_ANSWER])
+    expect(
+      result.issues.some((issue) => issue.message.includes(sentence)),
+    ).toBe(false);
+}
+
+describe("runDoctor on a managed machine whose host is restarting or stopping", () => {
+  it.each(SHUTDOWN_CODES)(
+    "retries the ten tries and reports an error saying the status could not be read when each host.status answer is %s",
+    async (code) => {
+      stageManagedHost(`ws://127.0.0.1:${port}/rpc`);
+      answerRequest = ({ requestId, method, schemaVersion }) => ({
+        kind: "response",
+        requestId,
+        method,
+        schemaVersion,
+        result: null,
+        error: { code, message: "Host is restarting", retryable: true },
+      });
+
+      const result = await runDoctorOnFakeClock();
+
+      expect(
+        result.issues.find((issue) => issue.code === "HOST_RPC_UNVERIFIED"),
+      ).toMatchObject({
+        severity: "error",
+        message: DROPPED_ANSWER,
+        details: { rpcCode: "E_HOST_UNREACHABLE" },
+      });
+      expectNoAccountOrLateSentence(result);
+      expect(hostStatusFrames()).toBe(10);
+    },
+  );
+
+  it.each(SHUTDOWN_CODES)(
+    "retries the ten tries and reports an error saying the status could not be read when each open is refused with %s",
+    async (code) => {
+      stageManagedHost(`ws://127.0.0.1:${port}/rpc`);
+      openRefusal = {
+        code,
+        reason: "Host is restarting",
+        incompatibleMethods: null,
+        upgradeGuidance: null,
+        retryable: true,
+      };
+      openRefusalsLeft = Infinity;
+
+      const result = await runDoctorOnFakeClock();
+
+      expect(
+        result.issues.find((issue) => issue.code === "HOST_RPC_UNVERIFIED"),
+      ).toMatchObject({
+        severity: "error",
+        message: DROPPED_ANSWER,
+        details: { rpcCode: "E_HOST_UNREACHABLE" },
+      });
+      expectNoAccountOrLateSentence(result);
+      expect(hostStatusFrames()).toBe(0);
+      expect(openFrames()).toBe(10);
+    },
+  );
+
+  it("asks again when one open is refused with HOST_RESTARTING and the next is answered", async () => {
+    stageManagedHost(`ws://127.0.0.1:${port}/rpc`);
+    openRefusal = {
+      code: "HOST_RESTARTING",
+      reason: "Host is restarting",
+      incompatibleMethods: null,
+      upgradeGuidance: null,
+      retryable: true,
+    };
+    openRefusalsLeft = 1;
+    answerRequest = ({ requestId, method, schemaVersion }) => ({
+      kind: "response",
+      requestId,
+      method,
+      schemaVersion,
+      result: READY_STATUS,
+      error: null,
+    });
+
+    const result = await runDoctorOnFakeClock();
+
+    expect(
+      result.issues.some((issue) => issue.code === "HOST_RPC_UNVERIFIED"),
+    ).toBe(false);
+    for (const sentence of [ACCOUNT_SENTENCE, LATE_ANSWER, DROPPED_ANSWER])
+      expect(
+        result.issues.some((issue) => issue.message.includes(sentence)),
+      ).toBe(false);
+    expect(openFrames()).toBe(2);
+    expect(hostStatusFrames()).toBe(1);
+  });
+
+  it("keeps the error's own words when the open is refused with another retryable fatal", async () => {
+    stageManagedHost(`ws://127.0.0.1:${port}/rpc`);
+    openRefusal = {
+      code: "RPC_ERROR",
+      reason: "Not now",
+      incompatibleMethods: null,
+      upgradeGuidance: null,
+      retryable: true,
+    };
+    openRefusalsLeft = Infinity;
+    const { runDoctor } = await import("../engine");
+
+    const result = await runDoctor({
+      environment: "production",
+      portConflictDeps: { platform: "darwin", runCommand: async () => null },
+    });
+
+    expect(
+      result.issues.find((issue) => issue.code === "HOST_RPC_UNVERIFIED"),
+    ).toMatchObject({
+      severity: "error",
+      message: `${ACCOUNT_SENTENCE}. Try again.`,
+    });
+    expect(openFrames()).toBe(1);
+    expect(hostStatusFrames()).toBe(0);
   });
 });

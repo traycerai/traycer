@@ -96,6 +96,7 @@ import {
 } from "../../../shared/host-transport/ws-rpc-client";
 import { createCliWebSocketFactory } from "./cli-websocket";
 import type { IWebSocketFactory } from "../../../shared/host-transport/ws-factory";
+import { localShutdownRefusalSource } from "../../../shared/host-transport/local-shutdown-refusal";
 import {
   isProfileLifecycleRejection,
   isRemovedProfileRefusal,
@@ -1058,6 +1059,23 @@ export function isManagedDoorRefusal(error: unknown): boolean {
 }
 
 /**
+ * A managed call refused by a host that is restarting or stopping, at the
+ * open or after the request went out. It reads as any unreachable host; the
+ * mark only lets a read that asks again while the host is not ready do so
+ * here too.
+ */
+const hostStoppingRefusals = new WeakSet<object>();
+
+/** Whether `error` is a managed call refused by a host restarting or stopping. */
+export function isManagedHostStoppingRefusal(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    hostStoppingRefusals.has(error)
+  );
+}
+
+/**
  * A call at `endpoint` presenting this machine's managed credential, sent only
  * while that credential acts for `actorUserId`, the account
  * `readManagedActor` confirmed. A failure before the request frame is written
@@ -1171,8 +1189,12 @@ function managedCallFailure(
     // already sent.
     if (!requestWritten && refusal.fatalDetails?.reason === MANAGED_CLI_WAITING)
       return managedWaiting();
-    if (!requestWritten && refusal.fatalDetails?.retryable === true)
-      return managedUnavailable(true);
+    if (!requestWritten && refusal.fatalDetails?.retryable === true) {
+      const unavailable = managedUnavailable(true);
+      if (localShutdownRefusalSource(refusal) === "open")
+        hostStoppingRefusals.add(unavailable);
+      return unavailable;
+    }
   }
   // The door answered the open, so the account was confirmed; only the
   // answer to the request itself is late or lost.
@@ -1187,8 +1209,12 @@ function managedCallFailure(
       ? managedModelListLost()
       : requestOutcomeUnknownCliError(refusal.message);
   }
-  if (refusal instanceof HostTransportFailureError)
-    return managedUnavailable(true);
+  if (refusal instanceof HostTransportFailureError) {
+    const unavailable = managedUnavailable(true);
+    if (localShutdownRefusalSource(refusal) === "response")
+      hostStoppingRefusals.add(unavailable);
+    return unavailable;
+  }
   if (refusal instanceof HostRpcError && refusal.code === "UNAUTHORIZED")
     return managedUnavailable(false);
   // The managed door's own refusal of a method this machine's command line

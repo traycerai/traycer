@@ -58,6 +58,10 @@ import {
 import {
   callHostRpcAtEndpoint,
   hostRpcGateEndingOf,
+  hostRpcWroteNoRequest,
+  isManagedDoorRefusal,
+  isManagedHostStoppingRefusal,
+  isOlderManagedDoorRefusal,
 } from "../internal/host-rpc";
 import { isNamedTeamMembershipRefusal } from "../internal/local-open-auth";
 import { readCliAuthModeSync } from "@traycer/protocol/config/managed-cli-auth";
@@ -1788,20 +1792,35 @@ const STATUS_NOT_READ =
 
 /**
  * The error for a managed `host.status` that got no answer, or `null` for a
- * failure that is not one. No answer came when the host could not be
- * reached, when the request went out and its answer was late or lost, or
- * when the host still said "not ready yet" once the retries ran out. A status
- * check changes nothing, so a late, lost or refused one is simply asked for
- * again; an unreachable host keeps the error's own words.
+ * failure that is not one. Once the request went out, the door had confirmed
+ * the account, so nothing after it is about the account. The answer was late
+ * or lost, the host kept saying "not ready yet", failed the request or
+ * answered with an error of its own, the transport lost it, or the door
+ * refused the method. A host restarting or stopping, even one that refused
+ * the open, did not have its status read either. A status check changes
+ * nothing, so each is simply asked for again. Any other host that could not
+ * be reached before the request keeps the error's own words.
  */
 function unansweredStatus(
   error: unknown,
 ): { readonly message: string; readonly rpcCode: string } | null {
-  if (error instanceof HostRpcError && isHostNotYet(error))
-    return { message: STATUS_NOT_READ, rpcCode: error.code };
+  // The managed path passes the host's own failure of a sent request on as it is.
+  if (error instanceof HostRpcError)
+    return hostRpcWroteNoRequest(error)
+      ? null
+      : { message: STATUS_NOT_READ, rpcCode: error.code };
   if (!(error instanceof CliError)) return null;
+  // The door's refusal of the method, made after the request went out.
+  if (isManagedDoorRefusal(error) && !isOlderManagedDoorRefusal(error))
+    return { message: STATUS_NOT_READ, rpcCode: error.code };
   if (error.code === CLI_ERROR_CODES.HOST_UNREACHABLE)
-    return { message: error.message, rpcCode: error.code };
+    return {
+      message:
+        hostRpcWroteNoRequest(error) && !isManagedHostStoppingRefusal(error)
+          ? error.message
+          : STATUS_NOT_READ,
+      rpcCode: error.code,
+    };
   if (error.code !== CLI_ERROR_CODES.HOST_REQUEST_OUTCOME_UNKNOWN) return null;
   return {
     message: isManagedAnswerLate(error)
@@ -1842,8 +1861,12 @@ async function probeHostRpc(
   }
   const startedAt = performance.now();
   try {
-    const status = await retryWhileHostNotYet(() =>
-      callHostRpcAtEndpoint("host.status", {}, endpoint),
+    const status = await retryWhileHostNotYet(
+      () => callHostRpcAtEndpoint("host.status", {}, endpoint),
+      // A restarting or stopping host is not ready yet on a managed machine
+      // too, though its refusal reaches the doctor as an unreachable host.
+      (error) =>
+        isHostNotYet(error) || (managed && isManagedHostStoppingRefusal(error)),
     );
     return crossHostMessagingIssue(status.crossHostMessaging);
   } catch (caught) {
