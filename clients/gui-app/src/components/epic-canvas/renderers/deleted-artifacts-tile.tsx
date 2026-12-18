@@ -311,7 +311,7 @@ function DeletedArtifactsTileContent(props: {
   const [selectedArtifactId, setSelectedArtifactId] = useState<string | null>(
     null,
   );
-  const { deleted, generation } = useDeletedFirstPage(
+  const { deleted, generation, records } = useDeletedFirstPage(
     props.node.epicId,
     support.listMinor,
     hostId,
@@ -368,14 +368,14 @@ function DeletedArtifactsTileContent(props: {
     () => objectRestoreStates(objectAttempts, entries),
     [objectAttempts, entries],
   );
-  if (deleted.data?.source === "records")
+  if (records !== null)
     return (
       <RecordsDeletedArtifactsTile
         epicId={props.node.epicId}
-        firstPage={deleted.data}
+        firstPage={records.page}
         firstPageFailed={deleted.isError}
         firstPageFetching={deleted.isFetching}
-        firstPageCurrent={!deleted.isPlaceholderData}
+        firstPageCurrent={records.current}
         canRestore={canRestore}
         onRefresh={refreshDeleted}
         generation={generation}
@@ -467,6 +467,15 @@ type RecordsDeletedPage = Extract<
   { source: "records" }
 >;
 
+function isRecordsPage(page: unknown): page is RecordsDeletedPage {
+  return (
+    typeof page === "object" &&
+    page !== null &&
+    "source" in page &&
+    page.source === "records"
+  );
+}
+
 function restoreKey(artifactId: string, deleteId: string): string {
   return JSON.stringify([artifactId, deleteId]);
 }
@@ -501,11 +510,17 @@ function sameDeletions(
  * one, so a change to the deleted set reads it again, while the tile is
  * open or before it opens again; the previous answer shows until the new
  * one arrives. `generation` names it, `undefined` off the lane.
+ *
+ * `records` is the records page to show, `null` for the legacy layout: the
+ * page read, or, while a read of a new generation has failed and so has no
+ * data of its own, the last page read on this host, as a failed refetch
+ * keeps its data. The layout, and the kept files inside it, stay as they
+ * were. `current` says the page is this generation's own.
  */
 function useDeletedFirstPage(
   epicId: string,
   listMinor: number | null,
-  hostId: string | null,
+  hostId: string,
 ) {
   const client = useTabHostClient();
   const generation = useIndexDeletionsGeneration();
@@ -520,7 +535,48 @@ function useDeletedFirstPage(
       placeholderData: keepPreviousDataForSameHost(hostId),
     },
   });
-  return { deleted, generation: generation?.key };
+  const { data } = deleted;
+  const read = isRecordsPage(data) ? data : null;
+  return {
+    deleted,
+    generation: generation?.key,
+    records: useShownRecordsPage(
+      read,
+      deleted.isError,
+      deleted.isPlaceholderData,
+      hostId,
+    ),
+  };
+}
+
+/**
+ * The records page to show of `read`, the page the first page's read
+ * answered, `null` for the legacy layout. While that read has failed, it is
+ * the last records page read on this host.
+ */
+function useShownRecordsPage(
+  read: RecordsDeletedPage | null,
+  failed: boolean,
+  placeholder: boolean,
+  hostId: string,
+): { readonly page: RecordsDeletedPage; readonly current: boolean } | null {
+  const [lastRead, setLastRead] = useState<{
+    readonly hostId: string;
+    readonly page: RecordsDeletedPage;
+  } | null>(null);
+  if (
+    read !== null &&
+    (lastRead === null || lastRead.page !== read || lastRead.hostId !== hostId)
+  )
+    setLastRead({ hostId, page: read });
+  const kept =
+    failed && lastRead !== null && lastRead.hostId === hostId
+      ? lastRead.page
+      : null;
+  const page = read ?? kept;
+  return page === null
+    ? null
+    : { page, current: page === read && !placeholder };
 }
 
 const NO_CURSORS: readonly string[] = [];

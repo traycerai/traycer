@@ -57,6 +57,10 @@ type HostState = {
   kept: KeptCall[];
   /** The deleted list's answer. */
   deletedSource: "records" | "legacy";
+  /** The records page the deleted list answers while its source is records. */
+  deletedPage: { entries: unknown[]; nextCursor: string | null };
+  /** While set, the deleted list's first page fails. */
+  failDeleted: boolean;
   /** While set, a kept-file list read of the task it names is answered once the returned promise settles; the answer is the one read when it was sent. */
   holdList: ((epicId: string) => Promise<void>) | null;
   /** While set, every kept-file list read fails. */
@@ -73,6 +77,8 @@ const state = vi.hoisted((): HostState => ({
   remove: null,
   kept: [],
   deletedSource: "records",
+  deletedPage: { entries: [], nextCursor: null },
+  failDeleted: false,
   holdList: null,
   failList: false,
   signals: new Map(),
@@ -105,10 +111,18 @@ const hostClient = vi.hoisted(() => {
         return Promise.resolve(state.restore);
       return Promise.resolve(state.remove);
     }
+    if (method === "epic.deletedArtifacts.read")
+      return Promise.resolve({
+        source: "records",
+        kind: "unavailable",
+        reason: "notStored",
+      });
     if (method === "epic.deletedArtifacts.list") {
+      if (state.failDeleted)
+        return Promise.reject(new Error("the host could not list deleted"));
       return Promise.resolve(
         state.deletedSource === "records"
-          ? { source: "records", entries: [], nextCursor: null }
+          ? { source: "records", ...state.deletedPage }
           : {
               source: "legacy",
               entries: [
@@ -228,6 +242,8 @@ beforeEach(() => {
   state.remove = null;
   state.kept = [];
   state.deletedSource = "records";
+  state.deletedPage = { entries: [], nextCursor: null };
+  state.failDeleted = false;
   state.holdList = null;
   state.failList = false;
   state.signals = new Map();
@@ -1049,5 +1065,75 @@ describe("the Kept files section of the Deleted tile", () => {
       openCopyLabels(screen.getByRole("region", { name: "Kept files" })),
     ).toEqual(["Open copy of Plan.md"]);
     expect(listCursors()).toEqual([null, null]);
+  });
+
+  describe("a failed read of the Deleted list on the index lane", () => {
+    const deletedEntry = (title: string) => ({
+      artifactId: `artifact-${title}`,
+      deleteId: `delete-${title}`,
+      deletedAt: 1_700_000_000_000,
+      title,
+      kind: "spec",
+    });
+    const previewOf = (title: string): HTMLElement =>
+      screen.getByRole("button", {
+        name: `Preview deleted artifact ${title}`,
+        hidden: true,
+      });
+    const loadMoreOf = (): HTMLElement =>
+      screen.getByRole("button", { name: "Load more", hidden: true });
+
+    it("keeps the layout, the old entries and an open kept-file copy, disables Load more, and shows the new page once Retry succeeds", async () => {
+      const { lane, session } = await connectedIndexSession(EPIC_ID);
+      indexSession = session;
+      indexSessions.push(session);
+      state.deletedPage = {
+        entries: [deletedEntry("Old")],
+        nextCursor: "after-old",
+      };
+      state.lists.set(null, listed([NOTES], null, null));
+      state.reads.set("k-notes", {
+        kind: "text",
+        text: "Remember the milk",
+        truncated: false,
+        size: 17,
+      });
+      await renderTile();
+      const region = await findRegion();
+      press(region, "Open copy of Notes.md");
+      const dialog = await screen.findByRole("dialog");
+      await within(dialog).findByText("Remember the milk");
+
+      state.failDeleted = true;
+      state.deletedPage = {
+        entries: [deletedEntry("New")],
+        nextCursor: "after-new",
+      };
+      act(() => lane.touchDeletions());
+      await screen.findByText("Couldn't refresh deleted artifacts.");
+
+      expect(screen.getByRole("dialog")).toBe(dialog);
+      expect(
+        screen.getByRole("region", { name: "Kept files", hidden: true }),
+      ).toBe(region);
+      expect(previewOf("Old")).toBeTruthy();
+      expect(loadMoreOf().hasAttribute("disabled")).toBe(true);
+
+      state.failDeleted = false;
+      fireEvent.click(
+        screen.getByRole("button", { name: "Retry", hidden: true }),
+      );
+      await screen.findByRole("button", {
+        name: "Preview deleted artifact New",
+        hidden: true,
+      });
+      expect(
+        screen.queryByText("Couldn't refresh deleted artifacts."),
+      ).toBeNull();
+      await waitFor(() =>
+        expect(loadMoreOf().hasAttribute("disabled")).toBe(false),
+      );
+      expect(screen.getByRole("dialog")).toBe(dialog);
+    });
   });
 });
