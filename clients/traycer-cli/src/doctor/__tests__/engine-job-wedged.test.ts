@@ -2,10 +2,13 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+/** Where the suite below runs; only there is the engine loaded early. */
+const SUITE_RUNS_ON_THIS_PLATFORM = process.platform === "darwin";
 // Loads the doctor's module graph while this file is collected, outside every
 // test's time budget: on a cold machine that first load alone outlasts it.
 // Each test still evaluates its own copy after `vi.resetModules()`.
-import "../engine";
+if (SUITE_RUNS_ON_THIS_PLATFORM) await import("../engine");
 
 // Wiring pin: `probeMacosWedgedJob` existing is not the same thing as
 // runDoctor consulting it. This mocks the probe module and asserts a
@@ -52,7 +55,7 @@ afterEach(() => {
   vi.doUnmock("../../service");
 });
 
-describe.runIf(process.platform === "darwin")(
+describe.runIf(SUITE_RUNS_ON_THIS_PLATFORM)(
   "runDoctor launchd wedge wiring",
   () => {
     it("surfaces the wedge probe's issue in the doctor result", async () => {

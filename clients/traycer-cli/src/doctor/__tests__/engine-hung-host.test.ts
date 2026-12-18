@@ -533,10 +533,6 @@ async function runDoctorOnFakeClock(
 }
 
 describe("runDoctor when the host answers not yet", () => {
-  afterEach(() => {
-    vi.useRealTimers();
-  });
-
   it("retries the status probe every half second until the host answers", async () => {
     const attempts: number[] = [];
     const firstAttempt = stageWedgedHost(
