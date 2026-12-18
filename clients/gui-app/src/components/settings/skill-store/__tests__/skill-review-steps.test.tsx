@@ -192,7 +192,7 @@ function needsApprovalNames(): string[] {
 async function decide(
   user: UserEvent,
   review: HTMLElement,
-  choice: "Accept" | "Decline" | "Accept Scribe's",
+  choice: "Accept" | "Decline" | "Decline both" | "Accept Scribe's",
 ): Promise<void> {
   const button = await waitFor(() => {
     const found = within(review).getByRole("button", { name: choice });
