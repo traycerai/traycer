@@ -8,9 +8,13 @@ import { hostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 
 const rect = { x: 12, y: 40, width: 2, height: 18 } as const;
 
+/** The view a server frame was measured in. */
+const view = { viewportEpoch: 5, documentRevision: 2 } as const;
+
 const contextMenu = {
   kind: "touchContextMenu",
   hasBinaryPayload: false,
+  ...view,
   target: "link",
   href: "https://example.com/a",
   linkText: "A link",
@@ -21,12 +25,14 @@ const contextMenu = {
 const selection = {
   kind: "touchSelection",
   hasBinaryPayload: false,
+  ...view,
   selection: { start: rect, end: { ...rect, x: 96 }, editable: false },
 } as const;
 
 const drag = {
   kind: "touchDrag",
   hasBinaryPayload: false,
+  ...view,
   phase: "move",
   target: "image",
   label: null,
@@ -47,8 +53,10 @@ const handle = {
   armEpoch: 1,
   seq: 3,
   which: "end",
-  x: 96,
-  y: 58,
+  castSequence: 41,
+  viewportEpoch: null,
+  normalizedX: 0.25,
+  normalizedY: 0.5,
 } as const;
 
 const copy = {
@@ -120,6 +128,14 @@ describe("browser.screencast@2.8 touch gesture contract", () => {
       },
     },
     { name: "a drag of text", frame: { ...drag, target: "text" } },
+    ...[contextMenu, selection, drag].map((frame) => {
+      const {
+        viewportEpoch: _epoch,
+        documentRevision: _document,
+        ...unstamped
+      } = frame;
+      return { name: `a ${frame.kind} naming no view`, frame: unstamped };
+    }),
   ])("rejects $name", ({ frame }) => {
     expect(
       browserScreencastV28.serverFrameSchema.safeParse(frame).success,
@@ -127,7 +143,11 @@ describe("browser.screencast@2.8 touch gesture contract", () => {
   });
 
   it.each([
-    { name: "a handle drag", frame: handle },
+    { name: "a handle drag aimed at a painted frame", frame: handle },
+    {
+      name: "a handle drag aimed at a viewport epoch",
+      frame: { ...handle, castSequence: null, viewportEpoch: 5 },
+    },
     { name: "a menu action", frame: copy },
     { name: "a paste with its text", frame: paste },
   ])("accepts $name from a 2.8 viewer only", ({ frame }) => {
@@ -147,8 +167,30 @@ describe("browser.screencast@2.8 touch gesture contract", () => {
         hasBinaryPayload: false,
         seq: handle.seq,
         which: handle.which,
-        x: handle.x,
-        y: handle.y,
+        castSequence: handle.castSequence,
+        viewportEpoch: handle.viewportEpoch,
+        normalizedX: handle.normalizedX,
+        normalizedY: handle.normalizedY,
+      },
+    },
+    {
+      name: "a handle drag naming no view",
+      frame: { ...handle, castSequence: null },
+    },
+    {
+      name: "a handle drag naming both a frame and an epoch",
+      frame: { ...handle, viewportEpoch: 5 },
+    },
+    {
+      name: "a handle drag at a raw point",
+      frame: {
+        kind: handle.kind,
+        hasBinaryPayload: false,
+        armEpoch: handle.armEpoch,
+        seq: handle.seq,
+        which: handle.which,
+        x: 96,
+        y: 58,
       },
     },
   ])("rejects $name", ({ frame }) => {

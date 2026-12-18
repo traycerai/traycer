@@ -4013,9 +4013,18 @@ export const browserScreencastServerFrameV27Schema = lazySchema(() =>
   z.discriminatedUnion("kind", browserScreencastV27ServerSchemas()),
 );
 
-// Every rect and point of the 2.8 touch frames, both ways, is in tile
-// coordinates: the page's (position - visual viewport offset) x page scale,
-// the space the viewer paints the frame in.
+// The page view a 2.8 touch frame describes: the viewport epoch whose geometry
+// its rects and points are measured in, and the document it read them from
+// (`textFocus.documentRevision`'s counter). A viewer drops a frame naming a
+// view or document it no longer shows, as the host refuses input aimed at one.
+// Rects and points are viewport DIP, the page's (position - visual viewport
+// offset) x page scale; the viewer applies its own paint scale, as it does to
+// field rects.
+const browserScreencastTouchViewFields = {
+  viewportEpoch: lazySchema(() => z.number().int().nonnegative()),
+  documentRevision: lazySchema(() => z.number().int().nonnegative()),
+};
+
 export const browserScreencastServerFrameSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     ...browserScreencastV27ServerSchemas(),
@@ -4026,6 +4035,7 @@ export const browserScreencastServerFrameSchema = lazySchema(() =>
         // `src` on an image.
         kind: z.literal("touchContextMenu"),
         ...textFrameFields,
+        ...browserScreencastTouchViewFields,
         target: z.enum(["link", "image", "text", "editable"]),
         href: z.string().nullable(),
         linkText: z.string().nullable(),
@@ -4040,6 +4050,7 @@ export const browserScreencastServerFrameSchema = lazySchema(() =>
         // `null` clears the handles.
         kind: z.literal("touchSelection"),
         ...textFrameFields,
+        ...browserScreencastTouchViewFields,
         selection: z
           .object({
             start: browserFieldRectSchema,
@@ -4056,6 +4067,7 @@ export const browserScreencastServerFrameSchema = lazySchema(() =>
         // its context menu opened; (`x`, `y`) is the finger.
         kind: z.literal("touchDrag"),
         ...textFrameFields,
+        ...browserScreencastTouchViewFields,
         phase: z.enum(["start", "move", "end"]),
         target: z.enum(["link", "image"]),
         label: z.string().nullable(),
@@ -4544,16 +4556,30 @@ export const browserScreencastClientFrameSchema = lazySchema(() =>
     ...browserScreencastV26ClientSchemas(),
     z
       .object({
-        // The finger moving one selection handle, at (`x`, `y`) in tile
-        // coordinates; the host moves that end of the page's selection there.
+        // The finger moving one selection handle; the host moves that end of
+        // the page's selection there. The point is aimed as a pointer frame's
+        // is: normalized against the painted frame (`castSequence`) or the
+        // viewport epoch (`viewportEpoch`), exactly one of them, so the host
+        // maps it through that view's geometry and refuses it once the page
+        // has left that view.
         kind: z.literal("touchSelectionHandle"),
         ...textFrameFields,
         ...browserScreencastControlIdentitySchema,
         which: z.enum(["start", "end"]),
-        x: z.number(),
-        y: z.number(),
+        castSequence: z.number().int().nonnegative().nullable(),
+        viewportEpoch: z.number().int().nonnegative().nullable(),
+        normalizedX: z.number(),
+        normalizedY: z.number(),
       })
-      .strict(),
+      .strict()
+      .refine(
+        (frame) =>
+          (frame.castSequence === null) !== (frame.viewportEpoch === null),
+        {
+          path: ["castSequence"],
+          message: "A handle names exactly one view: a frame or an epoch.",
+        },
+      ),
     z
       .object({
         // A press on the touch menu or selection bar. Only `paste` carries

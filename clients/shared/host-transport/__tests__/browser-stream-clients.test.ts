@@ -787,6 +787,8 @@ describe("BrowserScreencastStreamClient", () => {
       const selection = {
         kind: "touchSelection",
         hasBinaryPayload: false,
+        viewportEpoch: 4,
+        documentRevision: 1,
         selection: {
           start: { x: 10, y: 20, width: 2, height: 16 },
           end: { x: 90, y: 20, width: 2, height: 16 },
@@ -804,8 +806,10 @@ describe("BrowserScreencastStreamClient", () => {
         armEpoch: 1,
         seq: 2,
         which: "start",
-        x: 10,
-        y: 36,
+        castSequence: null,
+        viewportEpoch: 4,
+        normalizedX: 0.1,
+        normalizedY: 0.3,
       } as const;
       const paste = {
         kind: "touchMenuAction",
