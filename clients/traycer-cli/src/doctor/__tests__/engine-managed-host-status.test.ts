@@ -5,6 +5,10 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LocalGrantRpcSocket } from "../../../../shared/host-transport/__tests__/local-team-grant-test-support";
 import type { IWebSocketFactory } from "../../../../shared/host-transport/ws-factory";
+// Loads the doctor's module graph while this file is collected, outside every
+// test's time budget: on a cold machine that first load alone outlasts it.
+// Each test still evaluates its own copy after `vi.resetModules()`.
+import "../engine";
 
 // `traycer doctor` on a managed machine (a sandbox) asks the host for
 // `host.status` through the managed door. A status check the host never
@@ -211,5 +215,5 @@ describe("runDoctor on a managed machine whose host.status answer is lost", () =
       details: { rpcCode: "E_HOST_REQUEST_OUTCOME_UNKNOWN" },
     });
     expect(hostStatusFrames()).toBe(1);
-  }, 30_000);
+  });
 });
