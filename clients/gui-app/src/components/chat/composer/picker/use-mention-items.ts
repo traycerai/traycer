@@ -114,8 +114,7 @@ export interface UseMentionItemsParams {
   readonly currentEpicId: string | null;
   /**
    * The chat this composer writes to, or `null` where there is none yet (a
-   * new task or conversation). Its own bot, and the chat itself, are not
-   * offered under Bots or Threads.
+   * new task or conversation). The chat itself is not offered.
    */
   readonly currentChatId: string | null;
 }
@@ -403,6 +402,7 @@ export function useMentionItems(params: UseMentionItemsParams): void {
       currentEpicId,
       botEntries: EMPTY_CHAT_ENTRIES,
       threadEntries: EMPTY_CHAT_ENTRIES,
+      botThreadEntries: EMPTY_CHAT_ENTRIES,
       unlistedChatEntries: EMPTY_CHAT_ENTRIES,
       workerEntries: EMPTY_CHAT_ENTRIES,
       terminalEntries: EMPTY_TERMINAL_ENTRIES,
@@ -425,6 +425,7 @@ export function useMentionItems(params: UseMentionItemsParams): void {
       currentEpicId,
       botEntries: EMPTY_CHAT_ENTRIES,
       threadEntries: EMPTY_CHAT_ENTRIES,
+      botThreadEntries: EMPTY_CHAT_ENTRIES,
       unlistedChatEntries: EMPTY_CHAT_ENTRIES,
       workerEntries: EMPTY_CHAT_ENTRIES,
       terminalEntries: EMPTY_TERMINAL_ENTRIES,
@@ -570,6 +571,7 @@ export function useMentionItems(params: UseMentionItemsParams): void {
       currentEpicId,
       botEntries: taskBotEntries.bots,
       threadEntries: taskBotEntries.threads,
+      botThreadEntries: taskBotEntries.botThreads,
       unlistedChatEntries: taskBotEntries.unlisted,
       workerEntries: taskBotEntries.workers,
       terminalEntries: epicTerminalEntries,
