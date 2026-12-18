@@ -25,11 +25,11 @@ import {
   type WaitingChange,
 } from "@/lib/skill-store/skill-store-answers";
 import {
-  FROZEN_LOCK_TOOLTIP,
   WAITING_FOR_AN_ADMIN,
   authorIsAgent,
   authorName,
   authorWhere,
+  frozenLockTooltip,
   reachesWholeEnvironment,
   requestWords,
 } from "@/lib/skill-store/skill-store-words";
@@ -391,9 +391,9 @@ function SkillListEntry(props: {
         >
           {row.name}
         </span>
-        {row.frozen ? (
+        {row.mode === "frozen" ? (
           <TooltipWrapper
-            label={FROZEN_LOCK_TOOLTIP}
+            label={frozenLockTooltip(row.owner.kind === "user")}
             side="top"
             sideOffset={undefined}
             align="center"
@@ -413,13 +413,24 @@ function SkillListEntry(props: {
         {row.notInUse === null ? null : (
           <NotInUse row={row} usedInstead={row.notInUse.usedInstead} />
         )}
-        {row.builtIn === null ? null : (
+        {row.source === null ? null : (
           <>
-            <TextChip text="Built-in" tooltip="Shipped with the app." />
-            {row.builtIn.customized ? (
+            {row.source.kind === "built_in" ? (
+              <TextChip text="Built-in" tooltip="Shipped with the app." />
+            ) : (
+              <TextChip
+                text={`From ${row.source.label}`}
+                tooltip={`Imported from ${row.source.label}.`}
+              />
+            )}
+            {row.customized ? (
               <TextChip
                 text="Customized"
-                tooltip="This environment has its own version. Traycer's updates wait for approval."
+                tooltip={
+                  row.source.kind === "built_in"
+                    ? "This environment has its own version. Traycer's updates wait for approval."
+                    : `Updates from ${row.source.label} wait for approval.`
+                }
               />
             ) : null}
           </>

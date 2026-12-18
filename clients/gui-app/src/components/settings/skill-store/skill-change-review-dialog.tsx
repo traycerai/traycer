@@ -60,6 +60,7 @@ import {
   READ_CHANGE_FAILED,
   REVIEW_DIFF_HEADINGS,
   SELF_EVOLVING,
+  acceptingFollowsNotice,
   alreadyInUseLine,
   alreadyRemovedLine,
   changeFrom,
@@ -297,11 +298,18 @@ function ChangeReview(props: {
   }
   // A re-read that fails replaces the comparison drawn before it.
   const shown = drawnPair === pair && versions.kind === "read";
+  // An uncustomized Frozen built-in has no local edits, so Traycer's update is
+  // a simple two-choice review (Decline / Accept) without TraycerCompare or
+  // Merge with an agent.
+  const customizedSourceUpdate =
+    props.change.by.traycer && props.skill.inUse !== null;
   let headings = REVIEW_DIFF_HEADINGS;
   if (props.change.by.traycer) {
-    headings = traycerChanges
-      ? { before: "Before", after: "Now" }
-      : { before: "Yours", after: "Traycer's" };
+    headings = customizedSourceUpdate
+      ? traycerChanges
+        ? { before: "Before", after: "Now" }
+        : { before: "Yours", after: "Traycer's" }
+      : { before: "Now", after: "Traycer's" };
   }
   return (
     <>
@@ -313,7 +321,7 @@ function ChangeReview(props: {
         />
       </div>
       <div className="flex min-h-0 flex-1 flex-col px-4 pb-4">
-        {props.change.by.traycer && props.skill.builtIn !== null ? (
+        {customizedSourceUpdate && props.skill.builtIn !== null ? (
           <TraycerCompare
             traycerChanges={traycerChanges}
             onChange={(next) => {
@@ -440,6 +448,13 @@ function ChangeSummary(props: {
             !movesOnly(props.compared)
           }
           restores={props.compared?.restores === true}
+          movesFollowsToFrozen={
+            props.skill.mode === "follows" &&
+            !props.change.by.traycer &&
+            props.change.changes.text &&
+            !props.change.gone
+          }
+          personal={props.skill.owner.kind === "user"}
         />
       ) : null}
     </>
@@ -533,6 +548,8 @@ function NewSkillReview(props: {
             otherCount={props.skill.waiting.length - 1}
             inUseWhereMade={!props.skill.frozen}
             restores={false}
+            movesFollowsToFrozen={false}
+            personal={props.skill.owner.kind === "user"}
           />
         ) : null}
         <div className="flex flex-wrap items-center gap-x-4 gap-y-2 pt-2">
@@ -601,6 +618,9 @@ function DecisionNotes(props: {
   readonly inUseWhereMade: boolean;
   /** Accepting it brings back a skill that was removed. */
   readonly restores: boolean;
+  /** Accepting a text change on a Follows skill moves it to Frozen. */
+  readonly movesFollowsToFrozen: boolean;
+  readonly personal: boolean;
 }): ReactNode {
   return (
     <>
@@ -618,6 +638,11 @@ function DecisionNotes(props: {
       ) : null}
       {props.restores ? (
         <p className="text-muted-foreground">{ACCEPTING_RESTORES}</p>
+      ) : null}
+      {props.movesFollowsToFrozen ? (
+        <p className="text-muted-foreground">
+          {acceptingFollowsNotice(props.personal)}
+        </p>
       ) : null}
     </>
   );
@@ -664,10 +689,12 @@ function ReviewerFooter(props: {
     });
   };
   const pending = settle.isPending ? settle.variables.choice : null;
+  const threeWaySourceUpdate =
+    props.change.by.traycer && props.skill.inUse !== null;
   return (
     <DialogFooter className="flex-row justify-end">
       <TooltipWrapper
-        label={props.change.by.traycer ? "Keeps yours." : null}
+        label={threeWaySourceUpdate ? "Keeps yours." : null}
         side="top"
         sideOffset={undefined}
         align="center"
@@ -679,10 +706,10 @@ function ReviewerFooter(props: {
           onClick={() => choose({ choice: "decline" })}
         >
           {pending === "decline" ? <MutedAgentSpinner /> : null}
-          {props.change.by.traycer ? "Keep yours" : "Decline"}
+          {threeWaySourceUpdate ? "Keep yours" : "Decline"}
         </Button>
       </TooltipWrapper>
-      {props.change.by.traycer ? (
+      {threeWaySourceUpdate ? (
         <MergeWithAgent
           request={mergeRequest(props.skill, props.change)}
           disabled={unavailable}
@@ -691,7 +718,7 @@ function ReviewerFooter(props: {
       ) : null}
       <TooltipWrapper
         label={
-          props.change.by.traycer ? "Replaces yours with Traycer's." : null
+          threeWaySourceUpdate ? "Replaces yours with Traycer's." : null
         }
         side="top"
         sideOffset={undefined}
@@ -709,7 +736,7 @@ function ReviewerFooter(props: {
           }
         >
           {pending === "accept" ? <MutedAgentSpinner /> : null}
-          {props.change.by.traycer ? "Take Traycer's" : "Accept"}
+          {threeWaySourceUpdate ? "Take Traycer's" : "Accept"}
         </Button>
       </TooltipWrapper>
     </DialogFooter>

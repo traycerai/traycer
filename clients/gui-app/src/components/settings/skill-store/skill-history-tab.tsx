@@ -4,6 +4,13 @@ import { TeamReadFailed } from "@/components/settings/environment/team-read-fail
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useOpenSkillSaveInChat } from "@/hooks/skill-store/use-open-skill-save-in-chat";
 import { useSkillHistoryQuery } from "@/hooks/skill-store/use-skill-store-reads";
@@ -19,8 +26,10 @@ import {
   HISTORY_DIFF_HEADINGS,
   HISTORY_EVENTS,
   READ_SKILL_FAILED,
+  RESTORE_MOVES_TO_FROZEN_TITLE,
   UNAVAILABLE_WHILE_WAITING,
   derivedFromLine,
+  restoreMovesToFrozenDescription,
 } from "./skill-dialog-words";
 import type {
   ListedSkill,
@@ -68,6 +77,9 @@ export function SkillHistoryTab(props: {
               skill: changeable,
               available: props.canRestore,
               waiting: skill.waiting.length > 0,
+              confirmMovesToFrozen: skill.mode === "follows" && skill.reviewer,
+              personal: skill.owner.kind === "user",
+              markerVersion: skill.builtIn?.settled ?? null,
               onRestored: (restored) => {
                 if (skill.builtIn?.settled === restored) props.onClose();
                 else props.onRestoredChange?.(restored);
@@ -87,6 +99,9 @@ type RestoreTarget = {
   readonly skill: ChangeableSkill;
   readonly available: boolean;
   readonly waiting: boolean;
+  readonly confirmMovesToFrozen: boolean;
+  readonly personal: boolean;
+  readonly markerVersion: string | null;
   readonly onRestored: (version: string) => void;
 };
 
@@ -325,6 +340,11 @@ function ChosenEntry(props: {
             version={entry.version}
             available={props.restore.available}
             waiting={props.restore.waiting}
+            confirmMovesToFrozen={
+              props.restore.confirmMovesToFrozen &&
+              entry.version !== props.restore.markerVersion
+            }
+            personal={props.restore.personal}
             onRestored={props.restore.onRestored}
           />
         )
@@ -381,35 +401,91 @@ function RestoreThisVersion(props: {
   readonly version: string;
   readonly available: boolean;
   readonly waiting: boolean;
+  readonly confirmMovesToFrozen: boolean;
+  readonly personal: boolean;
   readonly onRestored: (version: string) => void;
 }): ReactNode {
+  const [confirming, setConfirming] = useState(false);
   const restore = useSkillRestore(props.environmentId, props.skill, (request) =>
     props.onRestored(request.version),
   );
   const writing = useSkillWriteOnItsWay(props.skill.skillId);
   const reason = props.waiting ? UNAVAILABLE_WHILE_WAITING : null;
+  const runRestore = (): void => {
+    if (!props.available || props.waiting) return;
+    restore.mutate(
+      { base: props.skill.base, version: props.version },
+      { onSettled: () => setConfirming(false) },
+    );
+  };
   return (
-    <TooltipWrapper
-      label={reason}
-      side="top"
-      sideOffset={undefined}
-      align="end"
-    >
-      <Button
-        type="button"
-        variant="outline"
-        size="sm"
-        disabled={!props.waiting && (writing || !props.available)}
-        {...unavailableAria(reason)}
-        className="aria-disabled:opacity-50"
-        onClick={() => {
-          if (props.available && !props.waiting)
-            restore.mutate({ base: props.skill.base, version: props.version });
-        }}
+    <>
+      <TooltipWrapper
+        label={reason}
+        side="top"
+        sideOffset={undefined}
+        align="end"
       >
-        {restore.isPending ? <MutedAgentSpinner /> : null}
-        Restore this version
-      </Button>
-    </TooltipWrapper>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          disabled={!props.waiting && (writing || !props.available)}
+          {...unavailableAria(reason)}
+          className="aria-disabled:opacity-50"
+          onClick={() => {
+            if (!props.available || props.waiting) return;
+            if (props.confirmMovesToFrozen) setConfirming(true);
+            else runRestore();
+          }}
+        >
+          {restore.isPending ? <MutedAgentSpinner /> : null}
+          Restore this version
+        </Button>
+      </TooltipWrapper>
+      {confirming ? (
+        <Dialog
+          open
+          onOpenChange={(open) => {
+            if (!open && !restore.isPending) setConfirming(false);
+          }}
+        >
+          <DialogContent
+            layout="banded"
+            showCloseButton={false}
+            className="flex w-[min(92vw,28rem)] flex-col sm:max-w-md"
+          >
+            <div className="flex flex-col gap-1.5 p-5">
+              <DialogTitle className="wrap-anywhere">
+                {RESTORE_MOVES_TO_FROZEN_TITLE}
+              </DialogTitle>
+              <DialogDescription className="wrap-anywhere">
+                {restoreMovesToFrozenDescription(props.personal)}
+              </DialogDescription>
+            </div>
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="outline"
+                size="default-touch"
+                disabled={restore.isPending}
+                onClick={() => setConfirming(false)}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                size="default-touch"
+                disabled={restore.isPending}
+                onClick={runRestore}
+              >
+                {restore.isPending ? <MutedAgentSpinner /> : null}
+                Restore
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      ) : null}
+    </>
   );
 }

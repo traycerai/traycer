@@ -2,13 +2,16 @@ import type { QueryState } from "@tanstack/react-query";
 import { collapseToSingleLine } from "@/lib/text/format-single-line";
 import {
   builtInIdOf,
+  skillSourceOf,
   type Author,
   type DeletedSkill,
   type ListedSkill,
   type SkillInUse,
   type SkillList,
+  type SkillMode,
   type SkillOwner,
   type SkillPlace,
+  type SkillSource,
   type WaitingChange,
 } from "@/lib/skill-store/skill-store-answers";
 import type { TaskOrBotPlace } from "@/lib/skill-store/skill-store-words";
@@ -136,7 +139,11 @@ export interface ListRow {
     readonly id: string;
     readonly customized: boolean;
   } | null;
-  readonly frozen: boolean;
+  /** Where a sourced skill receives updates from (built-in or imported repo), or null. */
+  readonly source: SkillSource | null;
+  /** Whether a sourced skill carries local text edits here. */
+  readonly customized: boolean;
+  readonly mode: SkillMode;
   readonly waiting: readonly WaitingChange[];
   /** Who made the text in use, and when; null for Traycer's text as the app ships it. */
   readonly lastChange: {
@@ -193,13 +200,18 @@ export function listRows(
     const id = builtInIdOf(skill.builtIn);
     if (removedBuiltIns.has(id)) continue;
     const app = shippedById.get(id);
-    if (app === undefined && skill.waiting.length === 0) continue;
+    if (
+      app === undefined &&
+      skill.waiting.length === 0 &&
+      skill.mode !== "frozen"
+    )
+      continue;
     const { name } = skill.builtIn;
     rows.push({
       ...asShipped({ id, name }, app?.description ?? "", skill.owner),
       skill,
       places: nonEmpty(skill.builtIn.places) ?? WHOLE_ENVIRONMENT,
-      frozen: skill.frozen,
+      mode: skill.mode,
       waiting: skill.waiting,
       notInUse: notInUse(skill, skills),
       opens: followingOpens(skill, name),
@@ -285,6 +297,7 @@ function rowInUse(
   inUse: SkillInUse,
   skills: readonly ListedSkill[],
 ): ListRow {
+  const source = skillSourceOf(skill);
   return {
     key: skill.skillId,
     skill,
@@ -297,7 +310,9 @@ function rowInUse(
       skill.builtIn === null
         ? null
         : { id: builtInIdOf(skill.builtIn), customized: true },
-    frozen: skill.frozen,
+    source,
+    customized: source !== null,
+    mode: skill.mode,
     waiting: skill.waiting,
     lastChange: { by: inUse.by, at: inUse.changedAt },
     notInUse: notInUse(skill, skills),
@@ -316,7 +331,7 @@ function notInUse(
   };
 }
 
-/** A built-in as the app ships it: frozen, applying to the whole environment, nothing waiting. */
+/** A built-in as the app ships it: Follows Traycer, applying to the whole environment, nothing waiting. */
 function asShipped(
   builtIn: { readonly id: string; readonly name: string },
   description: string,
@@ -331,7 +346,9 @@ function asShipped(
     places: WHOLE_ENVIRONMENT,
     owner,
     builtIn: { id, customized: false },
-    frozen: true,
+    source: { kind: "built_in" },
+    customized: false,
+    mode: "follows",
     waiting: [],
     lastChange: null,
     notInUse: null,
@@ -506,7 +523,9 @@ function levelForAgent(
 ): number {
   const appFolder =
     row.skill === null ||
-    (row.builtIn?.customized === false && givenAsAppFolder(row.places));
+    (row.builtIn?.customized === false &&
+      row.mode !== "frozen" &&
+      givenAsAppFolder(row.places));
   if (appFolder) return APP_FOLDER_LEVEL;
   return Math.min(
     ...row.places.map((place) => {
