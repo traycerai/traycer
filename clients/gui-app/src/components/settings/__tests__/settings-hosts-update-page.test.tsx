@@ -20,8 +20,9 @@ import {
   recordAnsweredDesiredVersion,
 } from "@/hooks/environment/answered-desired-versions";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
-import { hostQueryKeys } from "@/lib/query-keys";
+import { hostQueryKeys, sandboxQueryKeys } from "@/lib/query-keys";
 import {
+  answerUpdateInstall,
   registerSweepHarness,
   renderSection,
   sweepHarness,
@@ -178,14 +179,29 @@ interface HeldRead {
  */
 class InventoryServer {
   readonly desired = new Map<string, string>();
-  private readonly hosts: readonly InventoryHost[];
+  private hosts: readonly InventoryHost[];
+  private readonly latest: string;
   private readonly holds: Array<{
     readonly sent: () => void;
     readonly released: Promise<void>;
   }> = [];
 
-  constructor(hosts: readonly InventoryHost[]) {
+  constructor(hosts: readonly InventoryHost[], latest: string) {
     this.hosts = hosts;
+    this.latest = latest;
+  }
+
+  current(): readonly InventoryHost[] {
+    return this.hosts;
+  }
+
+  /** The sandbox starts: every read sent from now on lists it awake. */
+  wake(hostId: string): void {
+    this.hosts = this.hosts.map((host) =>
+      host.hostId === hostId
+        ? { ...host, online: true, sandboxState: "awake" }
+        : host,
+    );
   }
 
   holdNext(): HeldRead {
@@ -224,7 +240,7 @@ class InventoryServer {
       updatesExternallyManaged: host.automation,
       sandboxState: host.sandboxState,
       overrideCount: 0,
-      latestAvailableVersion: LATEST,
+      latestAvailableVersion: this.latest,
     }));
   }
 }
@@ -253,11 +269,15 @@ interface Venue {
   readonly policyWrites: string[];
   /** Sandbox ids written through the team sandbox route. */
   readonly teamRouteWrites: string[];
+  /** For each write, the `host.update.install` requests already sent. */
+  readonly installsBeforeWrite: Map<string, number>;
+  /** Holds this host's next policy write unanswered until released. */
+  readonly holdWrite: (hostId: string) => () => void;
 }
 
-function serveHosts(hosts: readonly InventoryHost[]): Venue {
+function serveHosts(hosts: readonly InventoryHost[], latest: string): Venue {
   const harness = sweepHarness();
-  const server = new InventoryServer(hosts);
+  const server = new InventoryServer(hosts, latest);
   harness.cloudResponses.set(
     `GET /api/v3/environments/${PERSONAL_ENVIRONMENT_ID}/hosts`,
     () => server.answer(),
@@ -265,21 +285,28 @@ function serveHosts(hosts: readonly InventoryHost[]): Venue {
   harness.auth.listSandboxes = () =>
     Promise.resolve({
       kind: "ok",
-      response: { sandboxes: sandboxRows(hosts) },
+      response: { sandboxes: sandboxRows(server.current()) },
     });
   const policyWrites: string[] = [];
   const teamRouteWrites: string[] = [];
+  const installsBeforeWrite = new Map<string, number>();
+  const heldWrites = new Map<string, Promise<void>>();
   vi.spyOn(harness.auth, "updateHostVersionPolicy").mockImplementation(
-    (hostId, input) => {
+    async (hostId, input) => {
+      installsBeforeWrite.set(
+        hostId,
+        hostIdsOf(harness, "host.update.install").length,
+      );
       const version = input.desiredVersion ?? null;
-      if (version !== null) {
-        server.desired.set(hostId, version);
-        policyWrites.push(`${hostId}:${version}`);
-      }
-      return Promise.resolve({
+      if (version !== null) policyWrites.push(`${hostId}:${version}`);
+      const held = heldWrites.get(hostId);
+      heldWrites.delete(hostId);
+      if (held !== undefined) await held;
+      if (version !== null) server.desired.set(hostId, version);
+      return {
         kind: "ok",
         result: { hostId, updatePolicy: "manual", desiredVersion: version },
-      });
+      };
     },
   );
   vi.spyOn(harness.auth, "updateSandboxVersionPolicy").mockImplementation(
@@ -288,7 +315,18 @@ function serveHosts(hosts: readonly InventoryHost[]): Venue {
       return Promise.resolve({ kind: "unauthorized" });
     },
   );
-  return { harness, server, policyWrites, teamRouteWrites };
+  return {
+    harness,
+    server,
+    policyWrites,
+    teamRouteWrites,
+    installsBeforeWrite,
+    holdWrite: (hostId) => {
+      const gate = Promise.withResolvers<void>();
+      heldWrites.set(hostId, gate.promise);
+      return gate.resolve;
+    },
+  };
 }
 
 function isHostList(queryKey: readonly unknown[]): boolean {
@@ -328,6 +366,80 @@ function batchButton(): HTMLElement | null {
   return screen.queryByTestId("hosts-update-batch-button");
 }
 
+/** Host-list and sandbox-list reads sent now; resolves once both answered. */
+async function readLists(client: QueryClient): Promise<void> {
+  await Promise.all([
+    readHostList(client),
+    client.refetchQueries({ queryKey: sandboxQueryKeys.listAll() }),
+  ]);
+}
+
+/** Resolves when a request for `method` reaches any host. */
+function requestSent(harness: TeamPageHarness, method: string): Promise<void> {
+  return new Promise((resolve) => {
+    const unsubscribe = harness.messenger.subscribe((event) => {
+      if (event.kind !== "request" || event.method !== method) return;
+      unsubscribe();
+      resolve();
+    });
+  });
+}
+
+function openBatchDialog(): HTMLElement {
+  act(() => {
+    fireEvent.click(screen.getByTestId("hosts-update-batch-button"));
+  });
+  return screen.getByTestId("hosts-batch-update-dialog");
+}
+
+function targetRows(dialog: HTMLElement): Array<string | null> {
+  const targets = within(dialog).getByTestId("hosts-batch-update-targets");
+  return [...targets.querySelectorAll("li")].map((item) => item.textContent);
+}
+
+/** The release after Studio's, so Studio, online, is behind it. */
+const NEXT = LATEST.replace(/\d+$/, (patch) => String(Number(patch) + 1));
+const SPARE_ONE = "sandbox-spare-one";
+const SPARE_TWO = "sandbox-spare-two";
+
+function spare(hostId: string, hostName: string): InventoryHost {
+  return {
+    hostId,
+    hostName,
+    hostKind: "sandbox",
+    online: false,
+    appVersion: BEHIND,
+    sandboxState: "stopped",
+    automation: false,
+  };
+}
+
+/**
+ * Studio online and behind, one awake sandbox behind, and two stopped
+ * sandboxes that start later. Studio's install is accepted.
+ */
+function serveComputerFleet(): Venue {
+  const venue = serveHosts(
+    [
+      STUDIO,
+      ...SANDBOXES.filter((host) => host.hostId === AWAKE),
+      spare(SPARE_ONE, "spare-one"),
+      spare(SPARE_TWO, "spare-two"),
+    ],
+    NEXT,
+  );
+  answerUpdateInstall(() =>
+    Promise.resolve({ outcome: "accepted", attemptId: null }),
+  );
+  return venue;
+}
+
+async function startSpares(venue: Venue): Promise<void> {
+  venue.server.wake(SPARE_ONE);
+  venue.server.wake(SPARE_TWO);
+  await act(() => readLists(venue.harness.queryClient));
+}
+
 registerSweepHarness("phone");
 afterEach(() => {
   cleanup();
@@ -337,25 +449,18 @@ afterEach(() => {
 
 describe("Update N hosts on the Hosts page", () => {
   it("counts and names the awake and suspended sandboxes, writes only their version policy, and stays gone once the answer lands", async () => {
-    const { harness, server, policyWrites, teamRouteWrites } = serveHosts([
-      STUDIO,
-      ...SANDBOXES,
-    ]);
+    const { harness, server, policyWrites, teamRouteWrites } = serveHosts(
+      [STUDIO, ...SANDBOXES],
+      LATEST,
+    );
     await renderSection("host");
 
     const button = batchButton();
     expect(button?.textContent).toContain("Update 2 hosts");
-    act(() => {
-      fireEvent.click(screen.getByTestId("hosts-update-batch-button"));
-    });
-    const dialog = screen.getByTestId("hosts-batch-update-dialog");
+    const dialog = openBatchDialog();
     expect(dialog.textContent).toContain(`Update 2 hosts to Traycer ${LATEST}`);
     expect(dialog.textContent).not.toContain("when they resume");
-    const targets = within(dialog).getByTestId("hosts-batch-update-targets");
-    const names = [...targets.querySelectorAll("li")].map(
-      (item) => item.textContent,
-    );
-    expect(names).toEqual([
+    expect(targetRows(dialog)).toEqual([
       `awake-boxTraycer ${BEHIND} · Awake`,
       `resting-boxTraycer ${BEHIND} · Suspended · updates when it resumes`,
     ]);
@@ -385,19 +490,22 @@ describe("Update N hosts on the Hosts page", () => {
   });
 
   it("offers no batch button for a single host that can update", async () => {
-    serveHosts([
-      STUDIO,
-      ...SANDBOXES.map((host) =>
-        host.hostId === RESTING ? { ...host, appVersion: LATEST } : host,
-      ),
-    ]);
+    serveHosts(
+      [
+        STUDIO,
+        ...SANDBOXES.map((host) =>
+          host.hostId === RESTING ? { ...host, appVersion: LATEST } : host,
+        ),
+      ],
+      LATEST,
+    );
     await renderSection("host");
     expect(screen.getByTestId("hosts-add-host-button")).toBeTruthy();
     expect(batchButton()).toBeNull();
   });
 
   it("a host-list read sent before an update's answer does not bring the count back; one sent after it speaks", async () => {
-    const { harness, server } = serveHosts([STUDIO, ...SANDBOXES]);
+    const { harness, server } = serveHosts([STUDIO, ...SANDBOXES], LATEST);
     await renderSection("host");
     expect(batchButton()?.textContent).toContain("Update 2 hosts");
 
@@ -421,5 +529,99 @@ describe("Update N hosts on the Hosts page", () => {
     // authn never stored this answer, and a read sent after it says so.
     await act(() => readHostList(harness.queryClient));
     expect(batchButton()?.textContent).toContain("Update 2 hosts");
+  });
+
+  it("counts an online computer out in its update's answer turn, and a host-list read sent before the answer does not count it back", async () => {
+    const venue = serveComputerFleet();
+    const { harness, server } = venue;
+    await renderSection("host");
+    expect(batchButton()?.textContent).toContain("Update 2 hosts");
+    const dialog = openBatchDialog();
+
+    // Two sandboxes start behind the open dialog, so the page counts four.
+    await startSpares(venue);
+    expect(batchButton()?.textContent).toContain("Update 4 hosts");
+
+    const early = server.holdNext();
+    const earlyRead = readHostList(harness.queryClient);
+    await early.sent;
+    const releaseAwakeWrite = venue.holdWrite(AWAKE);
+    const installSent = requestSent(harness, "host.update.install");
+    const settled = batchSettled(harness.queryClient);
+    act(() => {
+      fireEvent.click(within(dialog).getByTestId("hosts-batch-update-confirm"));
+    });
+    // Studio's write is answered and its install is out; the sandbox's write is not.
+    await act(() => installSent);
+    expect(batchButton()?.textContent).toContain("Update 3 hosts");
+
+    early.release();
+    await act(() => earlyRead);
+    expect(batchButton()?.textContent).toContain("Update 3 hosts");
+
+    const afterAnswer = server.holdNext();
+    releaseAwakeWrite();
+    await act(() => settled);
+    await afterAnswer.sent;
+    expect(batchButton()?.textContent).toContain("Update 2 hosts");
+    afterAnswer.release();
+    await act(() => readHostList(harness.queryClient));
+    expect(batchButton()?.textContent).toContain("Update 2 hosts");
+  });
+
+  it("a second Update N hosts sends nothing for the computer whose install is in flight", async () => {
+    const venue = serveComputerFleet();
+    const { harness } = venue;
+    await renderSection("host");
+    const first = openBatchDialog();
+    const firstSettled = batchSettled(harness.queryClient);
+    act(() => {
+      fireEvent.click(within(first).getByTestId("hosts-batch-update-confirm"));
+    });
+    await act(() => firstSettled);
+
+    await startSpares(venue);
+    expect(batchButton()?.textContent).toContain("Update 2 hosts");
+    const second = openBatchDialog();
+    expect(targetRows(second)).toEqual([
+      `spare-oneTraycer ${BEHIND} · Awake`,
+      `spare-twoTraycer ${BEHIND} · Awake`,
+    ]);
+    const secondSettled = batchSettled(harness.queryClient);
+    act(() => {
+      fireEvent.click(within(second).getByTestId("hosts-batch-update-confirm"));
+    });
+    await act(() => secondSettled);
+
+    expect(
+      venue.policyWrites.filter((write) => write.startsWith(`${STUDIO_ID}:`)),
+    ).toEqual([`${STUDIO_ID}:${NEXT}`]);
+    expect(hostIdsOf(harness, "host.update.install")).toEqual([STUDIO_ID]);
+  });
+
+  it("installs on the online computer once, after its version-policy write is answered", async () => {
+    const venue = serveComputerFleet();
+    const { harness } = venue;
+    await renderSection("host");
+    const dialog = openBatchDialog();
+    expect(targetRows(dialog)).toEqual([
+      `StudioTraycer ${LATEST}`,
+      `awake-boxTraycer ${BEHIND} · Awake`,
+    ]);
+    const settled = batchSettled(harness.queryClient);
+    act(() => {
+      fireEvent.click(within(dialog).getByTestId("hosts-batch-update-confirm"));
+    });
+    await act(() => settled);
+
+    expect([...venue.policyWrites].sort()).toEqual([
+      `${STUDIO_ID}:${NEXT}`,
+      `${AWAKE}:${NEXT}`,
+    ]);
+    expect(venue.installsBeforeWrite.get(STUDIO_ID)).toBe(0);
+    expect(hostIdsOf(harness, "host.update.install")).toEqual([STUDIO_ID]);
+    expect(screen.getByTestId("hosts-batch-update-summary").textContent).toBe(
+      "2 updating",
+    );
   });
 });

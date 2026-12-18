@@ -197,19 +197,20 @@ async function updateSingleBatchTarget(
   if (target.kind === "sandbox") {
     return updateSandboxBatchTarget(binding, target, version, recordAnswer);
   }
-  const direct = await tryDirectOnlineComputerInstall(binding, target, version);
-  if (direct !== null) {
-    return direct;
-  }
+  // The answered write is what every later read shows, so it takes the
+  // computer out of the count; an online one also installs at once.
   try {
     await writeTargetVersionPolicy(binding, target, version);
-    recordAnswer(target.hostId, version);
-    return makeTargetResult(target, version, { kind: "queued-checkin" });
   } catch (err) {
     const detail =
       err instanceof Error ? err.message : "Couldn't update this host.";
     return makeTargetResult(target, version, { kind: "failed", detail });
   }
+  recordAnswer(target.hostId, version);
+  const direct = await tryDirectOnlineComputerInstall(binding, target, version);
+  return (
+    direct ?? makeTargetResult(target, version, { kind: "queued-checkin" })
+  );
 }
 
 export function useHostsBatchUpdateMutation(): UseMutationResult<

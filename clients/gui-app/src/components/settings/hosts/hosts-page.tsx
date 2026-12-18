@@ -485,6 +485,9 @@ function useHostsSelectionAndDetailScope(input: {
   useEffect(() => {
     if (inventory.isLocalPick || activeStillLocalRow !== null) return;
     if (candidateRows.length === 0) return;
+    // A saved computer that left this configuration keeps its choice, and the
+    // detail's "no longer here" notice, until the person forgets it.
+    if (scope.vanishedSelection !== null) return;
     const currentInCandidates =
       scope.hostId !== null &&
       candidateRows.some((row) => row.hostId === scope.hostId);

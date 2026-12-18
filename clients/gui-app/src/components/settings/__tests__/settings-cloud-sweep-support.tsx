@@ -28,6 +28,11 @@ import {
   recordNegotiatedHostManifest,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import {
+  HostRpcError,
+  type ResponseOfMethod,
+} from "@traycer-clients/shared/host-transport/host-messenger";
+import type { HostRpcRegistry } from "@/lib/host";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import type { ConnectionManifest } from "@traycer/protocol/framework/index";
 import { hostRpcRegistry } from "@traycer/protocol/host/index";
@@ -223,6 +228,24 @@ export function answerHostList(
   answer: () => Array<typeof STUDIO_HOST | typeof LAPTOP_HOST>,
 ): void {
   hostListAnswer = answer;
+}
+
+type UpdateInstallAnswer = ResponseOfMethod<
+  HostRpcRegistry,
+  "host.update.install"
+>;
+
+let updateInstallAnswer: (() => Promise<UpdateInstallAnswer>) | null = null;
+
+/**
+ * Answers `host.update.install` on every host for this case. Without it the
+ * method has no handler, as the mock answers any unregistered method. Reset
+ * with each case.
+ */
+export function answerUpdateInstall(
+  answer: () => Promise<UpdateInstallAnswer>,
+): void {
+  updateInstallAnswer = answer;
 }
 
 let personalEnvironmentListed = true;
@@ -574,6 +597,7 @@ export function registerSweepHarness(shell: WindowShell): void {
     expectedNullBoundReads = [];
     teamListed = false;
     hostListAnswer = null;
+    updateInstallAnswer = null;
     personalEnvironmentListed = true;
     harness = mountTeamPageOnPoolBuild(poolSource("owner"), {
       "environment.list": () => ({
@@ -714,6 +738,19 @@ export function registerSweepHarness(shell: WindowShell): void {
         nextCursor: null,
       }),
       "environment.host.list": () => ({ hosts: listedHosts() }),
+      "host.update.install": () => {
+        if (updateInstallAnswer === null) {
+          throw new HostRpcError({
+            code: "RPC_ERROR",
+            message:
+              "No mock handler registered for method 'host.update.install'",
+            requestId: "sweep-update-install",
+            method: "host.update.install",
+            fatalDetails: null,
+          });
+        }
+        return updateInstallAnswer();
+      },
     });
     harness.auth.listSandboxes = () =>
       Promise.resolve({ kind: "ok", response: { sandboxes: [] } });
