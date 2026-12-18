@@ -357,17 +357,18 @@ export function TaskList(props: {
   // Below the width a task draws its column at (`EpicSurface`), its panel is
   // the phone's drawer, which opens on the task's bots, whichever view it
   // showed last: in the phone's own drawer, and in a narrow desktop window
-  // that keeps its menu row and so this list. The desktop column comes back
-  // on the panel it had open.
+  // that keeps its menu row and so this list. Only there does the selected
+  // row carry a toggle: where the column is drawn, its own rail and the left
+  // panel's shortcut open and shut it.
   const columnDrawn = !useIsMobileViewport() && !inDrawer;
   const onTogglePanel = useCallback(() => {
     if (activeTabId === null) return;
-    if (!columnDrawn && !panelShown && activeEpicId !== null) {
+    if (!panelShown && activeEpicId !== null) {
       showTaskPanel(activeEpicId, "bots", null);
       return;
     }
     useLeftPanelStore.getState().toggleMainCollapsed(activeTabId);
-  }, [activeEpicId, activeTabId, columnDrawn, panelShown]);
+  }, [activeEpicId, activeTabId, panelShown]);
   const handlers = useSideStripHandlers(controller);
   const [listNode, setListNode] = useState<HTMLDivElement | null>(null);
   const setScrollerNode = useStripScroller({
@@ -403,7 +404,7 @@ export function TaskList(props: {
     pinnedEntryById,
     onUnpinClosedRow,
     panelExpanded: activeTabId !== null && panelShown,
-    onTogglePanel: activeTabId === null ? null : onTogglePanel,
+    onTogglePanel: activeTabId === null || columnDrawn ? null : onTogglePanel,
     draggedItemId,
     peopleMarkedIds,
     allPeopleMarkedIds,

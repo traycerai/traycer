@@ -5078,23 +5078,17 @@ describe("<SideTabStrip />", () => {
       return screen.getByTestId("task-row-panel-toggle");
     }
 
-    it("on the desktop only collapses and expands the column, keeping the panel the person had open", async () => {
+    it("on the wide desktop leaves the selected row without a panel toggle", async () => {
       selectAlphaWithArtifactsOpen();
       await renderStrip("/elsewhere", LEFT_STRIP);
 
-      fireEvent.click(panelToggle());
-      expect(useLeftPanelStore.getState().isMainCollapsed("e-alpha")).toBe(
-        true,
+      const selected = document.querySelector(
+        '[data-task-list-row="e-alpha"][data-selected]',
       );
-      fireEvent.click(panelToggle());
-
-      expect(useLeftPanelStore.getState().isMainCollapsed("e-alpha")).toBe(
-        false,
-      );
-      expect(useLeftPanelStore.getState().activePanelIdByTabId["e-alpha"]).toBe(
-        "artifacts",
-      );
-      expect(useMobileTaskPanelStore.getState().openTabId).toBeNull();
+      expect(selected).not.toBeNull();
+      expect(
+        selected?.querySelector('[data-testid="task-row-panel-toggle"]'),
+      ).toBeNull();
     });
 
     it("in the phone's drawer opens the task on its bots instead of toggling", async () => {
@@ -5518,6 +5512,7 @@ describe("<SideTabStrip />", () => {
       ])(
         "recovers a focused panel toggle in $sections after a same-count selection switch",
         async ({ multiple, recoverySelector }) => {
+          phone.viewport = true;
           if (multiple) {
             useSideTabStripStore.setState({ groupBy: "environment" });
           }
@@ -5584,6 +5579,7 @@ describe("<SideTabStrip />", () => {
             expect(geometry.scrolled()).toBe(100);
             expect(document.activeElement).toBe(recoveryControl);
           } finally {
+            phone.viewport = false;
             document.removeEventListener("focusin", onFocus);
             geometry.restore();
             DeliverableResizeObserver.instances.clear();
