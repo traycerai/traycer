@@ -116,11 +116,16 @@ it("keeps a Send that joined a Pool Create's wake when another window clears loc
   );
   expect(pool).not.toBeNull();
   await vi.advanceTimersByTimeAsync(0);
-  // A Send on the same sandbox joins that wake.
+  // The Pool's wake is observing: it read the list and sent its request.
+  expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(1);
+  expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
+  // A Send on the same sandbox joins that wake: no read or request of its own.
   const live = getHostBindingSnapshot();
   if (live === null) throw new Error("Expected a host binding");
   const send = startSandboxWake(queryClient, live, HOST_ID, "send");
   await vi.advanceTimersByTimeAsync(0);
+  expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(1);
+  expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
 
   await clearing.service.clear({ requestId: "clear" });
   expect(accountWriteLifetimeCurrent(lifetime)).toBe(false);
