@@ -454,3 +454,42 @@ describe("a carried write against the pin's first answer", () => {
     expect(drawnOnPin(rig)).toBe("Three");
   });
 });
+
+describe("the pin's first answer for a chain", () => {
+  it("is the pin's value as the first write began, though the pin shows the write before the queue names it", () => {
+    const rig = openRig("base");
+    const start = rig.overlay.begin(renameTo("A"));
+    if (start === null) throw new Error("the overlay refused the write");
+    pinShows(rig, "A", 1);
+    start.stamp("c1");
+    rig.settle();
+    commit(rig, "A", "c1");
+
+    stampRename(rig, "AB", "c2");
+    commit(rig, "AB", "c2");
+
+    expect(rig.overlay.writes().overlay.size).toBe(2);
+    expect(drawnOnPin(rig)).toBe("AB");
+    expect(drawnOnLevelRow(rig, "A")).toBe("AB");
+  });
+
+  it("is never taken from a chain a replacement emptied: the new artifact's first answer is its own", () => {
+    const rig = openRig("base");
+    stampRename(rig, "W", "c1");
+    // The id is replaced by a later artifact, which drops c1 and empties the chain.
+    pinShows(rig, "X", 2);
+    expect(rig.overlay.writes().overlay.size).toBe(0);
+    pinShows(rig, "Y", 2);
+
+    stampRename(rig, "Z", "c2");
+    commit(rig, "Z", "c2");
+    stampRename(rig, "Y", "c3");
+    commit(rig, "Y", "c3");
+    stampRename(rig, "Q", "c4");
+
+    pinShows(rig, "Z", 2);
+
+    expect(rig.overlay.writes().overlay.size).toBe(3);
+    expect(drawnOnPin(rig)).toBe("Q");
+  });
+});

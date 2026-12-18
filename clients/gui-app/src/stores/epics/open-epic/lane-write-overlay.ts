@@ -612,6 +612,8 @@ export function createLaneWriteOverlay(
     const pinned = records.pinnedRow(artifactId);
     if (pinned === null) return false;
     const replaced = dropReplaced(key, pinned);
+    // Emptied, it has nothing to judge, and no first answer to keep.
+    if (chainOf(key).length === 0) return replaced;
     const kind = mutationKindOf(first.intent);
     const sighting: PinSighting = {
       key,
@@ -676,9 +678,10 @@ export function createLaneWriteOverlay(
   /**
    * The value the chain's pin first answered for the artifact it names now,
    * kept until the chain empties: what it showed before any echo, whatever
-   * the writes' baselines say. A write made here is judged first as it is
-   * stamped, before it can reach the pin; a carried one may already show on
-   * that answer, and is then never echoed from it.
+   * the writes' baselines say. A chain begun here takes the pin's live
+   * answer as its first write began (`seedAnswer`); else the first answer
+   * judged. A carried write may already show on that answer, and is then
+   * never echoed from it.
    */
   function firstAnswer(sighting: PinSighting): PendingMetadataValue {
     const { key, value, identity } = sighting;
@@ -688,6 +691,20 @@ export function createLaneWriteOverlay(
     }
     answered.set(key, { value, identity });
     return value;
+  }
+
+  /**
+   * Gives a new chain the pin's live answer `row` as its first write began,
+   * before the write could reach it: the host can apply a write, and the pin
+   * echo it, before the queue names the command.
+   */
+  function seedAnswer(
+    key: string,
+    row: EpicIndexArtifact,
+    kind: LaneMutation["kind"],
+  ): void {
+    if (answered.has(key)) return;
+    answered.set(key, { value: fieldOf(kind, row), identity: identityOf(row) });
   }
 
   /**
@@ -855,9 +872,9 @@ export function createLaneWriteOverlay(
   return {
     begin(intent) {
       if (disposed) return null;
+      const pinned = records.pinnedRow(intent.artifactId);
       const from =
-        records.pinnedRow(intent.artifactId)?.artifact ??
-        records.listedArtifact(intent.artifactId);
+        pinned?.artifact ?? records.listedArtifact(intent.artifactId);
       if (drawnValue(intent, from) === targetOf(intent)) return null;
       const baseline: LaneWriteBaseline | null =
         from === null
@@ -885,6 +902,13 @@ export function createLaneWriteOverlay(
           }
           if (baseline !== null) {
             retireContradicted(intent, baseline, authorityEpoch);
+          }
+          if (pinned !== null) {
+            seedAnswer(
+              chainKeyOf(intent, authorityEpoch),
+              pinned.artifact,
+              mutationKindOf(intent),
+            );
           }
           held.set(commandId, {
             intent,
