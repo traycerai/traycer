@@ -549,29 +549,29 @@ describe("SideStripNavRows", () => {
       ).toBe("Notifications");
     });
 
-    describe("over skill decisions and changed-without-approval lines", () => {
+    describe("over waiting skill rows and changed-without-approval lines", () => {
       afterEach(() => {
         resetSkillBell();
       });
 
       it.each([
         {
-          mix: "decisions only",
+          mix: "waiting rows only",
           decisions: 1,
           notices: 0,
           failures: 0,
-          label: "Notifications, 1 needs attention",
-          count: "1",
-          tone: "attention",
-          quietDot: false,
+          label: "Notifications, unread activity",
+          count: null,
+          tone: null,
+          quietDot: true,
         },
         {
-          mix: "decisions and failures",
+          mix: "waiting rows and failures",
           decisions: 1,
           notices: 0,
           failures: 2,
-          label: "Notifications, 3 need attention",
-          count: "3",
+          label: "Notifications, 2 need attention",
+          count: "2",
           tone: "attention",
           quietDot: false,
         },
@@ -586,12 +586,12 @@ describe("SideStripNavRows", () => {
           quietDot: true,
         },
         {
-          mix: "decisions, lines and a failure",
+          mix: "waiting rows, lines and a failure",
           decisions: 1,
           notices: 2,
           failures: 1,
-          label: "Notifications, 2 need attention",
-          count: "2",
+          label: "Notifications, 1 needs attention",
+          count: "1",
           tone: "attention",
           quietDot: false,
         },
@@ -721,6 +721,34 @@ describe("SideStripNavRows", () => {
       expect(
         screen.queryByTestId("side-strip-inbox-attention-badge"),
       ).toBeNull();
+    });
+
+    it("collapsed: waiting skill rows are a dot in the corner and no count, and beside failures the badge counts the failures alone", async () => {
+      useSideTabStripStore.setState({ collapsed: true });
+      renderStrip("left");
+      await screen.findByTestId("side-tab-strip");
+      seedFeed(0, 0);
+
+      act(() => {
+        seedSkillBell("test-user", { decisions: 1, notices: 0 });
+      });
+
+      expect(screen.getByTestId("side-strip-inbox-quiet-dot")).toBeTruthy();
+      expect(
+        screen.queryByTestId("side-strip-inbox-attention-badge"),
+      ).toBeNull();
+
+      act(() => {
+        useHostNotificationsStore.getState().applySnapshot({
+          attention: { entries: [], nextCursor: null },
+          recent: { entries: [], nextCursor: null },
+          summary: { unreadCount: 0, attentionCount: 2 },
+        });
+      });
+
+      expect(
+        screen.getByTestId("side-strip-inbox-attention-badge").textContent,
+      ).toBe("2");
     });
 
     it("collapsed: shows no badge with nothing waiting", async () => {

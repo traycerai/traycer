@@ -136,7 +136,7 @@ describe("MobileNotificationsButton", () => {
     ).toBe("Notifications, 1 notification needs attention");
   });
 
-  describe("over skill decisions and changed-without-approval lines", () => {
+  describe("over waiting skill rows and changed-without-approval lines", () => {
     beforeEach(() => {
       signInAsSkillBellUser();
     });
@@ -147,21 +147,21 @@ describe("MobileNotificationsButton", () => {
 
     it.each([
       {
-        mix: "decisions only",
+        mix: "waiting rows only",
         decisions: 1,
         notices: 0,
         failures: 0,
-        label: "Notifications, 1 notification needs attention",
-        red: "1",
-        quietDot: false,
+        label: "Notifications, unread activity",
+        red: null,
+        quietDot: true,
       },
       {
-        mix: "decisions and failures",
+        mix: "waiting rows and failures",
         decisions: 1,
         notices: 0,
         failures: 2,
-        label: "Notifications, 3 notifications need attention",
-        red: "3",
+        label: "Notifications, 2 notifications need attention",
+        red: "2",
         quietDot: false,
       },
       {
@@ -174,12 +174,12 @@ describe("MobileNotificationsButton", () => {
         quietDot: true,
       },
       {
-        mix: "decisions, lines and a failure",
+        mix: "waiting rows, lines and a failure",
         decisions: 1,
         notices: 2,
         failures: 1,
-        label: "Notifications, 2 notifications need attention",
-        red: "2",
+        label: "Notifications, 1 notification needs attention",
+        red: "1",
         quietDot: false,
       },
       {

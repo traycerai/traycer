@@ -436,6 +436,33 @@ describe("useAppIconBadge", () => {
     await expectPublished(counts, 0);
   });
 
+  it("publishes the failures alone while waiting skill rows wait beside them, and nothing for the rows", async () => {
+    const counts: number[] = [];
+    await renderPublisher({
+      countSource: "bell",
+      drawer: false,
+      setCount: (count) => {
+        counts.push(count);
+        return Promise.resolve();
+      },
+    });
+
+    act(() => {
+      applyHostSummary(0, ATTENTION);
+      seedSkillBell(SIGNED_IN_PROFILE.userId, { decisions: 2, notices: 0 });
+    });
+    expect(renderedInteger("notifications-attention-count")).toBe(ATTENTION);
+    await expectPublished(counts, ATTENTION);
+
+    act(() => {
+      applyHostSummary(0, 0);
+    });
+    // Only the rows are left: a dot, which the icon does not carry.
+    expect(screen.getByTestId("notifications-quiet-dot")).toBeTruthy();
+    expectNoBellNumber();
+    await expectPublished(counts, 0);
+  });
+
   it("publishes zero for Needs-you tasks while Needs action is switched off", async () => {
     const counts: number[] = [];
     useSettingsStore.setState({

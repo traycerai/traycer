@@ -575,7 +575,7 @@ describe("NotificationsBell", () => {
     expect(screen.queryByTestId("notifications-needs-you-badge")).toBeNull();
   });
 
-  describe("over skill decisions and changed-without-approval lines", () => {
+  describe("over waiting skill rows and changed-without-approval lines", () => {
     beforeEach(() => {
       signInAsSkillBellUser();
     });
@@ -587,21 +587,21 @@ describe("NotificationsBell", () => {
 
     it.each([
       {
-        mix: "decisions only",
+        mix: "waiting rows only",
         decisions: 1,
         notices: 0,
         failures: 0,
-        label: "Notifications, 1 notification needs attention",
-        red: "1",
-        quietDot: false,
+        label: "Notifications, unread activity",
+        red: null,
+        quietDot: true,
       },
       {
-        mix: "decisions and failures",
+        mix: "waiting rows and failures",
         decisions: 1,
         notices: 0,
         failures: 2,
-        label: "Notifications, 3 notifications need attention",
-        red: "3",
+        label: "Notifications, 2 notifications need attention",
+        red: "2",
         quietDot: false,
       },
       {
@@ -614,12 +614,12 @@ describe("NotificationsBell", () => {
         quietDot: true,
       },
       {
-        mix: "decisions, lines and a failure",
+        mix: "waiting rows, lines and a failure",
         decisions: 1,
         notices: 2,
         failures: 1,
-        label: "Notifications, 2 notifications need attention",
-        red: "2",
+        label: "Notifications, 1 notification needs attention",
+        red: "1",
         quietDot: false,
       },
       {
@@ -657,6 +657,36 @@ describe("NotificationsBell", () => {
         ).toBe(quietDot);
       },
     );
+
+    it("gives waiting rows no quiet dot while Needs action is switched off, and lines still give it", () => {
+      useSettingsStore.setState({
+        notificationNotify: {
+          ...DEFAULT_NOTIFICATION_NOTIFY,
+          needs_action: false,
+        },
+      });
+      useHostNotificationsStore.getState().applySnapshot({
+        attention: { entries: [], nextCursor: null },
+        recent: { entries: [], nextCursor: null },
+        summary: { unreadCount: 0, attentionCount: 0 },
+      });
+      seedSkillBell(SKILL_BELL_USER_ID, { decisions: 1, notices: 0 });
+      mountBell(createRunnerHost(), undefined);
+
+      expect(
+        screen.getByRole("button", { name: "Notifications" }),
+      ).toBeTruthy();
+      expect(screen.queryByTestId("notifications-quiet-dot")).toBeNull();
+
+      act(() => {
+        seedSkillBell(SKILL_BELL_USER_ID, { decisions: 1, notices: 1 });
+      });
+
+      expect(
+        screen.getByRole("button", { name: "Notifications, unread activity" }),
+      ).toBeTruthy();
+      expect(screen.getByTestId("notifications-quiet-dot")).toBeTruthy();
+    });
 
     it("counts only the tasks in amber when lines wait beside them", () => {
       seedSkillBell(SKILL_BELL_USER_ID, { decisions: 0, notices: 2 });
