@@ -7,7 +7,6 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -1093,20 +1092,12 @@ describe("test worker environment guard", () => {
     { spelling: "NO_PROXY and no_proxy", names: ["NO_PROXY", "no_proxy"] },
   ])(
     "keeps the no-proxy list ($spelling), so a loopback fetch under the environment proxy reaches its own server",
-    async ({ names }) => {
-      // A port nothing listens on: a request that reaches the proxy is refused.
-      const closed = createServer();
-      await new Promise<void>((resolve) => {
-        closed.listen(0, "127.0.0.1", resolve);
-      });
-      const address = closed.address();
-      if (address === null || typeof address === "string") {
-        throw new Error("the probe server has no TCP address");
-      }
-      const proxy = `http://127.0.0.1:${address.port}`;
-      await new Promise<void>((resolve) => {
-        closed.close(() => resolve());
-      });
+    ({ names }) => {
+      // Port 1 is privileged and outside the ephemeral range the child's own
+      // port-0 server draws from, so it is never the child's, and nothing
+      // listens there by default on Linux, macOS or Windows: a request that
+      // reaches the proxy is refused.
+      const proxy = "http://127.0.0.1:1";
       const noProxy = "localhost,127.0.0.0/8,127.0.0.1,::1,[::1]";
       const script = [
         `const http = require("node:http");`,
