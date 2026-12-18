@@ -4,11 +4,15 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   SkillStoreShell,
+  expectRemoveOffForWaiting,
   historyVersion,
   listedSkill,
   lockOf,
   findListRow,
   mountSkillsPage,
+  openMoreMenu,
+  tooltipOf,
+  UNAVAILABLE_WHILE_WAITING,
   unmountSkillsPage,
   waitingChange,
 } from "./skill-store-test-support";
@@ -173,7 +177,7 @@ describe("a skill's Self-evolving | Frozen lock follows its reviewer flag alone,
     ).toBeNull();
   });
 
-  it("leaves a reviewer the lock and Review, and no menu or Restore, while a change waits", async () => {
+  it("leaves a reviewer the lock and Review, Remove in the menu off and Restore this version off, each saying why, while a change waits", async () => {
     const shell = shellWithOneSkill({
       reviewer: true,
       frozen: false,
@@ -189,11 +193,21 @@ describe("a skill's Self-evolving | Frozen lock follows its reviewer flag alone,
     ).toBeTruthy();
     expect(within(dialog).getByRole("button", { name: "Review" })).toBeTruthy();
     expect(lockOf(dialog).frozen.hasAttribute("disabled")).toBe(false);
-    expect(within(dialog).queryByRole("button", { name: "More" })).toBeNull();
+    expectRemoveOffForWaiting(await openMoreMenu(user, dialog));
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("menu")).toBeNull();
     await chooseOlderVersion(user, dialog);
-    expect(
-      within(dialog).queryByRole("button", { name: "Restore this version" }),
-    ).toBeNull();
+    const restore = within(dialog).getByRole("button", {
+      name: "Restore this version",
+    });
+    expect(restore.getAttribute("aria-disabled")).toBe("true");
+    expect(restore.hasAttribute("disabled")).toBe(false);
+    expect(restore.getAttribute("aria-description")).toBe(
+      UNAVAILABLE_WHILE_WAITING,
+    );
+    expect(await tooltipOf(restore)).toBe(UNAVAILABLE_WHILE_WAITING);
+    await user.click(restore);
+    expect(shell.writes()).toEqual([]);
   });
 });
 

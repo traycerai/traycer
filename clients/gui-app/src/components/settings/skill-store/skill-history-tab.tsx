@@ -19,6 +19,7 @@ import {
   HISTORY_DIFF_HEADINGS,
   HISTORY_EVENTS,
   READ_SKILL_FAILED,
+  UNAVAILABLE_WHILE_WAITING,
   derivedFromLine,
 } from "./skill-dialog-words";
 import type {
@@ -29,6 +30,7 @@ import type {
 import { historyEntries, type HistoryEntry } from "./skill-history-entries";
 import { useComparedChange } from "./skill-version-change";
 import { SkillVersionComparison } from "./skill-version-comparison";
+import { unavailableAria } from "./unavailable-aria";
 
 const OPEN_IN_CHAT = "Open in chat";
 
@@ -65,6 +67,7 @@ export function SkillHistoryTab(props: {
           : {
               skill: changeable,
               available: props.canRestore,
+              waiting: skill.waiting.length > 0,
               onRestored: (restored) => {
                 if (skill.builtIn?.settled === restored) props.onClose();
                 else props.onRestoredChange?.(restored);
@@ -77,11 +80,13 @@ export function SkillHistoryTab(props: {
 
 /**
  * What "Restore this version" writes to: the skill as it can change, whether
- * the person may restore now, and what follows a restore.
+ * the person may restore now, whether a change waits on the skill, which
+ * draws it off and says so, and what follows a restore.
  */
 type RestoreTarget = {
   readonly skill: ChangeableSkill;
   readonly available: boolean;
+  readonly waiting: boolean;
   readonly onRestored: (version: string) => void;
 };
 
@@ -319,6 +324,7 @@ function ChosenEntry(props: {
             skill={props.restore.skill}
             version={entry.version}
             available={props.restore.available}
+            waiting={props.restore.waiting}
             onRestored={props.restore.onRestored}
           />
         )
@@ -364,31 +370,46 @@ function EntryComparison(props: {
   );
 }
 
-/** History stays on the version restored from; the new one lands on top. */
+/**
+ * History stays on the version restored from; the new one lands on top.
+ * While a change waits it is drawn off and says why (`unavailableAria`), and
+ * restores nothing.
+ */
 function RestoreThisVersion(props: {
   readonly environmentId: string;
   readonly skill: ChangeableSkill;
   readonly version: string;
   readonly available: boolean;
+  readonly waiting: boolean;
   readonly onRestored: (version: string) => void;
 }): ReactNode {
   const restore = useSkillRestore(props.environmentId, props.skill, (request) =>
     props.onRestored(request.version),
   );
   const writing = useSkillWriteOnItsWay(props.skill.skillId);
+  const reason = props.waiting ? UNAVAILABLE_WHILE_WAITING : null;
   return (
-    <Button
-      type="button"
-      variant="outline"
-      size="sm"
-      disabled={writing || !props.available}
-      onClick={() => {
-        if (props.available)
-          restore.mutate({ base: props.skill.base, version: props.version });
-      }}
+    <TooltipWrapper
+      label={reason}
+      side="top"
+      sideOffset={undefined}
+      align="end"
     >
-      {restore.isPending ? <MutedAgentSpinner /> : null}
-      Restore this version
-    </Button>
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        disabled={!props.waiting && (writing || !props.available)}
+        {...unavailableAria(reason)}
+        className="aria-disabled:opacity-50"
+        onClick={() => {
+          if (props.available && !props.waiting)
+            restore.mutate({ base: props.skill.base, version: props.version });
+        }}
+      >
+        {restore.isPending ? <MutedAgentSpinner /> : null}
+        Restore this version
+      </Button>
+    </TooltipWrapper>
   );
 }

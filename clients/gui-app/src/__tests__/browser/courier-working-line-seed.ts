@@ -73,8 +73,7 @@ export function seedWorkingLine(doing: string): void {
           hostId: HOST_ID,
           userId: OWNER_ID,
           chatKind: "bot",
-          // Made after this device first ran this build, so it shows the
-          // conversation until a view is chosen.
+          oldHistory: { version: 1, state: "new" },
           createdAt: Date.now() + 86_400_000,
         }),
         [AGENT_ID]: chatProjection(AGENT_ID, {
@@ -82,6 +81,7 @@ export function seedWorkingLine(doing: string): void {
           hostId: HOST_ID,
           userId: OWNER_ID,
           chatKind: "agent",
+          oldHistory: { version: 1, state: "new" },
           parentId: BOT_ID,
         }),
       },

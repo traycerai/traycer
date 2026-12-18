@@ -117,7 +117,7 @@ export function BuiltInFollowingDialog(
       freezePending={freezing}
       canAct={offersActions(props, { canRead, frozen, waitingCount })}
       canChange={canChange}
-      canRemove={canRead ? waitingCount === 0 : false}
+      canRemove={canRead}
       files={
         <FollowingFiles
           environmentId={environmentId}
@@ -171,8 +171,9 @@ function offersActions(
 
 /**
  * "Applies to" of a built-in that follows the app, offered as Remove is:
- * while its text can be read and nothing waits on it. It is sent on its
- * copy's shared version, or, with no copy yet, on one adopted then.
+ * while its text can be read, and drawn off, saying so, while a change waits
+ * on it. It is sent on its copy's shared version, or, with no copy yet, on
+ * one adopted then.
  */
 function FollowingAppliesTo(props: {
   readonly environment: SkillsPickEnvironment;
@@ -194,10 +195,7 @@ function FollowingAppliesTo(props: {
     read: props.read,
   });
   const apply = following.mutation;
-  const offered =
-    props.canRead &&
-    props.storeStatus === "ready" &&
-    (props.skill?.waiting.length ?? 0) === 0;
+  const offered = props.canRead && props.storeStatus === "ready";
   return (
     <SkillHeaderAppliesTo
       name={props.name}
@@ -206,6 +204,7 @@ function FollowingAppliesTo(props: {
       base={props.skill?.shared ?? null}
       othersKeepTraycers={false}
       disabled={!offered || following.writing}
+      waiting={(props.skill?.waiting.length ?? 0) > 0 && props.canRead}
       pending={apply.isPending}
       onApply={(appliesTo, opened) =>
         apply.mutate({ kind: "applies-to", appliesTo, ...opened })

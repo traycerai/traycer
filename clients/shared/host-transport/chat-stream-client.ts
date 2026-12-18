@@ -10,6 +10,7 @@ import {
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { ChatLoadRangeRequest } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
 import { chatSubscribeSupportsHeldRecords } from "@traycer/protocol/host/agent/gui/chat-subscribe-held-records";
+import { CHAT_SUBSCRIBE_HISTORY_FACT_MINOR } from "@traycer/protocol/host/agent/gui/chat-subscribe-connector-minors";
 import {
   chatSubscribeSupportsAccessPublication,
   type ChatSubscribeAccessPublicationChangedServerFrame,
@@ -225,6 +226,16 @@ export interface ChatStreamCallbacks {
   ) => void;
   readonly onAccessPublicationChanged: (
     frame: ChatSubscribeAccessPublicationChangedServerFrame,
+  ) => void;
+  /**
+   * The chat's revisioned history fact moved (`chat.subscribe@1.64`). A host
+   * below `1.64` never sends it, and its snapshot omits `history`.
+   */
+  readonly onChatHistoryChanged: (
+    frame: Extract<
+      ChatSubscribeServerFrame,
+      { readonly kind: "chatHistoryChanged" }
+    >,
   ) => void;
   /**
    * `retryCause` is the host's reason for a retryable close, on the
@@ -696,6 +707,20 @@ export class ChatStreamClient {
   }
 
   /**
+   * Whether THIS session's negotiated line carries revisioned live history
+   * facts, `chatHistoryChanged`, and `retryHistoryBackfill`
+   * (`chat.subscribe@1.64`).
+   */
+  historyFactProtocolSupported(): boolean {
+    const version = this.session.getNegotiatedSchemaVersion();
+    return (
+      version !== null &&
+      version.major === 1 &&
+      version.minor >= CHAT_SUBSCRIBE_HISTORY_FACT_MINOR
+    );
+  }
+
+  /**
    * Ask for a span of bodies. No-op off the windowed line.
    *
    * A READ, so it deliberately does not go through `sendAction`: it carries no
@@ -933,6 +958,10 @@ export class ChatStreamClient {
       }
       case "accessPublicationChanged": {
         this.callbacks.onAccessPublicationChanged(frame);
+        return;
+      }
+      case "chatHistoryChanged": {
+        this.callbacks.onChatHistoryChanged(frame);
         return;
       }
       case "pong": {
@@ -1207,6 +1236,10 @@ export class ChatStreamClient {
       }
       case "accessPublicationChanged": {
         this.callbacks.onAccessPublicationChanged(frame);
+        return;
+      }
+      case "chatHistoryChanged": {
+        this.callbacks.onChatHistoryChanged(frame);
         return;
       }
       case "pong": {

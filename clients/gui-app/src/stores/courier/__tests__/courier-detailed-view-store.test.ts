@@ -4,11 +4,8 @@ import { persistKey, STORE_KEYS } from "@/lib/persist";
 import { refuseChatViewStorage } from "./refuse-view-storage";
 
 /**
- * The bot chats this device shows in Detailed view, and when this device first
- * ran a build with bots in tasks (`botsSince`): the time that tells an old
- * bot from a new one. It is written to this device's storage the moment it is
- * first set, never moved later, and moved only earlier by another window's.
- * The person's explicit choice is kept both ways.
+ * The bot chats this device shows in Detailed view or Focused conversation
+ * view, persisted per explicit choice.
  */
 
 const KEY = persistKey(STORE_KEYS.courierDetailedView);
@@ -17,7 +14,6 @@ const NEW_BOTS_KEY = persistKey(STORE_KEYS.courierNewBotsView);
 type Stored = {
   readonly detailedChatIds?: Record<string, true>;
   readonly conversationChatIds?: Record<string, true>;
-  readonly botsSince?: number | null;
 };
 
 type StoreModule = typeof import("../courier-detailed-view-store");
@@ -36,9 +32,8 @@ function seed(state: Stored): void {
   localStorage.setItem(KEY, JSON.stringify({ state, version: 1 }));
 }
 
-/** A reload: a fresh module graph over the same storage, at `at`. */
-async function loadAt(at: number): Promise<StoreModule> {
-  vi.setSystemTime(at);
+/** A reload: a fresh module graph over the same storage. */
+async function loadStore(): Promise<StoreModule> {
   vi.resetModules();
   return import("../courier-detailed-view-store");
 }
@@ -58,100 +53,32 @@ async function anotherWindowWrote(state: Stored): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, 0));
 }
 
-/** Another window clears this device's record: the key is removed. */
-async function anotherWindowCleared(): Promise<void> {
-  const before = localStorage.getItem(KEY);
-  localStorage.removeItem(KEY);
-  window.dispatchEvent(
-    new StorageEvent("storage", { key: KEY, oldValue: before, newValue: null }),
-  );
-  await new Promise((resolve) => setTimeout(resolve, 0));
-}
-
-/** The `botsSince` this window holds in memory: a toggle writes the whole state out. */
-function botsSinceInMemory(store: StoreModule): number | null | undefined {
-  store.setCourierDetailedView("probe-chat", true);
-  const botsSince = stored()?.botsSince;
-  store.setCourierDetailedView("probe-chat", false);
-  return botsSince;
-}
-
 beforeEach(() => {
   localStorage.clear();
-  vi.useFakeTimers({ toFake: ["Date"] });
 });
 
 afterEach(() => {
-  vi.useRealTimers();
   localStorage.clear();
 });
 
-describe("courier detailed view store: when this device first ran this build", () => {
-  it("sets the time at first load and writes it to storage at once, with no toggle", async () => {
-    await loadAt(1_000);
-
-    expect(stored()?.botsSince).toBe(1_000);
-  });
-
-  it("keeps the first time across reloads that toggle nothing", async () => {
-    await loadAt(1_000);
-    await loadAt(2_000);
-    await loadAt(3_000);
-
-    expect(stored()?.botsSince).toBe(1_000);
-  });
-
-  it("keeps an earlier time held in memory when another window's later one is rehydrated", async () => {
-    const store = await loadAt(1_000);
-
-    await anotherWindowWrote({ botsSince: 5_000, detailedChatIds: {} });
-
-    expect(botsSinceInMemory(store)).toBe(1_000);
-  });
-
-  it("moves to an earlier time when another window's is earlier", async () => {
-    const store = await loadAt(1_000);
-
-    await anotherWindowWrote({ botsSince: 400, detailedChatIds: {} });
-
-    expect(botsSinceInMemory(store)).toBe(400);
-  });
-
-  it("reads an older build's record and keeps its Detailed chats, writing the time beside them", async () => {
+describe("courier detailed view store: the person's choice, both ways", () => {
+  it("reads an older build's record and keeps its Detailed chats", async () => {
     seed({ detailedChatIds: { c: true } });
 
-    const store = await loadAt(7_000);
+    const store = await loadStore();
     const { result } = renderHook(() => store.useCourierDetailedView("c"));
 
     expect(result.current).toBe(true);
-    expect(stored()).toMatchObject({
-      detailedChatIds: { c: true },
-      botsSince: 7_000,
-    });
   });
-});
 
-describe("courier detailed view store: after the record is cleared", () => {
-  it("records a new time at once, as a reload would: the cleared device starts again", async () => {
-    await loadAt(1_000);
-    expect(stored()?.botsSince).toBe(1_000);
-
-    vi.setSystemTime(9_000);
-    await anotherWindowCleared();
-
-    expect(stored()?.botsSince).toBe(9_000);
-  });
-});
-
-describe("courier detailed view store: the person's choice, both ways", () => {
   it("remembers a conversation choice across a reload, and Detailed puts it back", async () => {
-    const store = await loadAt(1_000);
+    const store = await loadStore();
 
     store.setCourierDetailedView("chat-1", false);
     expect(stored()?.conversationChatIds).toEqual({ "chat-1": true });
     expect(stored()?.detailedChatIds ?? {}).toEqual({});
 
-    const reloaded = await loadAt(2_000);
+    const reloaded = await loadStore();
     expect(stored()?.conversationChatIds).toEqual({ "chat-1": true });
 
     reloaded.setCourierDetailedView("chat-1", true);
@@ -160,7 +87,7 @@ describe("courier detailed view store: the person's choice, both ways", () => {
   });
 
   it("moves a Detailed choice to conversation, and keeps other chats' choices", async () => {
-    const store = await loadAt(1_000);
+    const store = await loadStore();
     store.setCourierDetailedView("chat-1", true);
     store.setCourierDetailedView("chat-2", true);
 
@@ -185,12 +112,12 @@ function storedNewBotsDefault(): unknown {
 
 describe("courier detailed view store: the view new bots start in", () => {
   it("keeps a Detailed default across a reload, in its own record", async () => {
-    const store = await loadAt(1_000);
+    const store = await loadStore();
     store.setNewBotsDetailedView(true);
     expect(storedNewBotsDefault()).toBe(true);
-    expect(stored()).not.toHaveProperty("newBotsDetailed");
+    expect(stored()).toBeNull();
 
-    const reloaded = await loadAt(2_000);
+    const reloaded = await loadStore();
     const { result } = renderHook(() => reloaded.useNewBotsDetailedView());
 
     expect(result.current).toBe(true);
@@ -202,14 +129,14 @@ describe("courier detailed view store: the view new bots start in", () => {
       JSON.stringify({ state: { detailed: "yes" }, version: 1 }),
     );
 
-    const store = await loadAt(1_000);
+    const store = await loadStore();
     const { result } = renderHook(() => store.useNewBotsDetailedView());
 
     expect(result.current).toBe(false);
   });
 
   it("starts a new bot in Detailed only when asked to, writes nothing for Focused, and keeps a chat's own choice", async () => {
-    const store = await loadAt(1_000);
+    const store = await loadStore();
 
     store.startNewBotInView("focused-bot", false);
     expect(stored()?.detailedChatIds ?? {}).toEqual({});
@@ -225,7 +152,7 @@ describe("courier detailed view store: the view new bots start in", () => {
   });
 
   it("sets the chat and the default together from a bot nothing has been written in", async () => {
-    const store = await loadAt(1_000);
+    const store = await loadStore();
 
     store.setUnwrittenBotDetailedView("empty-bot", true);
 
@@ -244,8 +171,8 @@ describe("courier detailed view store: two windows writing before they hear of e
     readonly a: StoreModule;
     readonly b: StoreModule;
   }> {
-    const a = await loadAt(1_000);
-    const b = await loadAt(1_000);
+    const a = await loadStore();
+    const b = await loadStore();
     return { a, b };
   }
 
@@ -255,7 +182,7 @@ describe("courier detailed view store: two windows writing before they hear of e
     a.setCourierDetailedView("already-open", true);
     b.setNewBotsDetailedView(true);
 
-    const reloaded = await loadAt(2_000);
+    const reloaded = await loadStore();
     const { result } = renderHook(() => ({
       chat: reloaded.useCourierDetailedView("already-open"),
       newBots: reloaded.useNewBotsDetailedView(),
@@ -269,7 +196,7 @@ describe("courier detailed view store: two windows writing before they hear of e
     b.setNewBotsDetailedView(true);
     a.setCourierDetailedView("already-open", true);
 
-    const reloaded = await loadAt(2_000);
+    const reloaded = await loadStore();
     const { result } = renderHook(() => ({
       chat: reloaded.useCourierDetailedView("already-open"),
       newBots: reloaded.useNewBotsDetailedView(),
@@ -297,7 +224,7 @@ describe("courier detailed view store: a view pick storage refused", () => {
     readonly store: StoreModule;
     readonly allowWrites: () => void;
   }> {
-    const store = await loadAt(1_000);
+    const store = await loadStore();
     store.setCourierDetailedView("chat-a", true);
     expect(stored()?.detailedChatIds).toEqual({ "chat-a": true });
     const allowWrites = refuseEveryWrite();
@@ -335,7 +262,6 @@ describe("courier detailed view store: a view pick storage refused", () => {
 
     await anotherWindowWrote({
       detailedChatIds: { "chat-a": true, "chat-c": true },
-      botsSince: 1_000,
     });
 
     expect(viewOf(store, "chat-a")).toBe(false);
@@ -343,7 +269,7 @@ describe("courier detailed view store: a view pick storage refused", () => {
   });
 
   it("keeps another window's later choice for the chat through an unrelated new bot, though this window's own pick for it was never saved", async () => {
-    const store = await loadAt(1_000);
+    const store = await loadStore();
     const allowWrites = refuseEveryWrite();
     try {
       store.setCourierDetailedView("chat-x", true);
@@ -356,11 +282,9 @@ describe("courier detailed view store: a view pick storage refused", () => {
     // records reach this window.
     await anotherWindowWrote({
       detailedChatIds: { "chat-x": true },
-      botsSince: 1_000,
     });
     await anotherWindowWrote({
       conversationChatIds: { "chat-x": true },
-      botsSince: 1_000,
     });
     store.startNewBotInView("chat-y", true);
 

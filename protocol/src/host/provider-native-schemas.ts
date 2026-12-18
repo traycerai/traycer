@@ -1,8 +1,6 @@
 /**
  * Payload schemas for provider-native MCP / plugins / skills settings.
- * These ride released carriers (`providers.list`, `providers.setEnabled`,
- * `providers.startLogin` / `awaitLogin` / `cancelLogin`) as additive fields —
- * this module does NOT define RPC contracts.
+ * The registry defines the RPCs that carry these payloads.
  *
  * Content is computed host-side from the contract registry (ticket R04) — no
  * probing at `providers.list` time. Enums encode every verification-gate
@@ -39,7 +37,7 @@ export const providerNativeScopeTupleBaseSchema = lazySchema(() =>
 
 /**
  * Shared scope/workspaceRoot invariant used by every nested native context
- * (list query, mutation, auth action/poll/cancel). Wire rule:
+ * (list query, mutation, auth action/poll). Wire rule:
  * - `scope: "project"` → non-empty `workspaceRoot`
  * - `scope: "global"` → `workspaceRoot: null`
  */
@@ -1882,10 +1880,10 @@ export const nativeMutationResultSchemaV10Preimage = lazySchema(() =>
   ]),
 );
 
-// ── Carrier payloads: MCP auth (startLogin / awaitLogin / cancelLogin) ─────
+// ── Carrier payloads: MCP auth (mcpAuth / awaitMcpAuth) ─────
 
 /**
- * Full MCP auth action set. Rides `providers.startLogin@1.1` as `mcpAuth`.
+ * Full MCP auth action set. Sent by `providers.mcpAuth`.
  * Server context uses `workspaceRoot` (same scope-tuple field as list/mutate).
  * Scope/workspaceRoot invariant via shared refinement.
  */
@@ -1929,7 +1927,7 @@ export const nativeAuthActionSchema = lazySchema(() =>
 export type NativeAuthAction = z.infer<typeof nativeAuthActionSchema>;
 
 /**
- * Bounded status-poll context for `providers.awaitLogin@2.1` with mcpAuth.
+ * Bounded status-poll context for `providers.awaitMcpAuth`.
  * Never a long poll — host pending-auth registry (R02) owns concurrency;
  * this schema only supports repeated bounded polls returning a status.
  */
@@ -1943,22 +1941,6 @@ export const nativeAuthPollContextSchema = lazySchema(() =>
   ),
 );
 export type NativeAuthPollContext = z.infer<typeof nativeAuthPollContextSchema>;
-
-/**
- * Cancel context for `providers.cancelLogin@1.1` with mcpAuth.
- */
-export const nativeAuthCancelContextSchema = lazySchema(() =>
-  withProviderNativeScopeInvariant(
-    z.object({
-      scope: providerNativeScopeSchema,
-      workspaceRoot: z.string().nullable(),
-      serverName: z.string().min(1),
-    }),
-  ),
-);
-export type NativeAuthCancelContext = z.infer<
-  typeof nativeAuthCancelContextSchema
->;
 
 /**
  * Login (and forceReauth) result variants:

@@ -373,7 +373,9 @@ function listChat(chatKind: "bot" | "agent" | null): void {
         evicted: false,
         pendingMove: false,
         ownerEpoch: 0,
-        ...(chatKind === null ? {} : { chatKind }),
+        ...(chatKind === null
+          ? {}
+          : { chatKind, oldHistory: { version: 1, state: "unfolded" } }),
       },
     ],
     null,

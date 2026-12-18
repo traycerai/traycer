@@ -346,7 +346,10 @@ const SESSION = openStoreForTest({
 handleHostIds.set(SESSION, HOST_ID);
 getOpenEpicRegistry().acquire(EPIC_ID, () => SESSION);
 
-const BOT_KIND = { chatKind: "bot" } as const;
+const BOT_KIND = {
+  chatKind: "bot",
+  oldHistory: { version: 1, state: "new" },
+} as const;
 
 function applyBotRecord(): void {
   const record = {

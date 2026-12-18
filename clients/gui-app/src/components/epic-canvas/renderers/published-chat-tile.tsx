@@ -15,6 +15,7 @@ import {
 import { useChatSandboxState } from "@/hooks/sandboxes/use-chat-sandbox-state";
 import {
   use,
+  useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -629,15 +630,14 @@ function useQualifiedReplicaCopy(
       updatedAt: replicaOutcome.chat.updatedAt,
       conversion: replicaConversion,
     });
-  }, [
-    cloudUnpublished,
-    replicaOutcome,
-    replicaConversion,
-    epicId,
-    node.chatId,
-  ]);
+  }, [cloudUnpublished, replicaOutcome, replicaConversion, epicId, node]);
 
-  return { replicaQuery, replicaMismatch, replicaConversion, replicaHandle };
+  return {
+    replicaQuery,
+    replicaMismatch,
+    replicaConversion,
+    replicaHandle,
+  };
 }
 
 /**
@@ -725,8 +725,19 @@ type CopyReaderProps = PublishedChatTileProps & {
   readonly restartRead: () => void;
 };
 
+function useCopyRefresh(initialRetryId: string | undefined): {
+  readonly retryId: string | undefined;
+  readonly refreshRead: () => void;
+} {
+  const [refreshId, setRefreshId] = useState<string>();
+  const refreshRead = useCallback(() => setRefreshId(crypto.randomUUID()), []);
+  return { retryId: refreshId ?? initialRetryId, refreshRead };
+}
+
 function PublishedChatCopyTile(props: CopyReaderProps): ReactNode {
   const { node } = props;
+  const { retryId: activeRetryId, refreshRead: refreshPublishedRead } =
+    useCopyRefresh(props.retryId);
   const chatKind = useChatTitleKind(node.chatId);
   const qualified = use(QualifiedPublishedCopyContext);
   const reportCloneListing = use(PublishedCloneListingContext);
@@ -746,7 +757,11 @@ function PublishedChatCopyTile(props: CopyReaderProps): ReactNode {
     applied,
     handle,
     cloudUnpublished,
-  } = useQualifiedCloudCopy(props, client, qualified);
+  } = useQualifiedCloudCopy(
+    { ...props, retryId: activeRetryId },
+    client,
+    qualified,
+  );
   const owner = usePublishedChatOwner(node, props.epicId, matchingCloudChat);
   const publishedSource = useMemo(
     () => ({ identity, client }),
@@ -870,7 +885,8 @@ function PublishedChatCopyTile(props: CopyReaderProps): ReactNode {
         >
           <PublishedFeedbackDraftContext value={publishedFeedbackDraft(owner)}>
             <ChatTileSessionView
-              cloudChat={matchingCloudChat ?? undefined}
+              cloudChat={cloneListing ?? matchingCloudChat ?? undefined}
+              onRetryPublishedRead={props.restartRead}
               ownerHostId={node.ownerHostId}
               ownerUserId={node.ownerUserId}
               isLiveSession={false}
@@ -947,7 +963,8 @@ function PublishedChatCopyTile(props: CopyReaderProps): ReactNode {
         >
           <PublishedFeedbackDraftContext value={publishedFeedbackDraft(owner)}>
             <ChatTileSessionView
-              cloudChat={matchingCloudChat ?? undefined}
+              cloudChat={cloneListing ?? matchingCloudChat ?? undefined}
+              onRetryPublishedRead={refreshPublishedRead}
               ownerHostId={node.ownerHostId}
               ownerUserId={node.ownerUserId}
               isLiveSession={false}

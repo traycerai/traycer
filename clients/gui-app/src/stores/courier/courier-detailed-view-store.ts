@@ -1,6 +1,11 @@
+import { use } from "react";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
-import { useReservedChatDetailedView } from "@/stores/home/pending-task";
+import {
+  PublishedCloudChatHistoryContext,
+  useResolvedChatHistoryFact,
+} from "@/components/courier/chat-history-fact";
+import { taskChatRole } from "@/components/task-bots/chat-rows";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import {
   basePersistOptions,
@@ -8,15 +13,15 @@ import {
   persistKey,
   STORE_KEYS,
 } from "@/lib/persist";
+import { useReservedChatDetailedView } from "@/stores/home/pending-task";
 
 /**
  * How this device shows each bot chat: the person's own choice of the
- * Detailed view (the full transcript) or the conversation, by chat id, and
- * when this device first ran a build with this rule (`botsSince`). A chat
- * the person never chose for shows its conversation, unless it is a bot made
- * before that time: an old chat the update labelled, whose old answers only
- * the Detailed view shows. Only chosen chats are kept, so the record grows
- * with the chats a person switched.
+ * Detailed view (the full transcript) or the conversation, by chat id. A bot
+ * chat the person never chose for opens from its history fact: Focused for
+ * `new`, Detailed for `unfolded` or `folded`, and neither while `pending` or
+ * `unavailable`. Only chosen chats are kept, so the record grows with the
+ * chats a person switched.
  *
  * A write changes only its own chat, against the record as stored now: two
  * windows that write before either hears of the other keep both choices. A
@@ -27,11 +32,6 @@ import {
 interface CourierDetailedViewState {
   readonly detailedChatIds: Readonly<Record<string, true>>;
   readonly conversationChatIds: Readonly<Record<string, true>>;
-  /**
-   * When this device first ran this build, in its own clock: written once,
-   * right after the first load, and never moved later. `null` only before it.
-   */
-  readonly botsSince: number | null;
 }
 
 const COURIER_DETAILED_VIEW_PERSIST_KEY = persistKey(
@@ -52,14 +52,6 @@ function persistedChatIds(
     if (on === true) kept[chatId] = true;
   }
   return kept;
-}
-
-function persistedBotsSince(persistedState: unknown): number | null {
-  if (persistedState === null || typeof persistedState !== "object") {
-    return null;
-  }
-  const time: unknown = Reflect.get(persistedState, "botsSince");
-  return typeof time === "number" && Number.isFinite(time) ? time : null;
 }
 
 /**
@@ -182,13 +174,6 @@ function storedRecord(name: string): unknown {
   }
 }
 
-/** The earlier of two times; another window's never moves this one later. */
-function earliest(a: number | null, b: number | null): number | null {
-  if (a === null) return b;
-  if (b === null) return a;
-  return Math.min(a, b);
-}
-
 function without(
   ids: Readonly<Record<string, true>>,
   chatId: string,
@@ -203,7 +188,6 @@ const useCourierDetailedViewStore = create<CourierDetailedViewState>()(
     (): CourierDetailedViewState => ({
       detailedChatIds: {},
       conversationChatIds: {},
-      botsSince: null,
     }),
     {
       ...basePersistOptions(COURIER_DETAILED_VIEW_PERSIST_KEY),
@@ -211,45 +195,17 @@ const useCourierDetailedViewStore = create<CourierDetailedViewState>()(
       partialize: (state) => ({
         detailedChatIds: state.detailedChatIds,
         conversationChatIds: state.conversationChatIds,
-        botsSince: state.botsSince,
       }),
       // Hand-edited storage or a record from another build cannot put a
       // non-boolean flag in the store. This window's unsaved picks stay over
-      // what is stored. Another window's record never moves this device's
-      // time later.
+      // what is stored.
       merge: (persistedState, currentState): CourierDetailedViewState => ({
         ...currentState,
         ...withUnsavedPicks(persistedState),
-        botsSince: earliest(
-          persistedBotsSince(persistedState),
-          currentState.botsSince,
-        ),
       }),
     },
   ),
 );
-
-/**
- * The device's time, written to storage the moment it is set, so a reload
- * reads it rather than setting it again.
- */
-function recordBotsSinceOnce(): void {
-  if (useCourierDetailedViewStore.getState().botsSince !== null) return;
-  useCourierDetailedViewStore.setState({ botsSince: Date.now() });
-}
-
-if (useCourierDetailedViewStore.persist.hasHydrated()) {
-  recordBotsSinceOnce();
-} else {
-  useCourierDetailedViewStore.persist.onFinishHydration(recordBotsSinceOnce);
-}
-
-// A Clear in another window removes the record and puts this store back on
-// its defaults (`installCrossWindowRehydrate`): the cleared device starts a
-// new time at once, as a reload would.
-useCourierDetailedViewStore.subscribe((state) => {
-  if (state.botsSince === null) recordBotsSinceOnce();
-});
 
 /** Another window's switch reaches this one live. */
 installCrossWindowRehydrate(
@@ -284,13 +240,7 @@ function writeChatView(
     storedThen:
       stored === null ? null : viewChoiceOf(storedChoices(stored), chatId),
   });
-  useCourierDetailedViewStore.setState({
-    ...withChoice(fresh, chatId, choice),
-    botsSince:
-      stored === null
-        ? held.botsSince
-        : earliest(persistedBotsSince(stored), held.botsSince),
-  });
+  useCourierDetailedViewStore.setState(withChoice(fresh, chatId, choice));
 }
 
 /**
@@ -338,31 +288,35 @@ function viewChoiceOf(
 }
 
 /**
- * Whether this chat shows the Detailed view on this device: the person's own
- * choice when they made one, else for a bot of the open task made before this
- * device first ran this build, whose old answers only the Detailed view shows.
- * That default is only for a chat whose host stated nothing about its old
- * conversation: a chat with one draws it classic itself (`old-history-cut.ts`),
- * and one its host says never folds is a new chat.
+ * Whether this chat shows the Detailed view on this device: `pending` and
+ * `unavailable` histories select neither view; otherwise the person's own
+ * choice when they made one, else Detailed for a bot whose history is
+ * `unfolded` or `folded` and Focused for `new`.
  */
 export function useCourierDetailedView(chatId: string): boolean {
   const choice = useCourierDetailedViewStore((state) =>
     viewChoiceOf(state, chatId),
   );
-  const botsSince = useCourierDetailedViewStore((state) => state.botsSince);
-  const madeBefore = useMaybeEpicStore((s) => {
-    if (botsSince === null || !Object.hasOwn(s.chats.byId, chatId)) {
-      return false;
-    }
-    const chat = s.chats.byId[chatId];
-    return (
-      chat.oldHistory === undefined &&
-      chat.chatKind === "bot" &&
-      chat.createdAt < botsSince
-    );
-  }, false);
   const reserved = useReservedChatDetailedView(chatId);
-  return choice === null ? (reserved ?? madeBefore) : choice === "detailed";
+  const history = useResolvedChatHistoryFact(chatId);
+  const cloudContext = use(PublishedCloudChatHistoryContext);
+  const epicIsBot = useMaybeEpicStore(
+    (s) => taskChatRole(s, chatId) === "bot",
+    false,
+  );
+  if (history?.state === "pending" || history?.state === "unavailable") {
+    return false;
+  }
+  if (choice !== null) return choice === "detailed";
+  if (reserved !== null) return reserved;
+  const isBot =
+    epicIsBot ||
+    (cloudContext !== null &&
+      cloudContext.chatId === chatId &&
+      cloudContext.chatKind === "bot");
+  return (
+    isBot && (history?.state === "unfolded" || history?.state === "folded")
+  );
 }
 
 export function setCourierDetailedView(

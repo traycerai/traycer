@@ -84,10 +84,10 @@ function changedFrame(
 describe("chat.subscribe@1.63 access and publication contract", () => {
   const line = hostStreamRpcRegistry["chat.subscribe"][1];
 
-  it("registers 1.63 at the ceiling and restricts support to >= 1.63 on major 1", () => {
+  it("registers 1.63 below the ceiling and restricts support to >= 1.63 on major 1", () => {
     expect(CHAT_SUBSCRIBE_ACCESS_PUBLICATION_MINOR).toBe(63);
     expect(CHAT_KIND_CONFLICT_CODE).toBe("CHAT_KIND_CONFLICT");
-    expect(line.latestMinor).toBe(63);
+    expect(line.latestMinor).toBe(64);
     expect(line.versions[62].contract).toBe(chatSubscribeV162);
     expect(line.versions[63].contract).toBe(chatSubscribeV163);
     expect(chatSubscribeV163.schemaVersion).toEqual({ major: 1, minor: 63 });

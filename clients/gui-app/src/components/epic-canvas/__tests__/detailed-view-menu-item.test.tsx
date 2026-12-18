@@ -109,11 +109,16 @@ const UNSENT_HISTORY: ReadonlyArray<ChatMessage> = [
 
 function renderItem(): void {
   warmEpic(EPIC_ID, [
-    chatProjection(BOT_ID, { chatKind: "bot", hostId: HOST_ID }),
+    chatProjection(BOT_ID, {
+      chatKind: "bot",
+      hostId: HOST_ID,
+      oldHistory: { version: 1, state: "new" },
+    }),
     chatProjection(THREAD_ID, {
       chatKind: "thread",
       threadOf: BOT_ID,
       hostId: HOST_ID,
+      oldHistory: { version: 1, state: "new" },
     }),
   ]);
   const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
@@ -350,7 +355,7 @@ describe("the phone drawer's Detailed view for a new bot", () => {
       chatProjection(NEW_BOT, {
         chatKind: "bot",
         hostId: HOST_ID,
-        createdAt: 1,
+        oldHistory: { version: 1, state: "new" },
       }),
     ]);
     const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
@@ -439,8 +444,7 @@ describe("the phone drawer's Detailed view for an empty bot", () => {
       chatProjection(EMPTY_BOT, {
         chatKind: "bot",
         hostId: HOST_ID,
-        // Made after this device first ran the build, so it opens in the conversation.
-        createdAt: Date.now() + 3_600_000,
+        oldHistory: { version: 1, state: "new" },
       }),
     ]);
     const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
