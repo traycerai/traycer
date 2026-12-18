@@ -1,5 +1,6 @@
 import { sandboxCapacityWait } from "@traycer-clients/shared/host-client/sandbox-control";
 import { isRemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
+import type { HostSandboxState } from "@traycer/protocol/host/host-status";
 import { SandboxCapacityWait } from "@/components/hosts/sandbox-capacity-wait";
 import { useState, type ReactNode } from "react";
 import { MoreHorizontal } from "lucide-react";
@@ -194,14 +195,14 @@ function settingsRowActions(
   return { primary: actions.primary, menu: [...actions.menu, ...lifecycle] };
 }
 
-/** The host registry can see a pod wake before its row does. */
-function useRegistryAwake(hostId: string): boolean {
+/**
+ * The host registry's state for the row's host, which can see a pod wake
+ * before its row does; `null` while the registry has no answer.
+ */
+function useRegistryState(hostId: string): HostSandboxState | null {
   const entry = useHostDirectoryEntry(hostId);
-  return (
-    entry !== null &&
-    isRemoteHostDirectoryEntry(entry) &&
-    entry.sandbox?.state === "awake"
-  );
+  if (entry === null || !isRemoteHostDirectoryEntry(entry)) return null;
+  return entry.sandbox?.state ?? null;
 }
 
 function SandboxLifecycleRowActions(
@@ -225,7 +226,7 @@ function SandboxLifecycleRowActions(
     summary,
     configuration,
   );
-  const registryAwake = useRegistryAwake(summary.hostId);
+  const registryState = useRegistryState(summary.hostId);
   const now = useSampledNow();
   const actions = settingsRowActions(props);
   const primary = useSandboxSettingsPrimaryAction(summary, actions.primary);
@@ -416,7 +417,7 @@ function SandboxLifecycleRowActions(
       <SandboxDestroyDialog
         sandbox={summary}
         name={name}
-        hostAwake={registryAwake}
+        hostState={registryState}
         open={dialog === "destroy"}
         onOpenChange={(open) => setDialog(open ? "destroy" : null)}
         onDestroyed={null}

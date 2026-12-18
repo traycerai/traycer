@@ -3984,6 +3984,56 @@ describe("<SandboxesSettingsPanel />", () => {
       expect(dialog.textContent).not.toContain("Nothing is running on it.");
     });
 
+    /** A released pod's Settings Destroy while the registry reports `state`. */
+    async function releasedPodDestroy(
+      state: "starting" | "resuming" | "released",
+    ): Promise<HTMLElement> {
+      const pod = podRow("pod-a", "Auto", { state: "released" });
+      mocks.report = liveSessionReport({ agents: [], terminals: [] }, false);
+      const entry: RemoteHostDirectoryEntry = {
+        ...sandboxHostEntry(pod.hostId, { id: "t-acme", name: "acme" }),
+        sandbox: {
+          state,
+          frozen: false,
+          profile: "automation",
+          ownerTeamName: "acme",
+          ownerTeamId: "t-acme",
+        },
+      };
+      mocks.entry = entry;
+      mountTeam(
+        [pod],
+        [{ id: "pod-a", ordinal: 0 }],
+        MEMBER_READ,
+        AUTHENTICATED_USER_FIXTURE_ID,
+      );
+      expect(await menuOf("pod-a", "Auto (Pod 1)")).toEqual([
+        "Rename",
+        "Start",
+        "Destroy",
+      ]);
+      await userEvent.click(screen.getByRole("menuitem", { name: "Destroy" }));
+      return screen.findByRole("dialog");
+    }
+
+    it.each(["starting", "resuming"] as const)(
+      "makes no claim that nothing runs on a released pod's Destroy while the registry is %s",
+      async (state) => {
+        const dialog = await releasedPodDestroy(state);
+        expect(dialog.textContent).toContain(
+          "Destroying this pod ends any running shells.",
+        );
+        expect(dialog.textContent).not.toContain("Nothing is running on it.");
+      },
+    );
+
+    it("says nothing runs on a released pod's Destroy when the registry also has it released (V8)", async () => {
+      const dialog = await releasedPodDestroy("released");
+      expect(dialog.textContent).toContain(
+        "Nothing is running on it. The disk is not recoverable; files on it were never synced anywhere. Published conversations stay readable.",
+      );
+    });
+
     it("withholds lifecycle actions when the membership read answered for another viewer", async () => {
       mountTeam(
         [podRow("pod-a", "Auto", {})],

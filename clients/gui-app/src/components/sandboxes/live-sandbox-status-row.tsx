@@ -100,12 +100,11 @@ export function LiveSandboxStatusRow(
     configuration !== null &&
     sandboxFrozenOffersAddCredits(configuration, teamBillingAdmin);
   const offer = sandboxCardOffer(summary, frozenOffersAddCredits);
-  const dialog = useCardDialog(offer);
+  // A read-only row, or one waiting for capacity, shows no actions.
+  const acts = !props.readOnly && sandboxCapacityWait(summary) === null;
+  const dialog = useCardDialog(offer, acts);
   const operation = useSandboxOperation(summary.id);
-  const notice =
-    props.readOnly || sandboxCapacityWait(summary) !== null
-      ? null
-      : cardNotice(summary, operation, offer);
+  const notice = acts ? cardNotice(summary, operation, offer) : null;
   const idleTag = sandboxIdleTag(
     summary,
     summary.idleMinutes ?? STAGE_DEFAULT_IDLE_MINUTES,
@@ -234,13 +233,17 @@ interface CardDialogState {
 
 /**
  * The card's open confirmation, shared by its menu and its notice's Retry. It
- * closes once its action is no longer offered, as the Settings row's does.
- * Cleared during render, not masked, so a sandbox that comes back never
+ * closes once its action is no longer offered, as the Settings row's does, or
+ * once the row shows no actions (`acts` false). Cleared during render, not
+ * masked, so neither a sandbox that comes back nor a row that can act again
  * reopens it.
  */
-function useCardDialog(offer: SandboxCardOffer): CardDialogState {
+function useCardDialog(
+  offer: SandboxCardOffer,
+  acts: boolean,
+): CardDialogState {
   const [open, setOpen] = useState<CardDialog | null>(null);
-  if (open !== null && !cardOffers(offer, open)) setOpen(null);
+  if (open !== null && (!acts || !cardOffers(offer, open))) setOpen(null);
   return { open, set: setOpen };
 }
 
@@ -339,7 +342,7 @@ function SandboxStatusRowButtons(props: {
       <SandboxDestroyDialog
         sandbox={summary}
         name={summary.displayName}
-        hostAwake={undefined}
+        hostState={undefined}
         open={dialog === "destroy"}
         onOpenChange={(open) => setDialog(open ? "destroy" : null)}
         onDestroyed={null}

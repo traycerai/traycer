@@ -9,6 +9,7 @@ import {
 } from "@testing-library/react";
 import type { ReactElement, ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import type { HostSandboxState } from "@traycer/protocol/host/host-status";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import type { SandboxSessionReport } from "@/lib/sandboxes/sandbox-row-lines";
 import type { SandboxPageConfiguration } from "@/lib/sandboxes/sandbox-row-lines";
@@ -548,7 +549,7 @@ describe("sandbox confirm dialogs", () => {
       render(
         <SandboxDestroyDialog
           name={SANDBOX.displayName}
-          hostAwake={undefined}
+          hostState={undefined}
           sandbox={SANDBOX}
           open
           onOpenChange={vi.fn()}
@@ -594,7 +595,7 @@ describe("sandbox confirm dialogs", () => {
       render(
         <SandboxDestroyDialog
           name={SANDBOX.displayName}
-          hostAwake={undefined}
+          hostState={undefined}
           sandbox={SANDBOX}
           open
           onOpenChange={vi.fn()}
@@ -659,7 +660,7 @@ describe("sandbox confirm dialogs", () => {
       render(
         <SandboxDestroyDialog
           name={SANDBOX.displayName}
-          hostAwake={undefined}
+          hostState={undefined}
           sandbox={SANDBOX}
           open
           onOpenChange={vi.fn()}
@@ -690,7 +691,7 @@ describe("sandbox confirm dialogs", () => {
       render(
         <SandboxDestroyDialog
           name={NAME}
-          hostAwake={undefined}
+          hostState={undefined}
           sandbox={sandboxSummaryFixture({
             displayName: NAME,
             state: "stopped",
@@ -712,7 +713,7 @@ describe("sandbox confirm dialogs", () => {
     render(
       <SandboxDestroyDialog
         name={NAME}
-        hostAwake={undefined}
+        hostState={undefined}
         sandbox={sandboxSummaryFixture({
           displayName: NAME,
           state: "destroying",
@@ -1137,13 +1138,13 @@ describe("sandbox confirm dialogs", () => {
     function renderPodDestroy(
       pod: SandboxSummary,
       name: string,
-      hostAwake: boolean | undefined,
+      hostState: HostSandboxState | null | undefined,
     ): void {
       render(
         <SandboxDestroyDialog
           sandbox={pod}
           name={name}
-          hostAwake={hostAwake}
+          hostState={hostState}
           open
           onOpenChange={vi.fn()}
           onDestroyed={null}
@@ -1186,7 +1187,7 @@ describe("sandbox confirm dialogs", () => {
         { agents: [agentSessionFixture({})], terminals: [] },
         true,
       );
-      renderPodDestroy(POD, POD_NAME, true);
+      renderPodDestroy(POD, POD_NAME, "awake");
       expect(
         screen.getByText(`Destroying ends 1 agent. ${SHELLS} ${TAIL}`),
       ).toBeDefined();
@@ -1194,7 +1195,7 @@ describe("sandbox confirm dialogs", () => {
 
     it("drops the sessions sentence from its warning when no live session is listed", () => {
       mocks.report = liveSessionReport({ agents: [], terminals: [] }, true);
-      renderPodDestroy(POD, POD_NAME, true);
+      renderPodDestroy(POD, POD_NAME, "awake");
       expect(screen.getByText(`${SHELLS} ${TAIL}`)).toBeDefined();
       expect(screen.getByTestId("sandbox-confirm-sessions")).toBeDefined();
     });
@@ -1203,7 +1204,7 @@ describe("sandbox confirm dialogs", () => {
       renderPodDestroy(
         sandboxSummaryFixture({ ...POD, state: "released" }),
         POD_NAME,
-        true,
+        "awake",
       );
       const dialog = screen.getByTestId("confirm-destructive-dialog");
       expect(dialog.textContent).toContain(`${SHELLS} ${TAIL}`);
@@ -1211,13 +1212,13 @@ describe("sandbox confirm dialogs", () => {
       expect(screen.getByTestId("sandbox-confirm-sessions")).toBeDefined();
     });
 
-    it.each([false, undefined])(
-      "says nothing runs on a released pod the registry does not report awake (hostAwake %s), with no sessions block (V8)",
-      (hostAwake) => {
+    it.each(["released", undefined] as const)(
+      "says nothing runs on a released pod the registry also has at rest (registry %s), with no sessions block (V8)",
+      (hostState) => {
         renderPodDestroy(
           sandboxSummaryFixture({ ...POD, state: "released" }),
           POD_NAME,
-          hostAwake,
+          hostState,
         );
         const dialog = screen.getByTestId("confirm-destructive-dialog");
         expect(
@@ -1228,8 +1229,22 @@ describe("sandbox confirm dialogs", () => {
       },
     );
 
+    it.each(["starting", "resuming", null] as const)(
+      "makes no claim that nothing runs on a released pod while the registry is %s",
+      (hostState) => {
+        renderPodDestroy(
+          sandboxSummaryFixture({ ...POD, state: "released" }),
+          POD_NAME,
+          hostState,
+        );
+        const dialog = screen.getByTestId("confirm-destructive-dialog");
+        expect(dialog.textContent).toContain(`${SHELLS} ${TAIL}`);
+        expect(dialog.textContent).not.toContain("Nothing is running on it.");
+      },
+    );
+
     it("confirms a typed name with its whitespace collapsed as the title renders it", () => {
-      renderPodDestroy(POD, "Night   shift", true);
+      renderPodDestroy(POD, "Night   shift", "awake");
       expect(screen.getByText("Destroy Night shift?")).toBeDefined();
       const confirm = screen.getByTestId("confirm-action");
       const input = screen.getByTestId("sandbox-confirm-destroy-typed");
@@ -1242,7 +1257,7 @@ describe("sandbox confirm dialogs", () => {
     });
 
     it.each(["", "   "])("never confirms a blank name (%j)", (blank) => {
-      renderPodDestroy({ ...POD, displayName: blank }, blank, true);
+      renderPodDestroy({ ...POD, displayName: blank }, blank, "awake");
       const confirm = screen.getByTestId("confirm-action");
       const input = screen.getByTestId("sandbox-confirm-destroy-typed");
       expect(confirm.hasAttribute("disabled")).toBe(true);

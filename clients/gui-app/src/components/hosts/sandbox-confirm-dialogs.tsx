@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useState, type ReactNode } from "react";
 import { toast } from "sonner";
+import type { HostSandboxState } from "@traycer/protocol/host/host-status";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import { KnownHostSessionsList } from "@/components/host/host-restart-sessions";
 import {
@@ -365,14 +366,48 @@ function destroyWarning(
     : shells;
 }
 
+/** A state with no process left to end. */
+function restsWithNothing(state: HostSandboxState): boolean {
+  return state === "stopped" || state === "released" || state === "failed";
+}
+
+/**
+ * What the Destroy dialog may say runs on the sandbox. A pod runs when its
+ * row or the host registry says awake, and runs nothing only when both say
+ * it rests: a registry that is starting or resuming it, or has no answer,
+ * makes no claim that nothing runs. A sandbox mid-destroy keeps the sentence
+ * it opened with.
+ */
+function destroyRunState(
+  sandbox: SandboxSummary,
+  hostState: HostSandboxState | null | undefined,
+): { readonly awake: boolean; readonly runsNothing: boolean } {
+  if (sandbox.kind !== "automation" || hostState === undefined) {
+    return {
+      awake: sandbox.state === "awake",
+      runsNothing: restsWithNothing(sandbox.state),
+    };
+  }
+  const awake = sandbox.state === "awake" || hostState === "awake";
+  return {
+    awake,
+    runsNothing:
+      !awake &&
+      restsWithNothing(sandbox.state) &&
+      hostState !== null &&
+      restsWithNothing(hostState),
+  };
+}
+
 export function SandboxDestroyDialog(
   props: SandboxNamedDialogProps & {
     /**
      * The host registry's state, which can see a pod wake before its summary
-     * does. Every surface that offers a pod's Destroy passes it; `undefined`
-     * only where no pod's Destroy is offered.
+     * does; `null` while the registry has no answer. Every surface that
+     * offers a pod's Destroy passes it; `undefined` only where no pod's
+     * Destroy is offered.
      */
-    readonly hostAwake: boolean | undefined;
+    readonly hostState: HostSandboxState | null | undefined;
     /** Called once the sandbox is gone, for a surface the row leaves. */
     readonly onDestroyed: (() => void) | null;
   },
@@ -388,10 +423,13 @@ export function SandboxDestroyDialog(
   const destroy = useSandboxDestroy(props.sandbox);
   const operation = useSandboxOperation(props.sandbox.id);
   const pod = props.sandbox.kind === "automation";
-  const state = pod && props.hostAwake === true ? "awake" : props.sandbox.state;
+  const { awake, runsNothing } = destroyRunState(
+    props.sandbox,
+    props.hostState,
+  );
   const report = useSandboxSessionReport(
     props.sandbox.hostId,
-    props.open && state === "awake",
+    props.open && awake,
   ).report;
   // A pod's typed confirmation reads as the label renders, and a blank label
   // never confirms.
@@ -400,10 +438,6 @@ export function SandboxDestroyDialog(
     pod && name.length === 0
       ? ""
       : sandboxTypedNameReason(pod ? sandboxVisibleName(typed) : typed, name);
-  // A stopped, released or failed sandbox has no process left to end; one
-  // mid-destroy keeps the sentence it opened with.
-  const runsNothing =
-    state === "stopped" || state === "released" || state === "failed";
   return (
     <ConfirmDestructiveDialog
       blockedReason={reason}

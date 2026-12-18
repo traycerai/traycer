@@ -94,24 +94,31 @@ afterEach(() => {
   useAuthStore.setState({ status: "signed-out", contextMetadata: null });
 });
 
-function renderRow(client: QueryClient, kind: "agent" | "automation"): void {
-  render(
+/** Mounts the row; `show` renders the same mounted row read-only or not. */
+function renderRow(
+  client: QueryClient,
+  kind: "agent" | "automation",
+): { readonly show: (readOnly: boolean) => void } {
+  const summary = sandboxSummaryFixture({
+    id: "sbx-live",
+    displayName: "build-box",
+    kind,
+    state: "awake",
+  });
+  const element = (readOnly: boolean) => (
     <QueryClientProvider client={client}>
       <LiveSandboxStatusRow
-        summary={sandboxSummaryFixture({
-          id: "sbx-live",
-          displayName: "build-box",
-          kind,
-          state: "awake",
-        })}
+        summary={summary}
         density="card"
         creatingSince={null}
-        readOnly={false}
+        readOnly={readOnly}
         className={undefined}
         testId={undefined}
       />
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
+  const view = render(element(false));
+  return { show: (readOnly) => view.rerender(element(readOnly)) };
 }
 
 describe("<LiveSandboxStatusRow /> a failure from another surface", () => {
@@ -156,4 +163,29 @@ describe("<LiveSandboxStatusRow /> a pod's Retry where the row offers its action
       expect(fake.destroySandbox).not.toHaveBeenCalled();
     },
   );
+});
+
+describe("<LiveSandboxStatusRow /> a confirmation across a read-only spell", () => {
+  it("closes an open confirmation when the row turns read-only, and does not reopen it when the row can act again", async () => {
+    const row = renderRow(new QueryClient(), "agent");
+    await userEvent.click(
+      screen.getByRole("button", { name: "Actions for build-box" }),
+    );
+    await userEvent.click(
+      await screen.findByRole("menuitem", { name: "Destroy" }),
+    );
+    expect((await screen.findByRole("dialog")).textContent).toContain(
+      "Destroy build-box?",
+    );
+
+    row.show(true);
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    row.show(false);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Actions for build-box" }),
+    ).toBeDefined();
+    expect(fake.destroySandbox).not.toHaveBeenCalled();
+  });
 });

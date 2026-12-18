@@ -1340,7 +1340,7 @@ function SandboxHeaderActionSet(props: {
       <SandboxDestroyDialog
         sandbox={summary}
         name={summary.displayName}
-        hostAwake={sandbox.state === "awake"}
+        hostState={sandbox.state}
         open={dialog === "destroy"}
         onOpenChange={(open) => setDialog(open ? "destroy" : null)}
         onDestroyed={props.onDestroyed}
