@@ -25,7 +25,8 @@ import {
   type LocalIngest,
 } from "./support/sentry-local-ingest";
 
-const ENDPOINT = "https://o1.ingest.sentry.io/api/2/envelope/";
+const ENDPOINT =
+  "https://o1.ingest.sentry.io/api/2/envelope/?sentry_version=7&sentry_key=public";
 const DSN = "https://public@o1.ingest.sentry.io/2";
 
 let ingest: LocalIngest;
@@ -136,9 +137,12 @@ describe("sandboxSentryTransport", () => {
     );
     if (entry === undefined) throw new Error("expected one spooled record");
     expect(others).toEqual([]);
-    const record = await readSpooledCrashReport(spoolDir, entry, DSN);
-    expect(record?.url).toBe(sent.url);
-    expect(Buffer.from(record?.body ?? [])).toEqual(sent.body);
+    const record = await readSpooledCrashReport(spoolDir, entry, [DSN]);
+    if (record?.kind !== "deliver") {
+      throw new Error("expected a record the host would deliver");
+    }
+    expect(record.url).toBe(sent.url);
+    expect(Buffer.from(record.body)).toEqual(sent.body);
     expect(dials).toBe(0);
   });
 
@@ -159,4 +163,40 @@ describe("sandboxSentryTransport", () => {
       expect(await readdir(spoolDir)).toEqual([]);
     },
   );
+
+  it("keeps what the SDK builds for its reporting address deliverable as rebuilt by the reader", async () => {
+    const urls: string[] = [];
+    Sentry.init({
+      dsn: "https://clikey@o1.ingest.sentry.io/5",
+      defaultIntegrations: false,
+      integrations: [],
+      tracesSampleRate: 0,
+      transport: (options) => {
+        urls.push(options.url);
+        return sandboxSentryTransport(options);
+      },
+    });
+    try {
+      spoolSentryEnvelopesTo(spoolDir);
+      Sentry.captureMessage("parity probe");
+      await Sentry.flush(5_000);
+    } finally {
+      await Sentry.close(2_000);
+    }
+
+    const [sdkUrl, ...otherUrls] = urls;
+    if (sdkUrl === undefined) throw new Error("the SDK built no URL");
+    expect(otherUrls).toEqual([]);
+    const [entry, ...others] = await listSpooledCrashReports(
+      spoolDir,
+      Date.now(),
+    );
+    if (entry === undefined) throw new Error("expected one spooled record");
+    expect(others).toEqual([]);
+    const record = await readSpooledCrashReport(spoolDir, entry, [
+      "https://hostkey@o1.ingest.sentry.io/2",
+      "https://clikey@o1.ingest.sentry.io/5",
+    ]);
+    expect(record).toMatchObject({ kind: "deliver", url: sdkUrl });
+  });
 });

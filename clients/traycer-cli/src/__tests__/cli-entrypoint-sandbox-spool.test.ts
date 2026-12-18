@@ -97,11 +97,16 @@ it("keeps a sandbox's early supervised failure and its host crash reports in the
   const readBodies = async (): Promise<string[]> => {
     const entries = await spool.listSpooledCrashReports(folder, Date.now());
     const records = await Promise.all(
-      entries.map((entry) => spool.readSpooledCrashReport(folder, entry, DSN)),
+      entries.map((entry) =>
+        spool.readSpooledCrashReport(folder, entry, [DSN]),
+      ),
     );
-    return records.map((record) =>
-      Buffer.from(record?.body ?? []).toString("utf8"),
-    );
+    return records.map((record) => {
+      if (record?.kind !== "deliver") {
+        throw new Error("expected a record the host would deliver");
+      }
+      return Buffer.from(record.body).toString("utf8");
+    });
   };
   const [early, ...rest] = await readBodies();
   expect(rest).toEqual([]);

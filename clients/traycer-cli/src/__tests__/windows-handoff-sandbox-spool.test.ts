@@ -102,8 +102,11 @@ it("a sandbox's handed-off command keeps its failure report in the host's spool"
   expect(entries).toHaveLength(1);
   const [entry] = entries;
   if (entry === undefined) throw new Error("expected one spooled record");
-  const record = await readSpooledCrashReport(folder, entry, DSN);
-  expect(Buffer.from(record?.body ?? []).toString("utf8")).toContain(
+  const record = await readSpooledCrashReport(folder, entry, [DSN]);
+  if (record?.kind !== "deliver") {
+    throw new Error("expected a record the host would deliver");
+  }
+  expect(Buffer.from(record.body).toString("utf8")).toContain(
     "handed-off restart failure",
   );
 }, 30_000);

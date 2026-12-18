@@ -23,6 +23,7 @@ import {
   readSpooledCrashReport,
   recordSpooledCrashReportAttempt,
   spoolCrashReport,
+  type SpooledReport,
 } from "../crash-report-spool";
 
 // The real module, with a failure that a test switches on and `afterEach`
@@ -49,8 +50,14 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   };
 });
 
-const URL_OK = "https://o1.ingest.sentry.io/api/2/envelope/";
+const URL_OK =
+  "https://o1.ingest.sentry.io/api/2/envelope/?sentry_version=7&sentry_key=public";
 const DSN_OK = "https://public@o1.ingest.sentry.io/2";
+// The addresses the host half allows: its own and the CLI's.
+const HOST_DSN = "https://hostkey@o1.ingest.sentry.io/2";
+const CLI_DSN = "https://clikey@o1.ingest.sentry.io/5";
+const ALLOWED = [HOST_DSN, CLI_DSN];
+const ORIGIN = "https://o1.ingest.sentry.io";
 const T0 = 1_800_000_000_000;
 
 let root: string;
@@ -67,6 +74,26 @@ afterEach(async () => {
   await rm(root, { recursive: true, force: true });
 });
 
+const recordName = (writtenAt: number, id: string): string =>
+  `${String(writtenAt).padStart(13, "0")}-${id}-a0.envelope`;
+
+/** Write a record file as another process could, bypassing the writer. */
+async function placeRecord(name: string, content: string): Promise<void> {
+  await mkdir(dir, { recursive: true });
+  await writeFile(join(dir, name), content);
+}
+
+async function readOnly(
+  addresses: readonly string[],
+): Promise<SpooledReport | null> {
+  const entries = await listSpooledCrashReports(dir, T0 + 10);
+  const [entry, ...others] = entries;
+  if (entry === undefined || others.length > 0) {
+    throw new Error("expected exactly one record");
+  }
+  return readSpooledCrashReport(dir, entry, addresses);
+}
+
 describe("crash report spool", () => {
   it("round-trips a string body and a binary body byte for byte", async () => {
     const binary = Uint8Array.from([0, 255, 10, 13, 0x80, 1]);
@@ -75,14 +102,15 @@ describe("crash report spool", () => {
 
     const entries = await listSpooledCrashReports(dir, T0 + 2);
     const [first, second] = await Promise.all(
-      entries.map((entry) => readSpooledCrashReport(dir, entry, DSN_OK)),
+      entries.map((entry) => readSpooledCrashReport(dir, entry, [DSN_OK])),
     );
     expect(entries).toHaveLength(2);
-    expect(first?.url).toBe(URL_OK);
-    expect(Buffer.from(first?.body ?? []).toString("utf8")).toBe(
-      '{"a":"é"}\n{}',
-    );
-    expect(Array.from(second?.body ?? [])).toEqual(Array.from(binary));
+    if (first?.kind !== "deliver" || second?.kind !== "deliver") {
+      throw new Error("expected both records to be delivered");
+    }
+    expect(first.url).toBe(URL_OK);
+    expect(Buffer.from(first.body).toString("utf8")).toBe('{"a":"é"}\n{}');
+    expect(Array.from(second.body)).toEqual(Array.from(binary));
   });
 
   it("drops the oldest records past the count cap", async () => {
@@ -216,29 +244,126 @@ describe("crash report spool", () => {
   });
 
   it.each([
-    ["another origin", "https://attacker.example/api/2/envelope/", DSN_OK],
     [
-      "a path that is not an envelope",
-      "https://o1.ingest.sentry.io/upload",
-      DSN_OK,
+      "another origin",
+      "https://attacker.example/api/2/envelope/?sentry_key=hostkey",
+    ],
+    ["a path that is not an envelope", `${ORIGIN}/upload?sentry_key=hostkey`],
+    ["another project id", `${ORIGIN}/api/999999/envelope/?sentry_key=hostkey`],
+    [
+      "the right project with another key",
+      `${ORIGIN}/api/2/envelope/?sentry_key=attackerkey&sentry_version=7`,
+    ],
+    ["no key", `${ORIGIN}/api/2/envelope/?sentry_version=7`],
+    [
+      "an extra query parameter",
+      `${ORIGIN}/api/2/envelope/?sentry_key=hostkey&x=1`,
     ],
     [
-      "a reporting address that is not https",
-      URL_OK,
-      "http://public@o1.ingest.sentry.io/2",
+      "a repeated query parameter",
+      `${ORIGIN}/api/2/envelope/?sentry_key=hostkey&sentry_key=hostkey`,
     ],
-  ])(
-    "refuses to read a record whose endpoint is elsewhere: %s",
-    async (_label, url, reportingAddress) => {
-      expect(await spoolCrashReport(dir, url, "x", T0)).toBe(true);
-      const [entry] = await listSpooledCrashReports(dir, T0);
+    [
+      "another API version",
+      `${ORIGIN}/api/2/envelope/?sentry_key=hostkey&sentry_version=6`,
+    ],
+    ["a fragment", `${ORIGIN}/api/2/envelope/?sentry_key=hostkey#f`],
+    ["an empty fragment", `${ORIGIN}/api/2/envelope/?sentry_key=hostkey#`],
+  ])("refuses a record addressed elsewhere: %s", async (_label, url) => {
+    expect(await spoolCrashReport(dir, url, "x", T0)).toBe(true);
 
-      expect(entry).toBeDefined();
-      expect(await readSpooledCrashReport(dir, entry!, reportingAddress)).toBe(
-        null,
-      );
+    expect(await readOnly(ALLOWED)).toEqual({ kind: "refused" });
+  });
+
+  it("refuses a record that carries credentials", async () => {
+    await placeRecord(
+      recordName(T0, "aaaaaaaaaaaa"),
+      `https://u:p@o1.ingest.sentry.io/api/2/envelope/?sentry_key=hostkey\nbody`,
+    );
+
+    expect(await readOnly(ALLOWED)).toEqual({ kind: "refused" });
+  });
+
+  it("refuses every record when no allowed address is usable", async () => {
+    expect(await spoolCrashReport(dir, URL_OK, "x", T0)).toBe(true);
+
+    expect(
+      await readOnly(["http://public@o1.ingest.sentry.io/2", "not an address"]),
+    ).toEqual({ kind: "refused" });
+    expect(await readOnly([])).toEqual({ kind: "refused" });
+  });
+
+  it("delivers a record addressed to the second allowed address, byte for byte", async () => {
+    const url = `${ORIGIN}/api/5/envelope/?sentry_version=7&sentry_key=clikey&sentry_client=sentry.javascript.node%2F10.78.1`;
+    const body = Uint8Array.from([1, 2, 10, 255]);
+    expect(await spoolCrashReport(dir, url, body, T0)).toBe(true);
+
+    expect(await readOnly(ALLOWED)).toEqual({ kind: "deliver", url, body });
+  });
+
+  it("delivers the matched address's rebuilt URL, not the record's spelling", async () => {
+    await placeRecord(
+      recordName(T0, "aaaaaaaaaaaa"),
+      "HTTPS://O1.INGEST.SENTRY.IO:443/api/2/envelope/?sentry_key=hostkey\nbody",
+    );
+
+    expect(await readOnly(ALLOWED)).toEqual({
+      kind: "deliver",
+      url: `${ORIGIN}/api/2/envelope/?sentry_version=7&sentry_key=hostkey`,
+      body: Uint8Array.from(Buffer.from("body")),
+    });
+  });
+
+  it.each([
+    {
+      outcome: "deliver",
+      content: `${ORIGIN}/api/2/envelope/?sentry_key=hostkey\nbody`,
+      expected: {
+        kind: "deliver",
+        url: `${ORIGIN}/api/2/envelope/?sentry_version=7&sentry_key=hostkey`,
+        body: Uint8Array.from(Buffer.from("body")),
+      },
     },
-  );
+    {
+      outcome: "refused",
+      content: `${ORIGIN}/api/3/envelope/?sentry_key=hostkey\nbody`,
+      expected: { kind: "refused" },
+    },
+    {
+      outcome: "unreadable, with no newline",
+      content: `${ORIGIN}/api/2/envelope/?sentry_key=hostkey`,
+      expected: { kind: "unreadable" },
+    },
+    {
+      outcome: "unreadable, with a first line that is not a URL",
+      content: "not a url\nbody",
+      expected: { kind: "unreadable" },
+    },
+  ])("reads a record as $outcome", async ({ content, expected }) => {
+    await placeRecord(recordName(T0, "aaaaaaaaaaaa"), content);
+
+    expect(await readOnly(ALLOWED)).toEqual(expected);
+  });
+
+  it("reads a record that is gone as null", async () => {
+    await placeRecord(recordName(T0, "aaaaaaaaaaaa"), "x\ny");
+    const [entry] = await listSpooledCrashReports(dir, T0);
+    if (entry === undefined) throw new Error("expected one record");
+    await rm(join(dir, entry.name));
+
+    expect(await readSpooledCrashReport(dir, entry, ALLOWED)).toBeNull();
+  });
+
+  it("reads a record in a spool folder that is gone as null", async () => {
+    const entry = {
+      name: recordName(T0, "aaaaaaaaaaaa"),
+      writtenAt: T0,
+      attempts: 0,
+      bytes: 3,
+    };
+
+    expect(await readSpooledCrashReport(dir, entry, ALLOWED)).toBeNull();
+  });
 
   it("does not spool into a symlinked folder or touch what it points at", async () => {
     const elsewhere = join(root, "elsewhere");
@@ -266,7 +391,9 @@ describe("crash report spool", () => {
     await symlink(target, join(dir, name));
     const entry = { name, writtenAt: T0, attempts: 0, bytes: 10 };
 
-    expect(await readSpooledCrashReport(dir, entry, DSN_OK)).toBe(null);
+    expect(await readSpooledCrashReport(dir, entry, [DSN_OK])).toEqual({
+      kind: "unreadable",
+    });
     expect(await listSpooledCrashReports(dir, T0)).toEqual([]);
 
     expect(await readdir(dir)).toEqual([]);

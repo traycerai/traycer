@@ -21,12 +21,18 @@ import {
 // Written by the CLI and the host, drained by the host only. Every function
 // here is best-effort and never throws.
 //
-// A record's endpoint is only a claim: anything that can write the host data
-// directory can place a record. So the reader returns a record only when its
-// endpoint is an envelope endpoint of the reporting address the drainer is
-// configured with, and the drainer never posts a body somewhere a record
-// chose. The spool directory, its records and its temporary files are used
-// only as they are: a symbolic link in their place is refused, never followed.
+// A record's endpoint is only a claim: any process in a sandbox can write the
+// spool, so a record never picks where its body goes. The reader takes the
+// reporting addresses the drainer allows (its own and the CLI's) and delivers
+// a record only when its endpoint is exactly one of their envelope endpoints:
+// the same origin, that address's own project path and its public key, with
+// no query parameter beyond the SDK's own, no credentials and no fragment. It
+// then hands back that address's envelope URL, rebuilt as the SDK builds it,
+// never the record's text. A record addressed anywhere else is `refused`; one
+// that can't be read as a record is `unreadable`. The drainer deletes both, and
+// can count each kind. The spool directory, its records and its temporary
+// files are used only as they are: a symbolic link in their place is refused,
+// never followed.
 
 /** The spool directory inside a host data directory. */
 export const CRASH_REPORT_SPOOL_DIRNAME = "crash-spool";
@@ -77,10 +83,19 @@ export interface SpooledReportEntry {
   readonly bytes: number;
 }
 
-export interface SpooledReport {
-  readonly url: string;
-  readonly body: Uint8Array;
-}
+/**
+ * What reading one record found. `deliver`: post `body` to `url`, the matched
+ * allowed address's own envelope URL. `refused`: addressed to anything else.
+ * `unreadable`: malformed, over the record limit, or not a regular file.
+ */
+export type SpooledReport =
+  | {
+      readonly kind: "deliver";
+      readonly url: string;
+      readonly body: Uint8Array;
+    }
+  | { readonly kind: "refused" }
+  | { readonly kind: "unreadable" };
 
 function recordName(writtenAt: number, id: string, attempts: number): string {
   return `${String(writtenAt).padStart(13, "0")}-${id}-a${attempts}.envelope`;
@@ -114,39 +129,107 @@ function isSpoolableUrl(url: string): boolean {
   );
 }
 
-/**
- * Whether `url` is an envelope endpoint of the reporting service at
- * `reportingAddress` (`https://<key>@<host>[/<path>]/<project>`): the same
- * origin, and the path `[/<path>]/api/<project id>/envelope/`. Any project id
- * is accepted, so one drainer can deliver records whose writers report to
- * different projects of that service.
- */
-function isEnvelopeEndpointOf(url: string, reportingAddress: string): boolean {
-  let endpoint: URL;
-  let address: URL;
+// The SDK's reporting address grammar (`dsnFromString` in `@sentry/core`):
+// `<protocol>://<public key>[:<secret>]@<host>[:<port>]/[<path>/]<project id>`.
+const REPORTING_ADDRESS =
+  /^(?:(\w+):)\/\/(?:(\w+)(?::(\w+)?)?@)((?:\[[:.%\w]+\]|[\w.-]+))(?::(\d+))?\/(.+)$/;
+// The SDK's envelope API version, the `sentry_version` it sends.
+const SENTRY_API_VERSION = "7";
+// `sentry_client`, `<sdk name>/<sdk version>`, the only value a record keeps.
+const SENTRY_CLIENT = /^[\w.-]{1,64}\/[\w.+-]{1,64}$/;
+const SDK_QUERY_PARAMETERS = new Set([
+  "sentry_key",
+  "sentry_version",
+  "sentry_client",
+]);
+
+/** An allowed reporting address, as the SDK reads it. */
+interface ReportingAddress {
+  /** The envelope URL without its query, as the SDK builds it. */
+  readonly endpoint: string;
+  /** `endpoint` parsed, to compare a record's endpoint with. */
+  readonly origin: string;
+  readonly pathname: string;
+  readonly publicKey: string;
+}
+
+function parseReportingAddress(address: string): ReportingAddress | null {
+  const match = REPORTING_ADDRESS.exec(address);
+  if (match === null) return null;
+  const [, protocol, publicKey, , host, port, location] = match;
+  if (protocol !== "https" || publicKey === undefined || host === undefined) {
+    return null;
+  }
+  const segments = (location ?? "").split("/");
+  const projectId = segments.pop() ?? "";
+  if (!/^\d+$/.test(projectId)) return null;
+  const path = segments.join("/");
+  const endpoint = `https://${host}${port === undefined ? "" : `:${port}`}${path === "" ? "" : `/${path}`}/api/${projectId}/envelope/`;
+  let parsed: URL;
   try {
-    endpoint = new URL(url);
-    address = new URL(reportingAddress);
+    parsed = new URL(endpoint);
   } catch {
-    return false;
+    return null;
   }
-  if (address.protocol !== "https:" || endpoint.origin !== address.origin) {
-    return false;
+  return {
+    endpoint,
+    origin: parsed.origin,
+    pathname: parsed.pathname,
+    publicKey,
+  };
+}
+
+/**
+ * The envelope URL to deliver a record to: `address`'s own, rebuilt with the
+ * query the SDK sends, when the record's endpoint is exactly that address's.
+ * `null` for any other endpoint.
+ */
+function deliveryUrl(recorded: URL, address: ReportingAddress): string | null {
+  if (
+    recorded.origin !== address.origin ||
+    recorded.pathname !== address.pathname ||
+    recorded.username !== "" ||
+    recorded.password !== ""
+  ) {
+    return null;
   }
-  const prefix = address.pathname.slice(0, address.pathname.lastIndexOf("/"));
-  if (!endpoint.pathname.startsWith(`${prefix}/`)) return false;
-  return /^\/api\/\d+\/envelope\/$/.test(
-    endpoint.pathname.slice(prefix.length),
-  );
+  const query = recorded.searchParams;
+  for (const name of new Set(query.keys())) {
+    if (!SDK_QUERY_PARAMETERS.has(name) || query.getAll(name).length !== 1) {
+      return null;
+    }
+  }
+  const version = query.get("sentry_version");
+  const client = query.get("sentry_client");
+  if (
+    query.get("sentry_key") !== address.publicKey ||
+    (version !== null && version !== SENTRY_API_VERSION) ||
+    (client !== null && !SENTRY_CLIENT.test(client))
+  ) {
+    return null;
+  }
+  const rebuilt = new URLSearchParams({
+    sentry_version: SENTRY_API_VERSION,
+    sentry_key: address.publicKey,
+  });
+  if (client !== null) rebuilt.set("sentry_client", client);
+  return `${address.endpoint}?${rebuilt.toString()}`;
+}
+
+/** Whether `dir` is the spool directory itself, absent, or anything else. */
+async function spoolDirectoryState(
+  dir: string,
+): Promise<"directory" | "absent" | "other"> {
+  try {
+    return (await lstat(dir)).isDirectory() ? "directory" : "other";
+  } catch (error) {
+    return errorCode(error) === "ENOENT" ? "absent" : "other";
+  }
 }
 
 /** The spool directory itself, not a symbolic link to one. */
 async function isSpoolDirectory(dir: string): Promise<boolean> {
-  try {
-    return (await lstat(dir)).isDirectory();
-  } catch {
-    return false;
-  }
+  return (await spoolDirectoryState(dir)) === "directory";
 }
 
 /** A regular file's size; `null` for anything else, a symbolic link included. */
@@ -276,18 +359,19 @@ export async function spoolCrashReport(
 }
 
 /**
- * One record's request, when its endpoint is an envelope endpoint of
- * `reportingAddress`, the reporting address (DSN) the drainer is configured
- * with. `null` for a record that is gone, malformed, over the record limit, a
- * symbolic link, or addressed anywhere else: deliver only what this returns.
+ * One record, read for delivery against `allowedReportingAddresses`, the
+ * reporting addresses (DSNs) the drainer may post to. See {@link SpooledReport}
+ * for the outcomes; `null` when the record is gone. Post only a `deliver`.
  */
 export async function readSpooledCrashReport(
   dir: string,
   entry: SpooledReportEntry,
-  reportingAddress: string,
+  allowedReportingAddresses: readonly string[],
 ): Promise<SpooledReport | null> {
-  if (parseRecordName(entry.name) === null) return null;
-  if (!(await isSpoolDirectory(dir))) return null;
+  if (parseRecordName(entry.name) === null) return { kind: "unreadable" };
+  const state = await spoolDirectoryState(dir);
+  if (state === "absent") return null;
+  if (state === "other") return { kind: "unreadable" };
   let read: RegularFileBytesRead;
   try {
     read = readRegularFileBytesNoFollowSync(
@@ -295,16 +379,33 @@ export async function readSpooledCrashReport(
       CRASH_REPORT_SPOOL_MAX_RECORD_BYTES,
     );
   } catch {
-    return null;
+    return { kind: "unreadable" };
   }
-  if (read.kind !== "bytes") return null;
+  if (read.kind === "absent") return null;
+  if (read.kind === "not-regular") return { kind: "unreadable" };
   const newline = read.bytes.indexOf(0x0a);
-  if (newline <= 0) return null;
-  const url = read.bytes.subarray(0, newline).toString("utf8");
-  if (!isSpoolableUrl(url) || !isEnvelopeEndpointOf(url, reportingAddress)) {
-    return null;
+  if (newline <= 0) return { kind: "unreadable" };
+  const line = read.bytes.subarray(0, newline).toString("utf8");
+  let recorded: URL;
+  try {
+    recorded = new URL(line);
+  } catch {
+    return { kind: "unreadable" };
   }
-  return { url, body: new Uint8Array(read.bytes.subarray(newline + 1)) };
+  // The parser drops an empty fragment, so the text is checked for one.
+  if (line.includes("#")) return { kind: "refused" };
+  for (const allowed of allowedReportingAddresses) {
+    const address = parseReportingAddress(allowed);
+    const url = address === null ? null : deliveryUrl(recorded, address);
+    if (url !== null) {
+      return {
+        kind: "deliver",
+        url,
+        body: new Uint8Array(read.bytes.subarray(newline + 1)),
+      };
+    }
+  }
+  return { kind: "refused" };
 }
 
 /** The record was delivered, or can never be: remove it. */
