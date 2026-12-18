@@ -3,11 +3,12 @@ import type {
   MoveRowSettingKind,
 } from "@traycer/protocol/environment/move-plan";
 import type { OnePlanMovePlan } from "@traycer-clients/shared/environment/one-plan-move";
+import { harnessLabel } from "@/components/settings/panels/fallback/fallback-harness-label";
 
 /**
  * The review as the move dialog draws it, built only from the rows authn
- * returned: sections in the prototype's order, each row's words as authn
- * wrote them. Nothing here computes a value of its own.
+ * returned, in the prototype's section order. Provider prefixes distinguish
+ * otherwise identical machine entries without changing the plan.
  */
 
 /** One line of a list card: a count with the names it stands for, or one setting. */
@@ -165,6 +166,31 @@ const NOT_LISTED_AS_SAME: ReadonlySet<MoveRowSettingKind> = new Set([
   "provider_enabled",
 ]);
 
+/** Provider copies share a name even when only one is switched off. */
+function reviewNames(rows: readonly MoveRow[]): string[] {
+  const providers = new Map<string, Set<string>>();
+  const copies = rows.map((row) => {
+    if (
+      (row.category !== "stay" && row.category !== "keep") ||
+      (row.settingKind !== "machine_skill" &&
+        row.settingKind !== "machine_connector") ||
+      row.harnessId === null
+    )
+      return null;
+    const name =
+      row.before === "Off" ? row.label.replace(/ · Off$/u, "") : row.label;
+    const ids = providers.get(name) ?? new Set<string>();
+    ids.add(row.harnessId);
+    providers.set(name, ids);
+    return ids;
+  });
+  return rows.map((row, index) =>
+    row.harnessId !== null && (copies[index]?.size ?? 0) > 1
+      ? `${harnessLabel(row.harnessId)} · ${row.label}`
+      : row.label,
+  );
+}
+
 function groupsOf(
   rows: readonly MoveRow[],
   order: readonly ListEntry[],
@@ -177,7 +203,7 @@ function groupsOf(
       groups.push({
         id: entry.kinds[0] ?? entry.one,
         title: countWord(matched.length, entry.one, entry.many),
-        names: matched.map((row) => row.label),
+        names: reviewNames(matched),
         detail: null,
       });
       continue;
@@ -353,7 +379,7 @@ export function buildMoveReview(input: {
     sections.push({
       kind: "stay",
       title: `${String(stays.length)} stay on ${hostName}`,
-      names: stays.map((row) => row.label),
+      names: reviewNames(stays),
     });
   if (moves.length > 0)
     sections.push({

@@ -426,6 +426,14 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
           {
             scope: "machine_only",
             harnessId: "codex",
+            name: "local-mcp",
+            transport: "stdio",
+            command: "local-mcp",
+            enabled: false,
+          },
+          {
+            scope: "machine_only",
+            harnessId: "codex",
             name: "disabled-mcp",
             transport: "stdio",
             command: "disabled-mcp",
@@ -443,6 +451,13 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
           {
             scope: "machine_only",
             harnessId: "claude",
+            name: "local-skill",
+            enabled: true,
+            origin: "folder",
+          },
+          {
+            scope: "machine_only",
+            harnessId: "codex",
             name: "local-skill",
             enabled: true,
             origin: "folder",
@@ -484,7 +499,7 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
 
     const body = await screen.findByTestId("one-plan-move-review-body");
     expect(screen.getByText(`Move ${TEST_HOST_NAME} to Personal`)).toBeTruthy();
-    expect(screen.getByText(`4 stay on ${TEST_HOST_NAME}`)).toBeTruthy();
+    expect(screen.getByText(`6 stay on ${TEST_HOST_NAME}`)).toBeTruthy();
     expect(
       within(body).getByText("Moves · shared with every host in Personal"),
     ).toBeTruthy();
@@ -506,7 +521,11 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
     expect(within(body).getByText("1 skill")).toBeTruthy();
     expect(within(body).getByText("1 provider variable")).toBeTruthy();
     expect(within(body).getByText("1 model provider")).toBeTruthy();
-    expect(within(body).getByText(/disabled-mcp · Off/)).toBeTruthy();
+    expect(
+      within(screen.getByTestId("one-plan-move-section-stay")).getByText(
+        "local-llm, Claude Code · local-mcp, disabled-mcp · Off, Codex · local-mcp · Off, Claude Code · local-skill, Codex · local-skill",
+      ),
+    ).toBeTruthy();
     expect(screen.getByTestId("one-plan-move-footer-note").textContent).toBe(
       `You can move ${TEST_HOST_NAME} back to local later.`,
     );
@@ -632,8 +651,21 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
         },
         variables: { API_BASE: "https://api.example" },
         shell: { path: "/bin/zsh", args: [] },
-        mcpServers: [],
-        skills: [],
+        mcpServers: ["codex", "claude"].map((harnessId) => ({
+          scope: "machine_only" as const,
+          harnessId,
+          name: "docs",
+          transport: "stdio" as const,
+          command: "docs",
+          enabled: true,
+        })),
+        skills: ["codex", "claude"].map((harnessId) => ({
+          scope: "machine_only" as const,
+          harnessId,
+          name: "review",
+          origin: "folder" as const,
+          enabled: harnessId === "claude",
+        })),
         modelProviders: [],
       },
     });
@@ -668,6 +700,16 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
       within(keepSection).getByText("Claude Code CLI · Managed · 1.5.0"),
     ).toBeTruthy();
     expect(within(keepSection).getByText("Shell · /bin/zsh")).toBeTruthy();
+    expect(within(keepSection).getByText("2 connectors")).toBeTruthy();
+    expect(
+      within(keepSection).getByText("Codex · docs, Claude Code · docs"),
+    ).toBeTruthy();
+    expect(within(keepSection).getByText("2 skills")).toBeTruthy();
+    expect(
+      within(keepSection).getByText(
+        "Codex · review · Off, Claude Code · review",
+      ),
+    ).toBeTruthy();
     expect(screen.getByTestId("one-plan-move-footer-note").textContent).toBe(
       `You can move ${TEST_HOST_NAME} back later.`,
     );
