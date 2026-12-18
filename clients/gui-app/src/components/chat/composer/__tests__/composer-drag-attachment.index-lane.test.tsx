@@ -27,6 +27,7 @@ import {
   withdrawSidebarIndexSource,
 } from "@/components/epic-canvas/dnd/sidebar-index-reparent";
 import { NO_INDEX_WRITES } from "@/stores/epics/artifact-index/index-write-overlay";
+import { TASK_ROOT } from "@/stores/epics/artifact-index/artifact-index-tree";
 import { useArtifactIndexTree } from "@/stores/epics/artifact-index/use-artifact-index-tree";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import {
@@ -90,11 +91,15 @@ describe("mentionAttachmentFromDragSource through the index lane", () => {
       getEpicSessionController().readArtifactIndexSession(TASK_EPIC_ID);
     if (session === null) throw new Error("no index session");
     const tree = renderHook(() =>
-      useArtifactIndexTree(session, {
-        sort: SORT_BY_NAME,
-        expanded: new Set<string>(),
-        writes: NO_INDEX_WRITES,
-      }),
+      useArtifactIndexTree(
+        session,
+        {
+          sort: SORT_BY_NAME,
+          expanded: new Set<string>(),
+          writes: NO_INDEX_WRITES,
+        },
+        TASK_ROOT,
+      ),
     );
     act(() => tree.result.current.setWindow({ start: 0, end: 10 }));
     await waitFor(() => expect(tree.result.current.count).toBe(1));

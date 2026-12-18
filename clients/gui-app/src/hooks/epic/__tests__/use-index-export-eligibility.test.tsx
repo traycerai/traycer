@@ -35,6 +35,7 @@ import {
 import {
   artifactIndexTreeSelectionLayout,
   layoutArtifactIndexTree,
+  TASK_ROOT,
 } from "@/stores/epics/artifact-index/artifact-index-tree";
 import { NO_INDEX_WRITES } from "@/stores/epics/artifact-index/index-write-overlay";
 
@@ -124,11 +125,15 @@ async function mount(include: readonly string[]) {
             exclude: [],
           },
         },
-        layout: layoutArtifactIndexTree(session.store.getState().levels, {
-          sort: SORT_BY_NAME,
-          expanded: new Set(),
-          writes: NO_INDEX_WRITES,
-        }),
+        layout: layoutArtifactIndexTree(
+          session.store.getState().levels,
+          {
+            sort: SORT_BY_NAME,
+            expanded: new Set(),
+            writes: NO_INDEX_WRITES,
+          },
+          TASK_ROOT,
+        ),
         sort: SORT_BY_NAME,
         enabled: true,
       }),
@@ -147,11 +152,15 @@ function asked(): ReadonlyArray<ReadonlyArray<string>> {
 function selectAllRoot(
   session: ArtifactIndexSession,
 ): ArtifactIndexSelectionState {
-  const tree = layoutArtifactIndexTree(session.store.getState().levels, {
-    sort: SORT_BY_NAME,
-    expanded: new Set(),
-    writes: NO_INDEX_WRITES,
-  });
+  const tree = layoutArtifactIndexTree(
+    session.store.getState().levels,
+    {
+      sort: SORT_BY_NAME,
+      expanded: new Set(),
+      writes: NO_INDEX_WRITES,
+    },
+    TASK_ROOT,
+  );
   let state = createArtifactIndexSelection(EPIC_ID);
   state = artifactIndexSelectionReducer(state, { type: "enter" });
   state = artifactIndexSelectionReducer(state, {
@@ -164,11 +173,15 @@ function selectAllRoot(
 /** The ids of the artifact rows the layout holds current. */
 function currentIds(session: ArtifactIndexSession): string[] {
   return [
-    ...layoutArtifactIndexTree(session.store.getState().levels, {
-      sort: SORT_BY_NAME,
-      expanded: new Set(),
-      writes: NO_INDEX_WRITES,
-    }).currentArtifacts.keys(),
+    ...layoutArtifactIndexTree(
+      session.store.getState().levels,
+      {
+        sort: SORT_BY_NAME,
+        expanded: new Set(),
+        writes: NO_INDEX_WRITES,
+      },
+      TASK_ROOT,
+    ).currentArtifacts.keys(),
   ].sort();
 }
 
@@ -231,11 +244,15 @@ describe("useIndexExportEligibility", () => {
             ...createArtifactIndexSelection(EPIC_ID),
             selection: { positions: [], include: ["a-1", "a-2"], exclude: [] },
           },
-          layout: layoutArtifactIndexTree(session.store.getState().levels, {
-            sort: SORT_BY_NAME,
-            expanded: new Set(),
-            writes: NO_INDEX_WRITES,
-          }),
+          layout: layoutArtifactIndexTree(
+            session.store.getState().levels,
+            {
+              sort: SORT_BY_NAME,
+              expanded: new Set(),
+              writes: NO_INDEX_WRITES,
+            },
+            TASK_ROOT,
+          ),
           sort: SORT_BY_NAME,
           enabled: true,
         }),
@@ -422,11 +439,15 @@ describe("useIndexExportEligibility", () => {
             ...createArtifactIndexSelection(EPIC_ID),
             selection: { positions: [], include: ["a-1", "a-2"], exclude: [] },
           },
-          layout: layoutArtifactIndexTree(session.store.getState().levels, {
-            sort: SORT_BY_NAME,
-            expanded: new Set(),
-            writes: NO_INDEX_WRITES,
-          }),
+          layout: layoutArtifactIndexTree(
+            session.store.getState().levels,
+            {
+              sort: SORT_BY_NAME,
+              expanded: new Set(),
+              writes: NO_INDEX_WRITES,
+            },
+            TASK_ROOT,
+          ),
           sort: SORT_BY_NAME,
           enabled: true,
         }),
@@ -491,11 +512,15 @@ describe("useIndexExportEligibility", () => {
         useIndexExportEligibility({
           session,
           selection: selectAllRoot(session),
-          layout: layoutArtifactIndexTree(session.store.getState().levels, {
-            sort: SORT_BY_NAME,
-            expanded: new Set(),
-            writes: NO_INDEX_WRITES,
-          }),
+          layout: layoutArtifactIndexTree(
+            session.store.getState().levels,
+            {
+              sort: SORT_BY_NAME,
+              expanded: new Set(),
+              writes: NO_INDEX_WRITES,
+            },
+            TASK_ROOT,
+          ),
           sort: SORT_BY_NAME,
           enabled: true,
         }),
@@ -556,11 +581,15 @@ describe("useIndexExportEligibility", () => {
             ...createArtifactIndexSelection(EPIC_ID),
             selection: { positions: [], include: ["a-1", "a-2"], exclude: [] },
           },
-          layout: layoutArtifactIndexTree(session.store.getState().levels, {
-            sort: SORT_BY_NAME,
-            expanded: new Set(),
-            writes: NO_INDEX_WRITES,
-          }),
+          layout: layoutArtifactIndexTree(
+            session.store.getState().levels,
+            {
+              sort: SORT_BY_NAME,
+              expanded: new Set(),
+              writes: NO_INDEX_WRITES,
+            },
+            TASK_ROOT,
+          ),
           sort: SORT_BY_NAME,
           enabled: false,
         }),

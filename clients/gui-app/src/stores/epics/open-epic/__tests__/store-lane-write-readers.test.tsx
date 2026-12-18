@@ -25,6 +25,7 @@ import { ArtifactIndexSessionContext } from "@/stores/epics/artifact-index/artif
 import {
   artifactIndexTreeRowAt,
   type ArtifactIndexTreeLayout,
+  TASK_ROOT,
 } from "@/stores/epics/artifact-index/artifact-index-tree";
 import { useArtifactIndexTree } from "@/stores/epics/artifact-index/use-artifact-index-tree";
 import { createOpenEpicStore } from "@/stores/epics/open-epic/store";
@@ -206,11 +207,15 @@ describe("the readers of a lane write made through the store", () => {
     const rig = openRig();
     const tree = renderHook(
       () =>
-        useArtifactIndexTree(rig.records.session, {
-          sort: SORT_BY_NAME,
-          expanded: new Set(["q"]),
-          writes: rig.handle.store.getState().indexWrites,
-        }),
+        useArtifactIndexTree(
+          rig.records.session,
+          {
+            sort: SORT_BY_NAME,
+            expanded: new Set(["q"]),
+            writes: rig.handle.store.getState().indexWrites,
+          },
+          TASK_ROOT,
+        ),
       { wrapper: rig.wrapper },
     );
     act(() => tree.result.current.setWindow({ start: 0, end: 10 }));
@@ -231,11 +236,15 @@ describe("the readers of a lane write made through the store", () => {
     const expanded = new Set(["q"]);
     const tree = renderHook(
       () =>
-        useArtifactIndexTree(rig.records.session, {
-          sort: SORT_BY_NAME,
-          expanded,
-          writes: rig.handle.store.getState().indexWrites,
-        }),
+        useArtifactIndexTree(
+          rig.records.session,
+          {
+            sort: SORT_BY_NAME,
+            expanded,
+            writes: rig.handle.store.getState().indexWrites,
+          },
+          TASK_ROOT,
+        ),
       { wrapper: rig.wrapper },
     );
     const mount = (): void => {

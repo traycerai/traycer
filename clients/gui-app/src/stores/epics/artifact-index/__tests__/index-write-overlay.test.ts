@@ -35,6 +35,7 @@ import {
   artifactIndexTreeRowAt,
   layoutArtifactIndexTree,
   type ArtifactIndexTreeLayout,
+  TASK_ROOT,
 } from "../artifact-index-tree";
 import { NO_INDEX_WRITES, type IndexWrites } from "../index-write-overlay";
 import { readArtifactPin } from "../use-artifact-pin";
@@ -108,11 +109,15 @@ function openRig(entries: readonly FakeIndexEntry[]): Rig {
       return view.row;
     },
     layout: (writes, ...expanded) =>
-      layoutArtifactIndexTree(session.store.getState().levels, {
-        sort: SORT_BY_NAME,
-        expanded: new Set(expanded),
-        writes,
-      }),
+      layoutArtifactIndexTree(
+        session.store.getState().levels,
+        {
+          sort: SORT_BY_NAME,
+          expanded: new Set(expanded),
+          writes,
+        },
+        TASK_ROOT,
+      ),
   };
 }
 

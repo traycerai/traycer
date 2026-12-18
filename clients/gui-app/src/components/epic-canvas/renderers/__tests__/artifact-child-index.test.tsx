@@ -238,8 +238,6 @@ describe("<ArtifactChildIndex />", () => {
     );
 
     expect(screen.queryByRole("button", { name: "Child Chat" })).toBeNull();
-    expect(dnd.draggables).toHaveLength(1);
-    expect(dnd.draggables[0].disabled).toBe(true);
-    expect(dnd.draggables[0].data).toBeUndefined();
+    expect(dnd.draggables).toEqual([]);
   });
 });

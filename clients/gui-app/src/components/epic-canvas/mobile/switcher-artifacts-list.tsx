@@ -55,7 +55,10 @@ import type {
   ArtifactIndexSession,
   IndexLevelWindow,
 } from "@/stores/epics/artifact-index/artifact-index-session";
-import type { ArtifactIndexTreeRow } from "@/stores/epics/artifact-index/artifact-index-tree";
+import {
+  TASK_ROOT,
+  type ArtifactIndexTreeRow,
+} from "@/stores/epics/artifact-index/artifact-index-tree";
 import {
   useArtifactIndexTree,
   type ArtifactIndexTree,
@@ -329,7 +332,11 @@ function IndexedSwitcherBrowse(
   const { session, expanded, epicId, confirmed } = props;
   const sort = useArtifactSort(epicId);
   const writes = useEpicStore((state) => state.indexWrites);
-  const tree = useArtifactIndexTree(session, { sort, expanded, writes });
+  const tree = useArtifactIndexTree(
+    session,
+    { sort, expanded, writes },
+    TASK_ROOT,
+  );
 
   if (tree.count === 0) {
     return confirmed && tree.rootTotal === 0 ? (

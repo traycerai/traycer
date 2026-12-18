@@ -14,6 +14,7 @@ import { createArtifactIndexSession } from "@/stores/epics/artifact-index/artifa
 import {
   layoutArtifactIndexTree,
   artifactIndexTreeRowAt,
+  TASK_ROOT,
 } from "@/stores/epics/artifact-index/artifact-index-tree";
 import {
   requestSidebarNodeReveal,
@@ -139,11 +140,15 @@ it("completes a 65-step reveal within the 64-level coverage limit", async () => 
     expect(
       Math.max(...watches.map((frame) => frame.levels.length)),
     ).toBeLessThanOrEqual(EPIC_INDEX_MAX_LEVELS);
-    const layout = layoutArtifactIndexTree(session.store.getState().levels, {
-      sort: SORT_BY_NAME,
-      expanded,
-      writes: NO_INDEX_WRITES,
-    });
+    const layout = layoutArtifactIndexTree(
+      session.store.getState().levels,
+      {
+        sort: SORT_BY_NAME,
+        expanded,
+        writes: NO_INDEX_WRITES,
+      },
+      TASK_ROOT,
+    );
     expect(layout.root.flatSize).toBe(65);
     const leaf = artifactIndexTreeRowAt(layout, 64);
     expect(leaf?.kind === "artifact" && leaf.row.artifact.id).toBe("node-64");

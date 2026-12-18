@@ -1,11 +1,5 @@
 import { useEpicStore } from "@/hooks/use-epic-store";
-import {
-  useLayoutEffect,
-  useRef,
-  useState,
-  type CSSProperties,
-  type RefObject,
-} from "react";
+import { useLayoutEffect, useRef, type CSSProperties } from "react";
 import type {
   EpicIndexPinnedRow,
   EpicIndexPosition,
@@ -30,7 +24,6 @@ import { isArtifactIndexRowSelected } from "@/stores/epics/artifact-index/artifa
 import { canonicalIndexLevelKey } from "@/stores/epics/artifact-index/artifact-index-store";
 import { pinnedPosition } from "@/stores/epics/artifact-index/index-write-overlay";
 import type { ArtifactIndexTreeRow } from "@/stores/epics/artifact-index/artifact-index-tree";
-import type { IndexLevelWindow } from "@/stores/epics/artifact-index/artifact-index-session";
 import {
   usePanelHeaderSearchOpen,
   usePanelHeaderSearchStore,
@@ -52,49 +45,10 @@ import {
   useArtifactIndexReveal,
 } from "./use-artifact-index-reveal";
 import { revealSidebarNode } from "./epic-sidebar-tree-shared";
+import { useScrollAreaWindow } from "@/components/epic-canvas/use-scroll-area-window";
 
 const ROW_REM = 1.75;
-const OVERSCAN = 8;
-const EMPTY_WINDOW = { start: 0, end: OVERSCAN };
 const AREA_SELECTOR = '[data-testid="epic-artifact-tree-region"]';
-
-function useTreeWindow(
-  region: RefObject<HTMLDivElement | null>,
-  count: number,
-): IndexLevelWindow {
-  const [window, setWindow] = useState<IndexLevelWindow>(EMPTY_WINDOW);
-  useLayoutEffect(() => {
-    const list = region.current;
-    const area = list?.closest<HTMLElement>(AREA_SELECTOR);
-    if (list === null || area === undefined || area === null) return;
-    const update = (): void => {
-      const measure = list.getBoundingClientRect();
-      if (measure.height === 0 || area.clientHeight === 0) return;
-      const top = area.getBoundingClientRect().top - measure.top;
-      const rowHeight = measure.height / count;
-      const start = Math.max(0, Math.floor(top / rowHeight) - OVERSCAN);
-      const end = Math.min(
-        count,
-        Math.ceil((top + area.clientHeight) / rowHeight) + OVERSCAN,
-      );
-      setWindow((previous) =>
-        previous.start === start && previous.end === end
-          ? previous
-          : { start, end },
-      );
-    };
-    update();
-    const resize = new ResizeObserver(update);
-    resize.observe(area);
-    resize.observe(list);
-    area.addEventListener("scroll", update, { passive: true });
-    return () => {
-      resize.disconnect();
-      area.removeEventListener("scroll", update);
-    };
-  }, [region, count]);
-  return window;
-}
 
 export function ArtifactIndexTreePanelBody(props: {
   readonly epicId: string;
@@ -160,7 +114,7 @@ function IndexTreeViewport(props: {
   const { index, tabId } = props;
   const { session, sort, tree, expand } = index;
   const list = useRef<HTMLDivElement>(null);
-  const window = useTreeWindow(list, tree.count);
+  const window = useScrollAreaWindow(list, tree.count, AREA_SELECTOR);
   const { offsets, pinMount } = useArtifactIndexViewportRows(tree, window);
   const { reveal, restart } = useArtifactIndexReveal(
     session,

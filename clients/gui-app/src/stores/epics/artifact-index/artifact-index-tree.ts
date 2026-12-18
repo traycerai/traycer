@@ -150,10 +150,27 @@ interface LoadedRowPlace {
   readonly current: boolean;
 }
 
+/**
+ * Where a reader's tree starts: the level at `position`, and, before the lane
+ * states that level's total, the rows to lay out for it (the count of the row
+ * that opens it, `0` at the task root).
+ */
+export interface ArtifactIndexTreeStart {
+  readonly position: EpicIndexPosition;
+  readonly rowCount: number;
+}
+
+/** The whole tree: the task root, which no row opens. */
+export const TASK_ROOT: ArtifactIndexTreeStart = {
+  position: { kind: "root" },
+  rowCount: 0,
+};
+
 /** The laid-out tree. */
 export interface ArtifactIndexTreeLayout {
+  /** The level the tree starts at: the task root for the whole tree. */
   readonly root: TreeLevel;
-  /** The root level's total as the lane stated it, `null` before it states one. */
+  /** That level's total as the lane stated it, `null` before it states one. */
   readonly rootTotal: number | null;
   /** Every laid-out level, by canonical key. Each is laid out once. */
   readonly levels: ReadonlyMap<string, LaidOutLevel>;
@@ -322,7 +339,10 @@ function enqueue(queue: Opening[], opening: Opening): void {
  * already placed, one read at its level's latest revision is taken before any
  * other, then the first in tree order.
  */
-function placements(source: LayoutSource): ReadonlyMap<string, Placement> {
+function placements(
+  source: LayoutSource,
+  start: ArtifactIndexTreeStart,
+): ReadonlyMap<string, Placement> {
   const { view } = source;
   const placed = new Map<string, Placement>();
   const placedLevels = new Set<string>();
@@ -358,8 +378,11 @@ function placements(source: LayoutSource): ReadonlyMap<string, Placement> {
       });
     }
   };
-  const root = levelKeyAt({ kind: "root" }, view);
-  explore(root, canonicalIndexLevelKey(root), { rowCount: 0, path: [] });
+  const first = levelKeyAt(start.position, view);
+  explore(first, canonicalIndexLevelKey(first), {
+    rowCount: start.rowCount,
+    path: [],
+  });
   for (let next = queue.pop(); next !== undefined; next = queue.pop()) {
     if (placedLevels.has(next.childCanonicalKey)) continue;
     placed.set(next.expansionKey, { level: next.level, offset: next.offset });
@@ -523,15 +546,20 @@ function indexLoadedRows(
   return { emptyPositions, loadedByKey, currentArtifacts };
 }
 
-/** Lay out a reader's tree from the store's levels, starting at the task root. */
+/** Lay out a reader's tree from the store's levels, starting at `start`. */
 export function layoutArtifactIndexTree(
   levels: HeldLevels,
   view: ArtifactIndexTreeView,
+  start: ArtifactIndexTreeStart,
 ): ArtifactIndexTreeLayout {
   const source = layoutSource(levels, view);
   const root = layoutLevel(
-    { ...source, placed: placements(source) },
-    { key: levelKeyAt({ kind: "root" }, view), depth: 0, rowCount: 0 },
+    { ...source, placed: placements(source, start) },
+    {
+      key: levelKeyAt(start.position, view),
+      depth: 0,
+      rowCount: start.rowCount,
+    },
   );
   const laidOut = new Map<string, LaidOutLevel>();
   indexLevels(root, 0, laidOut, []);
