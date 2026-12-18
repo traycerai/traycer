@@ -862,7 +862,7 @@ describe("browser.sessions / browser.screencast with independent scope", () => {
     stream.close();
   });
 
-  it("sends crashed-tab retry only on 2.9 and immediately acknowledges older lines", () => {
+  it("sends crashed-tab retry from 2.9 and immediately acknowledges older lines", () => {
     const retry = {
       kind: "retryCrashedTab",
       hasBinaryPayload: false,

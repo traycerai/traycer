@@ -525,6 +525,7 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
         person &&
           change.disposition === "foreground" &&
           visible &&
+          // An agent's click also has a gesture, so no open during its step takes focus.
           !viewport.agentHoldsSize &&
           active &&
           browserGuestRegistrationOf(active) === registrationId

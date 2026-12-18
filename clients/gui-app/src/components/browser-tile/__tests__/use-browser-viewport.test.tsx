@@ -2441,7 +2441,7 @@ describe("useBrowserViewport", () => {
     });
   });
 
-  it("drops a watcher's magnification when another viewer takes the tab at the same size", () => {
+  it("drops the preview scale of a viewer the agent's size holds when another viewer takes the tab at the same size", () => {
     const setViewport = vi.fn<BrowserSessionsState["setViewport"]>(() =>
       Promise.resolve(),
     );
