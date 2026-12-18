@@ -113,7 +113,8 @@ export function cancelSandboxWakeCommand(
       isUnauthorized: isUnauthorized401,
     });
     if (result.kind === "unauthorized") throw signInChanged();
-    await checkedTaskBearer(cloud);
+    // The server confirmed the cancel for the ids the person gave; a sign-in
+    // lost after that answer does not undo it. The check still guards the reread.
     if (result.kind === "ok") {
       return {
         data: { sandboxId, operationId, outcome: "cancelled" },
@@ -121,6 +122,7 @@ export function cancelSandboxWakeCommand(
         exitCode: 0,
       };
     }
+    await checkedTaskBearer(cloud);
     if (result.kind === "refused") {
       if (result.status === 404)
         throw failure(
@@ -135,7 +137,7 @@ export function cancelSandboxWakeCommand(
         const current = rows?.find((row) => row.id === sandboxId);
         const detail =
           current === undefined
-            ? "Check `traycer sandbox waits`."
+            ? "Check `traycer sandbox waits` or repeat the same cancel command."
             : current.wakeOperationId !== operationId &&
                 sandboxCapacityWait(current) !== null
               ? "A different wake is waiting for capacity."

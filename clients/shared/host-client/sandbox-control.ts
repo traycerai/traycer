@@ -1151,9 +1151,16 @@ export async function runSandboxVerbViaHttpWithSignal(
     parsed.success && parsed.data.sandbox.id === sandboxId
       ? parsed.data.sandbox
       : null;
+  // A wake is done only when its own row says awake or at rest; any other
+  // 200 (a proxy page, another sandbox's row) leaves the outcome to the list.
+  const wake = verb === "start" || verb === "resume";
   return {
     kind: "ok",
-    settled: raw.status !== 202,
+    settled:
+      raw.status !== 202 &&
+      (!wake ||
+        (sandbox !== null &&
+          (sandbox.state === "awake" || isSandboxAtRest(sandbox.state)))),
     state: sandbox?.state ?? null,
     ...(sandbox === null ? {} : { sandbox }),
     ...(sandbox?.wakeOperationId === undefined
@@ -1375,13 +1382,16 @@ export interface EnsureSandboxAwakeDeps {
   /**
    * Calls the wake verb; the runner host's `runSandboxVerb`. `timeoutMs` is
    * what is left of the wake's budget (the verb's own limit with none), and
-   * the request is aborted once it is spent.
+   * the request is aborted once it is spent. `signal` aborts at that cutoff
+   * or when the wait ends: a caller that sends the verb again, such as after
+   * a bearer refresh, must send nothing once it has aborted.
    */
   readonly wake: (
     sandboxId: string,
     verb: SandboxWakeVerb,
     timeoutMs: number,
     waitForCapacity: boolean,
+    signal: AbortSignal,
   ) => Promise<WakeReply>;
   /** A fresh list read. `null` when the row is gone, `undefined` if the read failed. */
   readonly readFacts: () => Promise<SandboxDialFacts | null | undefined>;
@@ -1550,7 +1560,7 @@ export async function ensureSandboxAwake(
     let result: WakeReply;
     try {
       result = await untilAborted(
-        deps.wake(initial.id, action, timeoutMs, waitForCapacity),
+        deps.wake(initial.id, action, timeoutMs, waitForCapacity, post.signal),
         post.signal,
       );
     } catch (error) {

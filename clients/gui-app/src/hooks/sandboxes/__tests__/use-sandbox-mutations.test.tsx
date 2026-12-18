@@ -4,6 +4,7 @@ import {
   describe,
   expect,
   it,
+  onTestFinished,
   vi,
   type Mock,
 } from "vitest";
@@ -11,13 +12,22 @@ import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import type { HostSandboxState } from "@traycer/protocol/host/host-status";
-import { SANDBOX_VERB_FETCH_TIMEOUT_MS } from "@traycer-clients/shared/host-client/sandbox-control";
+import {
+  SANDBOX_REFUSAL_CODE_INSUFFICIENT_CREDIT,
+  SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT,
+} from "@traycer/protocol/host/sandbox-control";
+import type { RemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
+import {
+  SANDBOX_VERB_FETCH_TIMEOUT_MS,
+  type SandboxLifecycleVerbFetchResult,
+} from "@traycer-clients/shared/host-client/sandbox-control";
 import {
   createFakeSandboxBinding,
   refusal,
   type FakeSandboxBinding,
 } from "./sandbox-binding-fixture";
 import { sandboxSummaryFixture } from "./sandbox-fixtures";
+import { sandboxHostEntry } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 
 const state = vi.hoisted(() => ({
   binding: null as FakeSandboxBinding | null,
@@ -35,6 +45,12 @@ vi.mock("sonner", () => ({
 vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
   useHostBinding: () => state.binding,
+}));
+// Loading the real host module above binds the real hook to the real
+// `useHostBinding`; this one reads the fake binding's directory instead.
+vi.mock("@/hooks/host/use-host-directory-entry", () => ({
+  useHostDirectoryEntry: (hostId: string) =>
+    state.binding?.directory.findById(hostId) ?? null,
 }));
 vi.mock("@/providers/use-runner-host", () => ({
   useRunnerHost: () => ({ refreshHostFleet: state.refreshHostFleet }),
@@ -64,6 +80,9 @@ import {
   useSandboxVerb,
   type SandboxVerbOutcome,
 } from "@/hooks/sandboxes/use-sandbox-verb-mutation";
+import { SandboxOperationError } from "@/hooks/sandboxes/sandbox-failure-copy";
+import { sandboxQueryKeys } from "@/lib/query-keys";
+import { useSandboxWakeForOpenedTile } from "@/hooks/sandboxes/use-sandbox-wake-on-tile-open";
 
 function setup() {
   const queryClient = new QueryClient({
@@ -138,6 +157,130 @@ describe("useSandboxVerb", () => {
       });
     });
     expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends a Start's own capacity-wait request while an automatic tile open's Start for the row is unanswered", async () => {
+    const binding = state.binding;
+    if (binding === null) throw new Error("Expected a signed-in binding");
+    binding.auth.supportsCapacityWait.mockReturnValue(true);
+    const summary = sandboxSummaryFixture({
+      state: "stopped",
+      capacityWaitSupported: true,
+    });
+    const entry = sandboxHostEntry(summary.hostId, null);
+    if (entry.sandbox === null)
+      throw new Error("Expected a sandbox directory row");
+    const stopped: RemoteHostDirectoryEntry = {
+      ...entry,
+      sandbox: { ...entry.sandbox, state: "stopped" },
+    };
+    binding.directory.findById.mockReturnValue(stopped);
+    binding.auth.listSandboxes.mockResolvedValue({
+      kind: "ok",
+      response: { sandboxes: [summary] },
+    });
+    const automatic = deferred<SandboxLifecycleVerbFetchResult>();
+    binding.auth.runSandboxVerb.mockReturnValueOnce(automatic.promise);
+    const { wrapper } = setup();
+    renderHook(
+      () => useSandboxWakeForOpenedTile(summary.hostId, "open-terminal"),
+      { wrapper },
+    );
+    await waitFor(() =>
+      expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1),
+    );
+
+    const settings = renderHook(() => useSandboxVerb(summary), { wrapper });
+    let press: Promise<SandboxVerbOutcome> | undefined;
+    act(() => {
+      press = settings.result.current.mutateAsync("start");
+    });
+    // A sign-in change ends the automatic wake, which never gets an answer.
+    onTestFinished(async () => {
+      act(() => {
+        binding.signIn.accountGeneration += 1;
+        useAuthStore.setState({ status: "signed-out", contextMetadata: null });
+      });
+      await press;
+    });
+
+    await waitFor(() =>
+      expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(2),
+    );
+    expect(binding.auth.runSandboxVerb.mock.calls).toEqual([
+      ["sbx_1", "start", "open-terminal", expect.any(Number)],
+      [
+        "sbx_1",
+        "start",
+        { gesture: null, waitForCapacity: true, answerOnceRecorded: true },
+        SANDBOX_VERB_FETCH_TIMEOUT_MS,
+      ],
+    ]);
+  });
+
+  describe("a Start answered while another wake's queue is listed", () => {
+    const OTHER_OPERATION_ID = "5c0d3e8a-7a52-4f0b-9e1d-6a3b2c1d0e9f";
+
+    async function startAnsweredUnderQueue(
+      answer: SandboxLifecycleVerbFetchResult,
+    ): Promise<{ readonly press: Promise<SandboxVerbOutcome> }> {
+      const binding = state.binding;
+      if (binding === null) throw new Error("Expected a signed-in binding");
+      binding.auth.supportsCapacityWait.mockReturnValue(true);
+      const summary = sandboxSummaryFixture({
+        state: "stopped",
+        capacityWaitSupported: true,
+      });
+      const pending = deferred<SandboxLifecycleVerbFetchResult>();
+      binding.auth.runSandboxVerb.mockReturnValueOnce(pending.promise);
+      const { queryClient, wrapper } = setup();
+      const { result } = renderHook(() => useSandboxVerb(summary), {
+        wrapper,
+      });
+      let press: Promise<SandboxVerbOutcome> = Promise.resolve({
+        kind: "observed",
+      });
+      act(() => {
+        press = result.current.mutateAsync("start");
+      });
+      await waitFor(() =>
+        expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1),
+      );
+      act(() => {
+        queryClient.setQueryData(sandboxQueryKeys.list(binding.auth, null), {
+          sandboxes: [
+            {
+              ...summary,
+              state: "starting",
+              lastTransitionAt: summary.lastTransitionAt + 1,
+              wakeOperationId: OTHER_OPERATION_ID,
+              capacityWait: {
+                operationId: OTHER_OPERATION_ID,
+                since: summary.lastTransitionAt + 1,
+              },
+            },
+          ],
+        });
+      });
+      pending.resolve(answer);
+      return { press };
+    }
+
+    it("rejects with this press's own refusal", async () => {
+      const { press } = await startAnsweredUnderQueue(
+        refusal(402, SANDBOX_REFUSAL_CODE_INSUFFICIENT_CREDIT),
+      );
+
+      await expect(press).rejects.toBeInstanceOf(SandboxOperationError);
+    });
+
+    it("leaves a transition conflict, the queued wake's own answer, to the list", async () => {
+      const { press } = await startAnsweredUnderQueue(
+        refusal(409, SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT),
+      );
+
+      await expect(press).resolves.toEqual({ kind: "observed" });
+    });
   });
 
   it("sends the verb for its own sandbox and resolves settled on 200", async () => {

@@ -4,6 +4,7 @@ import {
   describe,
   expect,
   it,
+  onTestFinished,
   vi,
   type MockInstance,
 } from "vitest";
@@ -926,7 +927,7 @@ describe("wakeSandboxOnPick when the lifecycle request hangs", () => {
     expect(mocks.toastError).not.toHaveBeenCalled();
   });
 
-  it("joins a retry made after the wake timed out but before its request settled: still one request", async () => {
+  it("sends no second request for a retry made after the wake timed out but before its request settled", async () => {
     // The abort lands 5 s after the budget is spent.
     const binding = hungHost(5_000);
 
@@ -966,6 +967,119 @@ describe("wakeSandboxOnPick when the lifecycle request hangs", () => {
       null,
       120_000,
     );
+  });
+});
+
+describe("startSandboxWake joins only a wake that can still answer for it", () => {
+  const OPERATION_A = "0b1f6a52-9d0e-4c53-8a57-2f4f2d7a9c11";
+  const OPERATION_B = "5c0d3e8a-7a52-4f0b-9e1d-6a3b2c1d0e9f";
+  const SINCE = 1_791_000_010_000;
+  const resting = sandboxSummaryFixture({
+    id: "sbx_1",
+    hostId: HOST_ID,
+    state: "stopped",
+    capacityWaitSupported: true,
+  });
+  const queued = (operationId: string, step: number): SandboxSummary => ({
+    ...resting,
+    state: "starting",
+    lastTransitionAt: resting.lastTransitionAt + step,
+    wakeOperationId: operationId,
+    capacityWait: { operationId, since: SINCE },
+  });
+  const awakeB: SandboxSummary = {
+    ...resting,
+    state: "awake",
+    lastTransitionAt: resting.lastTransitionAt + 3,
+    wakeOperationId: OPERATION_B,
+  };
+
+  /** Each read answers the next row; the last one repeats. */
+  function scriptRows(
+    binding: FakeSandboxBinding,
+    rows: readonly SandboxSummary[],
+  ): void {
+    let read = 0;
+    binding.auth.listSandboxes.mockImplementation(() => {
+      const row = rows[Math.min(read, rows.length - 1)];
+      read += 1;
+      return Promise.resolve({ kind: "ok", response: { sandboxes: [row] } });
+    });
+  }
+
+  function liveBinding() {
+    const live = getHostBindingSnapshot();
+    if (live === null) throw new Error("Expected a host binding");
+    return live;
+  }
+
+  it("observes the wake now listed when Retry follows a wake that ended replaced while its request is held", async () => {
+    const binding = createFakeSandboxBinding();
+    mocks.binding = binding;
+    binding.auth.supportsCapacityWait.mockReturnValue(true);
+    const held = deferred<SandboxLifecycleVerbFetchResult>();
+    binding.auth.runSandboxVerb.mockReturnValue(held.promise);
+    onTestFinished(() => {
+      held.resolve({ kind: "ok", settled: false, state: "starting" });
+    });
+    scriptRows(binding, [
+      resting,
+      queued(OPERATION_A, 1),
+      queued(OPERATION_B, 2),
+    ]);
+
+    const first = startSandboxWake(queryClient, liveBinding(), HOST_ID, "send");
+    await settleWake();
+    await settleWake();
+    expect(await first).toEqual({
+      kind: "failed",
+      detail: "another operation replaced the sandbox wake",
+    });
+
+    scriptRows(binding, [queued(OPERATION_B, 2), awakeB]);
+    const retry = startSandboxWake(queryClient, liveBinding(), HOST_ID, "send");
+    await settleWake();
+
+    expect(await retry).toEqual({ kind: "awake" });
+    expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends a person's own capacity-wait request while an automatic tile open's request for the row is held", async () => {
+    const binding = createFakeSandboxBinding();
+    mocks.binding = binding;
+    binding.auth.supportsCapacityWait.mockReturnValue(true);
+    const held = deferred<SandboxLifecycleVerbFetchResult>();
+    binding.auth.runSandboxVerb.mockReturnValue(held.promise);
+    onTestFinished(() => {
+      held.resolve({ kind: "ok", settled: false, state: "starting" });
+    });
+    scriptRows(binding, [resting]);
+    const live = liveBinding();
+
+    const automatic = startSandboxWake(
+      queryClient,
+      { auth: live.auth, directory: live.directory, automaticTileOpen: true },
+      HOST_ID,
+      "open-terminal",
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    const send = startSandboxWake(queryClient, live, HOST_ID, "send");
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(binding.auth.runSandboxVerb.mock.calls).toEqual([
+      ["sbx_1", "start", "open-terminal", WAKE_BUDGET_MS],
+      [
+        "sbx_1",
+        "start",
+        { gesture: "send", waitForCapacity: true },
+        WAKE_BUDGET_MS,
+      ],
+    ]);
+    scriptRows(binding, [awakeB]);
+    held.resolve({ kind: "ok", settled: false, state: "starting" });
+    await settleWake();
+    expect(await automatic).toEqual({ kind: "awake" });
+    expect(await send).toEqual({ kind: "awake" });
   });
 });
 

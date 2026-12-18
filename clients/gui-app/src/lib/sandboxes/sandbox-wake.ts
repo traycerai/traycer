@@ -10,7 +10,6 @@ import {
   isSandboxFrozenInEffect,
   SANDBOX_OUT_OF_CREDITS,
   sandboxWakeRefusalMessage,
-  type SandboxLifecycleVerbFetchResult,
   type SandboxWakeBudget,
   type SandboxWakeOutcome,
 } from "@traycer-clients/shared/host-client/sandbox-control";
@@ -52,10 +51,11 @@ export const WAKE_TIMEOUT_MS = 120_000;
 /**
  * One wake per host at a time, across every caller: two tabs opened together
  * on one suspended sandbox, or a pick followed by the tab it opens, must not
- * resume it twice. A host leaves the map when its wake's lifecycle request has
- * settled, not when the wake answered: a wake that timed out has its request
- * aborted, and until that abort lands a retry joins the timed-out wake rather
- * than sending a second verb into the first one's transition.
+ * resume it twice. A host leaves the map once its wake has answered, so a
+ * retry reads the list afresh instead of being handed an earlier failure;
+ * `requestSandboxWake` still keeps it from sending a second verb into a
+ * request that is pending. A person's wake never joins an automatic tile
+ * open's, which did not ask to wait for capacity.
  *
  * Keyed by the account as well as the host: a wake started under another
  * account is fenced (see `readSandboxFacts`), so a caller signed in as someone
@@ -66,20 +66,12 @@ const wakesInFlight = new Map<
   {
     readonly answer: Promise<SandboxWakeOutcome>;
     readonly current: () => boolean;
+    readonly automaticTileOpen: boolean;
   }
 >();
 
 function wakeKey(startedBy: string | null, hostId: string): string {
   return JSON.stringify([startedBy, hostId]);
-}
-
-/**
- * Keep a wake joinable while its request is pending, except after
- * cancellation or sign-out, when a new press gets a fresh observation.
- */
-interface SandboxWakeAttempt {
-  readonly outcome: Promise<SandboxWakeOutcome>;
-  readonly settled: Promise<void>;
 }
 
 /**
@@ -147,38 +139,10 @@ async function readSandboxFacts(
   };
 }
 
-function startWakeAttempt(
-  auth: AuthService,
-  hostId: string,
-  origin: WakeOrigin,
-  gesture: SandboxVerbGesture | null,
-): SandboxWakeAttempt {
-  let verbRequest: Promise<unknown> = Promise.resolve();
-  const outcome = wakeSandboxHost(auth, hostId, {
-    ...origin,
-    gesture,
-    onRequest: (request) => {
-      verbRequest = request;
-    },
-  });
-  const settled = outcome
-    .then((answer) => (answer.kind === "stopped" ? undefined : verbRequest))
-    .then(
-      () => undefined,
-      () => undefined,
-    );
-  return { outcome, settled };
-}
-
 async function wakeSandboxHost(
   auth: AuthService,
   hostId: string,
-  origin: WakeOrigin & {
-    readonly gesture: SandboxVerbGesture | null;
-    readonly onRequest: (
-      request: Promise<SandboxLifecycleVerbFetchResult>,
-    ) => void;
-  },
+  origin: WakeOrigin & { readonly gesture: SandboxVerbGesture | null },
 ): Promise<SandboxWakeOutcome> {
   const first = await readSandboxFacts(auth, hostId, origin.current);
   // The directory already said this host is a sandbox, so a failed first
@@ -226,7 +190,7 @@ async function wakeSandboxHost(
     initial,
     wake: (_sandboxId, verb, timeoutMs, waitForCapacity) => {
       assertStillSignedIn(origin.current);
-      const request = requestSandboxWake({
+      return requestSandboxWake({
         auth,
         row: initial,
         verb,
@@ -235,8 +199,6 @@ async function wakeSandboxHost(
         waitForCapacity,
         answerOnceRecorded: false,
       });
-      origin.onRequest(request);
-      return request;
     },
     readFacts: async () => {
       if (list === null) {
@@ -294,18 +256,24 @@ async function runSharedWake(
   assertStillSignedIn(current);
   const key = wakeKey(userId, hostId);
   const running = wakesInFlight.get(key);
-  if (running?.current()) {
+  if (
+    running?.current() &&
+    (origin.automaticTileOpen || !running.automaticTileOpen)
+  ) {
     return { outcome: await running.answer, joined: true };
   }
-  const attempt = startWakeAttempt(auth, hostId, origin, gesture);
-  const flight = { answer: attempt.outcome, current };
+  const answer = wakeSandboxHost(auth, hostId, { ...origin, gesture });
+  const flight = {
+    answer,
+    current,
+    automaticTileOpen: origin.automaticTileOpen,
+  };
   wakesInFlight.set(key, flight);
-  void attempt.settled.then(() => {
-    if (wakesInFlight.get(key) === flight) {
-      wakesInFlight.delete(key);
-    }
-  });
-  return { outcome: await attempt.outcome, joined: false };
+  const leave = (): void => {
+    if (wakesInFlight.get(key) === flight) wakesInFlight.delete(key);
+  };
+  void answer.then(leave, leave);
+  return { outcome: await answer, joined: false };
 }
 
 /** `null`: nothing is said as the person's own credits. */

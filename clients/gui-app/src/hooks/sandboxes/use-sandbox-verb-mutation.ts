@@ -14,6 +14,7 @@ import type { HostSandboxState } from "@traycer/protocol/host/host-status";
 import {
   SANDBOX_ANSWER_ONCE_RECORDED_KEY,
   SANDBOX_REFUSAL_CODE_NOT_FOUND,
+  SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT,
   type SandboxLifecycleVerb,
   type SandboxLifecycleVerbRequest,
   type SandboxSummary,
@@ -266,6 +267,13 @@ function directWakeAnswer(
   row: SandboxSummary | undefined,
   observedId: string | undefined,
 ): SandboxLifecycleVerbFetchResult | null {
+  // Another wake's queue cannot hide a refusal of this press. A transition
+  // conflict is that queue answering, so the list keeps it.
+  if (
+    result.kind === "refused" &&
+    result.code !== SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT
+  )
+    return result;
   if (row !== undefined && sandboxCapacityWait(row) !== null) return null;
   if (result.kind !== "ok") return result;
   if (result.settled && atRest(result.state)) return null;

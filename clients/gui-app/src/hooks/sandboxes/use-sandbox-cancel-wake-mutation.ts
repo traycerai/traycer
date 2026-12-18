@@ -7,6 +7,7 @@ import {
 } from "@traycer/protocol/host/sandbox-control";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import { SandboxOperationError } from "@/hooks/sandboxes/sandbox-failure-copy";
+import { sandboxListQueryOptions } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { pressSignIn, type PressSignIn } from "@/lib/auth/press-sign-in";
 import { useHostBinding } from "@/lib/host";
 import { sandboxMutationKeys, sandboxQueryKeys } from "@/lib/query-keys";
@@ -49,7 +50,22 @@ export function useSandboxCancelWake(
           );
         };
         const stillQueued = (): boolean => current() && !replaced();
-        if (replaced()) return;
+        if (replaced()) {
+          // Details shows a new sandbox's create answer until the list reads
+          // past it. Retire older reads and ask again; a wait this account's
+          // list still does not show fails the press instead of passing as a
+          // cancel.
+          await client.cancelQueries({ queryKey, exact: true });
+          if (!current()) return;
+          await client.fetchQuery({
+            ...sandboxListQueryOptions(auth, userId, true),
+            staleTime: 0,
+            retry: false,
+          });
+          if (!current()) return;
+          if (replaced())
+            throw new Error("The wait is not listed for this account.");
+        }
         try {
           const result = await auth.cancelSandboxWake(sandboxId, operationId);
           if (!stillQueued() || result.kind === "ok") return;

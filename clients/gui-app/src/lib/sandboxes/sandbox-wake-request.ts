@@ -12,13 +12,18 @@ import { pressSignIn } from "@/lib/auth/press-sign-in";
 
 interface WakeRequest {
   readonly previousOperationId: string | undefined;
+  readonly waitForCapacity: boolean;
   readonly current: () => boolean;
   readonly answer: Promise<SandboxLifecycleVerbFetchResult>;
 }
 
 const requests = new WeakMap<AuthService, Map<string, WakeRequest>>();
 
-/** Direct buttons and wake-before-dial can both see the same resting row. */
+/**
+ * Direct buttons and wake-before-dial can both see the same resting row. A
+ * caller joins a pending request only when that request made the same
+ * capacity-wait choice: the server queues only a request that opted in.
+ */
 export function requestSandboxWake(input: {
   readonly auth: AuthService;
   readonly row: Pick<SandboxSummary, "id" | "wakeOperationId">;
@@ -32,7 +37,11 @@ export function requestSandboxWake(input: {
   const { id: sandboxId, wakeOperationId } = row;
   const active = requests.get(auth) ?? new Map<string, WakeRequest>();
   const previous = active.get(sandboxId);
-  if (previous?.current() && previous.previousOperationId === wakeOperationId)
+  if (
+    previous?.current() &&
+    previous.previousOperationId === wakeOperationId &&
+    previous.waitForCapacity === waitForCapacity
+  )
     return previous.answer;
   const { isCurrent } = pressSignIn(auth);
   const answer =
@@ -54,6 +63,7 @@ export function requestSandboxWake(input: {
     answer,
     current: isCurrent,
     previousOperationId: wakeOperationId,
+    waitForCapacity,
   };
   active.set(sandboxId, request);
   requests.set(auth, active);
