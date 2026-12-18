@@ -1,0 +1,447 @@
+import { cleanup, fireEvent } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type {
+  BrowserScreencastClientFrame,
+  BrowserScreencastServerFrame,
+} from "@traycer/protocol/host/browser/contracts";
+import {
+  NO_TOUCH_GESTURES,
+  type ScreencastTouchGestures,
+} from "@/lib/browser-view/sessions/screencast-controller";
+import {
+  armViaGesture,
+  mountController,
+  presentedAt,
+  type MountedController,
+} from "@/lib/browser-view/sessions/__tests__/screencast-controller-harness";
+import { coarsePointer } from "@/lib/browser-view/sessions/__tests__/screencast-typing-places-kit";
+
+type ServerFrame<K extends BrowserScreencastServerFrame["kind"]> = Extract<
+  BrowserScreencastServerFrame,
+  { readonly kind: K }
+>;
+type ClientFrame<K extends BrowserScreencastClientFrame["kind"]> = Extract<
+  BrowserScreencastClientFrame,
+  { readonly kind: K }
+>;
+
+const RECT = { x: 10, y: 20, width: 30, height: 40 } as const;
+
+/** The view the tests latch: its viewport epoch, and the first document. */
+const VIEW = { viewportEpoch: 4, documentRevision: 1 } as const;
+
+interface TouchView {
+  readonly viewportEpoch: number;
+  readonly documentRevision: number;
+}
+
+function menuFrame(view: TouchView): ServerFrame<"touchContextMenu"> {
+  return {
+    kind: "touchContextMenu",
+    hasBinaryPayload: false,
+    ...view,
+    target: "link",
+    href: "https://example.com/a",
+    linkText: "Example",
+    src: null,
+    rect: RECT,
+  };
+}
+
+function selectionFrame(
+  view: TouchView,
+  selection: ServerFrame<"touchSelection">["selection"],
+): ServerFrame<"touchSelection"> {
+  return {
+    kind: "touchSelection",
+    hasBinaryPayload: false,
+    ...view,
+    selection,
+  };
+}
+
+function dragFrame(
+  view: TouchView,
+  phase: ServerFrame<"touchDrag">["phase"],
+  x: number,
+  y: number,
+): ServerFrame<"touchDrag"> {
+  return {
+    kind: "touchDrag",
+    hasBinaryPayload: false,
+    ...view,
+    phase,
+    target: "image",
+    label: "Logo",
+    src: "https://example.com/logo.png",
+    x,
+    y,
+  };
+}
+
+const SELECTION = {
+  start: { x: 100, y: 200, width: 2, height: 20 },
+  end: { x: 300, y: 200, width: 2, height: 20 },
+  editable: false,
+} as const;
+
+/** An armed tab on a coarse pointer, as a phone's native touch drives it. */
+function mountPhone(): MountedController {
+  coarsePointer();
+  const mounted = mountController({
+    readHostIsMac: () => false,
+    readNativeTouch: () => true,
+  });
+  mounted.controller.notePresentedFrame(presentedAt(7));
+  mounted.controller.noteViewportEpoch(VIEW.viewportEpoch);
+  armViaGesture(mounted, 1);
+  return mounted;
+}
+
+function lastState(mounted: MountedController): ScreencastTouchGestures {
+  const state = mounted.touchGestureReports.at(-1);
+  if (state === undefined) throw new Error("no touch state was reported");
+  return state;
+}
+
+function framesOf<K extends BrowserScreencastClientFrame["kind"]>(
+  mounted: MountedController,
+  kind: K,
+): ClientFrame<K>[] {
+  return mounted.sent.filter(
+    (frame): frame is ClientFrame<K> => frame.kind === kind,
+  );
+}
+
+const originalClipboard = Object.getOwnPropertyDescriptor(
+  navigator,
+  "clipboard",
+);
+
+function stubClipboard(clipboard: {
+  readonly writeText?: (text: string) => Promise<void>;
+  readonly write?: (items: readonly ClipboardItem[]) => Promise<void>;
+  readonly readText?: () => Promise<string>;
+}): void {
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: clipboard,
+  });
+}
+
+beforeEach(() => {
+  vi.useFakeTimers({
+    toFake: ["requestAnimationFrame", "cancelAnimationFrame"],
+  });
+});
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  if (originalClipboard === undefined)
+    Reflect.deleteProperty(navigator, "clipboard");
+  else Object.defineProperty(navigator, "clipboard", originalClipboard);
+});
+
+describe("touch menu, selection and drag frames", () => {
+  it("turns each server frame into the state the tile draws", () => {
+    const mounted = mountPhone();
+    const { controller } = mounted;
+
+    controller.noteTouchGestureFrame(menuFrame(VIEW));
+    expect(lastState(mounted)).toEqual({
+      menu: {
+        target: "link",
+        href: "https://example.com/a",
+        linkText: "Example",
+        src: null,
+        rect: RECT,
+      },
+      selection: null,
+      drag: null,
+    });
+
+    controller.noteTouchGestureFrame(selectionFrame(VIEW, SELECTION));
+    expect(lastState(mounted).selection).toEqual(SELECTION);
+
+    controller.noteTouchGestureFrame(selectionFrame(VIEW, null));
+    expect(lastState(mounted).selection).toBeNull();
+    expect(lastState(mounted).menu).not.toBeNull();
+
+    controller.noteTouchGestureFrame(dragFrame(VIEW, "start", 5, 6));
+    expect(lastState(mounted)).toEqual({
+      menu: null,
+      selection: null,
+      drag: {
+        target: "image",
+        label: "Logo",
+        src: "https://example.com/logo.png",
+        x: 5,
+        y: 6,
+      },
+    });
+
+    controller.noteTouchGestureFrame(dragFrame(VIEW, "move", 7, 8));
+    expect(lastState(mounted).drag).toMatchObject({ x: 7, y: 8 });
+
+    controller.noteTouchGestureFrame(dragFrame(VIEW, "end", 7, 8));
+    expect(lastState(mounted).drag).toBeNull();
+  });
+
+  it("clears the menu and the selection, not the drag, at the next touchStart it sends", () => {
+    const mounted = mountPhone();
+    const { controller, overlay } = mounted;
+    controller.noteTouchGestureFrame(menuFrame(VIEW));
+    controller.noteTouchGestureFrame(selectionFrame(VIEW, SELECTION));
+    controller.noteTouchGestureFrame(dragFrame(VIEW, "start", 5, 6));
+    controller.noteTouchGestureFrame(menuFrame(VIEW));
+    const drag = lastState(mounted).drag;
+    expect(lastState(mounted).menu).not.toBeNull();
+
+    fireEvent.pointerDown(overlay, {
+      pointerId: 31,
+      pointerType: "touch",
+      isPrimary: true,
+      button: 0,
+      buttons: 1,
+      clientX: 200,
+      clientY: 300,
+    });
+
+    expect(framesOf(mounted, "pointer").map((frame) => frame.type)).toContain(
+      "touchStart",
+    );
+    expect(lastState(mounted)).toEqual({ menu: null, selection: null, drag });
+  });
+});
+
+describe("a view the tile no longer shows", () => {
+  it("drops a frame of another viewport epoch", () => {
+    const mounted = mountPhone();
+    const reports = mounted.touchGestureReports.length;
+
+    mounted.controller.noteTouchGestureFrame(
+      menuFrame({ ...VIEW, viewportEpoch: VIEW.viewportEpoch + 1 }),
+    );
+    expect(mounted.touchGestureReports).toHaveLength(reports);
+
+    mounted.controller.noteTouchGestureFrame(menuFrame(VIEW));
+    expect(lastState(mounted).menu).not.toBeNull();
+  });
+
+  it("drops an older document's frame and clears at a newer one", () => {
+    const mounted = mountPhone();
+    const { controller } = mounted;
+    const next = { ...VIEW, documentRevision: VIEW.documentRevision + 1 };
+    controller.noteTouchGestureFrame(menuFrame(VIEW));
+    controller.noteTouchGestureFrame(selectionFrame(VIEW, SELECTION));
+
+    controller.noteTouchGestureFrame(selectionFrame(next, null));
+    expect(lastState(mounted)).toEqual(NO_TOUCH_GESTURES);
+
+    const reports = mounted.touchGestureReports.length;
+    controller.noteTouchGestureFrame(menuFrame(VIEW));
+    expect(mounted.touchGestureReports).toHaveLength(reports);
+
+    controller.noteTouchGestureFrame(selectionFrame(next, SELECTION));
+    expect(lastState(mounted)).toEqual({
+      menu: null,
+      selection: SELECTION,
+      drag: null,
+    });
+  });
+
+  it("clears the menu, selection and drag when the viewport epoch changes", () => {
+    const mounted = mountPhone();
+    const { controller } = mounted;
+    controller.noteTouchGestureFrame(dragFrame(VIEW, "start", 5, 6));
+    controller.noteTouchGestureFrame(menuFrame(VIEW));
+    controller.noteTouchGestureFrame(selectionFrame(VIEW, SELECTION));
+    const shown = lastState(mounted);
+    expect(shown.menu).not.toBeNull();
+    expect(shown.selection).not.toBeNull();
+    expect(shown.drag).not.toBeNull();
+
+    controller.noteViewportEpoch(VIEW.viewportEpoch + 1);
+
+    expect(lastState(mounted)).toEqual(NO_TOUCH_GESTURES);
+  });
+});
+
+describe("dismissing the menu", () => {
+  it("closes it with no action, keeps the selection and sends nothing", () => {
+    const mounted = mountPhone();
+    mounted.controller.noteTouchGestureFrame(menuFrame(VIEW));
+    mounted.controller.noteTouchGestureFrame(selectionFrame(VIEW, SELECTION));
+    const sent = mounted.sent.length;
+
+    mounted.controller.dismissTouchMenu();
+
+    expect(lastState(mounted)).toEqual({
+      menu: null,
+      selection: SELECTION,
+      drag: null,
+    });
+    expect(mounted.sent).toHaveLength(sent);
+  });
+});
+
+describe("selection handle drag", () => {
+  it("sends one touchSelectionHandle per frame as shares of the frame, keeping the grab offset", () => {
+    const mounted = mountPhone();
+    const { controller, image } = mounted;
+    // A surface half the frame's size: client points are half viewport points.
+    image.getBoundingClientRect = () => new DOMRect(0, 0, 400, 300);
+    controller.noteTouchGestureFrame(selectionFrame(VIEW, SELECTION));
+
+    // The start caret's centre is viewport (101, 210), client (50.5, 105); the
+    // finger takes the handle 3 and 4 client px away from it.
+    controller.beginTouchSelectionHandle("start", {
+      clientX: 53.5,
+      clientY: 109,
+    });
+    controller.moveTouchSelectionHandle({ clientX: 60, clientY: 120 });
+    controller.moveTouchSelectionHandle({ clientX: 70, clientY: 130 });
+    expect(framesOf(mounted, "touchSelectionHandle")).toEqual([]);
+
+    vi.advanceTimersToNextFrame();
+    // The finger's share of the frame is (0.175, 0.4333...); the offset
+    // is the caret centre's share (101/800, 210/600) less the grab's.
+    const first = framesOf(mounted, "touchSelectionHandle");
+    expect(first).toHaveLength(1);
+    expect(first[0]).toMatchObject({
+      kind: "touchSelectionHandle",
+      which: "start",
+      armEpoch: 1,
+      castSequence: 7,
+      viewportEpoch: null,
+    });
+    expect(first[0]?.normalizedX).toBeCloseTo(0.1675, 10);
+    expect(first[0]?.normalizedY).toBeCloseTo(0.42, 10);
+
+    controller.endTouchSelectionHandle({ clientX: 80, clientY: 140 });
+    const handles = framesOf(mounted, "touchSelectionHandle");
+    expect(handles).toHaveLength(2);
+    expect(handles[1]).toMatchObject({
+      which: "start",
+      castSequence: 7,
+      viewportEpoch: null,
+    });
+    expect(handles[1]?.normalizedX).toBeCloseTo(0.1925, 10);
+    expect(handles[1]?.normalizedY).toBeCloseTo(0.4533333333, 9);
+    expect(handles[1]?.seq).toBeGreaterThan(handles[0]?.seq ?? Infinity);
+  });
+});
+
+describe("clipboard", () => {
+  it("writes the text a copy's clipboardText returns, and nothing unasked", async () => {
+    const mounted = mountPhone();
+    const written: string[] = [];
+    let finishWrite: () => void = () => undefined;
+    const writeDone = new Promise<void>((resolve) => {
+      finishWrite = resolve;
+    });
+    stubClipboard({
+      writeText: (text) => {
+        written.push(text);
+        finishWrite();
+        return Promise.resolve();
+      },
+    });
+    const clipboardText = (text: string): ServerFrame<"clipboardText"> => ({
+      kind: "clipboardText",
+      hasBinaryPayload: false,
+      text,
+    });
+
+    mounted.controller.noteTouchGestureFrame(clipboardText("unasked"));
+    expect(written).toEqual([]);
+
+    mounted.controller.chooseTouchMenuAction("copy");
+    expect(framesOf(mounted, "touchMenuAction")).toMatchObject([
+      { action: "copy", text: null, armEpoch: 1 },
+    ]);
+    mounted.controller.noteTouchGestureFrame(clipboardText("hello"));
+    await writeDone;
+    expect(written).toEqual(["hello"]);
+  });
+
+  it("starts the promised-text write at the press, before the text arrives", async () => {
+    class FakeClipboardItem {
+      readonly items: Record<string, Promise<Blob>>;
+      constructor(items: Record<string, Promise<Blob>>) {
+        this.items = items;
+      }
+      getType(type: string): Promise<Blob> {
+        return type in this.items
+          ? this.items[type]
+          : Promise.reject(new Error(`no ${type} item`));
+      }
+    }
+    vi.stubGlobal("ClipboardItem", FakeClipboardItem);
+    const mounted = mountPhone();
+    const writes: ClipboardItem[] = [];
+    stubClipboard({
+      write: (items) => {
+        writes.push(...items);
+        return Promise.resolve();
+      },
+    });
+
+    mounted.controller.chooseTouchMenuAction("copy");
+    expect(writes).toHaveLength(1);
+
+    mounted.controller.noteTouchGestureFrame({
+      kind: "clipboardText",
+      hasBinaryPayload: false,
+      text: "hello",
+    });
+    const blob = await writes[0].getType("text/plain");
+    expect(await blob.text()).toBe("hello");
+  });
+
+  it("sends the clipboard's text with paste and closes the menu at the press", async () => {
+    const mounted = mountPhone();
+    stubClipboard({ readText: () => Promise.resolve("pasted") });
+    mounted.controller.noteTouchGestureFrame(menuFrame(VIEW));
+
+    mounted.controller.chooseTouchMenuAction("paste");
+    expect(lastState(mounted).menu).toBeNull();
+    await vi.waitFor(() =>
+      expect(framesOf(mounted, "touchMenuAction")).toMatchObject([
+        { action: "paste", text: "pasted", armEpoch: 1 },
+      ]),
+    );
+  });
+});
+
+describe("a host without 2.8", () => {
+  it("sends no touch frame and touches no clipboard", () => {
+    const mounted = mountPhone();
+    const clipboard = {
+      writeText: vi.fn(() => Promise.resolve()),
+      readText: vi.fn(() => Promise.resolve("pasted")),
+    };
+    stubClipboard(clipboard);
+    mounted.setTouchGestures(false);
+    mounted.controller.noteTouchGestureFrame(selectionFrame(VIEW, SELECTION));
+
+    mounted.controller.chooseTouchMenuAction("copy");
+    mounted.controller.chooseTouchMenuAction("paste");
+    mounted.controller.chooseTouchMenuAction("selectAll");
+    mounted.controller.beginTouchSelectionHandle("start", {
+      clientX: 101,
+      clientY: 210,
+    });
+    mounted.controller.moveTouchSelectionHandle({ clientX: 120, clientY: 220 });
+    mounted.controller.endTouchSelectionHandle({ clientX: 130, clientY: 230 });
+    vi.advanceTimersToNextFrame();
+
+    expect(framesOf(mounted, "touchMenuAction")).toEqual([]);
+    expect(framesOf(mounted, "touchSelectionHandle")).toEqual([]);
+    expect(clipboard.writeText).not.toHaveBeenCalled();
+    expect(clipboard.readText).not.toHaveBeenCalled();
+  });
+});
