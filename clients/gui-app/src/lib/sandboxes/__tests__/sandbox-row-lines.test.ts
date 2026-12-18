@@ -1106,12 +1106,12 @@ describe("a stopped row's clock, by who stopped it", () => {
     gesture: null,
     ...overrides,
   });
-  const lead = (stopped: SandboxOperation | null): string =>
+  const leadOf = (overrides: Partial<SandboxSummary>): string =>
     sandboxClockLine({
       summary: sandboxSummaryFixture({
         state: "stopped",
         restingSince: SINCE,
-        operation: stopped,
+        ...overrides,
       }),
       configuration: { kind: "personal" },
       credits: { kind: "personal" },
@@ -1121,6 +1121,8 @@ describe("a stopped row's clock, by who stopped it", () => {
       reachability: { unreachable: false, lastContactAt: null },
       now: new Date(2026, 9, 25, 14, 0).getTime(),
     }).split(" since ")[0];
+  const lead = (stopped: SandboxOperation | null): string =>
+    leadOf({ operation: stopped });
 
   it("says Stopped by you for the viewer's own stop, and by the member's name for another's", () => {
     expect(lead(operation({}))).toBe("Stopped by you");
@@ -1146,6 +1148,12 @@ describe("a stopped row's clock, by who stopped it", () => {
         }),
       ),
     ).toBe("Stopped unexpectedly");
+  });
+
+  it("says Stopped unexpectedly for a node-loss failure code with no operation on the row", () => {
+    expect(leadOf({ operation: null, failureCode: "node-deleted" })).toBe(
+      "Stopped unexpectedly",
+    );
   });
 
   it("leads a stopped row whose start was refused for image verification with that sentence", () => {

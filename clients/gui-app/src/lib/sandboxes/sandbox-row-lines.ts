@@ -885,14 +885,19 @@ function stoppedLead(
 ): string {
   const word = hostSandboxStateWord(summary.state);
   const operation = summary.operation;
+  // The card keys on the failure code, so the row agrees without an operation.
+  if (
+    summary.failureCode === SANDBOX_NODE_DELETED_CODE ||
+    (operation?.state === "stopped" &&
+      operation.outcomeDetail === SANDBOX_NODE_DELETED_CODE)
+  )
+    return NODE_DELETED_HISTORY_VERB;
   if (
     operation === null ||
     operation.state !== "stopped" ||
     sandboxWakeCancelled(summary)
   )
     return word;
-  if (operation.outcomeDetail === SANDBOX_NODE_DELETED_CODE)
-    return NODE_DELETED_HISTORY_VERB;
   if (operation.outcomeCause === "failure")
     return `${word} after a failed wake`;
   if (operation.actor === null) return word;
