@@ -431,27 +431,167 @@ describe("dismissing the selection", () => {
   });
 });
 
+describe("opening a link", () => {
+  it("sends only the openLink action, and closes the menu", () => {
+    const mounted = mountPhone();
+    mounted.controller.noteTouchGestureFrame(menuFrame(VIEW));
+    const frames = mounted.sent.length;
+
+    mounted.controller.chooseTouchMenuAction("openLink");
+
+    expect(mounted.sent.slice(frames)).toMatchObject([
+      { kind: "touchMenuAction", action: "openLink", text: null, armEpoch: 1 },
+    ]);
+    expect(lastState(mounted).menu).toBeNull();
+  });
+});
+
+describe("a clear whose answer never comes", () => {
+  it("is forgotten when the field's queue drops it", () => {
+    const mounted = mirroredPhoneHoldingAnArrow();
+    const { controller } = mounted;
+    controller.noteViewportEpoch(VIEW.viewportEpoch);
+    controller.noteTouchGestureFrame(selectionFrame(VIEW, SELECTION));
+    controller.dismissTouchSelection();
+    expect(framesOf(mounted, "touchMenuAction")).toEqual([]);
+
+    controller.requestNav({
+      kind: "navigate",
+      url: "https://example.com/next",
+    });
+    controller.noteTouchGestureFrame(selectionFrame(VIEW, SELECTION));
+
+    expect(framesOf(mounted, "touchMenuAction")).toEqual([]);
+    expect(lastState(mounted).selection).toEqual(SELECTION);
+  });
+
+  it("is forgotten when the arm is displaced and taken again", () => {
+    const mounted = mountPhone();
+    const { controller } = mounted;
+    controller.noteTouchGestureFrame(selectionFrame(VIEW, SELECTION));
+    controller.dismissTouchSelection();
+
+    controller.noteArmDisplaced();
+    armViaGesture(mounted, 2);
+    controller.noteTouchGestureFrame(selectionFrame(VIEW, SELECTION));
+
+    expect(lastState(mounted).selection).toEqual(SELECTION);
+  });
+
+  it("is forgotten when the host grants a new arm epoch", () => {
+    const mounted = mountPhone();
+    const { controller } = mounted;
+    controller.noteTouchGestureFrame(selectionFrame(VIEW, SELECTION));
+    controller.dismissTouchSelection();
+
+    controller.noteArmed(2);
+    controller.noteTouchGestureFrame(selectionFrame(VIEW, SELECTION));
+
+    expect(lastState(mounted).selection).toEqual(SELECTION);
+  });
+
+  it("is forgotten when a menu arrives", () => {
+    const mounted = mountPhone();
+    const { controller } = mounted;
+    controller.noteTouchGestureFrame(selectionFrame(VIEW, SELECTION));
+    controller.dismissTouchSelection();
+
+    controller.noteTouchGestureFrame(menuFrame(VIEW));
+    controller.noteTouchGestureFrame(selectionFrame(VIEW, SELECTION));
+
+    expect(lastState(mounted).selection).toEqual(SELECTION);
+  });
+});
+
 describe("a selection handle held", () => {
-  it("keeps a touch on the overlay from reaching the page until the handle is let go", () => {
+  it("keeps a second finger on the overlay from reaching the page until the handle is let go", () => {
     const mounted = mountPhone();
     const { controller } = mounted;
     controller.noteTouchGestureFrame(selectionFrame(VIEW, SELECTION));
     const frames = mounted.sent.length;
 
-    controller.beginTouchSelectionHandle("start", {
+    controller.beginTouchSelectionHandle("start", 7, {
       clientX: 101,
       clientY: 210,
     });
-    fingerDown(mounted, 31, { clientX: 200, clientY: 300 });
+    fireEvent.pointerDown(mounted.overlay, {
+      pointerId: 31,
+      pointerType: "touch",
+      isPrimary: false,
+      button: 0,
+      buttons: 1,
+      clientX: 200,
+      clientY: 300,
+    });
     expect(mounted.sent).toHaveLength(frames);
     expect(lastState(mounted).selection).toEqual(SELECTION);
 
-    fingerUp(mounted, 31, { clientX: 200, clientY: 300 });
     controller.endTouchSelectionHandle({ clientX: 101, clientY: 210 });
     fingerDown(mounted, 32, { clientX: 200, clientY: 300 });
     expect(framesOf(mounted, "pointer").map((frame) => frame.type)).toContain(
       "touchStart",
     );
+  });
+
+  describe.each(["pointerup", "pointercancel"] as const)(
+    "when its finger ends with %s on the window",
+    (ending) => {
+      const lift = (clientX: number): void => {
+        fireEvent(
+          window,
+          new PointerEvent(ending, {
+            pointerId: 7,
+            clientX,
+            clientY: 500,
+            bubbles: true,
+          }),
+        );
+      };
+
+      it("sends the last move, not the lift's point, and lets the overlay take touches", () => {
+        const mounted = mountPhone();
+        const { controller } = mounted;
+        controller.noteTouchGestureFrame(selectionFrame(VIEW, SELECTION));
+        controller.beginTouchSelectionHandle("start", 7, {
+          clientX: 101,
+          clientY: 210,
+        });
+        controller.moveTouchSelectionHandle({ clientX: 120, clientY: 220 });
+        expect(framesOf(mounted, "touchSelectionHandle")).toEqual([]);
+
+        lift(700);
+
+        const handles = framesOf(mounted, "touchSelectionHandle");
+        expect(handles).toHaveLength(1);
+        expect(handles[0].normalizedX).toBeCloseTo(120 / 800, 10);
+        expect(handles[0].normalizedY).toBeCloseTo(220 / 600, 10);
+        fingerDown(mounted, 32, { clientX: 200, clientY: 300 });
+        expect(
+          framesOf(mounted, "pointer").map((frame) => frame.type),
+        ).toContain("touchStart");
+      });
+    },
+  );
+
+  it("sends nothing more at an end after its finger lifted on the window", () => {
+    const mounted = mountPhone();
+    const { controller } = mounted;
+    controller.noteTouchGestureFrame(selectionFrame(VIEW, SELECTION));
+    controller.beginTouchSelectionHandle("start", 7, {
+      clientX: 101,
+      clientY: 210,
+    });
+    controller.moveTouchSelectionHandle({ clientX: 120, clientY: 220 });
+    fireEvent(
+      window,
+      new PointerEvent("pointerup", { pointerId: 7, bubbles: true }),
+    );
+    const frames = mounted.sent.length;
+
+    controller.endTouchSelectionHandle({ clientX: 150, clientY: 250 });
+    vi.advanceTimersToNextFrame();
+
+    expect(mounted.sent).toHaveLength(frames);
   });
 });
 
@@ -491,53 +631,6 @@ describe("the count of touches the page has been sent", () => {
   });
 });
 
-describe("tapping what is behind the menu", () => {
-  it("sends the long press's touch again, aimed at the frame painted now, and closes the menu", () => {
-    const mounted = mountPhone();
-    const { controller } = mounted;
-    fingerDown(mounted, 31, { clientX: 200, clientY: 300 });
-    const press = framesOf(mounted, "pointer").find(
-      (frame) => frame.type === "touchStart",
-    );
-    if (press === undefined) throw new Error("the press sent no touchStart");
-    controller.noteTouchGestureFrame(menuFrame(VIEW));
-    controller.notePresentedFrame(presentedAt(9));
-    const before = framesOf(mounted, "pointer").length;
-
-    controller.tapTouchMenuTarget();
-
-    const tapped = framesOf(mounted, "pointer").slice(before);
-    expect(tapped.map((frame) => frame.type)).toEqual([
-      "touchStart",
-      "touchEnd",
-    ]);
-    for (const frame of tapped) {
-      expect(frame.castSequence).toBe(9);
-      expect(frame.viewportEpoch).toBeNull();
-      expect(frame.normalizedX).toBe(press.normalizedX);
-      expect(frame.normalizedY).toBe(press.normalizedY);
-      expect(frame.touchId).toBe(tapped[0].touchId);
-    }
-    expect(tapped[0].touchId).not.toBe(press.touchId);
-    expect(lastState(mounted).menu).toBeNull();
-  });
-
-  it("does nothing with no menu up, or for a host without 2.8", () => {
-    const mounted = mountPhone();
-    fingerDown(mounted, 31, { clientX: 200, clientY: 300 });
-    const frames = mounted.sent.length;
-
-    mounted.controller.tapTouchMenuTarget();
-    expect(mounted.sent).toHaveLength(frames);
-
-    mounted.controller.noteTouchGestureFrame(menuFrame(VIEW));
-    mounted.setTouchGestures(false);
-    mounted.controller.tapTouchMenuTarget();
-    expect(mounted.sent).toHaveLength(frames);
-    expect(lastState(mounted).menu).not.toBeNull();
-  });
-});
-
 describe("selection handle drag", () => {
   it("sends one touchSelectionHandle per frame as shares of the frame, keeping the grab offset", () => {
     const mounted = mountPhone();
@@ -548,7 +641,7 @@ describe("selection handle drag", () => {
 
     // The start caret's centre is viewport (101, 210), client (50.5, 105); the
     // finger takes the handle 3 and 4 client px away from it.
-    controller.beginTouchSelectionHandle("start", {
+    controller.beginTouchSelectionHandle("start", 7, {
       clientX: 53.5,
       clientY: 109,
     });
@@ -755,6 +848,18 @@ describe("a menu choice the field's queue drops", () => {
     expect(mounted.fieldConflicts.filter(Boolean)).toEqual([true]);
   });
 
+  it("tells the person once for a cut dropped alone, and never sends it", () => {
+    const mounted = mirroredPhoneHoldingAnArrow();
+    stubClipboard({ writeText: () => Promise.resolve() });
+    mounted.controller.chooseTouchMenuAction("cut");
+    expect(mounted.fieldConflicts.filter(Boolean)).toEqual([]);
+
+    mounted.controller.noteArmDisplaced();
+
+    expect(framesOf(mounted, "touchMenuAction")).toEqual([]);
+    expect(mounted.fieldConflicts.filter(Boolean)).toEqual([true]);
+  });
+
   it("leaves no clipboard write open for a cut a navigation drops from the queue", async () => {
     vi.stubGlobal("ClipboardItem", FakeClipboardItem);
     const error = vi.spyOn(toast, "error");
@@ -874,7 +979,7 @@ describe("a host without 2.8", () => {
     mounted.controller.chooseTouchMenuAction("copy");
     mounted.controller.chooseTouchMenuAction("paste");
     mounted.controller.chooseTouchMenuAction("selectAll");
-    mounted.controller.beginTouchSelectionHandle("start", {
+    mounted.controller.beginTouchSelectionHandle("start", 7, {
       clientX: 101,
       clientY: 210,
     });

@@ -215,7 +215,6 @@ export interface ScreencastSession {
   readonly endTouchSelectionHandle: ScreencastController["endTouchSelectionHandle"];
   readonly chooseTouchMenuAction: ScreencastController["chooseTouchMenuAction"];
   readonly dismissTouchMenu: ScreencastController["dismissTouchMenu"];
-  readonly tapTouchMenuTarget: ScreencastController["tapTouchMenuTarget"];
   readonly dismissTouchSelection: ScreencastController["dismissTouchSelection"];
   readonly overlayHandlers: ScreencastOverlayHandlers;
   readonly imeHandlers: ScreencastImeHandlers;
@@ -1505,7 +1504,6 @@ export function useScreencastSession(
     endTouchSelectionHandle: controller.endTouchSelectionHandle,
     chooseTouchMenuAction: controller.chooseTouchMenuAction,
     dismissTouchMenu: controller.dismissTouchMenu,
-    tapTouchMenuTarget: controller.tapTouchMenuTarget,
     dismissTouchSelection: controller.dismissTouchSelection,
     overlayHandlers: controller.overlayHandlers,
     imeHandlers: controller.imeHandlers,
