@@ -1,0 +1,976 @@
+import type {
+  EpicMoveFolderLimit,
+  EpicMoveSourceFactsResponse,
+  EpicMoveSourceFolder,
+} from "@traycer/protocol/host/epic/task-move";
+import type {
+  TaskMovePlan,
+  TaskMovePreviewResponse,
+  TaskMoveRefusalCode,
+} from "@traycer/protocol/host/epic/task-move-cloud";
+import { basenameOfPath } from "@/lib/path";
+
+/**
+ * The move overview, worked out from what the app read: the task's chats,
+ * what each of the person's computers said about them, the target team's
+ * computers and the server's preview. Everything the overview draws and the
+ * plan `start` sends come from here, so the two never disagree.
+ */
+
+/** One chat of the task as the cloud lists it to the person. */
+export interface MoveChat {
+  readonly chatId: string;
+  readonly title: string;
+  /** The computer that runs it. */
+  readonly hostId: string;
+  /** The person's own private chat; it moves only if ticked. */
+  readonly isPrivate: boolean;
+}
+
+/**
+ * One of the person's computers that runs the task's chats.
+ * - `checking`: its answer has not arrived.
+ * - `off`: it did not answer; its chats wait for a choice.
+ * - `outdated`: it cannot take part; its chats move from their last synced copy.
+ */
+export type SourceComputer =
+  | {
+      readonly hostId: string;
+      readonly label: string;
+      readonly state: "ok";
+      readonly facts: EpicMoveSourceFactsResponse;
+    }
+  | {
+      readonly hostId: string;
+      readonly label: string;
+      readonly state: "checking" | "off" | "outdated";
+    };
+
+/**
+ * A computer of the target team that is on. `clonePaths`: each repo (by
+ * `owner/repo`) a physical computer already holds and where; `null` while
+ * that read is out. A sandbox clones what it needs.
+ */
+export interface TargetComputer {
+  readonly hostId: string;
+  readonly label: string;
+  readonly sandbox: boolean;
+  readonly clonePaths: ReadonlyMap<string, string> | null;
+}
+
+/** The answers the person gave. Every field starts empty. */
+export interface MoveChoices {
+  /** `null`: the computer the overview picks. */
+  readonly targetHostId: string | null;
+  /** Per folder key: bring its code, or move its agents without it. */
+  readonly folders: Readonly<Partial<Record<string, "bring" | "leave">>>;
+  /** Per chat on a switched-off computer. */
+  readonly offline: Readonly<Partial<Record<string, "sync" | "leave">>>;
+  readonly privateTicked: ReadonlySet<string>;
+  readonly bringUnpushedWork: boolean;
+}
+
+export const INITIAL_MOVE_CHOICES: MoveChoices = {
+  targetHostId: null,
+  folders: {},
+  offline: {},
+  privateTicked: new Set(),
+  bringUnpushedWork: true,
+};
+
+export interface MoveInputs {
+  readonly teamName: string;
+  readonly environmentId: string;
+  readonly chats: ReadonlyArray<MoveChat>;
+  readonly sources: ReadonlyArray<SourceComputer>;
+  readonly targets: ReadonlyArray<TargetComputer>;
+  /** The team's computers, on or off: chats already there stay where they are. */
+  readonly teamHostIds: ReadonlySet<string>;
+  /** `null` until the first preview answers. */
+  readonly preview: TaskMovePreviewResponse | null;
+  /** Names for the people and teams the preview says lose access. */
+  readonly names: ReadonlyMap<string, string>;
+}
+
+/** A question the person must answer before the move can start. */
+export type MoveChoiceRow =
+  | {
+      readonly kind: "offline-agent";
+      readonly chatId: string;
+      readonly question: string;
+      readonly computerLabel: string;
+      readonly answer: "sync" | "leave" | null;
+    }
+  | {
+      readonly kind: "no-remote";
+      readonly folderKey: string;
+      readonly question: string;
+      readonly copyLabel: string;
+      readonly copySub: string;
+      readonly leaveLabel: string;
+      readonly leaveSub: string;
+      readonly answer: "bring" | "leave" | null;
+    }
+  | {
+      readonly kind: "repo-missing";
+      readonly folderKey: string;
+      readonly question: string;
+      /** A sandbox of the team that would clone it, or `null`. */
+      readonly sandbox: {
+        readonly hostId: string;
+        readonly label: string;
+      } | null;
+      readonly withoutCodeSub: string;
+      readonly addFirst: string;
+      readonly answer: "leave" | null;
+    }
+  | {
+      readonly kind: "folder-busy";
+      readonly folderKey: string;
+      readonly question: string;
+      readonly finishFirst: string;
+      readonly answer: "leave" | null;
+    };
+
+export interface PrivateAgentRow {
+  readonly chatId: string;
+  readonly title: string;
+  readonly ticked: boolean;
+  /** Why it cannot be ticked, or `null`. */
+  readonly refusal: string | null;
+}
+
+export interface FolderRow {
+  readonly folderKey: string;
+  readonly name: string;
+  readonly sub: string;
+  /** What happens to it on the target, or `null` while it waits for a choice. */
+  readonly value: string | null;
+  /** The path on the target computer, drawn as code. */
+  readonly isPath: boolean;
+  /** The person's answer, when `options` offers one. */
+  readonly answer: "bring" | "leave" | null;
+  readonly options: ReadonlyArray<{
+    readonly answer: "bring" | "leave";
+    readonly label: string;
+  }>;
+}
+
+export interface TargetOption {
+  readonly hostId: string;
+  readonly label: string;
+  readonly note: string;
+}
+
+export interface MoveOverview {
+  readonly target: TargetComputer | null;
+  readonly targetOptions: ReadonlyArray<TargetOption>;
+  readonly goesTo: string;
+  readonly runsOn: string;
+  readonly comesAlong: string;
+  readonly comesAlongSub: string;
+  /** `null` when there is no unpushed work to bring. */
+  readonly unpushed: { readonly label: string; readonly sub: string } | null;
+  readonly choices: ReadonlyArray<MoveChoiceRow>;
+  readonly choicesLeft: number;
+  /** `null` when the person has no private or left-behind agent. */
+  readonly staysWithYou: {
+    readonly value: string;
+    readonly privateAgents: ReadonlyArray<PrivateAgentRow>;
+    readonly tickSub: string;
+  } | null;
+  /** Plain lines: agents moving from a synced copy, staying, uncovered repos. */
+  readonly notes: ReadonlyArray<string>;
+  readonly losesAccess: string | null;
+  /** What the code package cannot carry; `null` when no limit applies. */
+  readonly notCarried: string | null;
+  readonly blockers: ReadonlyArray<string>;
+  readonly folders: ReadonlyArray<FolderRow>;
+  readonly foldersLabel: string;
+  readonly undoLine: string;
+  readonly moveLabel: string;
+  /**
+   * What the preview checks: the answers as they stand, every repo folder
+   * offered (so the preview answers its GitHub coverage), unanswered
+   * questions read as "without its code". `null` while no team computer is on.
+   */
+  readonly draftPlan: TaskMovePlan | null;
+  /** The plan `start` sends, or `null` while the move cannot start. */
+  readonly plan: TaskMovePlan | null;
+}
+
+export function folderKeyOf(hostId: string, folderPath: string): string {
+  return `${hostId}\n${folderPath}`;
+}
+
+function repoKey(repo: { readonly owner: string; readonly repo: string }) {
+  return `${repo.owner}/${repo.repo}`;
+}
+
+/** Sizes as the design writes them: "220 KB", "38 MB", "1.2 GB". */
+function formatSize(bytes: number): string {
+  if (bytes >= 1e9) return `${(bytes / 1e9).toFixed(1)} GB`;
+  if (bytes >= 1e6) return `${String(Math.round(bytes / 1e6))} MB`;
+  return `${String(Math.max(1, Math.round(bytes / 1e3)))} KB`;
+}
+
+/**
+ * Whether the team's GitHub connection covers a repo, from the preview:
+ * `null` before it answers, and a repo it did not answer for reads as not
+ * covered.
+ */
+function coveredBy(
+  preview: TaskMovePreviewResponse | null,
+): (repo: string) => boolean | null {
+  if (preview === null) return () => null;
+  const covered = new Set(
+    preview.repos
+      .filter((entry) => entry.covered)
+      .map((entry) => repoKey(entry.repo)),
+  );
+  return (repo) => covered.has(repo);
+}
+
+function plural(count: number, one: string, many: string): string {
+  return `${String(count)} ${count === 1 ? one : many}`;
+}
+
+function listWords(words: ReadonlyArray<string>): string {
+  if (words.length <= 1) return words.join("");
+  return `${words.slice(0, -1).join(", ")} and ${words[words.length - 1]}`;
+}
+
+/** Every refusal code, as the sentence the person reads. */
+export function taskMoveRefusalSentence(
+  code: TaskMoveRefusalCode,
+  teamName: string,
+): string {
+  switch (code) {
+    case "NOT_OWNER":
+      return "Only the task's owner can move it.";
+    case "ADMIN_REQUIRED":
+      return "Only an Admin of the team that owns this task can move it.";
+    case "SEAT_REQUIRED":
+      return `You need an Admin or Editor seat in ${teamName} to move a task there.`;
+    case "PLAN_REQUIRED":
+      return `${teamName} needs a paid plan to take this task.`;
+    case "CO_OWNER_OUTSIDE_TEAM":
+      return `A co-owner of this task is not in ${teamName}. Add them to ${teamName} or remove them as owner, then move.`;
+    case "TASK_MOVING":
+      return "This task is already moving.";
+    case "TASK_LOCAL_ONLY":
+      return "This task is still saving to Traycer cloud. Try again in a moment.";
+    case "TARGET_HOST_INVALID":
+      return "That computer can't take this task. Pick another one.";
+    case "CANCEL_NOT_ALLOWED":
+      return "This move can't be cancelled now.";
+    case "NOT_RECIPIENT":
+      return "Only the person asked can answer this request.";
+    case "MOVE_ENDED":
+      return "This move has already ended.";
+    case "FEATURE_OFF":
+      return "Moving tasks isn't available yet.";
+    case "UNKNOWN":
+      return "This task can't be moved right now.";
+  }
+}
+
+const LIMIT_WORDS: Readonly<Partial<Record<EpicMoveFolderLimit, string>>> = {
+  lfs: "Git LFS files of unpushed commits",
+  submodules: "changes inside submodules",
+  stashes: "stashes",
+  "sparse-checkout": "sparse checkout settings",
+};
+
+interface SourceFolder {
+  readonly key: string;
+  readonly hostId: string;
+  readonly sourceLabel: string;
+  readonly folder: EpicMoveSourceFolder;
+  readonly agentCount: number;
+}
+
+function pickTarget(
+  targets: ReadonlyArray<TargetComputer>,
+  repos: ReadonlyArray<string>,
+  chosen: string | null,
+): TargetComputer | null {
+  const named = targets.find((target) => target.hostId === chosen);
+  if (named !== undefined) return named;
+  const held = (target: TargetComputer) =>
+    target.sandbox || target.clonePaths === null
+      ? 0
+      : repos.filter((repo) => target.clonePaths?.has(repo) === true).length;
+  const physical = targets.filter((target) => !target.sandbox);
+  const complete = physical.find(
+    (target) => repos.length > 0 && held(target) === repos.length,
+  );
+  if (complete !== undefined) return complete;
+  const sandbox = targets.find((target) => target.sandbox);
+  if (sandbox !== undefined) return sandbox;
+  const best = [...physical].sort((a, b) => held(b) - held(a));
+  return best.length > 0 ? best[0] : null;
+}
+
+function targetNote(target: TargetComputer, repos: ReadonlyArray<string>) {
+  if (target.sandbox) return "uses team credits while awake";
+  if (repos.length === 0 || target.clonePaths === null) return "";
+  const held = repos.filter((repo) => target.clonePaths?.has(repo)).length;
+  if (held === 0) return "has none of the folders";
+  if (held === repos.length) return "already has all of the folders";
+  return `already has ${String(held)} of the ${String(repos.length)} folders`;
+}
+
+interface ChatSplit {
+  /** Chats already on the team's computers (a lent task): they stay put. */
+  readonly staysOnTeam: ReadonlyArray<MoveChat>;
+  /** Every chat that could change owner. */
+  readonly candidates: ReadonlyArray<MoveChat>;
+  /** Moving chats on a switched-off computer: each one asks. */
+  readonly offline: ReadonlyArray<MoveChat>;
+  readonly leftChatIds: ReadonlyArray<string>;
+  readonly moving: ReadonlyArray<MoveChat>;
+}
+
+function splitChats(inputs: MoveInputs, choices: MoveChoices): ChatSplit {
+  const offHosts = new Set(
+    inputs.sources
+      .filter((source) => source.state === "off")
+      .map((source) => source.hostId),
+  );
+  const staysOnTeam = inputs.chats.filter((chat) =>
+    inputs.teamHostIds.has(chat.hostId),
+  );
+  const candidates = inputs.chats.filter(
+    (chat) => !inputs.teamHostIds.has(chat.hostId),
+  );
+  const wanted = candidates.filter(
+    (chat) => !chat.isPrivate || choices.privateTicked.has(chat.chatId),
+  );
+  const offline = wanted.filter((chat) => offHosts.has(chat.hostId));
+  const leftChatIds = offline
+    .filter((chat) => choices.offline[chat.chatId] === "leave")
+    .map((chat) => chat.chatId);
+  const moving = wanted.filter((chat) => !leftChatIds.includes(chat.chatId));
+  return { staysOnTeam, candidates, offline, leftChatIds, moving };
+}
+
+/** The folders the moving chats work in, on computers that answered. */
+function collectFolders(
+  sources: ReadonlyArray<SourceComputer>,
+  moving: ReadonlyArray<MoveChat>,
+): ReadonlyArray<SourceFolder> {
+  const movingIds = new Set(moving.map((chat) => chat.chatId));
+  return sources.flatMap((source) => {
+    if (source.state !== "ok") return [];
+    const chats = source.facts.chats.filter((chat) =>
+      movingIds.has(chat.chatId),
+    );
+    return source.facts.folders.flatMap((folder) => {
+      const agentCount = chats.filter((chat) =>
+        chat.folderPaths.includes(folder.folderPath),
+      ).length;
+      if (agentCount === 0) return [];
+      return [
+        {
+          key: folderKeyOf(source.hostId, folder.folderPath),
+          hostId: source.hostId,
+          sourceLabel: source.label,
+          folder,
+          agentCount,
+        },
+      ];
+    });
+  });
+}
+
+/** What one folder does on the target, and what it asks. */
+interface FolderOutcome {
+  readonly bring: boolean;
+  /**
+   * What the preview is asked about. A repo folder is always offered, so the
+   * preview answers its GitHub coverage whatever the target holds.
+   */
+  readonly draftBring: boolean;
+  readonly choices: ReadonlyArray<MoveChoiceRow>;
+  readonly row: FolderRow;
+  /** Its name when the target already holds it. */
+  readonly matched: string | null;
+  /** Its repo when the target clones it. */
+  readonly cloned: string | null;
+}
+
+interface FolderContext {
+  readonly team: string;
+  readonly target: TargetComputer | null;
+  readonly targetName: string;
+  readonly sandbox: TargetComputer | null;
+  readonly answer: "bring" | "leave" | undefined;
+  /** Whether the team's GitHub connection covers the repo; `null` before the preview. */
+  readonly covered: (repo: string) => boolean | null;
+}
+
+function travelWords(agentCount: number): string {
+  return agentCount === 1
+    ? "Its agent moves with its history"
+    : `Its ${String(agentCount)} agents move with their history`;
+}
+
+function noRemoteFolder(
+  entry: SourceFolder,
+  context: FolderContext,
+): FolderOutcome {
+  const name = basenameOfPath(entry.folder.folderPath);
+  const answer = context.answer ?? null;
+  const copy = `Copy to ${context.targetName}`;
+  const stay = `Stays on ${entry.sourceLabel}`;
+  let value: string | null = null;
+  if (answer === "bring") value = copy;
+  if (answer === "leave") value = stay;
+  return {
+    bring: answer === "bring",
+    draftBring: answer === "bring",
+    choices: [
+      {
+        kind: "no-remote",
+        folderKey: entry.key,
+        question: `${name} is not a git repo. Should it come along?`,
+        copyLabel: `Copy it to ${context.targetName}`,
+        copySub: `Everyone in ${context.team} will be able to read it.`,
+        leaveLabel: `Leave it on ${entry.sourceLabel}`,
+        leaveSub: `${travelWords(entry.agentCount)}, without the folder.`,
+        answer,
+      },
+    ],
+    row: {
+      folderKey: entry.key,
+      name,
+      sub: `${plural(entry.agentCount, "agent", "agents")} · not a git repo`,
+      value,
+      isPath: false,
+      answer,
+      options: [
+        { answer: "bring", label: copy },
+        { answer: "leave", label: stay },
+      ],
+    },
+    matched: null,
+    cloned: null,
+  };
+}
+
+function repoFolder(
+  entry: SourceFolder,
+  repo: string,
+  context: FolderContext,
+): FolderOutcome {
+  const name = basenameOfPath(entry.folder.folderPath);
+  const { target } = context;
+  const physical = target !== null && !target.sandbox ? target : null;
+  const path = physical?.clonePaths?.get(repo) ?? null;
+  const missing =
+    physical !== null && physical.clonePaths !== null && path === null;
+  const leave = context.answer === "leave" ? "leave" : null;
+  const sub = `${plural(entry.agentCount, "agent", "agents")} · ${repo}`;
+  // A repo the team's connection does not cover, or one the preview did not
+  // answer for, moves without its code (P09).
+  if (context.covered(repo) === false) {
+    return {
+      bring: false,
+      draftBring: true,
+      choices: [],
+      row: {
+        folderKey: entry.key,
+        name,
+        sub,
+        value: "Without its code",
+        isPath: false,
+        answer: null,
+        options: [],
+      },
+      matched: null,
+      cloned: null,
+    };
+  }
+  if (missing) {
+    return {
+      bring: false,
+      draftBring: true,
+      choices: [
+        {
+          kind: "repo-missing",
+          folderKey: entry.key,
+          question: `${context.targetName} does not have ${repo}.`,
+          sandbox:
+            context.sandbox === null
+              ? null
+              : {
+                  hostId: context.sandbox.hostId,
+                  label: context.sandbox.label,
+                },
+          withoutCodeSub: `${travelWords(entry.agentCount)}, without the code.`,
+          addFirst: `Or add ${repo} to ${context.targetName}, then check again.`,
+          answer: leave,
+        },
+      ],
+      row: {
+        folderKey: entry.key,
+        name,
+        sub,
+        value: leave === null ? null : "Without its code",
+        isPath: false,
+        answer: leave,
+        options: [{ answer: "leave", label: "Without its code" }],
+      },
+      matched: null,
+      cloned: null,
+    };
+  }
+  return {
+    bring: true,
+    draftBring: true,
+    choices: [],
+    row: {
+      folderKey: entry.key,
+      name,
+      sub,
+      value: path ?? `Clone ${repo}`,
+      isPath: path !== null,
+      answer: null,
+      options: [],
+    },
+    matched: path === null ? null : name,
+    cloned: path === null ? repo : null,
+  };
+}
+
+/** A folder whose unpushed work cannot be packed until a merge or rebase ends. */
+function busyFolderChoice(
+  entry: SourceFolder,
+  answer: "bring" | "leave" | undefined,
+): MoveChoiceRow | null {
+  const busy = entry.folder.limits.some(
+    (limit) =>
+      limit === "operation-in-progress" || limit === "unresolved-conflicts",
+  );
+  if (!busy) return null;
+  return {
+    kind: "folder-busy",
+    folderKey: entry.key,
+    question: `${basenameOfPath(entry.folder.folderPath)} has a merge, rebase or conflict that is not finished.`,
+    finishFirst: `Or finish it on ${entry.sourceLabel}, then check again.`,
+    answer: answer === "leave" ? "leave" : null,
+  };
+}
+
+interface FolderPlan {
+  readonly plan: TaskMovePlan["folders"];
+  readonly draftPlan: TaskMovePlan["folders"];
+  readonly rows: ReadonlyArray<FolderRow>;
+  readonly choices: ReadonlyArray<MoveChoiceRow>;
+  readonly matched: ReadonlyArray<string>;
+  readonly cloned: ReadonlyArray<string>;
+  readonly notCarried: ReadonlyArray<string>;
+  /** Brought folders with work no remote holds. */
+  readonly withWork: ReadonlyArray<SourceFolder>;
+}
+
+function unpushedWork(folder: EpicMoveSourceFolder): number {
+  return folder.unpushedCommits + folder.editedFiles + folder.newFiles;
+}
+
+function planFolders(
+  folders: ReadonlyArray<SourceFolder>,
+  context: Omit<FolderContext, "answer">,
+  choices: MoveChoices,
+): FolderPlan {
+  const plan: Array<TaskMovePlan["folders"][number]> = [];
+  const draftPlan: Array<TaskMovePlan["folders"][number]> = [];
+  const rows: FolderRow[] = [];
+  const asked: MoveChoiceRow[] = [];
+  const matched: string[] = [];
+  const cloned: string[] = [];
+  const notCarried: string[] = [];
+  const withWork: SourceFolder[] = [];
+  const out = {
+    plan,
+    draftPlan,
+    rows,
+    choices: asked,
+    matched,
+    cloned,
+    notCarried,
+    withWork,
+  };
+  for (const entry of folders) {
+    const answer = choices.folders[entry.key];
+    const repo = entry.folder.repo;
+    const outcome =
+      repo === null
+        ? noRemoteFolder(entry, { ...context, answer })
+        : repoFolder(entry, repoKey(repo), { ...context, answer });
+    let bring = outcome.bring;
+    out.rows.push(outcome.row);
+    out.choices.push(...outcome.choices);
+    if (outcome.matched !== null) out.matched.push(outcome.matched);
+    if (outcome.cloned !== null) out.cloned.push(outcome.cloned);
+    const packs =
+      bring && choices.bringUnpushedWork && unpushedWork(entry.folder) > 0;
+    const busy = packs ? busyFolderChoice(entry, answer) : null;
+    if (busy !== null) {
+      out.choices.push(busy);
+      if (busy.answer === "leave") bring = false;
+    }
+    if (packs) {
+      const name = basenameOfPath(entry.folder.folderPath);
+      for (const limit of entry.folder.limits) {
+        const words = LIMIT_WORDS[limit];
+        if (words !== undefined) out.notCarried.push(`${words} in ${name}`);
+      }
+    }
+    if (bring && unpushedWork(entry.folder) > 0) out.withWork.push(entry);
+    out.plan.push({
+      sourceHostId: entry.hostId,
+      folderPath: entry.folder.folderPath,
+      bring,
+    });
+    out.draftPlan.push({
+      sourceHostId: entry.hostId,
+      folderPath: entry.folder.folderPath,
+      bring: outcome.draftBring,
+    });
+  }
+  return out;
+}
+
+function noteLines(
+  inputs: MoveInputs,
+  split: ChatSplit,
+  repos: ReadonlyArray<string>,
+): ReadonlyArray<string> {
+  const team = inputs.teamName;
+  const notes: string[] = [];
+  for (const source of inputs.sources) {
+    if (source.state !== "outdated") continue;
+    const count = split.moving.filter(
+      (chat) => chat.hostId === source.hostId,
+    ).length;
+    if (count === 0) continue;
+    notes.push(
+      `${source.label} needs an update to take part. ${count === 1 ? "Its agent moves" : `Its ${String(count)} agents move`} from the last synced copy.`,
+    );
+  }
+  for (const repo of repos) {
+    if (coveredBy(inputs.preview)(repo) !== false) continue;
+    notes.push(
+      `${team}'s GitHub connection does not include ${repo}. Its agents move without its code.`,
+    );
+  }
+  if (split.staysOnTeam.length > 0) {
+    notes.push(
+      `${plural(split.staysOnTeam.length, "agent is", "agents are")} already on ${team}'s computers and stay where they are.`,
+    );
+  }
+  const ownStaying = split.candidates.length - split.moving.length;
+  const othersStaying = Math.max(
+    0,
+    (inputs.preview?.stayingChats ?? 0) - ownStaying,
+  );
+  if (othersStaying > 0) {
+    notes.push(
+      `${plural(othersStaying, "private agent", "private agents")} of other people ${othersStaying === 1 ? "stays" : "stay"} with them.`,
+    );
+  }
+  return notes;
+}
+
+function allPrivateMove(count: number): string {
+  if (count === 1) return "Your private agent moves.";
+  if (count === 2) return "Both private agents move.";
+  return `All ${String(count)} private agents move.`;
+}
+
+function staysWithYouOf(
+  split: ChatSplit,
+  choices: MoveChoices,
+  tooLarge: ReadonlyMap<string, number>,
+  team: string,
+): MoveOverview["staysWithYou"] {
+  const privateChats = split.candidates.filter((chat) => chat.isPrivate);
+  const leftTitles = split.offline
+    .filter((chat) => split.leftChatIds.includes(chat.chatId))
+    .map((chat) => chat.title);
+  if (privateChats.length === 0 && leftTitles.length === 0) return null;
+  const unticked = privateChats.filter(
+    (chat) => !choices.privateTicked.has(chat.chatId),
+  ).length;
+  const words = [
+    ...(unticked === 0
+      ? []
+      : [plural(unticked, "private agent", "private agents")]),
+    ...leftTitles,
+  ];
+  return {
+    value:
+      words.length > 0
+        ? listWords(words)
+        : `Nothing. ${allPrivateMove(privateChats.length)}`,
+    privateAgents: privateChats.map((chat) => {
+      const bytes = tooLarge.get(chat.chatId);
+      return {
+        chatId: chat.chatId,
+        title: chat.title,
+        ticked: choices.privateTicked.has(chat.chatId),
+        refusal:
+          bytes === undefined
+            ? null
+            : `Its history is too large to move (${formatSize(bytes)}).`,
+      };
+    }),
+    tickSub: `A ticked agent moves, and everyone in ${team} can read it.`,
+  };
+}
+
+function blockersOf(
+  inputs: MoveInputs,
+  moving: ReadonlyArray<MoveChat>,
+  target: TargetComputer | null,
+): ReadonlyArray<string> {
+  const team = inputs.teamName;
+  const blockers = (inputs.preview?.refusals ?? []).map((code) =>
+    taskMoveRefusalSentence(code, team),
+  );
+  const tooLarge = new Map<string, number>();
+  const unsettled = new Set<string>();
+  for (const blocking of inputs.preview?.blockingChats ?? []) {
+    if (blocking.reason === "too-large") {
+      tooLarge.set(blocking.chatId, blocking.historyBytes);
+    } else {
+      unsettled.add(blocking.chatId);
+    }
+  }
+  const large = moving.filter((chat) => tooLarge.has(chat.chatId));
+  if (large.length > 0) {
+    const sizes = listWords(
+      large.map(
+        (chat) =>
+          `${chat.title} (${formatSize(tooLarge.get(chat.chatId) ?? 0)})`,
+      ),
+    );
+    blockers.push(
+      large.length === 1
+        ? `${sizes}: its history is too large to move. Delete it or make it private, then move.`
+        : `${sizes}: their histories are too large to move. Delete them or make them private, then move.`,
+    );
+  }
+  const settling = moving.filter((chat) => unsettled.has(chat.chatId));
+  if (settling.length > 0) {
+    blockers.push(
+      `${listWords(settling.map((chat) => chat.title))} ${settling.length === 1 ? "is" : "are"} still syncing. Try again in a moment.`,
+    );
+  }
+  if (target === null) {
+    blockers.push(`None of ${team}'s computers is on. Turn one on, then move.`);
+  }
+  return blockers;
+}
+
+function isAre(words: ReadonlyArray<string>): string {
+  return words.length === 1 ? "is" : "are";
+}
+
+function comesAlongSubOf(
+  folders: FolderPlan,
+  targetName: string,
+  attachmentBytes: number,
+): string {
+  const lines: string[] = [];
+  if (folders.matched.length > 0) {
+    lines.push(
+      `${listWords(folders.matched)} ${isAre(folders.matched)} already on ${targetName}.`,
+    );
+  }
+  if (folders.cloned.length > 0) {
+    lines.push(`${listWords(folders.cloned)} ${isAre(folders.cloned)} cloned.`);
+  }
+  if (attachmentBytes > 0) {
+    lines.push(`Their images and files take ${formatSize(attachmentBytes)}.`);
+  }
+  return lines.join(" ");
+}
+
+function unpushedOf(
+  withWork: ReadonlyArray<SourceFolder>,
+  bringIt: boolean,
+  targetName: string,
+): MoveOverview["unpushed"] {
+  if (withWork.length === 0) return null;
+  const commits = withWork.reduce(
+    (sum, entry) => sum + entry.folder.unpushedCommits,
+    0,
+  );
+  const files = withWork.reduce(
+    (sum, entry) => sum + entry.folder.editedFiles + entry.folder.newFiles,
+    0,
+  );
+  const work = [
+    ...(commits > 0 ? [plural(commits, "commit", "commits")] : []),
+    ...(files > 0 ? [plural(files, "file", "files")] : []),
+  ].join(" and ");
+  const names = listWords(
+    withWork.map((entry) => basenameOfPath(entry.folder.folderPath)),
+  );
+  const sources = [...new Set(withWork.map((entry) => entry.sourceLabel))];
+  const home = sources.length === 1 ? sources[0] : "your computers";
+  return {
+    label: "Bring my unpushed work",
+    sub: bringIt
+      ? `${work} in ${names}. Only ${targetName} can open it. Deleted once applied.`
+      : `${work} in ${names} stay on ${home}.`,
+  };
+}
+
+function losesAccessOf(inputs: MoveInputs): string | null {
+  const losers = (inputs.preview?.losesAccess ?? []).map((loss) => {
+    switch (loss.kind) {
+      case "person":
+        return inputs.names.get(loss.userId) ?? "someone you invited";
+      case "team":
+        return inputs.names.get(loss.environmentId) ?? "another team";
+      case "organization":
+        return "your organization";
+      case "link":
+        return "the share link";
+    }
+  });
+  return losers.length === 0 ? null : listWords(losers);
+}
+
+function runsOnOf(target: TargetComputer | null): string {
+  if (target === null) return "";
+  return target.sandbox
+    ? `Runs on ${target.label}, which uses team credits while awake`
+    : `Runs on ${target.label}`;
+}
+
+function tooLargeChats(inputs: MoveInputs): ReadonlyMap<string, number> {
+  const sizes = new Map<string, number>();
+  for (const blocking of inputs.preview?.blockingChats ?? []) {
+    if (blocking.reason === "too-large") {
+      sizes.set(blocking.chatId, blocking.historyBytes);
+    }
+  }
+  return sizes;
+}
+
+/**
+ * The overview and the plan for one set of answers. Pure: the dialog calls it
+ * on every render with what it has read so far.
+ */
+export function buildMoveOverview(
+  inputs: MoveInputs,
+  choices: MoveChoices,
+): MoveOverview {
+  const team = inputs.teamName;
+  const split = splitChats(inputs, choices);
+  const sourceFolders = collectFolders(inputs.sources, split.moving);
+  const repos = [
+    ...new Set(
+      sourceFolders.flatMap((entry) =>
+        entry.folder.repo === null ? [] : [repoKey(entry.folder.repo)],
+      ),
+    ),
+  ];
+  const target = pickTarget(inputs.targets, repos, choices.targetHostId);
+  const targetName = target?.label ?? "the team computer";
+  const folders = planFolders(
+    sourceFolders,
+    {
+      team,
+      target,
+      targetName,
+      sandbox: inputs.targets.find((candidate) => candidate.sandbox) ?? null,
+      covered: coveredBy(inputs.preview),
+    },
+    choices,
+  );
+  const labels = new Map(
+    inputs.sources.map((source) => [source.hostId, source.label]),
+  );
+  // Folder questions first, then agents on switched-off computers.
+  const choiceRows: MoveChoiceRow[] = [
+    ...folders.choices,
+    ...split.offline.map((chat): MoveChoiceRow => {
+      const label = labels.get(chat.hostId) ?? "a computer";
+      return {
+        kind: "offline-agent",
+        chatId: chat.chatId,
+        question: `${chat.title} is on ${label}, which is off.`,
+        computerLabel: label,
+        answer: choices.offline[chat.chatId] ?? null,
+      };
+    }),
+  ];
+  const choicesLeft = choiceRows.filter((row) => row.answer === null).length;
+  const blockers = blockersOf(inputs, split.moving, target);
+  const draftPlan: TaskMovePlan | null =
+    target === null
+      ? null
+      : {
+          to: { kind: "team", environmentId: inputs.environmentId },
+          targetHostId: target.hostId,
+          privateChatIds: [...choices.privateTicked],
+          leaveChatIds: [...split.leftChatIds],
+          folders: folders.draftPlan,
+          bringUnpushedWork: choices.bringUnpushedWork,
+        };
+  const ready =
+    inputs.preview !== null && choicesLeft === 0 && blockers.length === 0;
+  const agentWords = plural(split.moving.length, "agent", "agents");
+  return {
+    target,
+    targetOptions: inputs.targets.map((candidate) => ({
+      hostId: candidate.hostId,
+      label: candidate.label,
+      note: targetNote(candidate, repos),
+    })),
+    goesTo: `${team}. It owns the task and pays from now on.`,
+    runsOn: runsOnOf(target),
+    comesAlong:
+      sourceFolders.length === 0
+        ? agentWords
+        : `${agentWords} and their ${plural(sourceFolders.length, "folder", "folders")}`,
+    comesAlongSub:
+      target === null
+        ? ""
+        : comesAlongSubOf(
+            folders,
+            targetName,
+            inputs.preview?.attachmentBytes ?? 0,
+          ),
+    unpushed: unpushedOf(
+      folders.withWork,
+      choices.bringUnpushedWork,
+      targetName,
+    ),
+    choices: choiceRows,
+    choicesLeft,
+    staysWithYou: staysWithYouOf(split, choices, tooLargeChats(inputs), team),
+    notes: noteLines(inputs, split, repos),
+    losesAccess: losesAccessOf(inputs),
+    notCarried:
+      folders.notCarried.length === 0
+        ? null
+        : listWords([...new Set(folders.notCarried)]),
+    blockers,
+    folders: folders.rows,
+    foldersLabel: `Folders on ${targetName}`,
+    undoLine: `This cannot be undone. Only an Admin of ${team} can move the task out again.`,
+    moveLabel: `Move to ${team}`,
+    draftPlan,
+    plan:
+      ready && draftPlan !== null
+        ? { ...draftPlan, folders: folders.plan }
+        : null,
+  };
+}

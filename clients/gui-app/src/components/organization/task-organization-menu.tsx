@@ -1,4 +1,8 @@
 import { TaskLabelsSubmenu } from "./task-labels-submenu";
+import {
+  TaskMoveSubmenu,
+  type TaskMoveSource,
+} from "@/components/task-move/task-move-submenu";
 import type { HistoryItem } from "@/components/home/data/home-page.data";
 import {
   DropdownMenu,
@@ -70,6 +74,7 @@ export function TaskOrganizationDropdown(props: {
   readonly taskId: string;
   readonly canEdit: boolean;
   readonly title: string;
+  readonly moveSource: TaskMoveSource;
 }) {
   const organization = useOrganization();
   const hasView = useOrganizationView((view) => view !== undefined, Object.is);
@@ -95,7 +100,19 @@ export function TaskOrganizationDropdown(props: {
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-max min-w-40">
-        <TaskOrganizationMenu {...props} dropdown rightsUnknown={false} />
+        <TaskMoveSubmenu
+          taskId={props.taskId}
+          title={props.title}
+          source={props.moveSource}
+          dropdown
+        />
+        <TaskOrganizationMenu
+          taskId={props.taskId}
+          canEdit={props.canEdit}
+          title={props.title}
+          dropdown
+          rightsUnknown={false}
+        />
       </DropdownMenuContent>
     </DropdownMenu>
   );
@@ -111,12 +128,20 @@ export function HistoryTaskOrganizationMenu({
   if (item.taskType === "phase" || item.isLocalHome || item.isPreservedOrphan)
     return null;
   return (
-    <TaskOrganizationMenu
-      taskId={item.epicId}
-      canEdit={canEdit}
-      title={item.title}
-      rightsUnknown={false}
-    />
+    <>
+      <TaskMoveSubmenu
+        taskId={item.epicId}
+        title={item.title}
+        source={moveSourceOf(item)}
+        dropdown={false}
+      />
+      <TaskOrganizationMenu
+        taskId={item.epicId}
+        canEdit={canEdit}
+        title={item.title}
+        rightsUnknown={false}
+      />
+    </>
   );
 }
 
@@ -134,6 +159,14 @@ export function HistoryOrganizationDropdown({
       taskId={item.epicId}
       canEdit={canEdit}
       title={item.title}
+      moveSource={moveSourceOf(item)}
     />
   );
+}
+
+function moveSourceOf(item: HistoryItem): TaskMoveSource {
+  return {
+    teamId: item.teamId ?? null,
+    permissionRole: item.permissionRole,
+  };
 }

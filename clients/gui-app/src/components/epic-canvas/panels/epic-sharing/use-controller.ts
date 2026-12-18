@@ -36,6 +36,9 @@ import {
 } from "@/lib/epic-collaborator-roles";
 import type { PermissionRole } from "@traycer/protocol/host/epic/unary-schemas";
 import { useEpicPermissionRole } from "@/lib/epic-selectors";
+import { useTaskMoveAvailable } from "@/hooks/task-move/use-task-move-calls";
+import { useTaskMoveTeams } from "@/hooks/task-move/use-task-move-teams";
+import { useTaskMoveDialogStore } from "@/stores/task-move/task-move-dialog-store";
 import {
   buildExistingInviteIndex,
   formatInviteLabel,
@@ -194,6 +197,7 @@ export function useEpicSharingPanelController(
     shareableTeams,
     canShareWithTeam,
   );
+  const move = useTaskMoveEntry(epicId, isOwner, collaborators);
   const isLoading = computeIsLoading(collaboratorsQuery);
   const loadState = buildSharingAccessLoadState(
     isLoading,
@@ -442,6 +446,8 @@ export function useEpicSharingPanelController(
           target: { kind: "user", collaborator },
         });
       },
+      onMoveToOwnerTeam:
+        ownerTeam?.lent === true ? move.openFor(ownerTeam.teamId) : null,
     },
     teamHint: buildTeamHint({
       isLoading,
@@ -450,6 +456,7 @@ export function useEpicSharingPanelController(
       // The rows the Teams section offers: the unshared teams for an owner
       // (never the owning team), none for anyone else.
       availableCount: teamRows.length,
+      movable: move.teamIds.size > 0,
       cloudAuthorized,
     }),
     teamsProps: {
@@ -458,6 +465,8 @@ export function useEpicSharingPanelController(
       accessPermission: isOwner ? "owner" : "read_only",
       pending: teamPending,
       onShareTeam: handleShareTeam,
+      movableTeamIds: move.teamIds,
+      onMoveTeam: (team) => move.openFor(team.teamId)?.(),
       onRevokeRequest: (team) => {
         if (team.kind !== "shared") return;
         dispatch({
@@ -571,6 +580,50 @@ function buildOwnerTeamRow(
     name: team.teamName,
     avatarUrl: shareable?.avatarUrl ?? null,
     memberCount: team.members.length,
+    lent: team.role !== "owner",
+  };
+}
+
+/**
+ * "Move here" and the lent task's line: offered while the server offers
+ * moves and none is under way, to the task's owner for their own task and to
+ * an Admin for a team's task, for each team they hold an Admin or Editor
+ * seat in other than the one that owns it.
+ */
+function useTaskMoveEntry(
+  epicId: string,
+  isOwner: boolean,
+  collaborators: EpicCollaboratorsView | undefined,
+): {
+  readonly teamIds: ReadonlySet<string>;
+  readonly openFor: (teamId: string) => (() => void) | null;
+} {
+  const openOverview = useTaskMoveDialogStore((state) => state.openOverview);
+  const teams = useTaskMoveTeams(isOwner);
+  const ownerTeam = collaborators?.ownerTeam ?? null;
+  const owningTeamId =
+    ownerTeam !== null && ownerTeam.role === "owner" ? ownerTeam.teamId : null;
+  const mayMove =
+    isOwner && (owningTeamId === null ? true : teams.adminOf.has(owningTeamId));
+  const candidates = mayMove
+    ? teams.targets.filter((team) => team.teamId !== owningTeamId)
+    : [];
+  // Nothing is asked of the server for a person with no team to move to.
+  const available = useTaskMoveAvailable(candidates.length > 0 ? epicId : null);
+  const targets = available === true ? candidates : [];
+  return {
+    teamIds: new Set(targets.map((team) => team.teamId)),
+    openFor: (teamId) => {
+      const team = targets.find((candidate) => candidate.teamId === teamId);
+      if (team === undefined) return null;
+      return () =>
+        openOverview({
+          taskId: epicId,
+          taskTitle: null,
+          environmentId: team.environmentId,
+          teamName: team.name,
+        });
+    },
   };
 }
 
@@ -672,6 +725,8 @@ function buildTeamHint(input: {
   readonly isError: boolean;
   readonly sharedCount: number;
   readonly availableCount: number;
+  /** Some team row offers "Move here". */
+  readonly movable: boolean;
   readonly cloudAuthorized: boolean;
 }): string {
   const { sharedCount, availableCount, cloudAuthorized } = input;
@@ -685,7 +740,11 @@ function buildTeamHint(input: {
     const subject = sharedCount === 1 ? "team has" : "teams have";
     return `${sharedCount} ${subject} access.`;
   }
-  if (availableCount > 0) return "Share with one of your teams.";
+  if (availableCount > 0) {
+    return input.movable
+      ? "Share with one of your teams, or move the task to it."
+      : "Share with one of your teams.";
+  }
   return "No teams available.";
 }
 

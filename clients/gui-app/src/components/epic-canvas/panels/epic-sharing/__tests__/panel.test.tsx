@@ -193,6 +193,14 @@ vi.mock("@/lib/host/runtime", () => ({
   useHostRuntimeClient: () => ({ getActiveHostId: () => "active-host" }),
 }));
 
+// Moving tasks is off for this suite: the move entry stays hidden.
+vi.mock("@/hooks/task-move/use-task-move-calls", () => ({
+  useTaskMoveAvailable: () => false,
+}));
+vi.mock("@/hooks/task-move/use-task-move-teams", () => ({
+  useTaskMoveTeams: () => ({ targets: [], adminOf: new Set(), known: true }),
+}));
+
 vi.mock("@/hooks/epic/use-epic-session-host-client", () => ({
   useEpicSessionHostClient: () => ({
     getActiveHostId: () => testState.sessionHostId,

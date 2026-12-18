@@ -111,6 +111,8 @@ export const RunnerHostInvoke = {
   attachTaskEnvironment: "runnerHost:tasks:attachEnvironment",
   // A bot's connector settings (`/api/connector-bindings/**`), same reason.
   botConnectorSettings: "runnerHost:bots:connectorSettings",
+  // A task move route (`/api/tasks/move/*`), same reason.
+  taskMove: "runnerHost:tasks:move",
   // The Skills settings page's calls to the skill store (`/api/skills/<route>`), same reason.
   skillsRequest: "runnerHost:skills:request",
   getSandboxCosts: "runnerHost:sandboxes:costs",

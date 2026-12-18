@@ -116,6 +116,11 @@ vi.mock("@/hooks/organization/organization-context", async (load) => {
   };
 });
 
+// The task menu's "Move to…" has its own tests; these are about Labels.
+vi.mock("@/components/task-move/task-move-submenu", () => ({
+  TaskMoveSubmenu: () => null,
+}));
+
 vi.mock("@/lib/host", () => ({
   useHostClient: () => ({}),
 }));
@@ -749,7 +754,14 @@ describe("a task's Labels submenu", () => {
 
   it("draws the same panel in the dropdown", async () => {
     ownAndOthers();
-    render(<TaskOrganizationDropdown taskId="task-1" canEdit title="Task" />);
+    render(
+      <TaskOrganizationDropdown
+        taskId="task-1"
+        canEdit
+        title="Task"
+        moveSource={{ teamId: null, permissionRole: "owner" }}
+      />,
+    );
     await userEvent
       .setup()
       .click(screen.getByRole("button", { name: "Organize Task" }));

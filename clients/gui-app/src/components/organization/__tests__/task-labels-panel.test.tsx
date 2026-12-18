@@ -511,7 +511,12 @@ function renderContextMenu(options: MenuOptions): void {
 
 function renderDropdown(): void {
   render(
-    <TaskOrganizationDropdown taskId={TASK_ID} canEdit title="Fix login" />,
+    <TaskOrganizationDropdown
+      taskId={TASK_ID}
+      canEdit
+      title="Fix login"
+      moveSource={{ teamId: null, permissionRole: "owner" }}
+    />,
     null,
   );
 }

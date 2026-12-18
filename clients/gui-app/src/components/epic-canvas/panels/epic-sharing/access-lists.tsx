@@ -42,6 +42,8 @@ export interface PeopleWithAccessProps {
     newRole: AssignableCollaboratorRole,
   ) => void;
   readonly onRevokeRequest: (collaborator: EpicCollaboratorView) => void;
+  /** Opens the move to the team a lent task runs on; `null` hides the line. */
+  readonly onMoveToOwnerTeam: (() => void) | null;
 }
 
 export interface TeamsAccessProps {
@@ -51,6 +53,9 @@ export interface TeamsAccessProps {
   readonly pending: TeamPendingState;
   readonly onShareTeam: (team: TeamRow) => void;
   readonly onRevokeRequest: (team: TeamRow) => void;
+  /** The teams "Move here" is offered for, by team id. */
+  readonly movableTeamIds: ReadonlySet<string>;
+  readonly onMoveTeam: (team: TeamRow) => void;
 }
 
 const COLLABORATORS_LOAD_ERROR_CONTEXT = createReportIssueContext({
@@ -102,7 +107,10 @@ export function PeopleWithAccess(props: PeopleWithAccessProps) {
       data-testid="epic-sharing-people-list"
     >
       {props.ownerTeam === null ? null : (
-        <OwnerTeamAccessRow row={props.ownerTeam} />
+        <OwnerTeamAccessRow
+          row={props.ownerTeam}
+          onMove={props.onMoveToOwnerTeam}
+        />
       )}
       {props.collaborators.map((collaborator) => (
         <CollaboratorRow
@@ -168,8 +176,12 @@ export function TeamsAccess(props: TeamsAccessProps) {
           isPending={props.pending.anyMutation}
           isSharePending={props.pending.shareTeamId === row.teamId}
           isRevokePending={props.pending.revokeTeamId === row.teamId}
+          canMove={props.movableTeamIds.has(row.teamId)}
           onShare={() => {
             props.onShareTeam(row);
+          }}
+          onMove={() => {
+            props.onMoveTeam(row);
           }}
           onRevoke={() => {
             props.onRevokeRequest(row);
@@ -237,11 +249,14 @@ function SharingEmpty(props: { icon: ReactNode; label: string }) {
  * Its members are owners through it, so the row carries no role control and
  * no remove - nobody is removed from or demoted on a task the team owns.
  */
-function OwnerTeamAccessRow(props: { readonly row: OwnerTeamRow }) {
+function OwnerTeamAccessRow(props: {
+  readonly row: OwnerTeamRow;
+  readonly onMove: (() => void) | null;
+}) {
   const { row } = props;
   return (
     <li
-      className="flex items-center gap-3 py-2.5 first:pt-0 last:pb-0"
+      className="flex flex-wrap items-center gap-3 py-2.5 first:pt-0 last:pb-0"
       data-testid="epic-sharing-owner-team-row"
       data-team-id={row.teamId}
     >
@@ -265,6 +280,22 @@ function OwnerTeamAccessRow(props: { readonly row: OwnerTeamRow }) {
       >
         Team
       </span>
+      {row.lent && props.onMove !== null ? (
+        <p
+          className="w-full text-ui-xs text-muted-foreground"
+          data-testid="epic-sharing-lent-line"
+        >
+          You still own this task.{" "}
+          <Button
+            type="button"
+            variant="plain-link"
+            size="inline"
+            onClick={props.onMove}
+          >
+            Make it {row.name}’s task
+          </Button>
+        </p>
+      ) : null}
     </li>
   );
 }
@@ -365,8 +396,10 @@ function TeamAccessRow(props: {
   isPending: boolean;
   isSharePending: boolean;
   isRevokePending: boolean;
+  canMove: boolean;
   onShare: () => void;
   onRevoke: () => void;
+  onMove: () => void;
 }) {
   const { row, isOwner, isPending, isSharePending, isRevokePending } = props;
   const initials = row.name.slice(0, 1).toUpperCase();
@@ -442,6 +475,18 @@ function TeamAccessRow(props: {
                 />
               ) : null}
               Share
+            </Button>
+          ) : null}
+          {props.canMove ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={props.onMove}
+              disabled={isPending}
+              data-testid="team-move-button"
+            >
+              Move here
             </Button>
           ) : null}
         </>

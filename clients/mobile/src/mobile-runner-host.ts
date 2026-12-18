@@ -22,6 +22,11 @@ import {
   type TaskEnvironmentAttachmentResult,
 } from "@traycer-clients/shared/host-client/task-environment-attachment";
 import {
+  taskMoveViaHttp,
+  type TaskMoveCall,
+  type TaskMoveResult,
+} from "@traycer-clients/shared/host-client/task-move";
+import {
   botConnectorSettingsViaHttp,
   type BotConnectorSettingsRequest,
   type BotConnectorSettingsResult,
@@ -1440,6 +1445,19 @@ export class MobileRunnerHost implements IRunnerHost {
       await this.iapProxyToken(),
       nativeEnvironmentTransport,
       request,
+    );
+  }
+
+  async taskMove(
+    bearerToken: string,
+    call: TaskMoveCall,
+  ): Promise<TaskMoveResult> {
+    return taskMoveViaHttp(
+      this.serverBaseUrl,
+      bearerToken,
+      await this.iapProxyToken(),
+      nativeEnvironmentTransport,
+      call,
     );
   }
 
