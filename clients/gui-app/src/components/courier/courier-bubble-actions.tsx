@@ -22,6 +22,7 @@ import {
 } from "@/components/courier/courier-strip-room";
 import { CourierFocusMenuItem } from "@/components/courier/courier-focus-menu";
 import { useCourierFocusMenu } from "@/components/courier/use-courier-focus-menu";
+import { useCourierSiblingThreads } from "@/components/courier/courier-sibling-threads";
 import { CourierBubbleTouchLine } from "@/components/courier/courier-touch-actions";
 import { useCopyTextEntry } from "@/components/courier/use-copy-text-entry";
 import {
@@ -644,6 +645,8 @@ export function CourierBubbleActions(props: {
   readonly scope: CourierChatScope;
   readonly author: string;
   readonly anchor: BotThreadAnchor;
+  /** The transcript row the bubble is in, which a thread in a thread is cut by. */
+  readonly rowId: string;
   readonly quoted: CourierQuotedMessage;
   readonly details: ReactNode;
   readonly more: ReadonlyArray<CourierBubbleMoreEntry>;
@@ -668,21 +671,50 @@ export function CourierBubbleActions(props: {
       />
       {props.react}
       {touch ? null : props.edit}
-      {scope.canCreateThread ? (
-        <BubbleActionButton
-          label="Create thread"
-          onClick={() => {
-            createBotThread(scope.taskId, scope.botChatId, anchor, null);
-          }}
-        >
-          <MessageSquarePlus className="size-3.5" aria-hidden />
-        </BubbleActionButton>
-      ) : null}
+      <CourierCreateThreadButton
+        scope={scope}
+        anchor={anchor}
+        rowId={props.rowId}
+      />
       <CourierActionDivider />
       {props.details}
       <CourierBubbleMore entries={props.more} />
       {touch ? props.edit : null}
     </>
+  );
+}
+
+/**
+ * Create thread, where the scope starts one. In the bot's own conversation it
+ * starts a thread of the bot from this bubble's message (`anchor`). In a
+ * thread it is on the bot's bubbles alone: it starts another thread of the
+ * same bot, forked from this one through the bubble's finished turn (`rowId`),
+ * and is not offered on a row with no finished turn to cut at yet.
+ */
+function CourierCreateThreadButton(props: {
+  readonly scope: CourierChatScope;
+  readonly anchor: BotThreadAnchor;
+  readonly rowId: string;
+}): ReactNode {
+  const { scope, anchor } = props;
+  const siblings = useCourierSiblingThreads();
+  if (!scope.canCreateThread) return null;
+  let start: () => void;
+  if (scope.botChatId === scope.chatId) {
+    start = () => {
+      createBotThread(scope.taskId, scope.botChatId, anchor, null);
+    };
+  } else {
+    const cut = siblings?.cuts.get(props.rowId);
+    if (siblings === null || cut === undefined) return null;
+    start = () => {
+      siblings.start(cut);
+    };
+  }
+  return (
+    <BubbleActionButton label="Create thread" onClick={start}>
+      <MessageSquarePlus className="size-3.5" aria-hidden />
+    </BubbleActionButton>
   );
 }
 

@@ -80,6 +80,7 @@ describe("courier strip room", () => {
         scope={SCOPE}
         author={SCOPE.botName}
         anchor={{ messageId: "seg-1", at: 1_000, text: "The deploy is done." }}
+        rowId="assistant-1"
         quoted={{ kind: "block", blockId: "seg-1" }}
         react={
           <CourierReactionPicker blockId="seg-1" current={null} onPick={NOOP} />
@@ -111,6 +112,7 @@ describe("courier strip room", () => {
           at: 1_000,
           text: "Check the release notes.",
         }}
+        rowId="user-1"
         quoted={{ kind: "message", messageId: "user-1" }}
         react={null}
         edit={

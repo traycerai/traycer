@@ -1,6 +1,10 @@
 import { useMemo, type ReactNode } from "react";
 import { ChatTimelineHeaderContext } from "@/components/chat/chat-timeline-header-context";
 import { CourierChatScopeContext } from "@/components/courier/courier-chat-scope";
+import {
+  CourierSiblingThreadsContext,
+  useCourierSiblingThreadsValue,
+} from "@/components/courier/courier-sibling-threads";
 import { useCourierJudgingApprovals } from "@/components/courier/courier-skin-context";
 import { usePublishCourierThreadSummary } from "@/components/courier/courier-thread-summary";
 import { CourierThreadStart } from "@/components/courier/courier-thread-start";
@@ -12,8 +16,9 @@ import type { TranscriptWindow } from "@/stores/chats/transcript-window";
 
 /**
  * Around a bot chat's or thread's conversation: the bot its bubbles act for
- * and, in a thread, how the thread started at the top of the list and its
- * chip kept in step with what is drawn here.
+ * and, in a thread, how the thread started at the top of the list, its chip
+ * kept in step with what is drawn here, and where a thread started from one of
+ * its bubbles is forked.
  */
 export function CourierConversationScope(props: {
   readonly taskId: string;
@@ -65,11 +70,20 @@ export function CourierConversationScope(props: {
       ) : null,
     [chatId, hasMessages, isThread, sessionHostId, taskId],
   );
+  const siblingThreads = useCourierSiblingThreadsValue({
+    taskId,
+    chatId,
+    sessionHostId,
+    isThread,
+    messages: props.messages,
+  });
   return (
     <CourierChatScopeContext value={scope}>
-      <ChatTimelineHeaderContext value={threadStart}>
-        {props.children}
-      </ChatTimelineHeaderContext>
+      <CourierSiblingThreadsContext value={siblingThreads}>
+        <ChatTimelineHeaderContext value={threadStart}>
+          {props.children}
+        </ChatTimelineHeaderContext>
+      </CourierSiblingThreadsContext>
     </CourierChatScopeContext>
   );
 }

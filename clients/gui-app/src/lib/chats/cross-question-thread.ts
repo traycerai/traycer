@@ -98,7 +98,10 @@ export function crossQuestionInThread(input: {
 }
 
 /** The owner the task's rows give `chatId`, for the fork's owner hint. */
-function sourceOwnerUserId(taskId: string, chatId: string): string | null {
+export function sourceOwnerUserId(
+  taskId: string,
+  chatId: string,
+): string | null {
   const handle = getOpenEpicRegistry().peek(taskId);
   if (handle === null) return null;
   const chats = handle.store.getState().chats.byId;
