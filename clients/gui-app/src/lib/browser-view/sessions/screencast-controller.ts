@@ -2324,9 +2324,13 @@ export function createScreencastController(options: {
    * the release of a key the page was told is down always stay.
    */
 
-  /** Input that can change the page's text: an arrow or a modifier cannot. */
+  /**
+   * Input that can change the page's text, a paste included: an arrow or a
+   * modifier cannot.
+   */
   const typesText = (input: ControllerInput): boolean =>
     input.kind === "insertText" ||
+    (input.kind === "touchMenuAction" && input.text !== null) ||
     (input.kind === "key" &&
       input.frame.type !== "keyUp" &&
       keyChangesText(input.frame.key));
@@ -2463,7 +2467,8 @@ export function createScreencastController(options: {
       typesText(action.input) &&
       !applied.has(action);
     let lost = false;
-    heldFieldActions = heldFieldActions.filter((action, index) => {
+    const held = heldFieldActions;
+    heldFieldActions = held.filter((action, index) => {
       if (action.kind !== "input") return textOnly || index < from;
       const { input } = action;
       if (input.kind === "key" && input.frame.type === "keyUp")
@@ -2480,6 +2485,17 @@ export function createScreencastController(options: {
       return keeps;
     });
     if (from === 0 && !textOnly) restampResumedKeys = false;
+    // A copy or cut that never left has no answer coming to fill its write.
+    if (
+      held.some(
+        (action) =>
+          action.kind === "input" &&
+          action.input.kind === "touchMenuAction" &&
+          TOUCH_MENU_COPIES.has(action.input.action) &&
+          !heldFieldActions.includes(action),
+      )
+    )
+      abandonPendingCopy();
     return lost;
   };
 
