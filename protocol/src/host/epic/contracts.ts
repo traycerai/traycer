@@ -197,6 +197,7 @@ import {
   listChatRecordsResponseV111Schema,
   listChatRecordsResponseV112Schema,
   listChatRecordsResponseV113Schema,
+  listChatRecordsResponseV114Schema,
   getChatRunSettingsRequestSchema,
   getChatRunSettingsBatchRequestSchema,
 } from "@traycer/protocol/host/epic/chat-records";
@@ -1694,6 +1695,29 @@ export const epicListChatRecordsUpgradeV112ToV113 = defineUpgradePath<
           chats: response.chats.map((chat) => ({ ...chat, ownerEpoch: null })),
         }
       : response,
+});
+
+// `@1.14` adds `firstMessageAt`, an optional row key a `@1.13` peer's schema
+// strips. Request unchanged from `@1.3`.
+export const epicListChatRecordsV114 = defineRpcContract({
+  method: "epic.listChatRecords",
+  schemaVersion: { major: 1, minor: 14 } as const,
+  requestSchema: listChatRecordsRequestV13Schema,
+  responseSchema: listChatRecordsResponseV114Schema,
+});
+
+/**
+ * A `@1.13` host's rows do not say when a message was first accepted, so each
+ * upgrades with the key ABSENT, never `null`: absent reads as written.
+ */
+export const epicListChatRecordsUpgradeV113ToV114 = defineUpgradePath<
+  typeof epicListChatRecordsV113,
+  typeof epicListChatRecordsV114
+>({
+  from: epicListChatRecordsV113.schemaVersion,
+  to: epicListChatRecordsV114.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
 });
 
 // Sets one chat's appearance (`chat-appearance.ts`). Optional and off the

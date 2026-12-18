@@ -948,6 +948,8 @@ import {
   epicListChatRecordsV112,
   epicListChatRecordsUpgradeV112ToV113,
   epicListChatRecordsV113,
+  epicListChatRecordsUpgradeV113ToV114,
+  epicListChatRecordsV114,
   epicSetChatAppearanceV10,
   epicSetChatDescriptionV10,
   epicReadThreadStartsV10,
@@ -1457,6 +1459,7 @@ import {
   hostChatRecordsSubscribeV110,
   hostChatRecordsSubscribeV111,
   hostChatRecordsSubscribeV112,
+  hostChatRecordsSubscribeV113,
 } from "@traycer/protocol/host/epic/chat-records";
 import {
   editorOpenPathsUpgradeV10ToV11,
@@ -11215,10 +11218,11 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   // unchanged. @1.11 adds the bot's description and @1.12 the external
   // conversation of a thread, each an optional added key. @1.13 adds each
   // row's transfer watermark; a @1.12 peer's rows upgrade with `null`, which
-  // the app records nothing from.
+  // the app records nothing from. @1.14 adds `firstMessageAt`, an optional
+  // key; a @1.13 peer's rows upgrade with it absent, which reads as written.
   "epic.listChatRecords": {
     1: {
-      latestMinor: 13,
+      latestMinor: 14,
       versions: {
         7: {
           contract: epicListChatRecordsV17,
@@ -11252,6 +11256,11 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
           contract: epicListChatRecordsV113,
           upgradeFromPreviousVersion: epicListChatRecordsUpgradeV112ToV113,
           // No `responseGrowthProjectionGated`: zod strips the watermark for a 1.12 peer.
+        },
+        14: {
+          contract: epicListChatRecordsV114,
+          upgradeFromPreviousVersion: epicListChatRecordsUpgradeV113ToV114,
+          // No `responseGrowthProjectionGated`: zod strips `firstMessageAt` for a 1.13 peer.
         },
       },
       downgradePathsFromLatest: {},
@@ -16945,10 +16954,11 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
   // bot's description and @1.11 the external conversation of a thread, each an
   // optional key an older subscriber's schema strips. @1.12 states each row's
   // transfer watermark and has every `remove` name the whole chat identity it
-  // ends, with the `moved` reason.
+  // ends, with the `moved` reason. @1.13 adds `firstMessageAt` to the row, an
+  // optional key a @1.12 subscriber's schema strips.
   "host.chatRecords.subscribe": {
     1: {
-      latestMinor: 12,
+      latestMinor: 13,
       versions: {
         6: {
           contract: hostChatRecordsSubscribeV16,
@@ -16961,6 +16971,7 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
         10: { contract: hostChatRecordsSubscribeV110 },
         11: { contract: hostChatRecordsSubscribeV111 },
         12: { contract: hostChatRecordsSubscribeV112 },
+        13: { contract: hostChatRecordsSubscribeV113 },
       },
     },
   },
