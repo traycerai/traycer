@@ -341,9 +341,8 @@ function compareContextFor(
   change: WaitingChange,
   sourceChanges: boolean,
 ): {
-  readonly publisher: string | null;
   readonly isSource: boolean;
-  readonly showCompareToggle: boolean;
+  readonly compareTogglePublisher: string | null;
   readonly beforeVersion: string | null;
   readonly headings: { readonly before: string; readonly after: string };
 } {
@@ -363,9 +362,8 @@ function compareContextFor(
     change,
   });
   return {
-    publisher,
     isSource,
-    showCompareToggle,
+    compareTogglePublisher: showCompareToggle ? publisher : null,
     beforeVersion,
     headings,
   };
@@ -380,7 +378,7 @@ function ChangeReview(props: {
   readonly onClose: () => void;
 }): ReactNode {
   const [sourceChanges, setSourceChanges] = useState(false);
-  const { publisher, isSource, showCompareToggle, beforeVersion, headings } =
+  const { isSource, compareTogglePublisher, beforeVersion, headings } =
     compareContextFor(props.skill, props.change, sourceChanges);
   const versions = useComparedChange({
     environmentId: props.environmentId,
@@ -430,9 +428,9 @@ function ChangeReview(props: {
         />
       </div>
       <div className="flex min-h-0 flex-1 flex-col px-4 pb-4">
-        {showCompareToggle ? (
+        {compareTogglePublisher !== null ? (
           <SourceCompareToggle
-            publisher={publisher}
+            publisher={compareTogglePublisher}
             sourceChanges={sourceChanges}
             onChange={(next) => {
               setDrawnPair(null);
