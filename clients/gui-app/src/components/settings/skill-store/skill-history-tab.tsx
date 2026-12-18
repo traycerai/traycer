@@ -324,6 +324,10 @@ function ChosenEntry(props: {
         {HISTORY_EVENTS[entry.event].said}
       </p>
     );
+  const confirmMovesToFrozen =
+    props.restore !== null &&
+    props.restore.confirmMovesToFrozen &&
+    entry.version !== props.restore.markerVersion;
   return (
     <EntryComparison
       environmentId={props.environmentId}
@@ -340,10 +344,7 @@ function ChosenEntry(props: {
             version={entry.version}
             available={props.restore.available}
             waiting={props.restore.waiting}
-            confirmMovesToFrozen={
-              props.restore.confirmMovesToFrozen &&
-              entry.version !== props.restore.markerVersion
-            }
+            confirmMovesToFrozen={confirmMovesToFrozen}
             personal={props.restore.personal}
             onRestored={props.restore.onRestored}
           />

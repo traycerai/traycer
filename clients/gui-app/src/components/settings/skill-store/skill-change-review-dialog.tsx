@@ -423,6 +423,16 @@ function ChangeSummary(props: {
   const traycerWaiting =
     !props.change.by.traycer &&
     props.skill.waiting.some((change) => change.by.traycer);
+  const inUseWhereMade =
+    props.skill.mode === "self_evolving" &&
+    !props.change.by.traycer &&
+    props.compared !== null &&
+    !movesOnly(props.compared);
+  const movesFollowsToFrozen =
+    props.skill.mode === "follows" &&
+    !props.change.by.traycer &&
+    props.change.changes.text &&
+    !props.change.gone;
   return (
     <>
       {props.change.by.traycer ? null : (
@@ -443,19 +453,9 @@ function ChangeSummary(props: {
         <DecisionNotes
           change={props.change}
           otherCount={props.skill.waiting.length - 1 - (traycerWaiting ? 1 : 0)}
-          inUseWhereMade={
-            props.skill.mode === "self_evolving" &&
-            !props.change.by.traycer &&
-            props.compared !== null &&
-            !movesOnly(props.compared)
-          }
+          inUseWhereMade={inUseWhereMade}
           restores={props.compared?.restores === true}
-          movesFollowsToFrozen={
-            props.skill.mode === "follows" &&
-            !props.change.by.traycer &&
-            props.change.changes.text &&
-            !props.change.gone
-          }
+          movesFollowsToFrozen={movesFollowsToFrozen}
           personal={props.skill.owner.kind === "user"}
         />
       ) : null}
