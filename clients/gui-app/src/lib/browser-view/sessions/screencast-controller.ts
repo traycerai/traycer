@@ -654,15 +654,27 @@ export interface ScreencastController {
   /**
    * A finger took a selection handle. The handle keeps its offset from the
    * finger, so the selection end moves with the finger without jumping to it.
+   * While one finger holds a handle, another's begin is ignored.
    */
   readonly beginTouchSelectionHandle: (
     which: ScreencastSelectionHandle,
     pointerId: number,
     point: ScreencastClientPoint,
   ) => void;
-  /** At most one `touchSelectionHandle` per animation frame, the latest. */
-  readonly moveTouchSelectionHandle: (point: ScreencastClientPoint) => void;
-  readonly endTouchSelectionHandle: (point: ScreencastClientPoint) => void;
+  /**
+   * The holding finger's move, at most one `touchSelectionHandle` per
+   * animation frame, the latest. Any other pointer's is ignored.
+   */
+  readonly moveTouchSelectionHandle: (
+    pointerId: number,
+    point: ScreencastClientPoint,
+  ) => void;
+  /**
+   * The holding finger let go: the hold ends at its last move, as a lift
+   * gives no sample. The controller ends it itself on that finger's window
+   * `pointerup` or `pointercancel`, so this is a no-op after either.
+   */
+  readonly endTouchSelectionHandle: (pointerId: number) => void;
   /**
    * A press on the menu or the selection bar. Call it from the press's own
    * handler: a copy starts its clipboard write, and a paste its clipboard
@@ -1663,11 +1675,30 @@ export function createScreencastController(options: {
       ? { ...input, frame: { ...input.frame, type: "touchCancel" } }
       : input;
 
+  /**
+   * A copy's frame leaving waits for its answer under the identity it
+   * carries; one that cannot leave (`null`) has no answer coming.
+   */
+  const noteCopyLeaving = (
+    input: ControllerInput,
+    identity: { readonly armEpoch: number; readonly seq: number } | null,
+  ): void => {
+    if (input.kind !== "touchMenuAction") return;
+    const copy = unsentCopies.get(input);
+    if (copy === undefined) return;
+    unsentCopies.delete(input);
+    if (identity === null) copy.abandon();
+    else sentCopies.set(copyKey(identity.armEpoch, identity.seq), copy);
+  };
+
   const sendWireInput = (
     input: ControllerInput,
     channel: BrowserInputChannelLabel | null,
   ): void => {
-    if (!accessAdmits(input)) return;
+    if (!accessAdmits(input)) {
+      noteCopyLeaving(input, null);
+      return;
+    }
     sendAllowedWireInput(endWithheldContact(input), channel);
     if (endsFocusInput(input) && focusWindow?.kind === "open") {
       focusWindow = { kind: "owed" };
@@ -1730,7 +1761,10 @@ export function createScreencastController(options: {
     input: ControllerInput,
     channel: BrowserInputChannelLabel | null,
   ): void => {
-    if (!inputEnabled || activeArmEpoch === null) return;
+    if (!inputEnabled || activeArmEpoch === null) {
+      noteCopyLeaving(input, null);
+      return;
+    }
     trackSentKey(input);
     const frame = wireFrame(input);
     notePressLeaving(input);
@@ -1743,6 +1777,7 @@ export function createScreencastController(options: {
       armEpoch: activeArmEpoch,
       seq: inputSequence,
     };
+    noteCopyLeaving(input, { armEpoch: activeArmEpoch, seq: inputSequence });
     inputSequence += 1;
     const transport = inputTransport;
     const preferred =
@@ -1874,11 +1909,13 @@ export function createScreencastController(options: {
     readonly offsetX: number;
     readonly offsetY: number;
   } | null = null;
-  /** A copy waiting for its `clipboardText`, its clipboard write already started. */
-  let pendingCopy: {
-    readonly resolve: (text: string) => void;
-    readonly abandon: () => void;
-  } | null = null;
+  /**
+   * Copies whose clipboard write has started, waiting for the one
+   * `clipboardText` the host answers each with: by their frame until it
+   * leaves, then by the arm epoch and sequence it left under.
+   */
+  const unsentCopies = new Map<TouchMenuActionInput, PendingCopy>();
+  const sentCopies = new Map<string, PendingCopy>();
   const selectionHandleInput = rafCoalescer<ScreencastTouchGestureInput>(
     (_pending, next) => next,
     (frame) => {
@@ -1920,10 +1957,13 @@ export function createScreencastController(options: {
     listeners.onTouchGesturesChange(touchGestures);
   };
 
-  const abandonPendingCopy = (): void => {
-    const copy = pendingCopy;
-    pendingCopy = null;
-    copy?.abandon();
+  /** The host can no longer answer: every copy waiting ends, and is told. */
+  const abandonCopies = (): void => {
+    const copies = [...unsentCopies.values(), ...sentCopies.values()];
+    unsentCopies.clear();
+    sentCopies.clear();
+    for (const copy of copies) copy.abandon();
+    if (copies.length !== 0) tellTypingDropped();
   };
 
   /** The next touch the page gets closes the menu and the selection's UI. */
@@ -1941,7 +1981,7 @@ export function createScreencastController(options: {
   };
 
   const resetTouchGestures = (): void => {
-    abandonPendingCopy();
+    abandonCopies();
     clearTouchGestures();
   };
 
@@ -2007,11 +2047,17 @@ export function createScreencastController(options: {
       }
       case "clipboardText": {
         // Only the copy this viewer asked for reaches its clipboard.
-        const copy = pendingCopy;
-        pendingCopy = null;
-        // A null answer copied nothing.
-        if (frame.text === null) copy?.abandon();
-        else copy?.resolve(frame.text);
+        const key = copyKey(frame.armEpoch, frame.seq);
+        const copy = sentCopies.get(key);
+        if (copy === undefined) return;
+        sentCopies.delete(key);
+        if (frame.text !== null) {
+          copy.resolve(frame.text);
+          return;
+        }
+        // Nothing was copied, or the host refused the frame.
+        copy.abandon();
+        tellTypingDropped();
         return;
       }
     }
@@ -2035,8 +2081,10 @@ export function createScreencastController(options: {
   ): void => {
     const selection = touchGestures.selection;
     const finger = fingerOnFrame(point);
+    // One finger holds one handle: another's press on a handle is ignored.
     if (
       !readTouchGestures() ||
+      heldSelectionHandle !== null ||
       selection === null ||
       finger === null ||
       frameSize === null
@@ -2044,7 +2092,6 @@ export function createScreencastController(options: {
       return;
     // The end's caret box centre, so the selection holds still at the grab.
     const end = selection[which];
-    releaseSelectionHandle(false);
     window.addEventListener("pointerup", onHandleFingerLifted, true);
     window.addEventListener("pointercancel", onHandleFingerLifted, true);
     heldSelectionHandle = {
@@ -2056,11 +2103,15 @@ export function createScreencastController(options: {
   };
 
   /** Aimed as a pointer frame is: at the frame or epoch painted now. */
-  const moveTouchSelectionHandle = (point: ScreencastClientPoint): void => {
+  const moveTouchSelectionHandle = (
+    pointerId: number,
+    point: ScreencastClientPoint,
+  ): void => {
     const held = heldSelectionHandle;
     const finger = fingerOnFrame(point);
     const token = correlationToken();
-    if (held === null || finger === null || token === null) return;
+    if (held?.pointerId !== pointerId || finger === null || token === null)
+      return;
     const onVideo = captureMode === "video";
     selectionHandleInput.schedule({
       kind: "touchSelectionHandle",
@@ -2072,24 +2123,22 @@ export function createScreencastController(options: {
     });
   };
 
-  const endTouchSelectionHandle = (point: ScreencastClientPoint): void => {
-    if (heldSelectionHandle === null) return;
-    moveTouchSelectionHandle(point);
-    releaseSelectionHandle(true);
+  const endTouchSelectionHandle = (pointerId: number): void => {
+    if (heldSelectionHandle?.pointerId === pointerId)
+      releaseSelectionHandle(true);
   };
 
-  /** Starts the clipboard write now, for the text the host answers with. */
-  const startCopy = (): void => {
-    abandonPendingCopy();
+  /** Starts the clipboard write now, for the text the host answers `frame` with. */
+  const startCopy = (frame: TouchMenuActionInput): void => {
     let abandoned = false;
     const text = new Promise<string>((resolve, reject) => {
-      pendingCopy = {
+      unsentCopies.set(frame, {
         resolve,
         abandon: () => {
           abandoned = true;
           reject(new Error("The copy was abandoned."));
         },
-      };
+      });
     });
     writeClipboardTextWhenReady(text).catch((error: unknown) => {
       if (abandoned) return;
@@ -2103,12 +2152,7 @@ export function createScreencastController(options: {
    * it waits in the field's queue and leaves after that typing, as a native
    * paste lands after the keys typed before it.
    */
-  const sendTouchMenuAction = (
-    frame: Extract<
-      ScreencastTouchGestureInput,
-      { readonly kind: "touchMenuAction" }
-    >,
-  ): void => {
+  const sendTouchMenuAction = (frame: TouchMenuActionInput): void => {
     if (fieldQueueHolds())
       heldFieldActions.push({ kind: "input", input: frame });
     else sendInput(frame);
@@ -2130,8 +2174,13 @@ export function createScreencastController(options: {
       );
       return;
     }
-    if (TOUCH_MENU_COPIES.has(action)) startCopy();
-    sendTouchMenuAction({ kind: "touchMenuAction", action, text: null });
+    const frame: TouchMenuActionInput = {
+      kind: "touchMenuAction",
+      action,
+      text: null,
+    };
+    if (TOUCH_MENU_COPIES.has(action)) startCopy(frame);
+    sendTouchMenuAction(frame);
   };
 
   const dismissTouchSelection = (): void => {
@@ -2152,11 +2201,10 @@ export function createScreencastController(options: {
    * write gets no answer, and a clear no `touchSelection: null`.
    */
   const noteDroppedTouchMenuActions = (
-    dropped: readonly ScreencastTouchMenuAction[],
+    dropped: readonly TouchMenuActionInput[],
   ): void => {
-    if (dropped.some((action) => TOUCH_MENU_COPIES.has(action)))
-      abandonPendingCopy();
-    const clears = dropped.filter((action) => action === "clearSelection");
+    for (const frame of dropped) noteCopyLeaving(frame, null);
+    const clears = dropped.filter((frame) => frame.action === "clearSelection");
     pendingClears = Math.max(0, pendingClears - clears.length);
   };
 
@@ -2573,7 +2621,7 @@ export function createScreencastController(options: {
         action.kind === "input" &&
         action.input.kind === "touchMenuAction" &&
         !heldFieldActions.includes(action)
-          ? [action.input.action]
+          ? [action.input]
           : [],
       ),
     );
@@ -7887,6 +7935,21 @@ export function createScreencastController(options: {
       },
     },
   };
+}
+
+type TouchMenuActionInput = Extract<
+  ScreencastTouchGestureInput,
+  { readonly kind: "touchMenuAction" }
+>;
+
+interface PendingCopy {
+  readonly resolve: (text: string) => void;
+  readonly abandon: () => void;
+}
+
+/** A sent frame's control identity, as the host names it back. */
+function copyKey(armEpoch: number, seq: number): string {
+  return `${armEpoch}:${seq}`;
 }
 
 /** The menu actions the host answers with `clipboardText`. */

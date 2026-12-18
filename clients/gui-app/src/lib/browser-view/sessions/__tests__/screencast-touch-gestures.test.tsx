@@ -22,6 +22,7 @@ import {
   mirroredPhone,
   physical,
   tap,
+  timesTold,
   typingFrames,
 } from "@/lib/browser-view/sessions/__tests__/screencast-typing-places-kit";
 
@@ -136,6 +137,33 @@ function fingerUp(
     buttons: 0,
     ...point,
   });
+}
+
+/** A second finger, which the page never sees while a handle is held. */
+function secondFingerDown(mounted: MountedController, pointerId: number): void {
+  fireEvent.pointerDown(mounted.overlay, {
+    pointerId,
+    pointerType: "touch",
+    isPrimary: false,
+    button: 0,
+    buttons: 1,
+    clientX: 200,
+    clientY: 300,
+  });
+}
+
+/** The host's answer to a copy-type action it was sent. */
+function clipboardAnswer(
+  sent: ClientFrame<"touchMenuAction">,
+  text: string | null,
+): ServerFrame<"clipboardText"> {
+  return {
+    kind: "clipboardText",
+    hasBinaryPayload: false,
+    armEpoch: sent.armEpoch,
+    seq: sent.seq,
+    text,
+  };
 }
 
 function lastState(mounted: MountedController): ScreencastTouchGestures {
@@ -514,19 +542,11 @@ describe("a selection handle held", () => {
       clientX: 101,
       clientY: 210,
     });
-    fireEvent.pointerDown(mounted.overlay, {
-      pointerId: 31,
-      pointerType: "touch",
-      isPrimary: false,
-      button: 0,
-      buttons: 1,
-      clientX: 200,
-      clientY: 300,
-    });
+    secondFingerDown(mounted, 31);
     expect(mounted.sent).toHaveLength(frames);
     expect(lastState(mounted).selection).toEqual(SELECTION);
 
-    controller.endTouchSelectionHandle({ clientX: 101, clientY: 210 });
+    controller.endTouchSelectionHandle(7);
     fingerDown(mounted, 32, { clientX: 200, clientY: 300 });
     expect(framesOf(mounted, "pointer").map((frame) => frame.type)).toContain(
       "touchStart",
@@ -556,7 +576,7 @@ describe("a selection handle held", () => {
           clientX: 101,
           clientY: 210,
         });
-        controller.moveTouchSelectionHandle({ clientX: 120, clientY: 220 });
+        controller.moveTouchSelectionHandle(7, { clientX: 120, clientY: 220 });
         expect(framesOf(mounted, "touchSelectionHandle")).toEqual([]);
 
         lift(700);
@@ -573,6 +593,73 @@ describe("a selection handle held", () => {
     },
   );
 
+  describe.each(["pointerup", "pointercancel"] as const)(
+    "when another finger ends with %s on the window",
+    (ending) => {
+      it("keeps the hold, the gate and the handle's moves", () => {
+        const mounted = mountPhone();
+        const { controller } = mounted;
+        controller.noteTouchGestureFrame(selectionFrame(VIEW, SELECTION));
+        controller.beginTouchSelectionHandle("start", 7, {
+          clientX: 101,
+          clientY: 210,
+        });
+
+        fireEvent(
+          window,
+          new PointerEvent(ending, { pointerId: 8, bubbles: true }),
+        );
+        const frames = mounted.sent.length;
+        secondFingerDown(mounted, 31);
+        expect(mounted.sent).toHaveLength(frames);
+
+        controller.moveTouchSelectionHandle(7, { clientX: 120, clientY: 220 });
+        vi.advanceTimersToNextFrame();
+        expect(framesOf(mounted, "touchSelectionHandle")).toHaveLength(1);
+      });
+    },
+  );
+
+  it("ignores a move or an end from another finger", () => {
+    const mounted = mountPhone();
+    const { controller } = mounted;
+    controller.noteTouchGestureFrame(selectionFrame(VIEW, SELECTION));
+    controller.beginTouchSelectionHandle("start", 7, {
+      clientX: 101,
+      clientY: 210,
+    });
+
+    controller.moveTouchSelectionHandle(8, { clientX: 120, clientY: 220 });
+    vi.advanceTimersToNextFrame();
+    expect(framesOf(mounted, "touchSelectionHandle")).toEqual([]);
+
+    controller.endTouchSelectionHandle(8);
+    const frames = mounted.sent.length;
+    secondFingerDown(mounted, 31);
+    expect(mounted.sent).toHaveLength(frames);
+  });
+
+  it("ignores a second begin while a handle is held", () => {
+    const mounted = mountPhone();
+    const { controller } = mounted;
+    controller.noteTouchGestureFrame(selectionFrame(VIEW, SELECTION));
+    controller.beginTouchSelectionHandle("start", 7, {
+      clientX: 101,
+      clientY: 210,
+    });
+
+    controller.beginTouchSelectionHandle("end", 8, {
+      clientX: 301,
+      clientY: 210,
+    });
+    controller.moveTouchSelectionHandle(7, { clientX: 120, clientY: 220 });
+    vi.advanceTimersToNextFrame();
+
+    expect(framesOf(mounted, "touchSelectionHandle")).toMatchObject([
+      { which: "start" },
+    ]);
+  });
+
   it("sends nothing more at an end after its finger lifted on the window", () => {
     const mounted = mountPhone();
     const { controller } = mounted;
@@ -581,14 +668,14 @@ describe("a selection handle held", () => {
       clientX: 101,
       clientY: 210,
     });
-    controller.moveTouchSelectionHandle({ clientX: 120, clientY: 220 });
+    controller.moveTouchSelectionHandle(7, { clientX: 120, clientY: 220 });
     fireEvent(
       window,
       new PointerEvent("pointerup", { pointerId: 7, bubbles: true }),
     );
     const frames = mounted.sent.length;
 
-    controller.endTouchSelectionHandle({ clientX: 150, clientY: 250 });
+    controller.endTouchSelectionHandle(7);
     vi.advanceTimersToNextFrame();
 
     expect(mounted.sent).toHaveLength(frames);
@@ -645,8 +732,8 @@ describe("selection handle drag", () => {
       clientX: 53.5,
       clientY: 109,
     });
-    controller.moveTouchSelectionHandle({ clientX: 60, clientY: 120 });
-    controller.moveTouchSelectionHandle({ clientX: 70, clientY: 130 });
+    controller.moveTouchSelectionHandle(7, { clientX: 60, clientY: 120 });
+    controller.moveTouchSelectionHandle(7, { clientX: 70, clientY: 130 });
     expect(framesOf(mounted, "touchSelectionHandle")).toEqual([]);
 
     vi.advanceTimersToNextFrame();
@@ -664,7 +751,8 @@ describe("selection handle drag", () => {
     expect(first[0]?.normalizedX).toBeCloseTo(0.1675, 10);
     expect(first[0]?.normalizedY).toBeCloseTo(0.42, 10);
 
-    controller.endTouchSelectionHandle({ clientX: 80, clientY: 140 });
+    controller.moveTouchSelectionHandle(7, { clientX: 80, clientY: 140 });
+    controller.endTouchSelectionHandle(7);
     const handles = framesOf(mounted, "touchSelectionHandle");
     expect(handles).toHaveLength(2);
     expect(handles[1]).toMatchObject({
@@ -693,22 +781,20 @@ describe("clipboard", () => {
         return Promise.resolve();
       },
     });
-    const clipboardText = (text: string): ServerFrame<"clipboardText"> => ({
+
+    mounted.controller.noteTouchGestureFrame({
       kind: "clipboardText",
       hasBinaryPayload: false,
       armEpoch: 1,
       seq: 0,
-      text,
+      text: "unasked",
     });
-
-    mounted.controller.noteTouchGestureFrame(clipboardText("unasked"));
     expect(written).toEqual([]);
 
     mounted.controller.chooseTouchMenuAction("copy");
-    expect(framesOf(mounted, "touchMenuAction")).toMatchObject([
-      { action: "copy", text: null, armEpoch: 1 },
-    ]);
-    mounted.controller.noteTouchGestureFrame(clipboardText("hello"));
+    const [copy] = framesOf(mounted, "touchMenuAction");
+    expect(copy).toMatchObject({ action: "copy", text: null, armEpoch: 1 });
+    mounted.controller.noteTouchGestureFrame(clipboardAnswer(copy, "hello"));
     await writeDone;
     expect(written).toEqual(["hello"]);
   });
@@ -727,13 +813,8 @@ describe("clipboard", () => {
     mounted.controller.chooseTouchMenuAction("copy");
     expect(writes).toHaveLength(1);
 
-    mounted.controller.noteTouchGestureFrame({
-      kind: "clipboardText",
-      hasBinaryPayload: false,
-      armEpoch: 1,
-      seq: 0,
-      text: "hello",
-    });
+    const [copy] = framesOf(mounted, "touchMenuAction");
+    mounted.controller.noteTouchGestureFrame(clipboardAnswer(copy, "hello"));
     const blob = await writes[0].getType("text/plain");
     expect(await blob.text()).toBe("hello");
   });
@@ -921,48 +1002,99 @@ describe("a copy that fails", () => {
     });
 
     mounted.controller.chooseTouchMenuAction("copy");
-    mounted.controller.noteTouchGestureFrame({
-      kind: "clipboardText",
-      hasBinaryPayload: false,
-      armEpoch: 1,
-      seq: 0,
-      text: "hello",
-    });
+    const [copy] = framesOf(mounted, "touchMenuAction");
+    mounted.controller.noteTouchGestureFrame(clipboardAnswer(copy, "hello"));
     await told;
 
     expect(error).toHaveBeenCalledExactlyOnceWith("Could not copy text");
   });
+});
 
-  it("says nothing for a copy a newer one replaced", async () => {
-    const mounted = mountPhone();
-    const error = vi.spyOn(toast, "error");
-    const written: string[] = [];
-    let finishWrite: () => void = () => undefined;
-    const writeDone = new Promise<void>((resolve) => {
-      finishWrite = resolve;
-    });
+describe("copies in flight", () => {
+  function copyWrites(): ClipboardItem[] {
+    vi.stubGlobal("ClipboardItem", FakeClipboardItem);
+    const writes: ClipboardItem[] = [];
     stubClipboard({
-      writeText: (text) => {
-        written.push(text);
-        finishWrite();
+      write: (items) => {
+        writes.push(...items);
         return Promise.resolve();
       },
     });
+    return writes;
+  }
 
-    mounted.controller.chooseTouchMenuAction("copy");
-    mounted.controller.chooseTouchMenuAction("copy");
-    mounted.controller.noteTouchGestureFrame({
-      kind: "clipboardText",
-      hasBinaryPayload: false,
-      armEpoch: 1,
-      seq: 0,
-      text: "hello",
-    });
-    await writeDone;
+  async function textOf(item: ClipboardItem): Promise<string> {
+    return (await item.getType("text/plain")).text();
+  }
 
-    expect(written).toEqual(["hello"]);
+  it("abandons the write for a null answer and tells the person once, with no toast", async () => {
+    const writes = copyWrites();
+    const error = vi.spyOn(toast, "error");
+    const mounted = mountPhone();
+    mounted.controller.chooseTouchMenuAction("copy");
+    const [copy] = framesOf(mounted, "touchMenuAction");
+
+    mounted.controller.noteTouchGestureFrame(clipboardAnswer(copy, null));
+
+    await expect(writes[0].getType("text/plain")).rejects.toThrow();
+    expect(mounted.fieldConflicts.filter(Boolean)).toEqual([true]);
     expect(error).not.toHaveBeenCalled();
   });
+
+  it.each([
+    { order: "B then A", answers: [1, 0] },
+    { order: "A then B", answers: [0, 1] },
+  ])(
+    "gives each of two copies its own text, answered $order",
+    async ({ answers }) => {
+      const writes = copyWrites();
+      const mounted = mountPhone();
+      mounted.controller.chooseTouchMenuAction("copy");
+      mounted.controller.chooseTouchMenuAction("cut");
+      const sent = framesOf(mounted, "touchMenuAction");
+      expect(sent).toHaveLength(2);
+      expect(writes).toHaveLength(2);
+
+      for (const index of answers)
+        mounted.controller.noteTouchGestureFrame(
+          clipboardAnswer(sent[index], `text ${index}`),
+        );
+
+      expect(await textOf(writes[0])).toBe("text 0");
+      expect(await textOf(writes[1])).toBe("text 1");
+    },
+  );
+
+  it("ignores an answer naming a copy it never sent", async () => {
+    const writes = copyWrites();
+    const mounted = mountPhone();
+    mounted.controller.chooseTouchMenuAction("copy");
+    const [copy] = framesOf(mounted, "touchMenuAction");
+
+    mounted.controller.noteTouchGestureFrame(
+      clipboardAnswer({ ...copy, seq: copy.seq + 100 }, "wrong"),
+    );
+    mounted.controller.noteTouchGestureFrame(clipboardAnswer(copy, "right"));
+
+    expect(await textOf(writes[0])).toBe("right");
+    expect(mounted.fieldConflicts.filter(Boolean)).toEqual([]);
+  });
+
+  it.each([true, false])(
+    "abandons a waiting copy and tells the person once when the stream is lost (redials: %s)",
+    async (redials) => {
+      const writes = copyWrites();
+      const error = vi.spyOn(toast, "error");
+      const mounted = mountPhone();
+      mounted.controller.chooseTouchMenuAction("copy");
+
+      mounted.controller.noteStreamLost(redials);
+
+      await expect(writes[0].getType("text/plain")).rejects.toThrow();
+      expect(timesTold(mounted.fieldConflicts)).toBe(1);
+      expect(error).not.toHaveBeenCalled();
+    },
+  );
 });
 
 describe("a host without 2.8", () => {
@@ -983,8 +1115,11 @@ describe("a host without 2.8", () => {
       clientX: 101,
       clientY: 210,
     });
-    mounted.controller.moveTouchSelectionHandle({ clientX: 120, clientY: 220 });
-    mounted.controller.endTouchSelectionHandle({ clientX: 130, clientY: 230 });
+    mounted.controller.moveTouchSelectionHandle(7, {
+      clientX: 120,
+      clientY: 220,
+    });
+    mounted.controller.endTouchSelectionHandle(7);
     vi.advanceTimersToNextFrame();
 
     expect(framesOf(mounted, "touchMenuAction")).toEqual([]);
