@@ -23,6 +23,7 @@ import {
   artifactIndexTreeRowAt,
   layoutArtifactIndexTree,
   type ArtifactIndexTreeLayout,
+  type ArtifactIndexTreeStart,
   type ArtifactIndexTreeRow,
   type ArtifactIndexTreeView,
 } from "./artifact-index-tree";
@@ -38,9 +39,9 @@ export interface ArtifactIndexTree {
    * is in flight.
    */
   readonly servedLayout: ArtifactIndexTreeLayout;
-  /** Rows laid out: every offset of the root level and of each expanded level spliced in. */
+  /** Rows laid out: every offset of the first level and of each expanded level spliced in. */
   readonly count: number;
-  /** The root level's total as the lane stated it, `null` before it states one. */
+  /** The first level's total as the lane stated it, `null` before it states one. */
   readonly rootTotal: number | null;
   /** The row at an index, `null` past the end. */
   rowAt(index: number): ArtifactIndexTreeRow | null;
@@ -81,17 +82,19 @@ function applyLevelWindows(
 }
 
 /**
- * A reader's tree over the index lane, flattened for a windowed list, holding
- * the root level and every level an expanded, loaded row opens while it is
- * mounted. `view`'s sort and expansion are compared by reference: keep them
- * stable while they do not change.
+ * A reader's tree over the index lane from `start`, flattened for a windowed
+ * list, holding the level it starts at and every level an expanded, loaded
+ * row opens while it is mounted. `view`'s sort and expansion, and `start`,
+ * are compared by reference: keep them stable while they do not change.
  *
- * Readers: the sidebar's artifact tree on the index lane, and the phone
- * switcher's artifact list with its own expansion.
+ * Readers: the sidebar's artifact tree on the index lane and the phone
+ * switcher's artifact list, each from the task root with its own expansion,
+ * and the child index under an artifact's body, from that artifact.
  */
 export function useArtifactIndexTree(
   session: ArtifactIndexSession | null,
   view: ArtifactIndexTreeView,
+  start: ArtifactIndexTreeStart,
 ): ArtifactIndexTree {
   const { sort, expanded, pendingCreates, acknowledgedCreates, writes } = view;
   // The levels alone: a pin or a connection status that moves leaves them,
@@ -111,15 +114,15 @@ export function useArtifactIndexTree(
     [sort, expanded, pendingCreates, acknowledgedCreates],
   );
   const servedLayout = useMemo(
-    () => layoutArtifactIndexTree(levels, servedView),
-    [levels, servedView],
+    () => layoutArtifactIndexTree(levels, servedView, start),
+    [levels, servedView, start],
   );
   const layout = useMemo(
     () =>
       writes.overlay.size === 0
         ? servedLayout
-        : layoutArtifactIndexTree(levels, { ...servedView, writes }),
-    [servedLayout, levels, servedView, writes],
+        : layoutArtifactIndexTree(levels, { ...servedView, writes }, start),
+    [servedLayout, levels, servedView, writes, start],
   );
   const holds = useRef(new Map<string, IndexLevelHold>());
   const drawnWindow = useRef<IndexLevelWindow | null>(null);

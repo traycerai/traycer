@@ -29,6 +29,10 @@ import { createAppQueryClient } from "@/lib/query-client";
 import { hostQueryKeys } from "@/lib/query-keys";
 import type { HostRpcRegistry } from "@/lib/host";
 import { makeDeletedArtifactsTileRef } from "@/stores/epics/canvas/tile-schema/deleted-artifacts-tile";
+import { entryOf } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
+import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
+import { ArtifactIndexSessionContext } from "@/stores/epics/artifact-index/artifact-index-session-context";
+import { connectedIndexSession } from "@/stores/epics/artifact-index/test-support/index-session-on-lane";
 
 /*
  * The Deleted tile against a host that answers from records (2.0). The real
@@ -256,6 +260,9 @@ async function openTask(deleted: readonly Entry[]): Promise<OpenTask> {
 
 let queryClient = createAppQueryClient();
 let task: OpenTask;
+/** The task's index session while it is read through the lane; `null` reads the projection. */
+let indexSession: ArtifactIndexSession | null = null;
+const indexSessions: ArtifactIndexSession[] = [];
 
 beforeEach(() => {
   toast.mockReset();
@@ -288,6 +295,8 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  indexSession = null;
+  for (const session of indexSessions.splice(0)) session.dispose();
   task.handle.dispose();
   queryClient.clear();
   resetNegotiatedManifests();
@@ -296,17 +305,19 @@ afterEach(() => {
 async function renderTile(deleted: readonly Entry[]): Promise<void> {
   task = await openTask(deleted);
   render(
-    <EpicSessionContext value={task.handle}>
-      <QueryClientProvider client={queryClient}>
-        <PaneVisibilityContext value>
-          <TabBodySelectedContext value>
-            <DeletedArtifactsTile
-              node={makeDeletedArtifactsTileRef("epic-a", "host-a")}
-            />
-          </TabBodySelectedContext>
-        </PaneVisibilityContext>
-      </QueryClientProvider>
-    </EpicSessionContext>,
+    <ArtifactIndexSessionContext value={indexSession}>
+      <EpicSessionContext value={task.handle}>
+        <QueryClientProvider client={queryClient}>
+          <PaneVisibilityContext value>
+            <TabBodySelectedContext value>
+              <DeletedArtifactsTile
+                node={makeDeletedArtifactsTileRef("epic-a", "host-a")}
+              />
+            </TabBodySelectedContext>
+          </PaneVisibilityContext>
+        </QueryClientProvider>
+      </EpicSessionContext>
+    </ArtifactIndexSessionContext>,
   );
 }
 
@@ -950,5 +961,78 @@ describe("the Deleted tile on records", () => {
     const planRow = await row("Plan");
     expect(restoreIn(planRow).hasAttribute("disabled")).toBe(false);
     expect(within(planRow).queryByText(/restoring…/i)).toBeNull();
+  });
+});
+
+describe("the Deleted tile on a task whose deletions the index lane reports", () => {
+  const idle = async (): Promise<void> => {
+    await act(async () => {
+      await task.handle.flush();
+    });
+    await act(async () => {
+      await task.handle.flush();
+    });
+  };
+
+  async function openOnLane() {
+    const open = await connectedIndexSession("epic-a");
+    indexSession = open.session;
+    indexSessions.push(open.session);
+    return open;
+  }
+
+  it("lists the first page again once for each deletions cue after mount, and the projection's deleted set does not change", async () => {
+    const { lane } = await openOnLane();
+    const plan = entry("Plan", 1, "spec");
+    state.pages.set(null, { entries: [plan], nextCursor: null });
+    await renderTile([]);
+    await find("Plan");
+    expect(state.listCursors).toEqual([null]);
+    const deletedBefore = task.handle.store.getState().deletedArtifacts;
+    state.listCursors = [];
+
+    act(() => lane.touchDeletions());
+    await waitFor(() => expect(state.listCursors).toEqual([null]));
+    await idle();
+    expect(state.listCursors).toEqual([null]);
+
+    act(() => lane.touchDeletions());
+    await waitFor(() => expect(state.listCursors).toEqual([null, null]));
+    await idle();
+    expect(state.listCursors).toEqual([null, null]);
+    expect(task.handle.store.getState().deletedArtifacts).toBe(deletedBefore);
+  });
+
+  it("lists nothing again for a cue already above 0 at mount, nor for an index update that leaves the cue where it is", async () => {
+    const { lane, session } = await openOnLane();
+    lane.upsert([entryOf("other", {}), entryOf("other-two", {})]);
+    const plan = entry("Plan", 1, "spec");
+    state.pages.set(null, { entries: [plan], nextCursor: null });
+    await renderTile([]);
+    await find("Plan");
+    await idle();
+    expect(state.listCursors).toEqual([null]);
+
+    const cueBefore = session.store.getState().deletionsCue;
+    act(() => {
+      session.acquirePin("other", "row");
+    });
+    await waitFor(() =>
+      expect(session.store.getState().pins["other"]).toBeDefined(),
+    );
+    await idle();
+    expect(session.store.getState().deletionsCue).toBe(cueBefore);
+    expect(state.listCursors).toEqual([null]);
+
+    act(() => lane.touchDeletions());
+    await waitFor(() => expect(state.listCursors).toEqual([null, null]));
+    act(() => {
+      session.acquirePin("other-two", "row");
+    });
+    await waitFor(() =>
+      expect(session.store.getState().pins["other-two"]).toBeDefined(),
+    );
+    await idle();
+    expect(state.listCursors).toEqual([null, null]);
   });
 });

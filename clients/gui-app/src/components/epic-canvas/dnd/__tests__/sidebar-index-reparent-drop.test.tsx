@@ -89,6 +89,7 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import type { NavigateNestedFocus } from "@/lib/epic-nested-focus-navigation";
 import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
+import { TASK_ROOT } from "@/stores/epics/artifact-index/artifact-index-tree";
 import { useArtifactIndexTree } from "@/stores/epics/artifact-index/use-artifact-index-tree";
 import type {
   ArtifactProjection,
@@ -232,11 +233,15 @@ const sidebarCount = { next: 0 };
 
 function sidebarOf(seam: LaneSeam): Sidebar {
   const tree = renderHook(() =>
-    useArtifactIndexTree(seam.records.session, {
-      sort: SORT_BY_NAME,
-      expanded: FOLDERS,
-      writes: seam.handle.store.getState().indexWrites,
-    }),
+    useArtifactIndexTree(
+      seam.records.session,
+      {
+        sort: SORT_BY_NAME,
+        expanded: FOLDERS,
+        writes: seam.handle.store.getState().indexWrites,
+      },
+      TASK_ROOT,
+    ),
   );
   sidebarCount.next += 1;
   const owner = `test-sidebar-${sidebarCount.next}`;

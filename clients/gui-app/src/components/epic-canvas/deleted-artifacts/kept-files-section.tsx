@@ -30,6 +30,7 @@ import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
 import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import { useEpicStore } from "@/hooks/use-epic-store";
+import { useIndexDeletionsChanged } from "@/stores/epics/artifact-index/use-index-deletions-changed";
 import { epicMutationKeys, hostQueryKeys } from "@/lib/query-keys";
 
 /** The same page size the tile asks of the Deleted list. */
@@ -143,6 +144,7 @@ function useKeptFilePages(epicId: string) {
     seenDeletions.current = deletedArtifacts;
     relist();
   }, [deletedArtifacts, relist]);
+  useIndexDeletionsChanged(relist);
   const loadMore = (cursor: string): void =>
     setCursors((prior) =>
       prior.includes(cursor) ? prior : [...prior, cursor],

@@ -20,6 +20,7 @@ import {
 import {
   artifactIndexFolderKey,
   artifactIndexTreeSelectionLayout,
+  TASK_ROOT,
 } from "@/stores/epics/artifact-index/artifact-index-tree";
 import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
 import type { EpicIndexPosition } from "@traycer/protocol/host/epic/index-subscribe";
@@ -104,13 +105,17 @@ export function ArtifactIndexSelectionProvider(props: {
     return { pendingCreates: pending, outstandingCreateCount: outstanding };
   }, [acknowledgedChildren, acknowledgedRoot, childCreates, pendingRoot]);
   const writes = useEpicStore((state) => state.indexWrites);
-  const tree = useArtifactIndexTree(session, {
-    sort,
-    expanded,
-    pendingCreates,
-    acknowledgedCreates,
-    writes,
-  });
+  const tree = useArtifactIndexTree(
+    session,
+    {
+      sort,
+      expanded,
+      pendingCreates,
+      acknowledgedCreates,
+      writes,
+    },
+    TASK_ROOT,
+  );
   const owner = useId();
   // A new layout or session replaces the published one with no cleanup in
   // between, so a drag watching the tab's sidebar sees it directly. Only

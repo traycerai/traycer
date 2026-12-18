@@ -54,6 +54,7 @@ import { cn } from "@/lib/utils";
 import { TraycerMarkdown } from "@/markdown/traycer-markdown";
 import type { DeletedArtifactsTileRef } from "@/stores/epics/canvas/types";
 import type { DeletedArtifactsSlice } from "@/stores/epics/open-epic/types";
+import { useIndexDeletionsChanged } from "@/stores/epics/artifact-index/use-index-deletions-changed";
 
 const DELETED_AT_FORMATTER = new Intl.DateTimeFormat(undefined, {
   month: "short",
@@ -514,11 +515,7 @@ function RecordsDeletedArtifactsTile(props: {
     cacheKeyIdentity: undefined,
     options: null,
   });
-  useEffect(() => {
-    if (!snapshotLoaded) return;
-    const previous = previousDeletedArtifacts.current;
-    previousDeletedArtifacts.current = deletedArtifacts;
-    if (previous !== null && sameDeletions(previous, deletedArtifacts)) return;
+  const listAgain = useCallback((): void => {
     const matchesPage = (query: {
       readonly queryKey: readonly unknown[];
     }): boolean => {
@@ -545,14 +542,15 @@ function RecordsDeletedArtifactsTile(props: {
     });
     setCursors([]);
     onRefresh();
-  }, [
-    deletedArtifacts,
-    snapshotLoaded,
-    onRefresh,
-    epicId,
-    queryClient,
-    queryHostId,
-  ]);
+  }, [onRefresh, epicId, queryClient, queryHostId]);
+  useEffect(() => {
+    if (!snapshotLoaded) return;
+    const previous = previousDeletedArtifacts.current;
+    previousDeletedArtifacts.current = deletedArtifacts;
+    if (previous !== null && sameDeletions(previous, deletedArtifacts)) return;
+    listAgain();
+  }, [deletedArtifacts, snapshotLoaded, listAgain]);
+  useIndexDeletionsChanged(listAgain);
   const restoreMutationKey = [
     ...epicMutationKeys.reviveDeletedArtifact(),
     queryHostId,

@@ -1,28 +1,36 @@
-import { useCallback, type MouseEvent } from "react";
+import { useCallback, useMemo, useRef, useState, type MouseEvent } from "react";
+import { ChevronDown, ChevronRight, Folder, FolderOpen } from "lucide-react";
 import { v4 as uuidv4 } from "uuid";
+import type { EpicArtifactKind } from "@traycer/protocol/common/registry";
+import type { EpicIndexSort } from "@traycer/protocol/host/epic/index-subscribe";
 import {
   computeArtifactNodeStatusDot,
   STATUS_DOT_CLASSES,
 } from "@/components/epic-canvas/sidebar/epic-sidebar-tree-shared";
-import {
-  useArtifactDragSource,
-  type ArtifactDragIdentity,
-} from "@/components/epic-canvas/dnd/use-artifact-drag-source";
+import { useArtifactDragSource } from "@/components/epic-canvas/dnd/use-artifact-drag-source";
+import { useArtifactIndexViewportRows } from "@/components/epic-canvas/use-artifact-index-viewport";
+import { useScrollAreaWindow } from "@/components/epic-canvas/use-scroll-area-window";
+import { Skeleton } from "@/components/ui/skeleton";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
+import { useEpicStore } from "@/hooks/use-epic-store";
 import { modifiersFromMouseEvent } from "@/lib/canvas/tile-open/intent";
-import {
-  isEpicArtifactKind,
-  type EpicNodeKind,
-} from "@/lib/artifacts/node-display";
+import { isEpicArtifactKind } from "@/lib/artifacts/node-display";
 import { EpicArtifactIcon } from "@/components/epic-canvas/epic-node-tab-icon";
 import { useChildIdsOf, useTreeNodeById } from "@/lib/epic-selectors";
+import { formatCount } from "@/lib/format-count";
 import { cn } from "@/lib/utils";
-import {
-  isOpenableEpicNodeKind,
-  makeOpenableNodeRef,
-} from "@/stores/epics/canvas/types";
+import { makeOpenableNodeRef } from "@/stores/epics/canvas/types";
 import { appLogger } from "@/lib/logger";
 import { onMiddleClick } from "@/lib/dom/on-middle-click";
+import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
+import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
+import type {
+  ArtifactIndexTreeRow,
+  ArtifactIndexTreeStart,
+} from "@/stores/epics/artifact-index/artifact-index-tree";
+import { indexArtifactStatus } from "@/stores/epics/artifact-index/pinned-artifact";
+import { useArtifactIndexTree } from "@/stores/epics/artifact-index/use-artifact-index-tree";
+import { useArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
 
 interface ArtifactChildIndexProps {
   readonly epicId: string;
@@ -31,17 +39,25 @@ interface ArtifactChildIndexProps {
   readonly hostId: string;
 }
 
-interface MakeArtifactDragIdentityArgs {
-  readonly childId: string;
-  readonly hostId: string;
+/** What a child row shows of the artifact it opens. */
+interface ChildArtifact {
+  readonly id: string;
+  readonly kind: EpicArtifactKind;
   readonly title: string;
-  readonly treeNodeExists: boolean;
-  readonly type: string | null;
+  readonly status: number | null;
 }
+
+type ChildFolderTreeRow = Extract<ArtifactIndexTreeRow, { kind: "folder" }>;
+
+/** The projection's order, and the sidebar's default. */
+const UPDATED_DESC: EpicIndexSort = { field: "updated", direction: "desc" };
+/** A row's height: {@link ChildArtifactLink}'s `py-1.5` around `text-sm`. */
+const ROW_REM = 2;
+const BODY_SCROLL_SELECTOR = "[data-artifact-body-scroll]";
 
 /**
  * Presentation-only index of an artifact's immediate children, rendered below
- * its body. The list is derived live from the tree projection - it is never
+ * its body. The list is derived live from the task's tree - it is never
  * written into the artifact's markdown - so it stays correct as children are
  * added, renamed, reordered, or removed. An empty-bodied container (e.g. a
  * grouping `spec` materialized from an index.md-less folder) therefore reads as
@@ -51,6 +67,13 @@ interface MakeArtifactDragIdentityArgs {
  * opens the child as a preview tile in the same tab.
  */
 export function ArtifactChildIndex(props: ArtifactChildIndexProps) {
+  const session = useArtifactIndexSession();
+  if (session === null) return <ProjectedChildIndex {...props} />;
+  return <IndexedChildIndex {...props} session={session} />;
+}
+
+/** The children as the projection lists them. */
+function ProjectedChildIndex(props: ArtifactChildIndexProps) {
   const childIds = useChildIdsOf(props.parentId);
   if (childIds.length === 0) return null;
   return (
@@ -79,17 +102,193 @@ function ChildIndexRow(props: {
 }) {
   const { epicId, childId, viewTabId, hostId } = props;
   const treeNode = useTreeNodeById(childId);
-  const { openTile } = useEpicTileNavigation();
   const type = treeNode?.type ?? null;
-  const title = treeNode?.title ?? "";
-  const treeNodeExists = treeNode !== null;
-  const dragIdentity = makeArtifactDragIdentity({
-    childId,
-    hostId,
-    title,
-    treeNodeExists,
-    type,
-  });
+
+  // Children of an artifact are themselves artifacts; the guard keeps the row
+  // type-safe and quietly drops any non-artifact node that ever appears here.
+  if (treeNode === null || type === null || !isEpicArtifactKind(type)) {
+    appLogger.warn("[artifact-child-index] skipping child row", {
+      childId,
+      viewTabId,
+      hostId,
+      reason: getSkippedChildRowReason(treeNode !== null, type),
+    });
+    return null;
+  }
+
+  return (
+    <ChildArtifactLink
+      epicId={epicId}
+      viewTabId={viewTabId}
+      hostId={hostId}
+      artifact={{
+        id: childId,
+        kind: type,
+        title: treeNode.title,
+        status: treeNode.status,
+      }}
+    />
+  );
+}
+
+function getSkippedChildRowReason(
+  treeNodeExists: boolean,
+  type: string | null,
+): string {
+  if (!treeNodeExists) return "missing tree node";
+  if (type === null) return "missing node type";
+  return `non-artifact node type=${type}`;
+}
+
+/**
+ * Where the child index's tree starts: the parent's own level, laid out at
+ * its pinned row's child count until the lane states the level's total.
+ */
+function useChildIndexStart(parentId: string): ArtifactIndexTreeStart {
+  const pin = useArtifactPin(parentId, "row");
+  const rowCount = pin?.state === "live" ? pin.row.childCount : 0;
+  return useMemo(
+    () => ({ position: { kind: "artifact", artifactId: parentId }, rowCount }),
+    [parentId, rowCount],
+  );
+}
+
+/**
+ * The children as the index lane serves them, with this device's writes in
+ * flight drawn over them. Their folders show collapsed; expanding one holds
+ * its level, nested folders' too, until it collapses or the index unmounts,
+ * and a folder only toggles. Only the rows around what the artifact body's
+ * scroll area shows are read; a row not read yet shows as loading, and an
+ * artifact with no children shows nothing.
+ */
+function IndexedChildIndex(
+  props: ArtifactChildIndexProps & { readonly session: ArtifactIndexSession },
+) {
+  const { session, parentId } = props;
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const writes = useEpicStore((state) => state.indexWrites);
+  const start = useChildIndexStart(parentId);
+  const tree = useArtifactIndexTree(
+    session,
+    { sort: UPDATED_DESC, expanded, writes },
+    start,
+  );
+  const list = useRef<HTMLDivElement>(null);
+  const window = useScrollAreaWindow(list, tree.count, BODY_SCROLL_SELECTOR);
+  const { offsets } = useArtifactIndexViewportRows(tree, window);
+  const toggle = useCallback((row: ChildFolderTreeRow): void => {
+    setExpanded((previous) => {
+      const next = new Set(previous);
+      if (row.expanded) next.delete(row.expansionKey);
+      else next.add(row.expansionKey);
+      return next;
+    });
+  }, []);
+
+  if (tree.count === 0) return null;
+  return (
+    <nav
+      data-testid="artifact-child-index"
+      className="flex flex-col border-t border-border/40 pt-2"
+    >
+      <div
+        ref={list}
+        className="relative"
+        style={{ height: `${tree.count * ROW_REM}rem` }}
+      >
+        {offsets.map((offset) => {
+          const row = tree.rowAt(offset);
+          return row === null ? null : (
+            <div
+              key={row.key}
+              className="absolute inset-x-0 h-8"
+              style={{
+                top: `${offset * ROW_REM}rem`,
+                paddingInlineStart: `${row.depth}rem`,
+              }}
+            >
+              <IndexedChildRow {...props} row={row} onToggle={toggle} />
+            </div>
+          );
+        })}
+      </div>
+    </nav>
+  );
+}
+
+function IndexedChildRow(
+  props: ArtifactChildIndexProps & {
+    readonly row: ArtifactIndexTreeRow;
+    readonly onToggle: (row: ChildFolderTreeRow) => void;
+  },
+) {
+  const { row } = props;
+  if (row.kind === "folder")
+    return <ChildFolderRow row={row} onToggle={props.onToggle} />;
+  if (row.kind !== "artifact")
+    return <Skeleton aria-hidden="true" className="my-1.5 h-5" />;
+  const artifact = row.row.artifact;
+  return (
+    <ChildArtifactLink
+      epicId={props.epicId}
+      viewTabId={props.viewTabId}
+      hostId={props.hostId}
+      artifact={{
+        id: artifact.id,
+        kind: artifact.kind,
+        title: artifact.title,
+        status: indexArtifactStatus(artifact),
+      }}
+    />
+  );
+}
+
+function ChildFolderRow(props: {
+  readonly row: ChildFolderTreeRow;
+  readonly onToggle: (row: ChildFolderTreeRow) => void;
+}) {
+  const { row, onToggle } = props;
+  const Chevron = row.expanded ? ChevronDown : ChevronRight;
+  const FolderIcon = row.expanded ? FolderOpen : Folder;
+  const count = row.row.childCount;
+  return (
+    <button
+      type="button"
+      aria-expanded={row.expanded}
+      disabled={!row.expanded && !row.current}
+      onClick={() => onToggle(row)}
+      data-testid={`artifact-child-index-folder-${row.row.path}`}
+      className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm text-foreground transition-colors hover:bg-muted/50 disabled:opacity-60"
+    >
+      <Chevron
+        aria-hidden
+        className="size-3.5 shrink-0 text-muted-foreground"
+      />
+      <FolderIcon
+        aria-hidden
+        className="size-4 shrink-0 text-muted-foreground/70"
+      />
+      <span className="min-w-0 flex-1 truncate">{row.row.name}</span>
+      <span className="shrink-0 text-muted-foreground tabular-nums">
+        {formatCount(count)}
+        <span className="sr-only">{count === 1 ? " item" : " items"}</span>
+      </span>
+    </button>
+  );
+}
+
+/** A child artifact's row: opens it in the tab on click, and drags it. */
+function ChildArtifactLink(props: {
+  readonly epicId: string;
+  readonly viewTabId: string;
+  readonly hostId: string;
+  readonly artifact: ChildArtifact;
+}) {
+  const { epicId, viewTabId, hostId, artifact } = props;
+  const { id, kind, title } = artifact;
+  const { openTile } = useEpicTileNavigation();
   const {
     isDraggable,
     setNodeRef: dragRef,
@@ -99,19 +298,19 @@ function ChildIndexRow(props: {
   } = useArtifactDragSource({
     epicId,
     viewTabId,
-    identity: dragIdentity,
-    enabled: dragIdentity !== null,
+    identity:
+      title.length === 0 ? null : { id, type: kind, name: title, hostId },
+    enabled: title.length > 0,
   });
 
   const open = useCallback(
     (event: MouseEvent<HTMLButtonElement>) => {
-      if (type === null || !isOpenableEpicNodeKind(type)) return;
       openTile(
         {
           node: makeOpenableNodeRef({
-            id: childId,
+            id,
             instanceId: uuidv4(),
-            type,
+            type: kind,
             name: title,
             hostId,
           }),
@@ -125,20 +324,8 @@ function ChildIndexRow(props: {
         "user",
       );
     },
-    [type, title, childId, viewTabId, hostId, openTile],
+    [kind, title, id, viewTabId, hostId, openTile],
   );
-
-  // Children of an artifact are themselves artifacts; the guard keeps the row
-  // type-safe and quietly drops any non-artifact node that ever appears here.
-  if (treeNode === null || type === null || !isEpicArtifactKind(type)) {
-    appLogger.warn("[artifact-child-index] skipping child row", {
-      childId,
-      viewTabId,
-      hostId,
-      reason: getSkippedChildRowReason(treeNodeExists, type),
-    });
-    return null;
-  }
 
   return (
     <button
@@ -148,7 +335,7 @@ function ChildIndexRow(props: {
       type="button"
       onClick={open}
       onAuxClick={onMiddleClick(open)}
-      data-testid={`artifact-child-index-row-${childId}`}
+      data-testid={`artifact-child-index-row-${id}`}
       className={cn(
         "group flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm text-foreground transition-colors hover:bg-muted/50",
         isDraggable && "cursor-grab",
@@ -157,47 +344,18 @@ function ChildIndexRow(props: {
     >
       <EpicArtifactIcon
         epicId={epicId}
-        artifactId={childId}
-        kind={type}
+        artifactId={id}
+        kind={kind}
         className="size-4 shrink-0"
       />
       <span className="min-w-0 flex-1 truncate">{title}</span>
-      <ArtifactStatusDot type={type} status={treeNode.status} />
+      <ArtifactStatusDot type={kind} status={artifact.status} />
     </button>
   );
 }
 
-function makeArtifactDragIdentity(
-  args: MakeArtifactDragIdentityArgs,
-): ArtifactDragIdentity | null {
-  if (
-    !args.treeNodeExists ||
-    args.type === null ||
-    !isEpicArtifactKind(args.type) ||
-    args.title.length === 0
-  ) {
-    return null;
-  }
-
-  return {
-    id: args.childId,
-    type: args.type,
-    name: args.title,
-    hostId: args.hostId,
-  };
-}
-
-function getSkippedChildRowReason(
-  treeNodeExists: boolean,
-  type: string | null,
-): string {
-  if (!treeNodeExists) return "missing tree node";
-  if (type === null) return "missing node type";
-  return `non-artifact node type=${type}`;
-}
-
 function ArtifactStatusDot(props: {
-  readonly type: EpicNodeKind;
+  readonly type: EpicArtifactKind;
   readonly status: number | null;
 }) {
   const showStatusDot = computeArtifactNodeStatusDot(props.type, props.status);

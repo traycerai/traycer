@@ -42,6 +42,8 @@ import {
   layoutArtifactIndexTree,
   type ArtifactIndexTreeLayout,
   type ArtifactIndexTreeRow,
+  type ArtifactIndexTreeStart,
+  TASK_ROOT,
 } from "../artifact-index-tree";
 import { NO_INDEX_WRITES } from "../index-write-overlay";
 
@@ -79,11 +81,15 @@ function openRig(entries: readonly FakeIndexEntry[]): Rig {
       }
     },
     layout: (...expanded) =>
-      layoutArtifactIndexTree(session.store.getState().levels, {
-        sort: SORT_BY_NAME,
-        expanded: new Set(expanded),
-        writes: NO_INDEX_WRITES,
-      }),
+      layoutArtifactIndexTree(
+        session.store.getState().levels,
+        {
+          sort: SORT_BY_NAME,
+          expanded: new Set(expanded),
+          writes: NO_INDEX_WRITES,
+        },
+        TASK_ROOT,
+      ),
   };
 }
 
@@ -405,11 +411,15 @@ describe("the layout of a level whose total went stale", () => {
     ]);
     state = readLevel(state, under("p"), "r1", []);
 
-    const layout = layoutArtifactIndexTree(state.levels, {
-      sort: SORT_BY_NAME,
-      expanded: new Set(["p"]),
-      writes: NO_INDEX_WRITES,
-    });
+    const layout = layoutArtifactIndexTree(
+      state.levels,
+      {
+        sort: SORT_BY_NAME,
+        expanded: new Set(["p"]),
+        writes: NO_INDEX_WRITES,
+      },
+      TASK_ROOT,
+    );
 
     expect(layout.levels.has(canonicalIndexLevelKey(under("p")))).toBe(true);
     expect(layout.root.flatSize).toBe(1);
@@ -424,11 +434,15 @@ describe("the layout of a level whose total went stale", () => {
     ]);
     state = readLevel(state, under("p"), "r1", []);
 
-    const layout = layoutArtifactIndexTree(state.levels, {
-      sort: SORT_BY_NAME,
-      expanded: new Set(["p"]),
-      writes: NO_INDEX_WRITES,
-    });
+    const layout = layoutArtifactIndexTree(
+      state.levels,
+      {
+        sort: SORT_BY_NAME,
+        expanded: new Set(["p"]),
+        writes: NO_INDEX_WRITES,
+      },
+      TASK_ROOT,
+    );
 
     expect(layout.levels.has(canonicalIndexLevelKey(under("p")))).toBe(false);
   });
@@ -462,7 +476,11 @@ describe("the layout of an artifact two levels both list", () => {
   };
 
   it("lays the level of the artifact out once, under the level that lists it at its latest revision", () => {
-    const layout = layoutArtifactIndexTree(movedState().levels, VIEW);
+    const layout = layoutArtifactIndexTree(
+      movedState().levels,
+      VIEW,
+      TASK_ROOT,
+    );
 
     expect(outline(layout)).toEqual(["A", "  C", "B", "  C", "    c1"]);
     const rows = rowsOf(layout);
@@ -481,7 +499,11 @@ describe("the layout of an artifact two levels both list", () => {
   });
 
   it("gives every row one index and every level window a start before its end", () => {
-    const layout = layoutArtifactIndexTree(movedState().levels, VIEW);
+    const layout = layoutArtifactIndexTree(
+      movedState().levels,
+      VIEW,
+      TASK_ROOT,
+    );
 
     for (let index = 0; index < layout.root.flatSize; index += 1) {
       const row = artifactIndexTreeRowAt(layout, index);
@@ -510,7 +532,7 @@ describe("the layout of an artifact two levels both list", () => {
       { total: 1, folders: 0 },
     );
 
-    const layout = layoutArtifactIndexTree(state.levels, VIEW);
+    const layout = layoutArtifactIndexTree(state.levels, VIEW, TASK_ROOT);
 
     expect(outline(layout)).toEqual(["A", "  C", "    c1", "B", "  C"]);
   });
@@ -549,7 +571,7 @@ describe("the placement of an expanded artifact two levels list", () => {
     );
     state = readLevel(state, under("C"), "r1", [artifactRow("c1", 0)]);
 
-    const layout = layoutArtifactIndexTree(state.levels, VIEW);
+    const layout = layoutArtifactIndexTree(state.levels, VIEW, TASK_ROOT);
 
     expect(outline(layout)).toEqual(["A", "  X", "B", "  C", "    c1"]);
     expect(layout.levels.has(canonicalIndexLevelKey(under("C")))).toBe(true);
@@ -571,7 +593,7 @@ describe("the placement of an expanded artifact two levels list", () => {
     state = readLevel(state, under("A"), "r1", [artifactRow("B", 1)]);
     state = readLevel(state, under("B"), "r1", [artifactRow("A", 1)]);
 
-    const layout = layoutArtifactIndexTree(state.levels, VIEW);
+    const layout = layoutArtifactIndexTree(state.levels, VIEW, TASK_ROOT);
 
     expect(outline(layout)).toEqual(["A", "  B", "    A"]);
     const rows = rowsOf(layout);
@@ -618,11 +640,15 @@ describe("the keys of the rows of the layout", () => {
     );
 
     const keys = keysOf(
-      layoutArtifactIndexTree(stale.levels, {
-        sort: SORT_BY_NAME,
-        expanded: new Set(["A", "B", "C"]),
-        writes: NO_INDEX_WRITES,
-      }),
+      layoutArtifactIndexTree(
+        stale.levels,
+        {
+          sort: SORT_BY_NAME,
+          expanded: new Set(["A", "B", "C"]),
+          writes: NO_INDEX_WRITES,
+        },
+        TASK_ROOT,
+      ),
     );
 
     expect(keys).toHaveLength(5);
@@ -638,11 +664,15 @@ describe("the keys of the rows of the layout", () => {
     state = readLevel(state, under("B"), "r1", [artifactRow("C", 0)]);
 
     const keys = keysOf(
-      layoutArtifactIndexTree(state.levels, {
-        sort: SORT_BY_NAME,
-        expanded: new Set(["A", "B"]),
-        writes: NO_INDEX_WRITES,
-      }),
+      layoutArtifactIndexTree(
+        state.levels,
+        {
+          sort: SORT_BY_NAME,
+          expanded: new Set(["A", "B"]),
+          writes: NO_INDEX_WRITES,
+        },
+        TASK_ROOT,
+      ),
     );
 
     expect(keys).toHaveLength(4);
@@ -672,11 +702,15 @@ describe("the keys of the rows of the layout", () => {
     });
 
     const rows = rowsOf(
-      layoutArtifactIndexTree(state.levels, {
-        sort: SORT_BY_NAME,
-        expanded: new Set(),
-        writes: NO_INDEX_WRITES,
-      }),
+      layoutArtifactIndexTree(
+        state.levels,
+        {
+          sort: SORT_BY_NAME,
+          expanded: new Set(),
+          writes: NO_INDEX_WRITES,
+        },
+        TASK_ROOT,
+      ),
     );
 
     expect(rows.map((row) => row.kind === "artifact" && row.current)).toEqual([
@@ -695,11 +729,15 @@ describe("the keys of the rows of the layout", () => {
         rows,
       );
       return keysOf(
-        layoutArtifactIndexTree(state.levels, {
-          sort: SORT_BY_NAME,
-          expanded: new Set(),
-          writes: NO_INDEX_WRITES,
-        }),
+        layoutArtifactIndexTree(
+          state.levels,
+          {
+            sort: SORT_BY_NAME,
+            expanded: new Set(),
+            writes: NO_INDEX_WRITES,
+          },
+          TASK_ROOT,
+        ),
       );
     };
 
@@ -730,6 +768,68 @@ describe("the keys of the rows of the layout", () => {
       "c1",
       "c2",
       "q",
+    ]);
+  });
+});
+
+describe("the layout of a tree that starts at an artifact's level", () => {
+  const FROM_P: ArtifactIndexTreeStart = {
+    position: { kind: "artifact", artifactId: "p" },
+    rowCount: 3,
+  };
+  const subKey = artifactIndexFolderKey(
+    { kind: "artifact", artifactId: "p" },
+    "sub",
+  );
+
+  function layoutFromP(
+    r: Rig,
+    ...expanded: readonly string[]
+  ): ArtifactIndexTreeLayout {
+    return layoutArtifactIndexTree(
+      r.session.store.getState().levels,
+      {
+        sort: SORT_BY_NAME,
+        expanded: new Set(expanded),
+        writes: NO_INDEX_WRITES,
+      },
+      FROM_P,
+    );
+  }
+
+  it("lays out the start's rowCount loading rows at depth 0 before the lane states a total, then the stated total", () => {
+    const r = openRig(TREE);
+
+    const before = layoutFromP(r);
+
+    expect(before.rootTotal).toBeNull();
+    expect(before.root.flatSize).toBe(3);
+    expect(
+      rowsOf(before).map((row) => [row.kind, row.depth, row.offset]),
+    ).toEqual([
+      ["loading", 0, 0],
+      ["loading", 0, 1],
+      ["loading", 0, 2],
+    ]);
+
+    r.load(under("p"), 0, 10);
+    const after = layoutFromP(r);
+
+    expect(after.rootTotal).toBe(3);
+    expect(outline(after)).toEqual([subKey, "c1", "c2"]);
+    expect(rowsOf(after).every((row) => row.depth === 0)).toBe(true);
+  });
+
+  it("opens a folder expanded in it at depth 1", () => {
+    const r = openRig(TREE);
+    r.load(under("p"), 0, 10);
+    r.load(folderLevel({ kind: "artifact", artifactId: "p" }, "sub"), 0, 10);
+
+    expect(outline(layoutFromP(r, subKey))).toEqual([
+      subKey,
+      "  k",
+      "c1",
+      "c2",
     ]);
   });
 });

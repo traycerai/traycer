@@ -26,6 +26,7 @@ import {
   createArtifactIndexSession,
   type ArtifactIndexSession,
 } from "../artifact-index-session";
+import { TASK_ROOT } from "../artifact-index-tree";
 import {
   useArtifactIndexTree,
   type ArtifactIndexTree,
@@ -82,11 +83,15 @@ function mount(opened: Opened, expanded: ReadonlySet<string>) {
   const view = { sort: SORT_BY_NAME, writes: NO_INDEX_WRITES };
   const hook = renderHook(
     (props: Props) =>
-      useArtifactIndexTree(props.opened?.session ?? null, {
-        ...view,
-        expanded: props.expanded,
-        writes: NO_INDEX_WRITES,
-      }),
+      useArtifactIndexTree(
+        props.opened?.session ?? null,
+        {
+          ...view,
+          expanded: props.expanded,
+          writes: NO_INDEX_WRITES,
+        },
+        TASK_ROOT,
+      ),
     { initialProps: { opened, expanded } },
   );
   opened.settle();
@@ -533,11 +538,15 @@ describe("useArtifactIndexTree: updates that do not touch the levels", () => {
     );
     const hook = renderHook(
       (props: Props) =>
-        useArtifactIndexTree(props.opened?.session ?? null, {
-          sort: SORT_BY_NAME,
-          expanded: props.expanded,
-          writes: NO_INDEX_WRITES,
-        }),
+        useArtifactIndexTree(
+          props.opened?.session ?? null,
+          {
+            sort: SORT_BY_NAME,
+            expanded: props.expanded,
+            writes: NO_INDEX_WRITES,
+          },
+          TASK_ROOT,
+        ),
       { initialProps: { opened, expanded: NONE }, wrapper },
     );
     opened.settle();

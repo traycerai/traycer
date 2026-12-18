@@ -71,6 +71,7 @@ import {
   useOpenEpicId,
 } from "@/lib/epic-selectors";
 import { useArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
+import { useEpicStore } from "@/hooks/use-epic-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useRegisterTileFindAdapter } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
 import {
@@ -636,6 +637,21 @@ function useOwnedDraftForBody(args: {
 }
 
 /**
+ * Whether the artifact has children: from its pinned row's count where the
+ * task is read through the index lane, with the moves in flight from this
+ * device that no answer shows yet; else from the projection.
+ */
+function useArtifactHasChildren(artifactId: string): boolean {
+  const view = useArtifactPin(artifactId, "row");
+  const projected = useChildIdsOf(artifactId).length > 0;
+  const movedIn = useEpicStore(
+    (state) => state.indexWrites.childDeltas.get(artifactId) ?? 0,
+  );
+  if (view === null) return projected;
+  return view.state === "live" && view.row.childCount + movedIn > 0;
+}
+
+/**
  * Whether the artifact's record has left the body's kind, or been deleted:
  * from its pin's current answer where the task is read through the index
  * lane, so a pin not answered yet loses nothing; else from the projection.
@@ -1025,7 +1041,7 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
     };
   }, [canDraftComment, doc, epicId, viewTabId, tileId, node.id, setDraft]);
 
-  const hasChildren = useChildIdsOf(node.id).length > 0;
+  const hasChildren = useArtifactHasChildren(node.id);
   const installHandle: OpenEpicStoreHandle & {
     readonly registerBodyEditorInstall?: (
       artifactId: string,
@@ -1364,6 +1380,7 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
         ref={setScrollContainerRef}
         data-testid={testId}
         data-node-id={node.id}
+        data-artifact-body-scroll=""
         className="flex h-full min-h-0 flex-col overflow-y-auto px-6 py-8"
         onScroll={onScroll}
       >

@@ -25,6 +25,7 @@ import {
   artifactIndexTreeRowAt,
   layoutArtifactIndexTree,
   type ArtifactIndexTreeLayout,
+  TASK_ROOT,
 } from "@/stores/epics/artifact-index/artifact-index-tree";
 import { indexPinOf } from "@/stores/epics/artifact-index/artifact-index-store";
 import {
@@ -666,11 +667,15 @@ describe("the rows drawn with a carried write behind one that committed", () => 
   }
 
   function layoutOf(rig: Rig): ArtifactIndexTreeLayout {
-    return layoutArtifactIndexTree(rig.session.store.getState().levels, {
-      sort: SORT_BY_NAME,
-      expanded: new Set(["p", "q"]),
-      writes: rig.overlay.writes(),
-    });
+    return layoutArtifactIndexTree(
+      rig.session.store.getState().levels,
+      {
+        sort: SORT_BY_NAME,
+        expanded: new Set(["p", "q"]),
+        writes: rig.overlay.writes(),
+      },
+      TASK_ROOT,
+    );
   }
 
   function outline(layout: ArtifactIndexTreeLayout): string[] {

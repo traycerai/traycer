@@ -22,6 +22,7 @@ import {
   artifactIndexTreeRowAt,
   artifactIndexTreeSelectionLayout,
   type ArtifactIndexTreeLayout,
+  TASK_ROOT,
 } from "../artifact-index-tree";
 import { NO_INDEX_WRITES, type IndexWrites } from "../index-write-overlay";
 import { useArtifactIndexTree } from "../use-artifact-index-tree";
@@ -119,11 +120,15 @@ function mount(
 ) {
   const hook = renderHook(
     (props: { readonly writes: IndexWrites }) =>
-      useArtifactIndexTree(session, {
-        sort: SORT_BY_NAME,
-        expanded: new Set(["q"]),
-        writes: props.writes,
-      }),
+      useArtifactIndexTree(
+        session,
+        {
+          sort: SORT_BY_NAME,
+          expanded: new Set(["q"]),
+          writes: props.writes,
+        },
+        TASK_ROOT,
+      ),
     { initialProps: { writes } },
   );
   settle();

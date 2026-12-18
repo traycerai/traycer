@@ -26,6 +26,9 @@ import { TabBodySelectedContext } from "@/components/epic-canvas/canvas/tab-body
 import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
 import { createAppQueryClient } from "@/lib/query-client";
 import { makeDeletedArtifactsTileRef } from "@/stores/epics/canvas/tile-schema/deleted-artifacts-tile";
+import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
+import { ArtifactIndexSessionContext } from "@/stores/epics/artifact-index/artifact-index-session-context";
+import { connectedIndexSession } from "@/stores/epics/artifact-index/test-support/index-session-on-lane";
 
 /*
  * The Kept files section of the Deleted tile, through the real tile, the real
@@ -166,6 +169,9 @@ const listCursors = (): unknown[] =>
 let queryClient = createAppQueryClient();
 let handle: OpenedStoreForTest | null = null;
 let deliverDeletion: (() => Promise<void>) | null = null;
+/** The task's index session while it is read through the lane; `null` reads the projection. */
+let indexSession: ArtifactIndexSession | null = null;
+const indexSessions: ArtifactIndexSession[] = [];
 
 beforeEach(() => {
   toast.mockReset();
@@ -192,6 +198,8 @@ afterEach(() => {
   handle?.dispose();
   handle = null;
   deliverDeletion = null;
+  indexSession = null;
+  for (const session of indexSessions.splice(0)) session.dispose();
   queryClient.clear();
   resetNegotiatedManifests();
 });
@@ -223,17 +231,19 @@ async function renderTile(): Promise<void> {
     });
   };
   render(
-    <EpicSessionContext value={rig.handle}>
-      <QueryClientProvider client={queryClient}>
-        <PaneVisibilityContext value>
-          <TabBodySelectedContext value>
-            <DeletedArtifactsTile
-              node={makeDeletedArtifactsTileRef(EPIC_ID, "host-a")}
-            />
-          </TabBodySelectedContext>
-        </PaneVisibilityContext>
-      </QueryClientProvider>
-    </EpicSessionContext>,
+    <ArtifactIndexSessionContext value={indexSession}>
+      <EpicSessionContext value={rig.handle}>
+        <QueryClientProvider client={queryClient}>
+          <PaneVisibilityContext value>
+            <TabBodySelectedContext value>
+              <DeletedArtifactsTile
+                node={makeDeletedArtifactsTileRef(EPIC_ID, "host-a")}
+              />
+            </TabBodySelectedContext>
+          </PaneVisibilityContext>
+        </QueryClientProvider>
+      </EpicSessionContext>
+    </ArtifactIndexSessionContext>,
   );
 }
 
@@ -632,5 +642,27 @@ describe("the Kept files section of the Deleted tile", () => {
         openCopyLabels(screen.getByRole("region", { name: "Kept files" })),
       ).toEqual(["Open copy of Notes.md", "Open copy of Plan.md"]),
     );
+  });
+
+  it("lists kept files again once for each deletions cue the index lane reports after mount", async () => {
+    const { lane, session } = await connectedIndexSession(EPIC_ID);
+    indexSession = session;
+    indexSessions.push(session);
+    state.lists.set(null, listed([NOTES], null, null));
+    await renderTile();
+    await findRegion();
+    expect(listCursors()).toEqual([null]);
+
+    state.lists.set(null, listed([NOTES, PLAN], null, null));
+    act(() => lane.touchDeletions());
+    await waitFor(() =>
+      expect(
+        openCopyLabels(screen.getByRole("region", { name: "Kept files" })),
+      ).toEqual(["Open copy of Notes.md", "Open copy of Plan.md"]),
+    );
+    expect(listCursors()).toEqual([null, null]);
+
+    act(() => lane.touchDeletions());
+    await waitFor(() => expect(listCursors()).toEqual([null, null, null]));
   });
 });
