@@ -684,6 +684,7 @@ interface LatchedColdRequest {
   readonly lane: FakeEpicIndexLane;
   readonly holds: TrackedHold[];
   readonly session: ArtifactIndexSession;
+  readonly history: RouterHistory;
 }
 
 async function latchedColdRequestBack(
@@ -738,7 +739,7 @@ async function latchedColdRequestBack(
   await waitFor(() => {
     expect(holds).toHaveLength(2);
   });
-  return { task, lane, holds, session };
+  return { task, lane, holds, session, history };
 }
 
 /** {@link latchedColdRequestBack} with the lookup disabled before the Back. */
@@ -2256,6 +2257,71 @@ describe("a route that names an agent by its public id, on a task read through t
 
       expect(openTiles().map((tile) => tile.id)).toEqual([CHAT_ID]);
       expect(toastError).toHaveBeenCalledTimes(1);
+    });
+
+    it("places nothing on a second Back to a request whose renewed open was published while it was retired, until the lookup returns", async () => {
+      const { task, lane, history } = await latchedColdRequestBack(false);
+      // The person chooses another tile before the renewed pin answers: the
+      // request is retired.
+      const chosen = selectAnotherTile();
+      act(() => {
+        history.push(
+          `${REQUEST_A_HREF}&focusPaneId=${chosen.paneId}&focusTileInstanceId=${chosen.tileInstanceId}`,
+        );
+      });
+      act(() => {
+        view?.rerender(
+          routeOn(task, {
+            ...INTENT,
+            focusPaneId: chosen.paneId,
+            focusTileInstanceId: chosen.tileInstanceId,
+          }),
+        );
+      });
+      // Another holder keeps the pin, so its negative stays answered after the
+      // request's own hold is released.
+      task.handle.holdArtifactRecord(CHAT_ID);
+
+      // The renewed open publishes while the request is retired: the route
+      // marks it applied and places nothing.
+      act(() => {
+        lane.flush();
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(AGENT_ARTIFACT_RECORD_WAIT_MS / 4);
+      });
+      const placed = (): boolean =>
+        openTiles().some((tile) => tile.id === CHAT_ID);
+      expect(placed()).toBe(false);
+      expect(botsPaneChatIds() ?? []).toEqual([]);
+      expect(toastError).toHaveBeenCalledTimes(1);
+
+      act(() => {
+        resetNegotiatedManifests();
+      });
+      // A second real Back to the request's entry.
+      act(() => {
+        history.back();
+      });
+      act(() => {
+        view?.rerender(routeOn(task, INTENT));
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(AGENT_ARTIFACT_RECORD_WAIT_MS / 4);
+      });
+
+      expect(placed()).toBe(false);
+      expect(botsPaneChatIds() ?? []).toEqual([]);
+      expect(toastError).toHaveBeenCalledTimes(1);
+
+      restoreResolver();
+      act(() => {
+        view?.rerender(routeOn(task, INTENT));
+      });
+      await waitFor(() => {
+        expect(placed()).toBe(true);
+      });
+      expect(openTiles().filter((tile) => tile.id === CHAT_ID)).toHaveLength(1);
     });
 
     it("keeps the latch when the peer turns out not to state the resolver in the render that sees the renewed pin answered, and opens once the peer states it again", async () => {

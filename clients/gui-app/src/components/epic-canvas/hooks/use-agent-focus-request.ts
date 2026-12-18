@@ -259,6 +259,10 @@ export function markAgentFocusRequestApplied(
  * said on it may be said again; an open is placed with the landing still
  * held. A wait that runs out or meets a live artifact latches again. Called
  * once per return.
+ *
+ * An applied request decides nothing more, so a renewed open it kept no
+ * longer stands on current facts: the return withdraws it before the route
+ * reads it, and the request places only an open it decides again.
  */
 export function returnToAgentFocusRequest(
   request: AgentFocusRequestKey | null,
@@ -266,7 +270,9 @@ export function returnToAgentFocusRequest(
   if (request === null) return;
   const key = keyOf(request);
   requestReturns.set(key, (requestReturns.get(key) ?? 0) + 1);
-  appliedRequests.delete(key);
+  if (appliedRequests.delete(key) && renewedOpens.delete(key)) {
+    publish(key, REFUSED_WITH_LANDING_HELD);
+  }
   if (latchedMatches.has(key)) renewedLatches.add(key);
   for (const listener of listeners) listener();
 }
