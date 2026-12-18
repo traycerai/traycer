@@ -13,7 +13,6 @@ import {
 import { scheduleLandingImageReconcile } from "@/lib/composer/landing-image-gc";
 import { startImageWrite } from "@/lib/composer/landing-image-store";
 import {
-  captureDraftOwnerLifetime,
   draftOwnerLifetimeCurrent,
   type DraftOwnerLifetime,
 } from "@/lib/persist/draft-owner";
@@ -159,10 +158,9 @@ export async function attachCanvasAnnotation(input: {
   readonly address: ChatDraftAddress;
   readonly record: CanvasAnnotationRecord;
   readonly crop: ImageBytes | null;
-  readonly lifetime?: DraftOwnerLifetime | null;
+  readonly lifetime: DraftOwnerLifetime | null;
 }): Promise<CanvasAnnotationRecord | null> {
-  const lifetime =
-    input.lifetime === undefined ? captureDraftOwnerLifetime() : input.lifetime;
+  const { lifetime } = input;
   if (lifetime === null || !draftOwnerLifetimeCurrent(lifetime)) return null;
   return placeCanvasAnnotationCrop(
     input.record,

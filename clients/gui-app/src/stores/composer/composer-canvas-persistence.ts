@@ -248,19 +248,6 @@ function persistWindowCanvasAnnotationsForLifetime(
   }
 }
 
-/**
- * Capture a deferred flush callback bound to the active draft owner's lifetime
- * so a late flush after sign-out, clear, or account switch is a no-op.
- */
-export function captureWindowCanvasAnnotationsFlush(
-  drafts: WindowCanvasAnnotationDrafts,
-): () => void {
-  const lifetime = captureDraftOwnerLifetime();
-  return () => {
-    persistWindowCanvasAnnotationsForLifetime(drafts, lifetime);
-  };
-}
-
 /** Complete sidecars stay local to their native window, including across reload. */
 export function persistWindowCanvasAnnotations(
   drafts: WindowCanvasAnnotationDrafts,

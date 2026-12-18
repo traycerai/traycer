@@ -355,6 +355,8 @@ export function scheduleLandingImageReconcile(): void {
   }, RECONCILE_DEBOUNCE_MS);
 }
 
+registerPhoneTaskDraftImageRootSource();
+
 // Browser becomes ready once the draft store has hydrated synchronously from
 // localStorage. That hydration has completed by the time this module finishes
 // evaluating (this module imports the draft store, so its `create(persist(...))`
@@ -365,8 +367,6 @@ export function scheduleLandingImageReconcile(): void {
 // is excluded here and instead readies on the first inbound projection: an
 // ungated sweep there would see an empty draft set (drafts arrive async over
 // IPC) and delete every restored image's bytes. [C1]
-registerPhoneTaskDraftImageRootSource();
-
 if (!isDesktopRuntime()) {
   queueMicrotask(markLandingDraftsReady);
 }

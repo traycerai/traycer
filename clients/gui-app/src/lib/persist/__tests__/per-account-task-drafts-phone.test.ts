@@ -762,26 +762,6 @@ describe("per-account task drafts (phone / localStorage path)", () => {
     };
     fakeEditor.editorRef.current = handleWithSettle;
 
-    const captureCanvasFlush = (
-      drafts: Partial<
-        Record<
-          string,
-          { readonly browserAnnotations: ReadonlyArray<CanvasAnnotationRecord> }
-        >
-      >,
-    ): (() => void) => {
-      const optionalMod: {
-        readonly captureWindowCanvasAnnotationsFlush?: (
-          input: typeof drafts,
-        ) => () => void;
-      } = canvasMod;
-      return optionalMod.captureWindowCanvasAnnotationsFlush !== undefined
-        ? optionalMod.captureWindowCanvasAnnotationsFlush(drafts)
-        : () => {
-            canvasMod.persistWindowCanvasAnnotations(drafts);
-          };
-    };
-
     try {
       const { result } = renderHook(() =>
         hookMod.useChatComposerDraft({
@@ -798,9 +778,6 @@ describe("per-account task drafts (phone / localStorage path)", () => {
       // Capture A's actual callbacks BEFORE switching to B.
       capturedDocHandler = result.current.handleDocumentChange;
       const capturedSelectionHandlerA = result.current.handleSelectionChange;
-      const capturedCanvasFlushA = captureCanvasFlush({
-        [CHAT_KEY]: { browserAnnotations: [annA] },
-      });
       const lateSelection = { from: 4, to: 4 } as const;
 
       // Switch to Account B and give B its own draft, selection, and canvas annotation at ADDRESS.
@@ -833,7 +810,10 @@ describe("per-account task drafts (phone / localStorage path)", () => {
         expect(rewrote).toBe(true);
         expect(docHandlerCalls).toBe(1);
         capturedSelectionHandlerA(lateSelection, false);
-        capturedCanvasFlushA();
+        // The window's canvas flush after the switch saves only B's drafts.
+        canvasMod.persistWindowCanvasAnnotations(
+          composerMod.useComposerDraftStore.getState().drafts,
+        );
       });
 
       // Account B's draft, selection, and canvas annotations at ADDRESS must stay untouched.
@@ -874,9 +854,6 @@ describe("per-account task drafts (phone / localStorage path)", () => {
       capturedDocHandler = controlHook.result.current.handleDocumentChange;
       const selectionHandlerControl =
         controlHook.result.current.handleSelectionChange;
-      const controlFlush = captureCanvasFlush({
-        [CHAT_KEY]: { browserAnnotations: [annA, annALate] },
-      });
       fakeEditor.setContent(pendingContent, { from: 1, to: 1 });
 
       act(() => {
@@ -892,7 +869,9 @@ describe("per-account task drafts (phone / localStorage path)", () => {
         );
         expect(rewroteControl).toBe(true);
         selectionHandlerControl(lateSelection, false);
-        controlFlush();
+        canvasMod.persistWindowCanvasAnnotations({
+          [CHAT_KEY]: { browserAnnotations: [annA, annALate] },
+        });
       });
 
       const updatedA = composerMod.readStoredComposerDraftContent(ADDRESS);

@@ -519,14 +519,21 @@ describe("per-account task drafts: phone image GC roots and async annotation/ima
   it("fences captureAndAttachCanvasAnnotation and attachCanvasAnnotation across awaits on A->B switch and signed-out state, while same-account control attaches", async () => {
     vi.resetModules();
     const idbModule = await installWorkingIdb();
-    const [authMod, composerMod, canvasPersistMod, sendMod, attachMod] =
-      await Promise.all([
-        import("@/stores/auth/auth-store"),
-        import("@/stores/composer/composer-draft-store"),
-        import("@/stores/composer/composer-canvas-persistence"),
-        import("@/components/canvas-artifact/canvas-annotation-send"),
-        import("@/components/canvas-artifact/canvas-annotation-attach"),
-      ]);
+    const [
+      authMod,
+      composerMod,
+      canvasPersistMod,
+      sendMod,
+      attachMod,
+      draftOwnerMod,
+    ] = await Promise.all([
+      import("@/stores/auth/auth-store"),
+      import("@/stores/composer/composer-draft-store"),
+      import("@/stores/composer/composer-canvas-persistence"),
+      import("@/components/canvas-artifact/canvas-annotation-send"),
+      import("@/components/canvas-artifact/canvas-annotation-attach"),
+      import("@/lib/persist/draft-owner"),
+    ]);
 
     const captureBytes = pngBytes(77);
     const captureRegion = vi.fn(() =>
@@ -586,6 +593,7 @@ describe("per-account task drafts: phone image GC roots and async annotation/ima
       address: ADDRESS,
       record: makeCanvasAnnotation("canvas-a-put", "Stale put A", null),
       crop: captureBytes,
+      lifetime: draftOwnerMod.captureDraftOwnerLifetime(),
     });
 
     await putEntered.promise;
@@ -615,6 +623,7 @@ describe("per-account task drafts: phone image GC roots and async annotation/ima
       address: ADDRESS,
       record: makeCanvasAnnotation("canvas-signed-out-2", "No owner", null),
       crop: captureBytes,
+      lifetime: draftOwnerMod.captureDraftOwnerLifetime(),
     });
     expect(signedOutDirect).toBeNull();
     expect(setSpy).not.toHaveBeenCalled();
