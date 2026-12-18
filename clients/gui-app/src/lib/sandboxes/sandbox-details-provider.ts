@@ -292,15 +292,14 @@ const OUTCOME_MOVE_UNARMED = "move-unarmed";
 /**
  * A request refused or rolled back to the state it left: a Suspend or Stop
  * that found the guest in use, a move that stopped before it began, a Resume
- * that failed back to suspended. The row never moved, so the request holds no
- * span of its own. A cancelled wake and a wake rolled back to stopped are not
- * ones: their lines keep their own spans.
+ * that failed back to suspended, a Start that failed back to stopped. The row
+ * never moved, so the request holds no span of its own. A cancelled wake is
+ * not one: its line keeps its own span.
  */
 function returnedUnmoved(entry: SandboxOperation): boolean {
   const detail = entry.outcomeDetail ?? "";
   return (
     entry.state === entry.fromState &&
-    entry.state !== "stopped" &&
     detail !== SANDBOX_CAPACITY_WAIT_CANCELLED &&
     (entry.outcomeCause === "failure" ||
       detail === OUTCOME_GUEST_IN_USE ||
@@ -310,14 +309,15 @@ function returnedUnmoved(entry: SandboxOperation): boolean {
 }
 
 /**
- * What a request that returned unmoved says: a Resume that failed back to
- * suspended says so, since the person pressed it and it did not work. The
- * others did nothing to say.
+ * What a request that returned unmoved says: a wake that failed back to
+ * suspended or stopped says so, since the person pressed it and it did not
+ * work. The others did nothing to say.
  */
 function unmovedVerb(entry: SandboxOperation): string | null {
-  return entry.state === "suspended" && entry.outcomeCause === "failure"
-    ? sandboxAfterFailedWake("Suspended")
-    : null;
+  if (entry.outcomeCause !== "failure") return null;
+  if (entry.state === "suspended") return sandboxAfterFailedWake("Suspended");
+  if (entry.state === "stopped") return sandboxAfterFailedWake("Stopped");
+  return null;
 }
 
 /**

@@ -1248,49 +1248,94 @@ describe("sandboxDetailsEntry History from the server's operations", () => {
       expect(result).toEqual({ timeline: lines, exported: lines });
     });
 
-    describe("a Resume that failed back to suspended", () => {
-      const suspended = entryOperation({
-        at: at(12, 40),
-        untilAt: at(12, 54),
-        millicredits: 5,
-      });
-      const failedResume = (overrides: Partial<SandboxHistoryEntry>) =>
-        entryOperation({
-          fromState: "suspended",
-          state: "suspended",
-          cause: "wake",
-          outcomeCause: "failure",
-          outcomeDetail: "resume:firecracker-node-slot-unavailable",
-          at: at(12, 54),
-          untilAt: at(12, 58),
+    describe.each([
+      {
+        rest: "suspended",
+        word: "Suspended",
+        detail: "resume:firecracker-node-slot-unavailable",
+      },
+      {
+        rest: "stopped",
+        word: "Stopped",
+        detail: "start:firecracker-node-slot-unavailable",
+      },
+    ] as const)(
+      "a wake that failed back to $rest",
+      ({ rest, word, detail }) => {
+        const resting = entryOperation({
+          state: rest,
+          at: at(12, 40),
+          untilAt: at(12, 54),
           millicredits: 5,
-          ...overrides,
+        });
+        const failedWake = (overrides: Partial<SandboxHistoryEntry>) =>
+          entryOperation({
+            fromState: rest,
+            state: rest,
+            cause: "wake",
+            outcomeCause: "failure",
+            outcomeDetail: detail,
+            at: at(12, 54),
+            untilAt: at(12, 58),
+            millicredits: 5,
+            ...overrides,
+          });
+
+        it(`says ${word} after a failed wake with no actor or charge, and the ${word} time stays one span`, () => {
+          const lines = [
+            { label: word, value: "by you until Oct 25 at 12:58 · $0.01" },
+            { label: `${word} after a failed wake`, value: "" },
+          ];
+          expect(readers([resting, failedWake({})])).toEqual({
+            timeline: lines,
+            exported: lines,
+          });
         });
 
-      it("says Suspended after a failed wake with no actor or charge, and the Suspended time stays one span", () => {
-        const lines = [
-          { label: "Suspended", value: "by you until Oct 25 at 12:58 · $0.01" },
-          { label: "Suspended after a failed wake", value: "" },
-        ];
-        expect(readers([suspended, failedResume({})])).toEqual({
-          timeline: lines,
-          exported: lines,
+        it(`keeps the ${word} line current across failed wakes, each saying it failed`, () => {
+          expect(
+            readers([
+              resting,
+              failedWake({}),
+              failedWake({ at: at(12, 58), untilAt: null, millicredits: 2 }),
+            ]).timeline,
+          ).toEqual([
+            { label: word, value: "by you · resting from then" },
+            { label: `${word} after a failed wake`, value: "" },
+            { label: `${word} after a failed wake`, value: "" },
+          ]);
         });
-      });
+      },
+    );
 
-      it("keeps the Suspended line current across failed Resumes, each saying it failed", () => {
-        expect(
-          readers([
-            suspended,
-            failedResume({}),
-            failedResume({ at: at(12, 58), untilAt: null, millicredits: 2 }),
-          ]).timeline,
-        ).toEqual([
-          { label: "Suspended", value: "by you · resting from then" },
-          { label: "Suspended after a failed wake", value: "" },
-          { label: "Suspended after a failed wake", value: "" },
-        ]);
-      });
+    it("guard: a Resume that failed and left the sandbox stopped keeps its own line and span", () => {
+      expect(
+        readers([
+          entryOperation({
+            at: at(12, 40),
+            untilAt: at(12, 54),
+            millicredits: 5,
+          }),
+          entryOperation({
+            fromState: "suspended",
+            state: "stopped",
+            cause: "wake",
+            outcomeCause: "failure",
+            at: at(12, 54),
+            untilAt: at(12, 58),
+            millicredits: 5,
+          }),
+        ]).timeline,
+      ).toEqual([
+        {
+          label: "Suspended",
+          value: "by you until Oct 25 at 12:54 · under $0.01",
+        },
+        {
+          label: "Stopped after a failed wake",
+          value: "by you until Oct 25 at 12:58 · under $0.01",
+        },
+      ]);
     });
 
     it("guard: a freeze of a suspended row keeps its Out of credits line", () => {
@@ -1366,28 +1411,36 @@ describe("sandboxDetailsEntry History from the server's operations", () => {
       expect(history.some((event) => /idle/i.test(event.value))).toBe(false);
     });
 
-    it("says a Resume that failed back to suspended failed, with no actor or charge", () => {
-      expect(
-        fallback(
-          {
-            ...restingSummary,
-            operation: {
-              ...pressedSuspend,
-              at: at(12, 54),
-              fromState: "suspended",
-              cause: "wake",
-              outcomeCause: "failure",
-              outcomeDetail: "resume:firecracker-node-slot-unavailable",
+    it.each([
+      { rest: "suspended", word: "Suspended" },
+      { rest: "stopped", word: "Stopped" },
+    ] as const)(
+      "says a wake that failed back to $rest failed, with no actor or charge",
+      ({ rest, word }) => {
+        expect(
+          fallback(
+            {
+              ...restingSummary,
+              state: rest,
+              operation: {
+                ...pressedSuspend,
+                at: at(12, 54),
+                fromState: rest,
+                state: rest,
+                cause: "wake",
+                outcomeCause: "failure",
+                outcomeDetail: null,
+              },
             },
-          },
-          null,
-        ),
-      ).toContainEqual({
-        at: at(12, 54),
-        label: "Suspended after a failed wake",
-        value: "",
-      });
-    });
+            null,
+          ),
+        ).toContainEqual({
+          at: at(12, 54),
+          label: `${word} after a failed wake`,
+          value: "",
+        });
+      },
+    );
 
     it("draws the same Suspended line before and after the ledger answers", () => {
       const created = entryOperation({

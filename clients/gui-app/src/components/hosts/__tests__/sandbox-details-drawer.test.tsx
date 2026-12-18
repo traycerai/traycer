@@ -275,35 +275,40 @@ describe("<SandboxDetailsDrawerHost />", () => {
       ]);
     });
 
-    it("says Suspended after a failed wake for a failed Resume, with no actor or charge, and one Suspended span", async () => {
-      expect(
-        await ledgerLines("sbx-failed-resume", [
-          entry([12, 33], [12, 40], {
-            fromState: "creating",
-            millicredits: 20,
-          }),
-          entry([12, 40], [12, 54], { state: "suspended", millicredits: 5 }),
-          entry([12, 54], [12, 58], {
-            fromState: "suspended",
-            state: "suspended",
-            cause: "wake",
-            outcomeCause: "failure",
-            outcomeDetail: "resume:firecracker-node-slot-unavailable",
-            millicredits: 5,
-          }),
-          entry([12, 58], null, {
-            fromState: "suspended",
-            cause: "wake",
-            outcomeCause: "wake",
-          }),
-        ]),
-      ).toEqual([
-        `${date(12, 33)} · Created by you · awake until ${date(12, 40)} · $0.02`,
-        `${date(12, 40)} · Suspended by you until ${date(12, 58)} · $0.01`,
-        `${date(12, 54)} · Suspended after a failed wake`,
-        `${date(12, 58)} · Resumed by you · awake from then`,
-      ]);
-    });
+    it.each([
+      { rest: "suspended", word: "Suspended", woke: "Resumed" },
+      { rest: "stopped", word: "Stopped", woke: "Started" },
+    ] as const)(
+      "says $word after a failed wake for a wake that failed back to $rest, with no actor or charge, and one $word span",
+      async ({ rest, word, woke }) => {
+        expect(
+          await ledgerLines(`sbx-failed-wake-${rest}`, [
+            entry([12, 33], [12, 40], {
+              fromState: "creating",
+              millicredits: 20,
+            }),
+            entry([12, 40], [12, 54], { state: rest, millicredits: 5 }),
+            entry([12, 54], [12, 58], {
+              fromState: rest,
+              state: rest,
+              cause: "wake",
+              outcomeCause: "failure",
+              millicredits: 5,
+            }),
+            entry([12, 58], null, {
+              fromState: rest,
+              cause: "wake",
+              outcomeCause: "wake",
+            }),
+          ]),
+        ).toEqual([
+          `${date(12, 33)} · Created by you · awake until ${date(12, 40)} · $0.02`,
+          `${date(12, 40)} · ${word} by you until ${date(12, 58)} · $0.01`,
+          `${date(12, 54)} · ${word} after a failed wake`,
+          `${date(12, 58)} · ${woke} by you · awake from then`,
+        ]);
+      },
+    );
   });
 
   it("names a pressed Suspend, never idle, before and after the ledger answers", async () => {
