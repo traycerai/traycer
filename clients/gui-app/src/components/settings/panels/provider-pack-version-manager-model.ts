@@ -170,24 +170,19 @@ export function versionUseEligibility(
 /**
  * Use on an environment page selects the environment's pin and writes nothing
  * to the viewed computer, so the computer's own `current` and its install
- * state play no part: any listed version may be pinned. A computer that does
- * not hold the pinned version downloads it itself when the environment's
- * setting reaches it. Only a signed refusal still withholds Use.
+ * state play no part. A computer that does not hold the pinned version
+ * downloads it when the environment's setting reaches it, so a version the
+ * publisher withdrew or no longer publishes, which no computer lacking it can
+ * fetch, is not offered, and a signed refusal is withheld as on the
+ * computer's own page.
  */
 export function environmentPinUseEligibility(
   version: ProviderPackVersion,
   selected: boolean,
 ): VersionUseEligibility {
   if (selected) return { allowed: false, reason: "Already selected" };
-  if (
-    version.certification === "below-security-floor" ||
-    version.certification === "host-ineligible"
-  ) {
-    return {
-      allowed: false,
-      reason: certificationBlockReason(version.certification),
-    };
-  }
+  const withheld = certificationMetaLine(version.certification);
+  if (withheld !== null) return { allowed: false, reason: withheld };
   return { allowed: true };
 }
 

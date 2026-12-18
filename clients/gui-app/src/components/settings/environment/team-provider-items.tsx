@@ -2,6 +2,7 @@ import { useRef, useState, type ReactNode } from "react";
 import { ChevronDown } from "lucide-react";
 import { SettingsGroup } from "@/components/settings/settings-group";
 import { SettingsRow } from "@/components/settings/settings-row";
+import { ProviderRowDetails } from "@/components/settings/details/provider-row-details";
 import { PROVIDERS } from "@/components/settings/panels/providers-settings.definitions";
 import {
   ProviderPackVersionManagerPanel,
@@ -55,7 +56,9 @@ type VersionMenuData =
       readonly kind: "panel";
       readonly packId: string;
       readonly packDisplayName: string;
-      readonly managedVersions: NonNullable<ProviderCliState["managedVersions"]>;
+      readonly managedVersions: NonNullable<
+        ProviderCliState["managedVersions"]
+      >;
       readonly refusedVersions: NonNullable<
         ProviderCliState["macosRequirement"]
       >["refusedVersions"];
@@ -159,10 +162,7 @@ function readPackPolicy(item: ConfigurationItem | null): PackPolicyValue {
 }
 
 /** A cloud revision that arrived after the one this editor last accepted. */
-function revisionIsNewer(
-  next: number | null,
-  known: number | null,
-): boolean {
+function revisionIsNewer(next: number | null, known: number | null): boolean {
   if (next === null) return false;
   if (known === null) return true;
   return next > known;
@@ -233,6 +233,7 @@ function VersionMenuTrigger(props: {
 
 function ManagedVersionMenu(props: {
   readonly providerName: string;
+  readonly packId: string;
   readonly pinnedVersion: string | null;
   readonly host: EnvironmentPackHostMenu | null;
   readonly radioDisabled: boolean;
@@ -258,15 +259,21 @@ function ManagedVersionMenu(props: {
         </span>
       }
       trailing={
-        data === null || hostId === null ? (
-          <span />
-        ) : (
-          <VersionMenuTrigger
-            data={data}
-            hostId={hostId}
-            environmentPin={props.environmentPin}
+        <div className="flex items-center justify-end gap-1">
+          {/* Which computers have not followed the pin, and why. */}
+          <ProviderRowDetails
+            kind="pack_policy"
+            itemKey={props.packId}
+            title={`${props.packId} CLI`}
           />
-        )
+          {data === null || hostId === null ? null : (
+            <VersionMenuTrigger
+              data={data}
+              hostId={hostId}
+              environmentPin={props.environmentPin}
+            />
+          )}
+        </div>
       }
     />
   );
@@ -383,6 +390,7 @@ export function TeamPackItem(props: {
     <>
       <ManagedVersionMenu
         providerName={props.providerName}
+        packId={props.packId}
         pinnedVersion={stored.pinnedVersion}
         host={props.host}
         radioDisabled={!canEdit || pending}

@@ -19,6 +19,7 @@ import {
 } from "@traycer/protocol/host/environment/configuration-contracts";
 import type { EnvironmentProfileRecords } from "@traycer-clients/shared/host-client/profile-record-actions";
 import type { HostPageTarget } from "@/stores/settings/hosts-page-store";
+import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { EnvironmentProviderSource } from "@/components/settings/environment/environment-provider-source";
 import type { ConfigurationSource } from "@/components/settings/environment/configuration-source";
 import { HostProvidersTab } from "@/components/settings/hosts/tabs/host-providers-tab";
@@ -97,6 +98,7 @@ afterEach(() => {
   cleanup();
   openHostCalls.calls.length = 0;
   resetTeamPageHarness();
+  useSettingsEnvironmentPickStore.setState({ pick: null });
 });
 
 function seedLegacyProfileRecords(
@@ -137,9 +139,7 @@ async function mountProvidersPage(args: {
   return harness;
 }
 
-function packPutValues(
-  harness: TeamPageHarness,
-): Array<{
+function packPutValues(harness: TeamPageHarness): Array<{
   readonly pinnedVersion: string | null;
   readonly autoDownload: boolean;
 }> {
@@ -506,7 +506,12 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
     ): {
       readonly version: string;
       readonly sizeBytes: number;
-      readonly certification: "eligible";
+      readonly certification:
+        | "eligible"
+        | "yanked"
+        | "uncertified"
+        | "below-security-floor"
+        | "host-ineligible";
       readonly recommended: false;
       readonly current: boolean;
       readonly installState: { readonly status: "installed" | "absent" };
@@ -539,6 +544,21 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
                   installed("3.0.0", false),
                   {
                     ...installed("4.0.0", false),
+                    installState: { status: "absent" },
+                  },
+                  { ...installed("5.0.0", false), certification: "yanked" },
+                  {
+                    ...installed("6.0.0", false),
+                    certification: "uncertified",
+                  },
+                  {
+                    ...installed("7.0.0", false),
+                    certification: "below-security-floor",
+                    installState: { status: "absent" },
+                  },
+                  {
+                    ...installed("8.0.0", false),
+                    certification: "host-ineligible",
                     installState: { status: "absent" },
                   },
                 ],
@@ -654,6 +674,20 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
       screen.getByRole("button", { name: "claude CLI version" }),
     );
     const reopened = await screen.findByTestId("provider-pack-version-manager");
+    // Every certification but `eligible` withholds Use here: a computer that
+    // lacks a withdrawn or unpublished version could never fetch it.
+    for (const withheld of ["5.0.0", "6.0.0", "7.0.0", "8.0.0"]) {
+      const use = within(reopened).getByRole("button", {
+        name: `Use ${withheld}`,
+      });
+      expect(use.hasAttribute("disabled")).toBe(true);
+    }
+    for (const offered of ["3.0.0", "4.0.0"]) {
+      const use = within(reopened).getByRole("button", {
+        name: `Use ${offered}`,
+      });
+      expect(use.hasAttribute("disabled")).toBe(false);
+    }
     await userEvent.click(
       within(reopened).getByRole("button", { name: "Use 3.0.0" }),
     );
@@ -682,6 +716,70 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
     expect(harness.paramsOf("providers.installPackVersion")).toEqual([]);
     expect(harness.paramsOf("providers.usePackVersion")).toEqual([]);
     expect(harness.paramsOf("providers.setPackPolicy")).toEqual([]);
+  });
+
+  it("names a computer that has not followed the pin from the CLI row's Details, in its own page's words", async () => {
+    const at = Date.UTC(2026, 11, 1, 12);
+    const harness = await mountProvidersPage({
+      items: () => [
+        configurationItem({
+          kind: "pack_policy",
+          key: "claude",
+          value: { pinnedVersion: "2.1.0", autoDownload: true },
+          revision: 4,
+        }),
+      ],
+      extraHandlers: {
+        "environment.host.list": () => ({ hosts: [] }),
+        "environment.history": () => ({
+          readerScope: "full" as const,
+          entries: [],
+          hostStates: [
+            {
+              hostId: "host-a",
+              hostName: "dev-box",
+              state: "not_applied",
+              reason: "fetch_failed",
+              at,
+              lastReportedAt: at,
+            },
+            {
+              hostId: "host-b",
+              hostName: "studio",
+              state: "not_applied",
+              reason: "invalid_value",
+              at,
+              lastReportedAt: at,
+            },
+          ],
+        }),
+      },
+    });
+
+    // The drawer reads the history of the environment Settings has picked.
+    useSettingsEnvironmentPickStore.setState({
+      pick: { kind: "team", environmentId: "env-a" },
+    });
+
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
+    await waitFor(() => {
+      expect(railButton("Claude Code")).toBeTruthy();
+    });
+    await userEvent.click(railButton("Claude Code"));
+    await userEvent.click(screen.getByRole("tab", { name: "CLI & Args" }));
+    const managed = await screen.findByTestId("environment-cli-managed");
+    await userEvent.click(
+      within(managed).getByRole("button", { name: "Details" }),
+    );
+
+    expect(await screen.findByText("1 not applied on dev-box")).toBeTruthy();
+    expect(
+      await screen.findByText(/^Not applied · .+ · it couldn't be downloaded$/),
+    ).toBeTruthy();
+    expect(
+      screen.getByText(/^Not applied · .+ · the value isn't valid$/),
+    ).toBeTruthy();
+    expect(document.body.textContent).not.toContain("fetch_failed");
   });
 
   it("reads and writes all 6 cloud provider_options groups and Claude Code Permissions vs non-Claude read-only", async () => {
