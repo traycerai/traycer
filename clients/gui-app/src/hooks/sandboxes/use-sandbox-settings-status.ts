@@ -46,8 +46,11 @@ export function useSandboxSettingsStatus(sandbox: SandboxSummary | null) {
     sandbox?.guestConfigured === false
       ? sandboxSettingsEvidence(query.data?.items ?? [], false)
       : readiness.failure;
-  // A receipt can change in the cache before React renders the next poll.
+  const stamp = setupFor(hostId ?? "")?.stamp;
+  // A receipt can change in the cache before React renders the next poll, and a
+  // setup change since this render begins an episode this receipt does not answer.
   function statusNow(): SandboxSettingsStatusNow {
+    if (setupFor(hostId ?? "")?.stamp !== stamp) return "pending";
     if (supported !== true) return legacyReady ? "ready" : "pending";
     const current = cache.get<typeof query.data>(query.entryHash)?.state.data;
     if (current === undefined) return "pending";

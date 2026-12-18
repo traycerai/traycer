@@ -1644,6 +1644,53 @@ describe("runStagedSandbox settling", () => {
     );
   });
 
+  it("keeps a draft's restarted settings budget for a reload during its recovery", async () => {
+    useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
+    useStagedSandboxStore
+      .getState()
+      .report(surfaceKey, { draftStart: true, ownerId: "draft-1" });
+    onTestFinished(holdHandoffOwner(surfaceKey, "draft-1", ownerGoneOnUnmount));
+    const { auth, deps, clock } = harness(
+      {
+        lists: [
+          listOf(row({ state: "awake", guestConfigured: false })),
+          listOf(row({ state: "awake", guestConfigured: true })),
+        ],
+      },
+      true,
+    );
+    await runStagedSandbox(
+      surfaceKey,
+      false,
+      { taskId: null, resume: false },
+      deps,
+    );
+    const saved = stageOf().createAttempt;
+    expect(stageOf().failure).toMatchObject({ kind: "settings" });
+    expect(saved?.startedAt).toBe(1_000_000);
+    if (!saved) throw new Error("the create kept no attempt");
+
+    clock.now = saved.startedAt + saved.budgetMs + 1;
+    const restartedAt = clock.now;
+    const listSandboxes = auth.listSandboxes.bind(auth);
+    let duringRecovery: typeof saved | null | undefined;
+    vi.spyOn(auth, "listSandboxes").mockImplementation(() => {
+      duringRecovery ??= stageOf().createAttempt;
+      return listSandboxes();
+    });
+    await runStagedSandbox(
+      surfaceKey,
+      false,
+      { taskId: null, resume: true },
+      deps,
+    );
+
+    expect(duringRecovery, "a reload would restore the expired budget").toEqual(
+      { budgetMs: saved.budgetMs, startedAt: restartedAt },
+    );
+    expect(stageOf().phase).toBe("handoff");
+  });
+
   const offline = offlineSandboxHost(NEW_HOST_ID);
 
   it.each([true, false])(

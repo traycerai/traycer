@@ -640,12 +640,12 @@ async function drivePreparedRun(
   );
   if (started === null) return;
   let budgetFrom = prepared.startedAt;
-  if (run.resume && preparingDraft(stage) && stage.failure?.kind === "settings")
-    budgetFrom = deps.now();
+  // A recovery restarts the budget, and a reload during it must find the restart.
+  const { failure } = stage;
   if (
     stage.target.kind === "new" &&
-    stage.failure?.kind === "failed" &&
-    stage.failure.code === "wake"
+    ((run.resume && preparingDraft(stage) && failure?.kind === "settings") ||
+      (failure?.kind === "failed" && failure.code === "wake"))
   ) {
     budgetFrom = deps.now();
     useStagedSandboxStore.getState().report(surfaceKey, {

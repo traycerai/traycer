@@ -631,6 +631,35 @@ it("a captured readiness callback sees a replacement receipt without a new callb
   expect(statusNow()).toBe("unready");
 });
 
+it.each(["a re-admission", "the row leaving the list"] as const)(
+  "a captured readiness callback stops counting a ready receipt after %s, before the next render",
+  async (change) => {
+    const row = sandboxSummaryFixture({
+      hostId: HOST_ID,
+      state: "awake",
+      guestConfigured: true,
+      phase: "ready",
+      lastTransitionAt: 1,
+    });
+    recordSetupRead([row], nextListRead());
+    const view = mountGuest([() => APPLIED], [() => HOST_STATUS], true);
+    await waitFor(() => expect(view.result.current.ready).toBe(true));
+    const { readyNow, statusNow } = view.result.current;
+    expect(statusNow()).toBe("ready");
+
+    if (change === "a re-admission") {
+      recordSetupRead([{ ...row, phase: "starting" }], nextListRead());
+      recordSetupRead([row], nextListRead());
+    } else recordSetupRead([], nextListRead());
+
+    expect(statusNow(), "superseded receipt still counts").toBe("pending");
+    expect(readyNow()).toBe(false);
+    view.rerender({ transitionAt: 1, guestConfigured: true });
+    await waitFor(() => expect(view.result.current.readyNow()).toBe(true));
+    expect(view.reads()).toBe(2);
+  },
+);
+
 it("changes the reported settings episode when host registration fields change", async () => {
   state.entry = {
     websocketUrl: "ws://host-a.test",
