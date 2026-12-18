@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  BROWSER_CLIPBOARD_TEXT_MAX_LENGTH,
   BROWSER_SCREENCAST_TOUCH_GESTURES_MINOR,
   browserScreencastV27,
   browserScreencastV28,
@@ -11,15 +12,19 @@ const rect = { x: 12, y: 40, width: 2, height: 18 } as const;
 /** The view a server frame was measured in. */
 const view = { viewportEpoch: 5, documentRevision: 2 } as const;
 
-const contextMenu = {
-  kind: "touchContextMenu",
-  hasBinaryPayload: false,
-  ...view,
+const linkMenu = {
   target: "link",
   href: "https://example.com/a",
   linkText: "A link",
   src: null,
   rect: { x: 10, y: 30, width: 120, height: 24 },
+} as const;
+
+const contextMenu = {
+  kind: "touchContextMenu",
+  hasBinaryPayload: false,
+  ...view,
+  menu: linkMenu,
 } as const;
 
 const selection = {
@@ -47,6 +52,7 @@ const handle = {
   armEpoch: 1,
   seq: 3,
   which: "end",
+  phase: "move",
   castSequence: 41,
   viewportEpoch: null,
   normalizedX: 0.25,
@@ -91,12 +97,16 @@ describe("browser.screencast@2.8 touch gesture contract", () => {
       name: "an image's context menu",
       frame: {
         ...contextMenu,
-        target: "image",
-        href: null,
-        linkText: null,
-        src: "https://example.com/a.png",
+        menu: {
+          ...linkMenu,
+          target: "image",
+          href: null,
+          linkText: null,
+          src: "https://example.com/a.png",
+        },
       },
     },
+    { name: "a cleared context menu", frame: { ...contextMenu, menu: null } },
     { name: "a selection's handles", frame: selection },
     {
       name: "a cleared selection",
@@ -119,17 +129,31 @@ describe("browser.screencast@2.8 touch gesture contract", () => {
     {
       name: "a context menu without its link text",
       frame: {
-        kind: contextMenu.kind,
-        hasBinaryPayload: false,
-        target: contextMenu.target,
-        href: contextMenu.href,
-        src: contextMenu.src,
-        rect: contextMenu.rect,
+        ...contextMenu,
+        menu: {
+          target: linkMenu.target,
+          href: linkMenu.href,
+          src: linkMenu.src,
+          rect: linkMenu.rect,
+        },
       },
     },
     {
       name: "a context menu on an unknown target",
-      frame: { ...contextMenu, target: "video" },
+      frame: { ...contextMenu, menu: { ...linkMenu, target: "video" } },
+    },
+    {
+      name: "a cleared context menu still naming a target",
+      frame: { ...contextMenu, menu: null, target: linkMenu.target },
+    },
+    {
+      name: "a context menu with its fields outside its menu",
+      frame: {
+        kind: contextMenu.kind,
+        hasBinaryPayload: false,
+        ...view,
+        ...linkMenu,
+      },
     },
     {
       name: "a selection with an unknown key",
@@ -164,6 +188,14 @@ describe("browser.screencast@2.8 touch gesture contract", () => {
   it.each([
     { name: "a handle drag aimed at a painted frame", frame: handle },
     {
+      name: "a handle drag's start, as the finger lands",
+      frame: { ...handle, phase: "start" },
+    },
+    {
+      name: "a handle drag's end, as the finger lifts",
+      frame: { ...handle, phase: "end" },
+    },
+    {
       name: "a handle drag aimed at a viewport epoch",
       frame: { ...handle, castSequence: null, viewportEpoch: 5 },
     },
@@ -188,6 +220,21 @@ describe("browser.screencast@2.8 touch gesture contract", () => {
         hasBinaryPayload: false,
         seq: handle.seq,
         which: handle.which,
+        phase: handle.phase,
+        castSequence: handle.castSequence,
+        viewportEpoch: handle.viewportEpoch,
+        normalizedX: handle.normalizedX,
+        normalizedY: handle.normalizedY,
+      },
+    },
+    {
+      name: "a handle drag naming no phase",
+      frame: {
+        kind: handle.kind,
+        hasBinaryPayload: false,
+        armEpoch: handle.armEpoch,
+        seq: handle.seq,
+        which: handle.which,
         castSequence: handle.castSequence,
         viewportEpoch: handle.viewportEpoch,
         normalizedX: handle.normalizedX,
@@ -210,6 +257,7 @@ describe("browser.screencast@2.8 touch gesture contract", () => {
         armEpoch: handle.armEpoch,
         seq: handle.seq,
         which: handle.which,
+        phase: handle.phase,
         x: 96,
         y: 58,
       },
@@ -218,5 +266,26 @@ describe("browser.screencast@2.8 touch gesture contract", () => {
     expect(
       browserScreencastV28.clientFrameSchema.safeParse(frame).success,
     ).toBe(false);
+  });
+
+  describe("clipboard text, bounded against memory and abuse", () => {
+    const atBound = "x".repeat(BROWSER_CLIPBOARD_TEXT_MAX_LENGTH);
+    const overBound = `${atBound}x`;
+
+    it.each([
+      {
+        name: "a copy's answer",
+        schema: browserScreencastV28.serverFrameSchema,
+        frame: (text: string) => ({ ...clipboardText, text }),
+      },
+      {
+        name: "a paste",
+        schema: browserScreencastV28.clientFrameSchema,
+        frame: (text: string) => ({ ...paste, text }),
+      },
+    ])("takes $name up to the bound and no further", ({ schema, frame }) => {
+      expect(schema.safeParse(frame(atBound)).success).toBe(true);
+      expect(schema.safeParse(frame(overBound)).success).toBe(false);
+    });
   });
 });
