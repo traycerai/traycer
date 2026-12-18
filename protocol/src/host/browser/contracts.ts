@@ -4078,11 +4078,16 @@ export const browserScreencastServerFrameSchema = lazySchema(() =>
       .strict(),
     z
       .object({
-        // The answer to a `copy`, `cut` or `copy*` menu action, for the
-        // viewer to put on its own clipboard.
+        // Exactly one answer, to that viewer only, for every `copy`, `cut`,
+        // `copyLinkAddress`, `copyLinkText` and `copyImageAddress` a 2.8
+        // viewer sends: the action's own `armEpoch` and `seq`, and the text
+        // for its clipboard, or `null` when nothing was copied (nothing
+        // selected, the page edit failed, or the action was refused).
         kind: z.literal("clipboardText"),
         ...textFrameFields,
-        text: z.string(),
+        armEpoch: z.number().int().nonnegative(),
+        seq: z.number().int().nonnegative(),
+        text: z.string().nullable(),
       })
       .strict(),
   ]),
