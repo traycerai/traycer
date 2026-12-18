@@ -22,6 +22,7 @@ import {
   draftOwnerLifetimeCurrent,
   readDraftOwnerLifetimeSnapshot,
   subscribeDraftOwnerLifetime,
+  type DraftOwnerLifetime,
 } from "@/lib/persist/draft-owner";
 import { useAppliedClearCount } from "@/lib/persist/use-applied-clear-count";
 import { appliedClearCount } from "@/lib/persist/preference-storage";
@@ -190,6 +191,10 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
   // reset epochs start again with that draft.
   const appliedClearRef = useRef(mountedClear);
   const appliedResetEpochRef = useRef(draftResetEpoch);
+  // The account whose draft the box last showed. Another account's row
+  // replaces the box whatever its reset epoch: two accounts' rows for one
+  // chat can carry the same epoch.
+  const appliedOwnerRef = useRef(ownerLifetime);
   // Whether the editor has shown the stored draft: a box that took text only
   // has not, until the bridge's first run once it follows the draft, whether
   // or not there is a row to apply then. Nothing typed after that run is the
@@ -207,20 +212,32 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
     );
     const clears = appliedClearCount();
     const cleared = clears !== appliedClearRef.current;
+    const owner = readDraftOwnerLifetimeSnapshot();
+    const ownerChanged = !sameDraftOwner(owner, appliedOwnerRef.current);
     const resetEpoch = draft?.resetEpoch ?? -1;
+    // An edit not yet in its account's row holds the box until it lands,
+    // after an account change as before one.
     const locallyEdited = hasPendingEdit?.() === true;
     if (
       !cleared &&
-      (locallyEdited || resetEpoch === appliedResetEpochRef.current)
+      (locallyEdited ||
+        (!ownerChanged && resetEpoch === appliedResetEpochRef.current))
     )
       return;
     appliedClearRef.current = clears;
     appliedResetEpochRef.current = resetEpoch;
-    showDraft(editor, draft, cleared, shown);
+    appliedOwnerRef.current = owner;
+    showDraft(editor, draft, cleared || ownerChanged, shown);
   }, [editorRef, address, followsStoredDraft, hasPendingEdit]);
   useEffect(() => {
     applyPendingDraft();
-  }, [applyPendingDraft, args.editorReadyTick, draftResetEpoch, heardClear]);
+  }, [
+    applyPendingDraft,
+    args.editorReadyTick,
+    draftResetEpoch,
+    heardClear,
+    ownerLifetime,
+  ]);
   useTakeComposerMention({
     address,
     editorRef,
@@ -321,18 +338,28 @@ function readyEditor(
   return editor !== null && editor.isReady() ? editor : null;
 }
 
+/** Whether two draft-owner lifetimes are the same account's, unchanged since. */
+function sameDraftOwner(
+  a: DraftOwnerLifetime | null,
+  b: DraftOwnerLifetime | null,
+): boolean {
+  if (a === null || b === null) return a === b;
+  return a.owner === b.owner && a.transitionEpoch === b.transitionEpoch;
+}
+
 /**
  * Puts the stored draft in the editor. Shown for the first time (not
  * `shown`), it is not an edit the person made in this box: no undo goes back
- * to the box before it.
+ * to the box before it. A clear or another account's draft `replaces` what the
+ * box held, so no undo goes back to that either.
  */
 function showDraft(
   editor: ComposerPromptEditorHandle,
   draft: DraftState | undefined,
-  cleared: boolean,
+  replaces: boolean,
   shown: boolean,
 ): void {
-  if (cleared || draft === undefined) {
+  if (replaces || draft === undefined) {
     editor.resetContent(
       draft?.content ?? EMPTY_COMPOSER_DRAFT.content,
       draft?.selection ?? EMPTY_COMPOSER_SELECTION,
