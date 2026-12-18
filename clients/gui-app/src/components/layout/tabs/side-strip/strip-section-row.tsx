@@ -1,9 +1,5 @@
-import type { ReactNode } from "react";
 import type { EpicActivityStatus } from "@/hooks/epic/use-epic-activity-status";
-import {
-  EMPTY_NOTIFICATION_INDICATOR_STATE,
-  type NotificationIndicatorState,
-} from "@/stores/notifications/notification-indicator-state";
+import type { NotificationIndicatorState } from "@/stores/notifications/notification-indicator-state";
 import type { SideTabLiveAgents } from "./agent-meter";
 import type { SideRowSection, SideTabRowStatus } from "./side-tab-row";
 import { sideTabStatusOf } from "./side-tab-status";
@@ -77,29 +73,23 @@ export function twoLineRowOf(
 
 /**
  * The trailing status of a two-line row: the time since the request or the
- * finish, after the pending fork's glyph when the task has one. It stays when
- * the row is hovered, and the close joins after it. `null` when there is
- * nothing to show (a Needs you row with no loaded prompt has no wait).
+ * finish. It stays when the row is hovered, and the close joins after it.
+ * `null` when there is nothing to show (a Needs you row with no loaded prompt
+ * has no wait).
  */
 export function twoLineStatusOf(
   row: NeedsYouRow | ToReviewRow,
-  forkGlyph: ReactNode | null,
 ): SideTabRowStatus | null {
   const since = row.section === "needs-you" ? row.createdAt : row.at;
-  if (since === null && forkGlyph === null) return null;
+  if (since === null) return null;
   return {
     yieldsToClose: false,
     node: (
-      <span className="flex items-center gap-1.5">
-        {forkGlyph}
-        {since === null ? null : (
-          <SectionTime
-            since={since}
-            needsYou={row.section === "needs-you"}
-            className={undefined}
-          />
-        )}
-      </span>
+      <SectionTime
+        since={since}
+        needsYou={row.section === "needs-you"}
+        className={undefined}
+      />
     ),
   };
 }
@@ -107,11 +97,10 @@ export function twoLineStatusOf(
 /**
  * A task row's one trailing status. In the Activity view (`row` set) a Needs
  * you or To review row says what a chip would on its second line, so its
- * trailing edge is the time, and a pending fork keeps its glyph; a Working or
- * Idle row draws the glyph or the meter, and the meter yields to the close
- * as a glyph does. While its agents are drawn under it, a Working or Idle row
- * draws neither: they show those states themselves, so it keeps only a pending
- * fork no drawn agent shows, and a title still generating. The Layered view
+ * trailing edge is the time; a Working or Idle row draws the glyph or the
+ * meter, and the meter yields to the close as a glyph does. While its agents
+ * are drawn under it, a Working or Idle row draws neither: they show those
+ * states themselves, so it keeps only a title still generating. The Layered view
  * (`row` null) draws the chip, meter or glyph of the flush-title row. A split
  * pair's half has room for its compact glyph alone (the spinner, the needs-you
  * dot, the done check, the failed glyph); a chip's words are its card's and
@@ -138,17 +127,6 @@ export function taskStatusOf(input: {
     />
   );
   if (input.half) return { yieldsToClose: true, node: glyph };
-  const forkGlyph = indicator.pendingFork ? (
-    <SideTabStatusGlyph
-      tabId={tabId}
-      indicatorState={{
-        ...EMPTY_NOTIFICATION_INDICATOR_STATE,
-        pendingFork: true,
-      }}
-      activityStatus="idle"
-      titleGenerating={false}
-    />
-  ) : null;
   const twoLine = twoLineRowOf(row);
   if (twoLine !== null) {
     return twoLineStatusOf(
@@ -159,16 +137,10 @@ export function taskStatusOf(input: {
             createdAt: null,
           })
         : twoLine,
-      forkGlyph,
     );
   }
   const drawn = input.group?.rows ?? [];
-  if (row !== null && drawn.length > 0 && !input.titleGenerating) {
-    const forkDrawn = drawn.some(({ agent }) => agent.kind === "fork");
-    return forkGlyph === null || forkDrawn
-      ? null
-      : { yieldsToClose: true, node: forkGlyph };
-  }
+  if (row !== null && drawn.length > 0 && !input.titleGenerating) return null;
   return sideTabStatusOf({
     indicator,
     agents: input.agents,

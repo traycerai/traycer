@@ -3755,7 +3755,7 @@ describe("<SideTabStrip />", () => {
         ).toBe("1m");
       });
 
-      it("keeps a two-line row's pending-fork glyph and time, then the chevron, then the close, at the trailing edge", async () => {
+      it("keeps a two-line row's time, then the chevron, then the close, at the trailing edge", async () => {
         openEpicTabs(["Alpha", "Gamma"]);
         warmEpic("e-gamma", [chatProjection("c-run", { title: "Runs" })]);
         isWorking("e-gamma", "c-run");
@@ -3764,7 +3764,6 @@ describe("<SideTabStrip />", () => {
             "e-gamma": {
               ...NO_FLAGS,
               pendingApproval: true,
-              pendingFork: true,
             },
           },
           chats: {},
@@ -3796,12 +3795,7 @@ describe("<SideTabStrip />", () => {
                 "close",
               ),
           ),
-        ).toEqual([
-          "fork",
-          "side-tab-section-time",
-          "side-tab-disclosure",
-          "close",
-        ]);
+        ).toEqual(["side-tab-section-time", "side-tab-disclosure", "close"]);
       });
 
       it("lets a one-line row's meter and glyph yield to the chevron and the close, where a chip stayed", async () => {
@@ -4378,12 +4372,6 @@ describe("<SideTabStrip />", () => {
       },
       {
         ...NONE,
-        name: "1 an approval over a pending fork",
-        flags: { pendingApproval: true, pendingFork: true },
-        shows: "Approve chip",
-      },
-      {
-        ...NONE,
         name: "2 an unread failure",
         flags: { unreadFailure: true },
         shows: "Failed chip",
@@ -4394,13 +4382,6 @@ describe("<SideTabStrip />", () => {
         flags: { unreadFailure: true },
         turn: 2,
         shows: "Failed chip",
-      },
-      {
-        ...NONE,
-        name: "3 a pending fork over several agents",
-        flags: { pendingFork: true },
-        turn: 2,
-        shows: "fork glyph",
       },
       {
         ...NONE,

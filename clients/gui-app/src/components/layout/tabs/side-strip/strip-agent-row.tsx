@@ -19,7 +19,7 @@ const STATUS_LABEL: Readonly<Record<StripAgentStatus, string>> = {
   background: "background",
 };
 
-/** A waiting agent says what it asks, "Reply" or "Approve"; a pending fork just that it waits. */
+/** A waiting agent says what it asks, "Reply" or "Approve". */
 function labelOf(agent: StripAgent): string {
   if (agent.kind === "approval") return NEEDS_YOU_VERB.approval;
   if (agent.kind === "interview") return NEEDS_YOU_VERB.reply;
