@@ -1,15 +1,9 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import {
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  type ReactNode,
-} from "react";
+import { useCallback, useEffect, useMemo, useRef, type ReactNode } from "react";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { useIndexArtifactPathSource } from "@/hooks/epic/use-index-artifact-path-source";
+import { useIndexedArtifactLinkView } from "@/hooks/epic/use-indexed-artifact-link-view";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import { useOpenEpicId } from "@/lib/epic-selectors";
@@ -49,10 +43,6 @@ export function ChatMarkdownLinkProvider({
   const tabHostId = useTabHostId();
   const tabHostClient = useTabHostClient();
   const indexPathSource = useIndexArtifactPathSource();
-  const currentIndexPathSource = useRef(indexPathSource);
-  useLayoutEffect(() => {
-    currentIndexPathSource.current = indexPathSource;
-  }, [indexPathSource]);
   const computerOutOfReach = useChatComputerOutOfReach();
   const navigate = useNavigate();
   const openEpicId = useOpenEpicId();
@@ -85,6 +75,20 @@ export function ChatMarkdownLinkProvider({
     pendingProjectedOpenCancelRef.current = null;
     return clickTokenRef.current;
   }, []);
+
+  const { isCurrentView, isWorkspaceBindingCurrent } =
+    useIndexedArtifactLinkView({
+      source: indexPathSource,
+      epicId: openEpicId,
+      tabId,
+      artifactId: null,
+      retirePending: supersedePendingFileLink,
+      workspace: {
+        client: tabHostClient,
+        hostId: tabHostId,
+        roots: workspaceRoots,
+      },
+    });
 
   const runChatLink = useMemo(() => {
     if (tabHostClient === null && indexPathSource === null) return null;
@@ -126,6 +130,7 @@ export function ChatMarkdownLinkProvider({
       // a pure, hookless function while the cancel handle + disposed flag stay
       // owned by this component's refs and unmount effect.
       openFileLink: (link) => {
+        if (!isCurrentView()) return true;
         const reportFailure = (): void => {
           if (!link.mustExist) toast("Couldn't open link");
           else if (computerOutOfReach)
@@ -145,8 +150,8 @@ export function ChatMarkdownLinkProvider({
           },
           beginClick: supersedePendingFileLink,
           isCurrent: (token) =>
-            token === clickTokenRef.current &&
-            currentIndexPathSource.current === indexPathSource,
+            token === clickTokenRef.current && isCurrentView(),
+          isWorkspaceBindingCurrent,
           onAsyncFailure: reportFailure,
           onFileMissing: () => toast("This file isn't there anymore"),
         });
@@ -154,7 +159,8 @@ export function ChatMarkdownLinkProvider({
     }),
     [
       computerOutOfReach,
-      indexPathSource,
+      isCurrentView,
+      isWorkspaceBindingCurrent,
       runChatLink,
       supersedePendingFileLink,
     ],
