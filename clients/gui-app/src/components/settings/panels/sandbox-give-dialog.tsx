@@ -19,6 +19,7 @@ import {
   HOST_OWNERSHIP_NOT_CONFIRMED,
   useHostOwnership,
 } from "@/hooks/auth/use-host-ownership";
+import { SANDBOX_CONTROL_UNREACHED } from "@/hooks/sandboxes/sandbox-failure-copy";
 import { useSandboxOwnerChange } from "@/hooks/sandboxes/use-sandbox-owner-change-mutation";
 import { useWriteSlot } from "@/hooks/use-write-slot";
 import { SettingsSaveSignInEndedError } from "@/lib/environment/settings-save-follow";
@@ -61,6 +62,7 @@ export function SandboxGiveDialog(props: {
         targetEnvironmentId: team.environmentId,
         teamLabel: team.label,
         unavailableLine: giveNotFinishedLine(team.label),
+        unreadableLine: SANDBOX_CONTROL_UNREACHED,
       })
       .then(() => {
         onGiven(team);

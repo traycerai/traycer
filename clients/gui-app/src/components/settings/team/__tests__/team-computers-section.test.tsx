@@ -1044,12 +1044,8 @@ describe("TeamComputersSection: a team's sandboxes", () => {
     expect(runSandboxOwnership).toHaveBeenCalledTimes(2);
   });
 
-  it("closes only its own dialog when a late done arrives", async () => {
+  it("holds every row's Claim while a take back runs after its dialog closed, and frees them when it is done", async () => {
     listsSandbox("take-back");
-    listTeamComputers.mockResolvedValue({
-      kind: "ok",
-      hosts: [computer({}), teamSandbox()],
-    });
     const confirm = Promise.withResolvers<SandboxOwnershipFetchResult>();
     runSandboxOwnership.mockImplementation((step) =>
       step.kind === "preview"
@@ -1063,19 +1059,20 @@ describe("TeamComputersSection: a team's sandboxes", () => {
     await user.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 
-    const studio = (await screen.findByText("Studio")).closest("li");
-    if (studio === null) throw new Error("The computer row is missing");
-    await user.click(
-      within(studio).getByRole("button", { name: "Claim this computer" }),
-    );
-    const other = await screen.findByRole("dialog");
+    const claims = (): HTMLElement[] =>
+      screen.getAllByRole("button", { name: "Claim this computer" });
+    expect(claims()).toHaveLength(2);
+    for (const button of claims())
+      expect(button.hasAttribute("disabled")).toBe(true);
 
     await act(async () => {
       confirm.resolve({ kind: "ok", outcome: "done" });
       await confirm.promise;
     });
-    await waitFor(() => expect(noteHostMembershipChanged).toHaveBeenCalled());
-    expect(screen.getByRole("dialog")).toBe(other);
+    await waitFor(() => {
+      for (const button of claims())
+        expect(button.hasAttribute("disabled")).toBe(false);
+    });
   });
 
   it("ends a take back at a confirm it cannot read, after one confirm, saying it was not claimed", async () => {

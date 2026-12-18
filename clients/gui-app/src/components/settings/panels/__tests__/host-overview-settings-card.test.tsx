@@ -2397,7 +2397,7 @@ describe("<HostOverviewSettingsCard /> for a sandbox", () => {
     ).toBeNull();
   });
 
-  it("ends the follow at a confirm it cannot read, and says the Give was not finished", async () => {
+  it("ends the follow at a confirm it cannot read, with the dialog's unreached line and no not-finished line", async () => {
     ownershipAnswer = (step) =>
       step.kind === "preview"
         ? ok("available")
@@ -2418,10 +2418,16 @@ describe("<HostOverviewSettingsCard /> for a sandbox", () => {
       "preview",
       "confirm",
     ]);
-    const line = await screen.findByTestId(
-      "host-settings-card-give-not-finished",
-    );
-    expect(line.textContent).toBe(NOT_FINISHED);
+    // The answer may come from a change that committed: never "not finished".
+    expect(
+      await within(screen.getByRole("dialog")).findByText(
+        "Couldn't reach Traycer. Try again in a moment.",
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByText(GIVING)).toBeNull();
+    expect(
+      screen.queryByTestId("host-settings-card-give-not-finished"),
+    ).toBeNull();
   });
 
   it.each([
@@ -2528,5 +2534,31 @@ describe("<HostOverviewSettingsCard /> for a sandbox", () => {
     expect(
       screen.queryByTestId("host-settings-card-give-not-finished"),
     ).toBeNull();
+  });
+
+  it("shows the Give dialog no failure line when the press's sign-in ended", async () => {
+    const preview = Promise.withResolvers<SandboxOwnershipFetchResult>();
+    ownershipAnswer = (step) =>
+      step.kind === "preview" ? preview.promise : ok("done");
+    renderSandboxCard("give");
+    await chooseAdminTeam();
+    fireEvent.click(confirmButton());
+    await waitFor(() => expect(ownershipSteps).toHaveLength(1));
+
+    // The same account's sign-in ends, and its page stays open to it.
+    const auth = hostBindingMock.current?.auth as {
+      signInCurrent: (chosen: unknown) => boolean;
+    };
+    auth.signInCurrent = () => false;
+    await act(async () => {
+      preview.resolve({ kind: "ok", outcome: "available" });
+      await preview.promise;
+    });
+
+    await waitFor(() => expect(screen.queryByText(GIVING)).toBeNull());
+    expect(ownershipSteps).toHaveLength(1);
+    const dialog = screen.getByRole("dialog");
+    expect(within(dialog).queryByText(/sign-in ended/)).toBeNull();
+    expect(within(dialog).queryAllByRole("alert")).toEqual([]);
   });
 });

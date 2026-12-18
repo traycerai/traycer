@@ -23,10 +23,7 @@ import type {
   SandboxOwnershipStep,
 } from "@traycer-clients/shared/host-client/sandbox-control";
 import { useAccountFencedMutation } from "@/hooks/sandboxes/use-account-fenced-mutation";
-import {
-  SANDBOX_CONTROL_UNREACHED,
-  sandboxFailureMessage,
-} from "@/hooks/sandboxes/sandbox-failure-copy";
+import { sandboxFailureMessage } from "@/hooks/sandboxes/sandbox-failure-copy";
 import { useMutationStateOf } from "@/hooks/use-mutation-state-of";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import {
@@ -48,8 +45,9 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 /**
  * A Give or a Take back as the person confirmed it, with the sharing
  * generation they saw. `unavailableLine` is what the caller shows when the
- * server says the change cannot happen now: the computer's own line for its
- * dialog. A Give names its team as the card names it while it runs.
+ * server says the change cannot happen now, and `unreadableLine` when an
+ * answer arrived that this build cannot read: each the computer's own line
+ * for its dialog. A Give names its team as the card names it while it runs.
  */
 export type SandboxOwnerChange =
   | {
@@ -58,11 +56,13 @@ export type SandboxOwnerChange =
       readonly targetEnvironmentId: string;
       readonly teamLabel: string;
       readonly unavailableLine: string;
+      readonly unreadableLine: string;
     }
   | {
       readonly direction: "take-back";
       readonly observedSharingGeneration: number;
       readonly unavailableLine: string;
+      readonly unreadableLine: string;
     };
 
 interface OwnerChangeContext {
@@ -81,9 +81,10 @@ export const OWNER_CHANGE_FOLLOW_INTERVAL_MS = 2_000;
 const OWNER_CHANGE_METHOD = "sandboxes.ownership";
 
 /**
- * A change the server refused with one of its own codes, or whose confirm
- * answered in a way this build cannot read: the one failure the card says
- * was not finished. Any other failure is said only where it was pressed.
+ * A change the server refused with one of its own codes: the one failure the
+ * card says was not finished. Any other failure is said only where it was
+ * pressed; an answer this build cannot read may come from a change that
+ * committed, so it never says not finished.
  */
 export class SandboxOwnerChangeNotFinishedError extends Error {}
 
@@ -142,12 +143,7 @@ export function useSandboxOwnerChange(
           sandboxId,
           request: previewRequest(change),
         });
-        // Nothing that could change the owner has been sent: a preview with
-        // no answer this build reads says the server was not reached.
-        if (preview.kind === "unreadable")
-          throw new Error(SANDBOX_CONTROL_UNREACHED);
-        if (preview.kind !== "ok")
-          throw failureOf(preview, change.unavailableLine);
+        if (preview.kind !== "ok") throw failureOf(preview, change);
         const confirm: SandboxOwnershipStep = {
           kind: "confirm",
           sandboxId,
@@ -161,7 +157,7 @@ export function useSandboxOwnerChange(
           const followed =
             answer.kind === "network-error" ||
             (answer.kind === "ok" && answer.outcome === "pending");
-          if (!followed) throw failureOf(answer, change.unavailableLine);
+          if (!followed) throw failureOf(answer, change);
           await new Promise<void>((resolve) => {
             setTimeout(resolve, OWNER_CHANGE_FOLLOW_INTERVAL_MS);
           });
@@ -220,27 +216,26 @@ function confirmRequest(
 }
 
 /**
- * A failed step's error. A change the server says cannot happen now, and a
- * confirm answered with something this build cannot read, are the caller's
- * own line; the sandbox codes it shares with the lifecycle verbs keep their
- * words. Only the server's owner change codes and an unreadable answer are
- * not finished.
+ * A failed step's error. A change the server says cannot happen now, and an
+ * answer this build cannot read, are the caller's own lines; the sandbox
+ * codes it shares with the lifecycle verbs keep their words. Only the
+ * server's owner change codes are not finished.
  */
 function failureOf(
   result: SandboxOwnershipFetchResult,
-  unavailableLine: string,
+  change: SandboxOwnerChange,
 ): Error {
   switch (result.kind) {
     case "ok":
     case "unreadable":
-      return new SandboxOwnerChangeNotFinishedError(unavailableLine);
+      return new Error(change.unreadableLine);
     case "refused": {
       if (!OWNER_CHANGE_REFUSAL_CODES.has(result.code))
         return new Error(sandboxFailureMessage(result));
       return new SandboxOwnerChangeNotFinishedError(
         result.code === SANDBOX_REFUSAL_CODE_OWNER_CHANGE_UNAVAILABLE ||
           result.code === SANDBOX_REFUSAL_CODE_STALE_GENERATION
-          ? unavailableLine
+          ? change.unavailableLine
           : sandboxFailureMessage(result),
       );
     }

@@ -40,6 +40,7 @@ const TAKE_BACK = {
   direction: "take-back",
   observedSharingGeneration: 3,
   unavailableLine: "Could not claim this computer.",
+  unreadableLine: "Could not claim this computer.",
 } as const;
 
 let signIn: RealSignInBinding | null = null;

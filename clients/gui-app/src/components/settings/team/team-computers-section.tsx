@@ -244,6 +244,8 @@ function SandboxTakeBackDialog(props: {
             direction: "take-back",
             observedSharingGeneration: computer.sharingGeneration,
             unavailableLine: CLAIM_NOT_DONE,
+            // The computer's claim says this of an answer it cannot read.
+            unreadableLine: CLAIM_NOT_DONE,
           })
           .then(() => {
             noteHostMembershipChanged(computer.hostId);
