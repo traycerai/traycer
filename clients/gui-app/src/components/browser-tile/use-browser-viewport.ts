@@ -115,11 +115,16 @@ export interface BrowserViewportPresentation {
   } | null;
   readonly claim: () => void;
   readonly onInteraction: (event: SyntheticEvent) => void;
-  readonly takeoverRequired: boolean;
   readonly nativeShape: boolean;
-  readonly watchOnly: boolean;
+  /**
+   * An agent is acting on a tab this viewer does not hold. The page keeps the
+   * agent's size, scaled into this pane, and this viewer claims nothing until
+   * the agent's step ends; its input still reaches the page.
+   */
+  readonly agentHoldsSize: boolean;
+  /** As `agentHoldsSize`, on a host that refuses this viewer's input meanwhile. */
+  readonly agentHoldsInput: boolean;
   readonly inputDisabled: boolean;
-  readonly takeOver: () => void;
   /** A streamed opening's Fit claim went out and has not landed or ended. */
   readonly openingPending: boolean;
   /** The layout the list reports applied for that claim, once it has one. */
@@ -155,12 +160,8 @@ export function useBrowserViewport(
   const sessions = useMaybeBrowserSessionsContext();
   const coordinatorKey = useMaybeBrowserSessionsCoordinatorKey();
   const viewerId = useBrowserViewerId(input.instanceId);
-  const { state, nativeShape, ownedHere, watchOnly } = viewportOwnership(
-    sessions,
-    input.sessionId,
-    input.tabId,
-    viewerId,
-  );
+  const { state, nativeShape, ownedHere, agentHoldsSize, agentHoldsInput } =
+    viewportOwnership(sessions, input.sessionId, input.tabId, viewerId);
   const nativeViewport = useNativeViewportPresentation(
     input.registrationId,
     state,
@@ -187,7 +188,7 @@ export function useBrowserViewport(
   } | null>(null);
   const actionRevision = useRef(0);
   const activationPending = useRef(false);
-  const { reportViewport: report, takeOverTab } = sessions ?? {};
+  const { reportViewport: report } = sessions ?? {};
   const supported = state !== null;
   const connectionGeneration = sessions?.connectionGeneration;
   const lifecycle = sessions?.lifecycle;
@@ -201,14 +202,14 @@ export function useBrowserViewport(
     viewerId,
     connectionGeneration,
     state,
-    watchOnly,
+    agentHoldsSize,
   });
   const openingClaim = useOpeningClaim({
     input,
     sessions,
     state,
     viewerId,
-    watchOnly,
+    agentHoldsSize,
     canChange,
     connectionGeneration,
   });
@@ -234,7 +235,7 @@ export function useBrowserViewport(
       connectionGeneration,
     ]),
     opened,
-    takeoverRequired: watchOnly,
+    agentHoldsSize,
     area,
   });
 
@@ -402,7 +403,7 @@ export function useBrowserViewport(
         activationPending.current &&
         browserWindowHasFocus(input.instanceId) &&
         !isWindowBackWithoutInput() &&
-        !watchOnly;
+        !agentHoldsSize;
       // Only a screen rotation can start a new phone measurement after open.
       // ResizeObserver also sees split views, keyboard insets and browser chrome.
       const settling =
@@ -500,16 +501,17 @@ export function useBrowserViewport(
     connectionGeneration,
     paneFocused,
     input.instanceId,
-    watchOnly,
+    agentHoldsSize,
   ]);
 
   const claimFor = useCallback(
     (mode: BrowserViewportIntent["mode"]) => {
       const geometry = geometryRef.current;
-      if (geometry === null || watchOnly || (nativeShape && ownedHere)) return;
+      if (geometry === null || agentHoldsSize || (nativeShape && ownedHere))
+        return;
       sendGeometry(geometry, mode);
     },
-    [watchOnly, nativeShape, ownedHere, sendGeometry],
+    [agentHoldsSize, nativeShape, ownedHere, sendGeometry],
   );
   const claim = useCallback(() => claimFor("fit"), [claimFor]);
 
@@ -531,9 +533,9 @@ export function useBrowserViewport(
         browserSessionsCoordinatorState(coordinatorKey) ?? sessions;
       if (
         !canChange ||
-        watchOnly ||
+        agentHoldsSize ||
         viewportOwnership(current, input.sessionId, input.tabId, viewerId)
-          .watchOnly
+          .agentHoldsSize
       )
         throw new Error(
           "Viewport controls are unavailable for this browser view.",
@@ -639,11 +641,6 @@ export function useBrowserViewport(
       return;
     claim();
   };
-  const takeOver = (): void => {
-    if (!watchOnly || !input.visible || !canChange || !takeOverTab) return;
-    takeOverTab(input.sessionId, input.tabId, viewerId);
-    if (geometryRef.current !== null) sendGeometry(geometryRef.current, "fit");
-  };
   if (state === null)
     return {
       captureArea,
@@ -654,11 +651,10 @@ export function useBrowserViewport(
       guestViewport: null,
       paintedSize: null,
       controller: null,
-      takeoverRequired: watchOnly,
       nativeShape,
-      watchOnly,
-      inputDisabled: input.disabled || watchOnly,
-      takeOver,
+      agentHoldsSize,
+      agentHoldsInput,
+      inputDisabled: input.disabled || agentHoldsInput,
       openingPending: openingClaim.pending,
       openingLayout: openingClaim.layout,
       endOpening: openingClaim.end,
@@ -685,11 +681,10 @@ export function useBrowserViewport(
     onInteraction,
     guestViewport,
     paintedSize,
-    takeoverRequired: watchOnly,
     nativeShape,
-    watchOnly,
-    inputDisabled: input.disabled || watchOnly,
-    takeOver,
+    agentHoldsSize,
+    agentHoldsInput,
+    inputDisabled: input.disabled || agentHoldsInput,
     openingPending: openingClaim.pending,
     openingLayout: openingClaim.layout,
     endOpening: openingClaim.end,
@@ -701,7 +696,7 @@ export function useBrowserViewport(
       size,
       expanded,
       pending: mutation.isPending || nativePending,
-      disabled: !canChange || watchOnly,
+      disabled: !canChange || agentHoldsSize,
       error: viewportFailureMessage(
         failure,
         mutation.error,
@@ -755,19 +750,18 @@ function closingStrandsFocus(controlsId: string): boolean {
 interface NativeFitClaim {
   readonly target: string;
   readonly previous: string | null;
-  readonly takeover: boolean;
 }
 
 function openingNativeFit(
   instanceId: string,
   target: string | null,
   focused: boolean,
-  watchOnly: boolean,
+  agentHoldsSize: boolean,
 ): boolean {
   return (
     target !== null &&
     focused &&
-    !watchOnly &&
+    !agentHoldsSize &&
     browserWindowHasFocus(instanceId) &&
     !isWindowBackWithoutInput()
   );
@@ -786,7 +780,7 @@ function useNativeFitClaim({
   viewerId,
   connectionGeneration,
   state,
-  watchOnly,
+  agentHoldsSize,
 }: {
   readonly paneFocused: boolean;
   readonly input: BrowserViewportInput;
@@ -795,7 +789,7 @@ function useNativeFitClaim({
   readonly viewerId: string;
   readonly connectionGeneration: number | undefined;
   readonly state: BrowserViewportState | null;
-  readonly watchOnly: boolean;
+  readonly agentHoldsSize: boolean;
 }) {
   const target =
     input.native && nativeShape && input.visible && canChange
@@ -817,7 +811,7 @@ function useNativeFitClaim({
     if (
       claim.target !== target ||
       ownedHere ||
-      (watchOnly && !claim.takeover) ||
+      agentHoldsSize ||
       (claim.previous !== null && owner !== claim.previous)
     ) {
       setClaim(null);
@@ -829,16 +823,20 @@ function useNativeFitClaim({
   const noteReport = useCallback(
     (taking: boolean) => {
       if (target === null) return;
-      if (taking && !ownedHere)
-        setClaim({ target, previous: owner, takeover: watchOnly });
+      if (taking && !ownedHere) setClaim({ target, previous: owner });
       else setClaim((current) => current ?? null);
     },
-    [target, ownedHere, owner, watchOnly],
+    [target, ownedHere, owner],
   );
   return {
     takingFit:
       claim === undefined
-        ? openingNativeFit(input.instanceId, target, paneFocused, watchOnly)
+        ? openingNativeFit(
+            input.instanceId,
+            target,
+            paneFocused,
+            agentHoldsSize,
+          )
         : claim !== null,
     noteReport,
   };
@@ -859,7 +857,7 @@ interface OpeningClaimView {
   readonly sessions: BrowserSessionsState | null;
   readonly state: BrowserViewportState | null;
   readonly viewerId: string;
-  readonly watchOnly: boolean;
+  readonly agentHoldsSize: boolean;
   readonly canChange: boolean;
   readonly connectionGeneration: number | undefined;
 }
@@ -933,7 +931,8 @@ function openingClaimEnded(
   target: string | null,
 ): boolean {
   const { state } = view;
-  if (claim.target !== target || view.watchOnly || state === null) return true;
+  if (claim.target !== target || view.agentHoldsSize || state === null)
+    return true;
   if (state.fitOwnerId !== view.viewerId)
     return (
       state.fitOwnerId !== claim.holder || state.revision !== claim.revision
@@ -1043,7 +1042,8 @@ function viewportOwnership(
   readonly state: BrowserViewportState | null;
   readonly nativeShape: boolean;
   readonly ownedHere: boolean;
-  readonly watchOnly: boolean;
+  readonly agentHoldsSize: boolean;
+  readonly agentHoldsInput: boolean;
 } {
   const observed = sessions?.viewports[tabId];
   const state = observed?.sessionId === sessionId ? observed : null;
@@ -1052,22 +1052,26 @@ function viewportOwnership(
     .find((item) => item.sessionId === sessionId)
     ?.tabs.find((item) => item.tabId === tabId);
   const ownedHere = state?.fitOwnerId === viewerId;
+  const agentHoldsSize = nativeShape && tab?.agentDriven === true && !ownedHere;
   return {
     state,
     nativeShape,
     ownedHere,
-    watchOnly: nativeShape && tab?.agentDriven === true && !ownedHere,
+    agentHoldsSize,
+    agentHoldsInput:
+      agentHoldsSize && sessions.supportsSharedAgentInput !== true,
   };
 }
 
 function previewLayout(
-  takeoverRequired: boolean,
+  agentHoldsSize: boolean,
   state: BrowserViewportState | null,
   area: { readonly width: number; readonly height: number },
 ): string | null {
-  // Only watchers can magnify the picture with the controls closed.
+  // Only a viewer the agent's size holds can magnify the picture with the
+  // controls closed.
   // A different holder can present a new layout at the same dimensions.
-  if (!takeoverRequired || state === null)
+  if (!agentHoldsSize || state === null)
     return state?.source === "agent" ? state.intent.mode : null;
   return `${area.width}x${area.height}/${state.applied?.width}x${state.applied?.height}/${state.intent.mode}/${state.fitOwnerId ?? ""}`;
 }
@@ -1110,12 +1114,12 @@ function useViewportPreview(
   {
     target,
     opened: expanded,
-    takeoverRequired,
+    agentHoldsSize,
     area,
   }: {
     readonly target: string;
     readonly opened: boolean;
-    readonly takeoverRequired: boolean;
+    readonly agentHoldsSize: boolean;
     readonly area: { readonly width: number; readonly height: number };
   },
 ) {
@@ -1128,10 +1132,10 @@ function useViewportPreview(
   const fixed =
     state?.intent.mode === "fixed" || nativeViewport?.intent.mode === "fixed";
   const choice = useViewportChoice(target, fixed);
-  const layout = previewLayout(takeoverRequired, state, area);
+  const layout = previewLayout(agentHoldsSize, state, area);
   if (
     preview !== null &&
-    (preview.layout !== layout || (!takeoverRequired && !expanded))
+    (preview.layout !== layout || (!agentHoldsSize && !expanded))
   ) {
     setPreview(null);
   }

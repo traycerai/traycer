@@ -2,6 +2,7 @@ import {
   browserSessionsServerFrameSchema,
   browserSessionsServerFrameV28Schema,
   BROWSER_SESSIONS_NATIVE_INPUT_MINOR,
+  BROWSER_SESSIONS_SHARED_AGENT_INPUT_MINOR,
   browserSessionsServerFrameV21Schema,
   browserSessionsServerFrameV23Schema,
   browserSessionsServerFrameV24Schema,
@@ -229,6 +230,10 @@ export class BrowserSessionsStreamClient {
 
   supportsNativeBrowserShape(): boolean {
     return this.supportsV2Minor(BROWSER_SESSIONS_NATIVE_INPUT_MINOR);
+  }
+
+  supportsSharedAgentInput(): boolean {
+    return this.supportsV2Minor(BROWSER_SESSIONS_SHARED_AGENT_INPUT_MINOR);
   }
 
   supportsHybridIdentity(): boolean {

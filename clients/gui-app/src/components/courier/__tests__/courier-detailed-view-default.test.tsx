@@ -50,10 +50,10 @@ import type { ChatProjection } from "@/stores/epics/open-epic/types";
 
 /**
  * The view a chat of the open task opens in, from its committed role and
- * history fact. An unchosen bot opens in Focused for `new`, in Detailed for
- * `unfolded` or `folded`, and selects neither while history is `pending` or
- * `unavailable`. The person's own choice wins over `new`, `unfolded` and
- * `folded`.
+ * history fact. An unchosen bot opens as its conversation whatever its settled
+ * history (`new`, `unfolded` or `folded`), and selects neither view while
+ * history is `pending` or `unavailable`. The person's own choice wins over
+ * `new`, `unfolded` and `folded`.
  */
 
 const EPIC_ID = "epic-detailed-default";
@@ -291,18 +291,15 @@ describe("the view a chat of the open task opens in", () => {
       },
     );
 
-    it.each([
-      ["bot", "courier|detailed|full"],
-      ["thread", "courier|not-detailed|conversation"],
-    ] as const)(
-      "opens an unfolded %s as %s while no row exists",
-      (kind, expected) => {
+    it.each(["bot", "thread"] as const)(
+      "opens an unfolded %s as its conversation while no row exists",
+      (kind) => {
         const { container } = renderLive(
           `live-unfolded-${kind}`,
           settled({ kind }, UNFOLDED),
           { readers: 0 },
         );
-        expect(container.textContent).toBe(expected);
+        expect(container.textContent).toBe("courier|not-detailed|conversation");
       },
     );
 
@@ -388,12 +385,12 @@ describe("the view a chat of the open task opens in", () => {
     ["unfolded", UNFOLDED],
     ["folded", FOLDED],
   ])(
-    "is Detailed for an unchosen bot whose history is %s",
+    "opens an unchosen bot whose history is %s as its conversation",
     (state, oldHistory) => {
       const id = `converted-bot-${state}`;
       expect(
         viewOf(id, [chat(id, { chatKind: "bot", oldHistory })], "probe"),
-      ).toBe("courier|detailed|full");
+      ).toBe("courier|not-detailed|conversation");
     },
   );
 
@@ -401,13 +398,13 @@ describe("the view a chat of the open task opens in", () => {
     ["unfolded", UNFOLDED],
     ["folded", FOLDED],
   ])(
-    "is Focused when the person chose Focused for a %s bot",
+    "is Detailed when the person chose Detailed for a %s bot",
     (state, oldHistory) => {
-      const id = `chosen-conversation-${state}`;
-      setCourierDetailedView(id, false);
+      const id = `chosen-detailed-${state}`;
+      setCourierDetailedView(id, true);
       expect(
         viewOf(id, [chat(id, { chatKind: "bot", oldHistory })], "probe"),
-      ).toBe("courier|not-detailed|conversation");
+      ).toBe("courier|detailed|full");
     },
   );
 
@@ -439,7 +436,7 @@ describe("the view a chat of the open task opens in", () => {
     },
   );
 
-  it("is Focused for a thread with settled history: only bots default to Detailed on unfolded or folded", () => {
+  it("is Focused for a thread with settled history", () => {
     const bot = chat("parent-bot", {
       chatKind: "bot",
       oldHistory: NEW_HISTORY,
@@ -550,14 +547,29 @@ describe("the view a chat of the open task opens in", () => {
 });
 
 describe("the view eye", () => {
-  it("shows Leave detailed view for an unchosen unfolded or folded bot", () => {
+  it("shows Detailed view for an unchosen folded bot", () => {
     expect(
       viewOf(
         "old-bot-toggle",
         [chat("old-bot-toggle", { chatKind: "bot", oldHistory: FOLDED })],
         "toggle",
       ),
-    ).toBe("Leave detailed view");
+    ).toBe("Detailed view");
+  });
+
+  it("offers no switch for an unchosen unfolded bot", () => {
+    expect(
+      viewOf(
+        "unfolded-bot-toggle",
+        [
+          chat("unfolded-bot-toggle", {
+            chatKind: "bot",
+            oldHistory: UNFOLDED,
+          }),
+        ],
+        "toggle",
+      ),
+    ).toBeNull();
   });
 
   it("shows Detailed view for an unchosen new bot", () => {
