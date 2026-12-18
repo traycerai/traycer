@@ -1600,6 +1600,40 @@ describe("a reopened tile whose title already matches its heading", () => {
     },
   );
 
+  /**
+   * The request at `index` is refused by the host, and the worker has taken
+   * the refusal.
+   */
+  async function refuse(seam: LaneSeam, index: number): Promise<void> {
+    const request = seam.requests[index];
+    request.answer({
+      ok: false,
+      failure: {
+        kind: "rejected",
+        resolution: {
+          kind: "rejected",
+          code: "RPC_ERROR",
+          reason: "host refused",
+          retryable: false,
+        },
+      },
+    });
+    await vi.waitFor(() =>
+      expect(seam.commandOf(request.commandId).state).toBe("rejected"),
+    );
+  }
+
+  /** The rename field of `t` is reserved by a request the seam still holds. */
+  async function renameFieldReserved(seam: LaneSeam): Promise<void> {
+    await vi.waitFor(() =>
+      expect(
+        seam.handle.store.getState().occupiedWriteFields[
+          writeFieldKey("rename", "t")
+        ],
+      ).toBe(true),
+    );
+  }
+
   it.each([["the default title"], ["a title matching the heading"]])(
     "judges a heading typed while the run's own rename settles when it resumes, though the row has not caught up with the write: %s",
     async (label) => {
@@ -1612,13 +1646,7 @@ describe("a reopened tile whose title already matches its heading", () => {
         seam.holdEnqueue();
         await typeHeading(editor, "Bravo");
         // The window: the field is reserved and nothing is drawn over the row yet.
-        await vi.waitFor(() =>
-          expect(
-            seam.handle.store.getState().occupiedWriteFields[
-              writeFieldKey("rename", "t")
-            ],
-          ).toBe(true),
-        );
+        await renameFieldReserved(seam);
         const pin = readArtifactPin(seam.records.session, "t", "row");
         if (pin.state !== "live") throw new Error("the pin is not live");
         expect(
@@ -1651,13 +1679,7 @@ describe("a reopened tile whose title already matches its heading", () => {
     try {
       seam.holdEnqueue();
       await typeHeading(editor, "Bravo");
-      await vi.waitFor(() =>
-        expect(
-          seam.handle.store.getState().occupiedWriteFields[
-            writeFieldKey("rename", "t")
-          ],
-        ).toBe(true),
-      );
+      await renameFieldReserved(seam);
       act(() => {
         seam.records.lane.upsert([specEntry("Foo", true, "spec")]);
         seam.records.settle();
@@ -1671,22 +1693,7 @@ describe("a reopened tile whose title already matches its heading", () => {
       seam.releaseEnqueue();
       await sentCount(seam, 1);
       expect(seam.requests[0].intent).toMatchObject(renameOf("Bravo"));
-      const first = seam.requests[0];
-      first.answer({
-        ok: false,
-        failure: {
-          kind: "rejected",
-          resolution: {
-            kind: "rejected",
-            code: "RPC_ERROR",
-            reason: "host refused",
-            retryable: false,
-          },
-        },
-      });
-      await vi.waitFor(() =>
-        expect(seam.commandOf(first.commandId).state).toBe("rejected"),
-      );
+      await refuse(seam, 0);
       await seam.worker.settle();
       await seam.worker.settle();
 
@@ -1736,13 +1743,7 @@ describe("a reopened tile whose title already matches its heading", () => {
       try {
         seam.holdEnqueue();
         await typeHeading(editor, "Bravo");
-        await vi.waitFor(() =>
-          expect(
-            seam.handle.store.getState().occupiedWriteFields[
-              writeFieldKey("rename", "t")
-            ],
-          ).toBe(true),
-        );
+        await renameFieldReserved(seam);
         showTitle(seam, onLane, "Foo");
         await typeHeading(editor, "Bravo two");
         showTitle(seam, onLane, "Alpha");
@@ -1751,22 +1752,7 @@ describe("a reopened tile whose title already matches its heading", () => {
         seam.releaseEnqueue();
         await sentCount(seam, 1);
         expect(seam.requests[0].intent).toMatchObject(renameOf("Bravo"));
-        const first = seam.requests[0];
-        first.answer({
-          ok: false,
-          failure: {
-            kind: "rejected",
-            resolution: {
-              kind: "rejected",
-              code: "RPC_ERROR",
-              reason: "host refused",
-              retryable: false,
-            },
-          },
-        });
-        await vi.waitFor(() =>
-          expect(seam.commandOf(first.commandId).state).toBe("rejected"),
-        );
+        await refuse(seam, 0);
         await seam.worker.settle();
         await seam.worker.settle();
 
@@ -1791,6 +1777,115 @@ describe("a reopened tile whose title already matches its heading", () => {
 
       await sentCount(seam, 1);
       expect(seam.requests[0].intent).toMatchObject(renameOf("Alpha three"));
+    },
+  );
+
+  it.each(MODES)(
+    "sends nothing of a heading typed during a record gap once the row returns with the title a peer's title had broken the follow from, on %s",
+    async (label) => {
+      const onLane = label === "the lane";
+      const { seam, editor, readiness } = await openAlpha(onLane, true);
+
+      await typing(editor, async (clock) => {
+        clock.type("<h1>Alpha t</h1>");
+        await clock.wait(100);
+        showTitle(seam, onLane, "Foo");
+        clock.type("<h1>Alpha two</h1>");
+        await clock.wait(100);
+        setReady(readiness, false);
+        loseRow(seam, onLane);
+        clock.type("<h1>Alpha three</h1>");
+        await clock.wait(100);
+        showTitle(seam, onLane, "Alpha");
+        setReady(readiness, true);
+        await clock.wait(1000);
+      });
+
+      await nothingSent(seam);
+    },
+  );
+
+  it.each(MODES)(
+    "sends nothing of a heading typed while paused over the row restored with the title a peer's title had broken the follow from, on %s",
+    async (label) => {
+      const onLane = label === "the lane";
+      const { seam, editor, readiness } = await openAlpha(onLane, true);
+
+      await typing(editor, async (clock) => {
+        clock.type("<h1>Alpha t</h1>");
+        await clock.wait(100);
+        showTitle(seam, onLane, "Foo");
+        clock.type("<h1>Alpha two</h1>");
+        await clock.wait(100);
+        setReady(readiness, false);
+        showTitle(seam, onLane, "Alpha");
+        clock.type("<h1>Alpha three</h1>");
+        await clock.wait(100);
+        setReady(readiness, true);
+        await clock.wait(1000);
+      });
+
+      await nothingSent(seam);
+    },
+  );
+
+  it.each([
+    ["the lane", "refused", "Alpha"],
+    ["the lane", "committed", "Bravo"],
+    ["the projection", "refused", "Alpha"],
+    ["the projection", "committed", "Bravo"],
+  ] as const)(
+    "sends only the run's own rename when a peer's title is seen while it settles and a record gap follows, on %s, once it is %s",
+    async (label, settlement, restoredTitle) => {
+      const onLane = label === "the lane";
+      const { seam, editor } = await openAlpha(onLane, true);
+      try {
+        seam.holdEnqueue();
+        await typeHeading(editor, "Bravo");
+        await renameFieldReserved(seam);
+        await typeHeading(editor, "Bravo two");
+        showTitle(seam, onLane, "Foo");
+        await typeHeading(editor, "Bravo three");
+        loseRow(seam, onLane);
+        await typeHeading(editor, "Bravo four");
+        showTitle(seam, onLane, restoredTitle);
+
+        seam.releaseEnqueue();
+        await sentCount(seam, 1);
+        expect(seam.requests[0].intent).toMatchObject(renameOf("Bravo"));
+        if (settlement === "refused") await refuse(seam, 0);
+        else await committed(seam, 0);
+        await seam.worker.settle();
+        await seam.worker.settle();
+
+        expect(seam.requests).toHaveLength(1);
+      } finally {
+        seam.releaseEnqueue();
+      }
+    },
+  );
+
+  it.each(MODES)(
+    "sends the heading typed while the run's own rename settles once the rename is refused and the row still shows the title it read, on %s",
+    async (label) => {
+      const onLane = label === "the lane";
+      const { seam, editor } = await openAlpha(onLane, true);
+      try {
+        seam.holdEnqueue();
+        await typeHeading(editor, "Bravo");
+        await renameFieldReserved(seam);
+        await typeHeading(editor, "Bravo two");
+
+        seam.releaseEnqueue();
+        await sentCount(seam, 1);
+        expect(seam.requests[0].intent).toMatchObject(renameOf("Bravo"));
+        await refuse(seam, 0);
+
+        await sentCount(seam, 2);
+        expect(seam.requests[1].intent).toMatchObject(renameOf("Bravo two"));
+      } finally {
+        seam.releaseEnqueue();
+      }
     },
   );
 });
