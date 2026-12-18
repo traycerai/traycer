@@ -798,7 +798,7 @@ describe("a review of a new skill", () => {
     expect(within(review).getByText("1 of 2")).toBeTruthy();
 
     const tabs = within(review).getAllByRole("tab");
-    const secondTab = tabs[1];
+    const secondTab = tabs.at(1);
     if (secondTab === undefined) throw new Error("expected competing tab");
     await user.click(secondTab);
     await waitFor(() => {
