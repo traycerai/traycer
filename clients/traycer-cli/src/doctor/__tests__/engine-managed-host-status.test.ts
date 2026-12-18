@@ -191,7 +191,7 @@ function hostStatusFrames(): number {
   );
 }
 
-describe("runDoctor on a managed machine whose host.status answer is lost", () => {
+describe("runDoctor on a managed machine whose host.status answer is late", () => {
   it("reports an error, not an unconfirmed account, when no answer arrives before the deadline", async () => {
     stageManagedHost(`ws://127.0.0.1:${port}/rpc`);
     const { runDoctor } = await import("../engine");
