@@ -13,7 +13,7 @@ import {
   notePictureInPictureEntered,
   PICTURE_IN_PICTURE_SETTLE_MS,
 } from "@/lib/picture-in-picture-return";
-import type { ArtifactObjectRef } from "@traycer/protocol/persistence/epic/artifacts";
+import type { EpicIndexLocalObjectRef } from "@traycer/protocol/host/epic/index-subscribe";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import { useRunnerHostOrNull } from "@/providers/use-runner-host";
 import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id";
@@ -33,7 +33,7 @@ import { ReturnToVideoTileContext } from "./return-to-video-tile-context";
 
 type MediaKind = "audio" | "video";
 type MediaObject = Pick<
-  ArtifactObjectRef,
+  EpicIndexLocalObjectRef,
   "sha256" | "byteLength" | "mediaType" | "status"
 >;
 
@@ -43,6 +43,11 @@ export function MediaArtifactContent(props: {
   readonly object: MediaObject;
   readonly kind: MediaKind;
   readonly readSpan: ArtifactReadSpan;
+  /**
+   * The authority `readSpan` reads under, `null` for the tile's own host:
+   * a stream address minted under another is not reused.
+   */
+  readonly readScope: string | null;
 }) {
   const runnerHost = useRunnerHostOrNull();
   const bridge = runnerHost?.sandboxArtifacts ?? null;
@@ -203,6 +208,7 @@ function CloudMediaContent(props: {
   readonly hostId: string;
   readonly object: MediaObject;
   readonly kind: MediaKind;
+  readonly readScope: string | null;
 }) {
   const client = useHostClientForHostId(props.hostId);
   const viewerUserId = useCloudChatViewerId();
@@ -214,7 +220,7 @@ function CloudMediaContent(props: {
       sha256: props.object.sha256,
       want: { kind: "url" },
     },
-    cacheKeyIdentity: [viewerUserId],
+    cacheKeyIdentity: [viewerUserId, props.readScope],
     options: {
       enabled: props.object.status === "published",
       staleTime: 0,

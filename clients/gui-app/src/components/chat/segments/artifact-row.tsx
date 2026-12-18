@@ -18,6 +18,7 @@ import type { SandboxSource } from "@/components/sandbox/sandbox-frame";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import {
+  projectedHtmlArtifactSelection,
   selectedHtmlVersion,
   useHtmlArtifactVersion,
 } from "@/hooks/epic/use-epic-html-artifact-version";
@@ -145,7 +146,7 @@ function shownCardVersion(
               },
               entryPath: location.entryPath,
             },
-            location.artifact,
+            projectedHtmlArtifactSelection(location.artifact),
           ),
           manifest: state.manifest,
           entryPath: null,
@@ -163,7 +164,10 @@ function shownCardVersion(
           outsideReferences: true,
         };
   }
-  const selected = selectedHtmlVersion(pick.version, location.artifact);
+  const selected = selectedHtmlVersion(
+    pick.version,
+    projectedHtmlArtifactSelection(location.artifact),
+  );
   return {
     selected,
     manifest: pick.version.manifest,
@@ -493,7 +497,8 @@ function CardVersionPicker(props: {
   const version = useHtmlArtifactVersion({
     epicId: props.epicId,
     artifactId: props.artifactId,
-    artifact: props.artifact,
+    html: props.artifact?.kind === "html",
+    live: projectedHtmlArtifactSelection(props.artifact),
     pinned: props.shown,
     onSelect: props.onPick,
   });

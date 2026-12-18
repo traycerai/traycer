@@ -6,10 +6,20 @@
  * and confirmation-loss behaviour is covered with the resolver itself, in
  * `use-stable-outside-reference-resolver-index-lane.test.tsx`.
  */
-import { cleanup, render, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import {
+  entryOf,
+  markerOf,
+} from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
+import type { FakeIndexEntry } from "@traycer-clients/shared/epic-lanes/__testing__/fake-epic-index-lane";
+import type {
+  EpicIndexContentRefs,
+  EpicIndexLocalContentRefs,
+  EpicIndexLocalObjectRef,
+} from "@traycer/protocol/host/epic/index-subscribe";
 import {
   epicReadArtifactObjectRequestSchema,
   type EpicReadArtifactObjectResponse,
@@ -27,18 +37,29 @@ import {
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import { setTestEpicSessionHostClientResolver } from "@/lib/registries/test-support/epic-session-controller-test-support";
 import type { ArtifactDocumentOptions } from "@/lib/sandbox/artifact-serving/artifact-document";
-import { ArtifactServer } from "@/lib/sandbox/artifact-serving/artifact-server";
+import {
+  ArtifactServer,
+  type ArtifactReadSpanResult,
+  type ArtifactServeResult,
+} from "@/lib/sandbox/artifact-serving/artifact-server";
+import { readArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
+import { EpicSessionHostClientContext } from "@/lib/registries/epic-session-registry";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import type { EpicArtifactRef } from "@/stores/epics/canvas/types";
-import type {
-  ArtifactProjection,
-  ArtifactsSlice,
-} from "@/stores/epics/open-epic/types";
+import type { ArtifactsSlice } from "@/stores/epics/open-epic/types";
 
 const EPIC_ID = "epic-tile-outside";
 const TAB_ID = "tab-tile-outside";
 const PAGE_SHA = "a".repeat(64);
+const SHA_B = "b".repeat(64);
+const SHA_C = "c".repeat(64);
 const OUTSIDE_SHA = "d".repeat(64);
+const FILE_SHA = "f".repeat(64);
+const PAGE_MARKER = "traycer-own-page";
+const PAGE_BYTES = new TextEncoder().encode(
+  `<html><body>${PAGE_MARKER}</body></html>`,
+);
+const FILE_BYTES = new TextEncoder().encode("hello file");
 const OUTSIDE_PATH = "outside.bin";
 const CONTENT = Uint8Array.from({ length: 32 }, (_, i) => i + 1);
 
@@ -61,8 +82,9 @@ const EMPTY_VERSION_PAGE: EpicListHtmlArtifactVersionsResponse = {
   currentVersionNumber: null,
 };
 
+const NO_ARTIFACTS: ArtifactsSlice = { byId: {}, allIds: [] };
+
 const mocks = vi.hoisted(() => ({
-  artifacts: { byId: {}, allIds: [] } as ArtifactsSlice,
   // The tile's own reader: a different requester from the task session's.
   tabHostReads: [] as unknown[],
   sandboxProps: [] as Array<{ readonly source: SandboxSource }>,
@@ -80,10 +102,6 @@ vi.mock("@/components/sandbox/sandbox-frame", () => ({
   },
 }));
 vi.mock("@/lib/epic-selectors", () => ({
-  useArtifactById: (id: string | null) =>
-    id !== null && Object.hasOwn(mocks.artifacts.byId, id)
-      ? mocks.artifacts.byId[id]
-      : null,
   useEpicArtifactBodyLease: () => undefined,
   useEpicCommentRoomAvailability: () => ({ kind: "checking" as const }),
 }));
@@ -122,7 +140,7 @@ vi.mock("@/components/html-artifact/html-artifact-download-button", () => ({
 vi.mock("@/hooks/use-epic-store", () => ({
   useEpicStore: <T,>(
     selector: (state: { artifacts: ArtifactsSlice }) => T,
-  ): T => selector({ artifacts: mocks.artifacts }),
+  ): T => selector({ artifacts: NO_ARTIFACTS }),
 }));
 vi.mock("@/hooks/host/use-tab-host-client", () => ({
   useTabHostClient: () => ({
@@ -167,15 +185,50 @@ const sessionReads: Array<{
   readonly length: number;
 }> = [];
 
+/** What the task peer holds, by object; anything else is a page. */
+const payloads = new Map<string, Uint8Array>();
+/** Objects the peer answers `unavailable`, with the reason. */
+const refused = new Map<string, "missing" | "failed">();
+/** A read of an object waits here until its gate opens. */
+const gates = new Map<
+  string,
+  { readonly gate: Promise<void>; readonly arrived: () => void }
+>();
+
 let rig: IndexLaneRig;
 
 function base64(bytes: Uint8Array): string {
   return btoa(String.fromCharCode(...bytes));
 }
 
+function bytesOf(sha256: string): Uint8Array {
+  return payloads.get(sha256) ?? PAGE_BYTES;
+}
+
+/**
+ * Holds every read of `sha256` made from now until `open()`; `received`
+ * settles when the first held request reaches a session requester.
+ */
+function holdReadsOf(sha256: string): {
+  readonly open: () => void;
+  readonly received: Promise<void>;
+} {
+  let open: () => void = () => undefined;
+  let arrived: () => void = () => undefined;
+  const gate = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  const received = new Promise<void>((resolve) => {
+    arrived = resolve;
+  });
+  gates.set(sha256, { gate, arrived });
+  return { open, received };
+}
+
 /** The task session's requester: byte reads are scripted, all else is the fake's. */
 function sessionRequester(
   original: HostClient<import("@/lib/host").HostRpcRegistry>,
+  reads: typeof sessionReads,
 ): HostClient<import("@/lib/host").HostRpcRegistry> {
   return new Proxy(original, {
     get: (target, property, receiver) => {
@@ -190,54 +243,143 @@ function sessionRequester(
         if (request.want.kind !== "range") {
           throw new Error("expected a range read");
         }
-        sessionReads.push({
+        const { offset, length } = request.want;
+        reads.push({
           epicId: request.epicId,
           sha256: request.sha256,
-          offset: request.want.offset,
-          length: request.want.length,
+          offset,
+          length,
         });
-        const response: EpicReadArtifactObjectResponse = {
-          kind: "bytes",
-          bytesBase64: base64(
-            CONTENT.slice(
-              request.want.offset,
-              request.want.offset + request.want.length,
-            ),
-          ),
-          offset: request.want.offset,
-          totalBytes: CONTENT.length,
-          mediaType: "application/octet-stream",
+        const answer = async (): Promise<EpicReadArtifactObjectResponse> => {
+          const held = gates.get(request.sha256);
+          held?.arrived();
+          await held?.gate;
+          const reason = refused.get(request.sha256);
+          if (reason !== undefined) return { kind: "unavailable", reason };
+          const all = bytesOf(request.sha256);
+          return {
+            kind: "bytes",
+            bytesBase64: base64(all.slice(offset, offset + length)),
+            offset,
+            totalBytes: all.length,
+            mediaType: "application/octet-stream",
+          };
         };
-        return Promise.resolve(response);
+        return answer();
       };
     },
   });
 }
 
-function htmlPage(): ArtifactProjection {
+function objectRef<Status extends EpicIndexLocalObjectRef["status"]>(
+  sha256: string,
+  mediaType: string,
+  status: Status,
+): Omit<EpicIndexLocalObjectRef, "status"> & { readonly status: Status } {
+  return { sha256, byteLength: bytesOf(sha256).length, mediaType, status };
+}
+
+/** A head naming `files` (path to object), as the index confirms it. */
+function confirmedHead(
+  files: Record<string, string>,
+  capturedAt: number,
+): EpicIndexContentRefs {
   return {
-    id: "page",
-    kind: "html",
-    folderName: "report",
-    layout: "folder",
-    title: "Report",
-    parentId: null,
-    artifactRoomId: null,
-    createdAt: 0,
-    updatedAt: 0,
-    status: null,
-    createdManually: false,
+    refs: "head",
     head: {
-      files: {
-        "index.html": {
-          sha256: PAGE_SHA,
-          byteLength: 10,
-          mediaType: "text/html",
-          status: "published",
-        },
-      },
-      capturedAt: 1,
+      files: Object.fromEntries(
+        Object.entries(files).map(([path, sha]) => [
+          path,
+          objectRef(
+            sha,
+            path.endsWith(".js") ? "text/javascript" : "text/html",
+            "published",
+          ),
+        ]),
+      ),
+      capturedAt,
     },
+  };
+}
+
+/** The same kind of head as the serving computer holds it before Traycer cloud accepts it. */
+function localHead(files: Record<string, string>): EpicIndexLocalContentRefs {
+  return {
+    refs: "head",
+    head: {
+      files: Object.fromEntries(
+        Object.entries(files).map(([path, sha]) => [
+          path,
+          objectRef(sha, "text/html", "unknown"),
+        ]),
+      ),
+      capturedAt: null,
+    },
+  };
+}
+
+interface PlacedFields {
+  readonly id: string;
+  readonly kind: "html" | "file" | "spec";
+  readonly folderName: string;
+  readonly layout: "folder" | "file";
+  readonly relativePath: string | null;
+  readonly parentId: string | null;
+}
+
+function placed(
+  fields: PlacedFields,
+  content: EpicIndexContentRefs | null,
+): FakeIndexEntry {
+  const base = entryOf(fields.id, {
+    kind: fields.kind,
+    title: fields.id === "page" ? "Report" : fields.id,
+    parentId: fields.parentId,
+    relativePath: fields.relativePath,
+  });
+  return {
+    artifact: {
+      ...base.artifact,
+      folderName: fields.folderName,
+      layout: fields.layout,
+    },
+    content,
+  };
+}
+
+const PAGE_AT_REPORT: PlacedFields = {
+  id: "page",
+  kind: "html",
+  folderName: "report",
+  layout: "folder",
+  relativePath: null,
+  parentId: null,
+};
+
+function pageEntry(
+  content: EpicIndexContentRefs | null,
+  fields: Partial<PlacedFields>,
+): FakeIndexEntry {
+  return placed({ ...PAGE_AT_REPORT, ...fields }, content);
+}
+
+const NOTES_FILE: PlacedFields = {
+  id: "doc",
+  kind: "file",
+  folderName: "notes",
+  layout: "file",
+  relativePath: "docs/notes.txt",
+  parentId: null,
+};
+
+function notesEntry(content: EpicIndexContentRefs | null): FakeIndexEntry {
+  return placed(NOTES_FILE, content);
+}
+
+function textObject(): EpicIndexContentRefs {
+  return {
+    refs: "object",
+    object: objectRef(FILE_SHA, "text/plain", "published"),
   };
 }
 
@@ -249,19 +391,160 @@ const NODE: EpicArtifactRef = {
   hostId: "host-tile",
 };
 
+const FILE_NODE: EpicArtifactRef = {
+  id: "doc",
+  instanceId: "instance-doc",
+  type: "file",
+  name: "notes.txt",
+  hostId: "host-tile",
+};
+
 function WhenSessionOpen(props: { readonly children: ReactNode }): ReactNode {
   return useMaybeOpenEpicHandle() === null ? null : props.children;
 }
 
+function mountTile(node: EpicArtifactRef): void {
+  const tree = (
+    <rig.Wrapper>
+      <WhenSessionOpen>
+        <TabHostContext.Provider value="host-tile">
+          <ObjectArtifactTile node={node} epicId={EPIC_ID} />
+        </TabHostContext.Provider>
+      </WhenSessionOpen>
+    </rig.Wrapper>
+  );
+  render(tree);
+}
+
+type ArtifactSource = Extract<SandboxSource, { kind: "artifact" }>;
+
+function latestSource(): ArtifactSource {
+  const source = mocks.sandboxProps.at(-1)?.source;
+  if (source?.kind !== "artifact")
+    throw new Error("Expected an artifact source.");
+  return source;
+}
+
+function allSources(): ArtifactSource[] {
+  return mocks.sandboxProps.map(({ source }) => {
+    if (source.kind !== "artifact")
+      throw new Error("Expected an artifact source.");
+    return source;
+  });
+}
+
+/** Mounts the page tile and waits for its first frame. */
+async function mountPage(
+  content: EpicIndexContentRefs | null,
+  fields: Partial<PlacedFields>,
+): Promise<ArtifactSource> {
+  rig.lane.upsert([pageEntry(content, fields)]);
+  mountTile(NODE);
+  await screen.findByTestId("sandbox-frame");
+  return latestSource();
+}
+
+function serverOf(source: ArtifactSource): ArtifactServer {
+  return new ArtifactServer({
+    treePath: source.treePath,
+    manifest: source.manifest,
+    readSpan: source.readSpan,
+    document: DOCUMENT_OPTIONS,
+    resolveOutsideReference: source.resolveOutsideReference,
+  });
+}
+
+function requestOf(path: string) {
+  return {
+    path,
+    offset: 0,
+    length: 1024 * 1024,
+    signal: new AbortController().signal,
+  };
+}
+
+/** The page's tree path as the server names it. */
+function entryRequestOf(source: ArtifactSource) {
+  return requestOf(
+    source.treePath === ""
+      ? source.entryPath
+      : `${source.treePath}/${source.entryPath}`,
+  );
+}
+
+function textOf(result: ArtifactServeResult): string {
+  return result.kind === "bytes" ? new TextDecoder().decode(result.bytes) : "";
+}
+
+/**
+ * A read of `sha256` the task peer holds until `open()`, started and awaited
+ * until a requester has it: a read is sent once the pin's answer is known to
+ * name it, not when it is asked for.
+ */
+async function readHeldInFlight(
+  source: ArtifactSource,
+  sha256: string,
+): Promise<{
+  readonly open: () => void;
+  readonly result: Promise<ArtifactReadSpanResult>;
+}> {
+  const { open, received } = holdReadsOf(sha256);
+  const result = read(source, sha256);
+  await received;
+  return { open, result };
+}
+
+const FIRST_PAGE_BYTES = Array.from(PAGE_BYTES.slice(0, 8));
+
+/** The bytes a read delivered; a read that delivered none is an error. */
+function deliveredBytes(result: ArtifactReadSpanResult): number[] {
+  if (!("bytes" in result)) throw new Error(`read ${result.unavailable}`);
+  return Array.from(result.bytes);
+}
+
+function read(source: ArtifactSource, sha256: string) {
+  return source.readSpan(sha256, 0, 8, new AbortController().signal);
+}
+
+function pinView(artifactId: string) {
+  const session = getEpicSessionController().readArtifactIndexSession(EPIC_ID);
+  if (session === null) throw new Error("No index session.");
+  return readArtifactPin(session, artifactId, "content");
+}
+
+function pinnedContent(artifactId: string) {
+  const view = pinView(artifactId);
+  return view.state === "live" ? view.content : null;
+}
+
+/** The transport recovers, the index confirms, and the re-pin answer waits for `flush()`. */
+function holdPinPending(): void {
+  rig.lane.mode = "queued";
+  act(() => {
+    rig.lane.session.drop();
+    rig.lane.session.connect();
+  });
+  expect(pinView("page").state).toBe("pending");
+}
+
+const HEAD_WITH_SCRIPT = { "index.html": PAGE_SHA, "app.js": SHA_B };
+
 describe("<ObjectArtifactTile /> on a task read through the index lane", () => {
   beforeEach(() => {
     window.localStorage.clear();
-    mocks.artifacts = { byId: { page: htmlPage() }, allIds: ["page"] };
     mocks.tabHostReads = [];
     mocks.sandboxProps = [];
     sessionReads.length = 0;
+    payloads.clear();
+    payloads.set(OUTSIDE_SHA, CONTENT);
+    payloads.set(FILE_SHA, FILE_BYTES);
+    refused.clear();
+    gates.clear();
     rig = createIndexLaneRig({ epicId: EPIC_ID, tabId: TAB_ID, lane: true });
-    mocks.sessionClient = sessionRequester(rig.questions.hostClient);
+    mocks.sessionClient = sessionRequester(
+      rig.questions.hostClient,
+      sessionReads,
+    );
     setTestEpicSessionHostClientResolver(() => mocks.sessionClient);
   });
 
@@ -269,7 +552,6 @@ describe("<ObjectArtifactTile /> on a task read through the index lane", () => {
     cleanup();
     disposeIndexLaneRig();
     mocks.sessionClient = null;
-    mocks.artifacts = { byId: {}, allIds: [] };
   });
 
   it("serves a file outside the page from the task peer, through the session's requester and not the tile's reader", async () => {
@@ -295,15 +577,10 @@ describe("<ObjectArtifactTile /> on a task read through the index lane", () => {
         },
       })),
     }));
-    render(
-      <rig.Wrapper>
-        <WhenSessionOpen>
-          <TabHostContext.Provider value="host-tile">
-            <ObjectArtifactTile node={NODE} epicId={EPIC_ID} />
-          </TabHostContext.Provider>
-        </WhenSessionOpen>
-      </rig.Wrapper>,
-    );
+    rig.lane.upsert([
+      pageEntry(confirmedHead({ "index.html": PAGE_SHA }, 1), {}),
+    ]);
+    mountTile(NODE);
     await waitFor(() => {
       const session =
         getEpicSessionController().readArtifactIndexSession(EPIC_ID);
@@ -312,17 +589,7 @@ describe("<ObjectArtifactTile /> on a task read through the index lane", () => {
       ).not.toBeNull();
       expect(mocks.sandboxProps.length).toBeGreaterThan(0);
     });
-    const source = mocks.sandboxProps.at(-1)?.source;
-    if (source?.kind !== "artifact") {
-      throw new Error("Expected an artifact source.");
-    }
-    const server = new ArtifactServer({
-      treePath: source.treePath,
-      manifest: source.manifest,
-      readSpan: source.readSpan,
-      document: DOCUMENT_OPTIONS,
-      resolveOutsideReference: source.resolveOutsideReference,
-    });
+    const server = serverOf(latestSource());
 
     const result = await server.serve({
       path: OUTSIDE_PATH,
@@ -340,5 +607,517 @@ describe("<ObjectArtifactTile /> on a task read through the index lane", () => {
       { epicId: EPIC_ID, sha256: OUTSIDE_SHA, offset: 0, length: 32 },
     ]);
     expect(mocks.tabHostReads).toEqual([]);
+  });
+
+  it("keeps one source through confirmed, local with the same files, and confirmed again", async () => {
+    const first = await mountPage(
+      confirmedHead({ "index.html": PAGE_SHA }, 1),
+      {},
+    );
+
+    act(() => {
+      rig.lane.setLocalContent("page", localHead({ "index.html": PAGE_SHA }));
+    });
+    expect(pinnedContent("page")?.coverage).toBe("local");
+    act(() => {
+      rig.lane.setLocalContent("page", null);
+    });
+    expect(pinnedContent("page")?.coverage).toBe("confirmed");
+
+    expect(new Set(allSources()).size).toBe(1);
+    const last = latestSource();
+    expect(last).toBe(first);
+    expect([last.treePath, last.entryPath]).toEqual(["report", "index.html"]);
+  });
+
+  it("shows a local head with a different file, and reverts to the confirmed head when the local one goes", async () => {
+    await mountPage(confirmedHead({ "index.html": PAGE_SHA }, 1), {});
+
+    act(() => {
+      rig.lane.setLocalContent("page", localHead({ "index.html": SHA_B }));
+    });
+    expect(latestSource().manifest.files["index.html"]?.sha256).toBe(SHA_B);
+    act(() => {
+      rig.lane.setLocalContent("page", null);
+    });
+
+    expect(latestSource().manifest.files["index.html"]?.sha256).toBe(PAGE_SHA);
+  });
+
+  it("drops a read made for an object the pin no longer names, and delivers one it still names", async () => {
+    const source = await mountPage(
+      confirmedHead({ "index.html": PAGE_SHA }, 1),
+      {},
+    );
+    const held = await readHeldInFlight(source, PAGE_SHA);
+    expect(sessionReads.map((r) => r.sha256)).toEqual([PAGE_SHA]);
+
+    act(() => {
+      rig.lane.upsert([
+        pageEntry(confirmedHead({ "index.html": SHA_B }, 2), {}),
+      ]);
+    });
+    held.open();
+
+    expect(await held.result).toEqual({ unavailable: "failed" });
+  });
+
+  it("delivers a late read of an object the new head still names", async () => {
+    const source = await mountPage(
+      confirmedHead({ "index.html": PAGE_SHA }, 1),
+      {},
+    );
+    const held = await readHeldInFlight(source, PAGE_SHA);
+
+    act(() => {
+      rig.lane.upsert([
+        pageEntry(
+          confirmedHead({ "index.html": SHA_B, "extra.js": PAGE_SHA }, 2),
+          {},
+        ),
+      ]);
+    });
+    held.open();
+
+    expect(deliveredBytes(await held.result)).toEqual(FIRST_PAGE_BYTES);
+  });
+
+  it("keeps the shown head through an unavailable answer, placed where it was shown, and moves it with the next confirmed head", async () => {
+    const first = await mountPage(
+      confirmedHead({ "index.html": PAGE_SHA }, 1),
+      { relativePath: "a/report" },
+    );
+    expect(first.treePath).toBe("a/report");
+
+    act(() => {
+      rig.lane.upsert([pageEntry(null, { relativePath: "b/report" })]);
+    });
+    expect(pinnedContent("page")?.coverage).toBe("unavailable");
+    expect(latestSource().manifest).toBe(first.manifest);
+    expect(latestSource().treePath).toBe("a/report");
+
+    act(() => {
+      rig.lane.upsert([
+        pageEntry(confirmedHead({ "index.html": PAGE_SHA }, 1), {
+          relativePath: "b/report",
+        }),
+      ]);
+    });
+
+    expect(latestSource().treePath).toBe("b/report");
+    expect(latestSource().manifest.files["index.html"]?.sha256).toBe(PAGE_SHA);
+  });
+
+  it("keeps the same source through an unavailable answer that moves nothing", async () => {
+    const first = await mountPage(
+      confirmedHead({ "index.html": PAGE_SHA }, 1),
+      {},
+    );
+
+    act(() => {
+      rig.lane.upsert([pageEntry(null, {})]);
+    });
+    expect(pinnedContent("page")?.coverage).toBe("unavailable");
+
+    expect(latestSource()).toBe(first);
+    expect(new Set(allSources()).size).toBe(1);
+  });
+
+  it("names an artifact whose first answer has no content, and shows no frame", async () => {
+    rig.lane.upsert([pageEntry(null, {})]);
+    mountTile(NODE);
+
+    expect(
+      await screen.findByText("Its content can't be shown here yet."),
+    ).toBeTruthy();
+    expect(screen.getByText("Report")).toBeTruthy();
+    expect(screen.queryByTestId("sandbox-frame")).toBeNull();
+  });
+
+  it("waits with no frame until the pin is answered", async () => {
+    rig.lane.mode = "queued";
+    rig.lane.upsert([
+      pageEntry(confirmedHead({ "index.html": PAGE_SHA }, 1), {}),
+    ]);
+    mountTile(NODE);
+
+    expect(await screen.findByText("Loading…")).toBeTruthy();
+    expect(screen.queryByTestId("sandbox-frame")).toBeNull();
+
+    act(() => {
+      rig.lane.flush();
+    });
+    expect(await screen.findByTestId("sandbox-frame")).toBeTruthy();
+  });
+
+  it.each([
+    ["remove", () => rig.lane.remove([markerOf("page")])],
+    ["forget", () => rig.lane.forget(["page"])],
+  ] as const)(
+    "closes the tile when the artifact is gone by %s, and drops a read held from before",
+    async (_name, retire) => {
+      const source = await mountPage(
+        confirmedHead({ "index.html": PAGE_SHA }, 1),
+        {},
+      );
+      const held = await readHeldInFlight(source, PAGE_SHA);
+
+      act(() => {
+        retire();
+      });
+      held.open();
+
+      expect(await screen.findByText("Artifact unavailable.")).toBeTruthy();
+      expect(screen.queryByTestId("sandbox-frame")).toBeNull();
+      expect(await held.result).toEqual({ unavailable: "failed" });
+    },
+  );
+
+  it("reads under a new reader when the authority changes with identical references", async () => {
+    const first = await mountPage(
+      confirmedHead({ "index.html": PAGE_SHA }, 1),
+      {},
+    );
+    const held = await readHeldInFlight(first, PAGE_SHA);
+
+    act(() => {
+      rig.lane.changeAuthorityEpoch("epoch-2");
+    });
+    held.open();
+
+    expect(await held.result).toEqual({ unavailable: "failed" });
+    const next = latestSource();
+    expect(next.readSpan).not.toBe(first.readSpan);
+    expect(next.manifest.files["index.html"]?.sha256).toBe(PAGE_SHA);
+    gates.clear();
+    expect(deliveredBytes(await read(next, PAGE_SHA))).toEqual(
+      FIRST_PAGE_BYTES,
+    );
+  });
+
+  describe("a fresh read while the pin waits for its answer", () => {
+    it("sends it on the answer that names the object, keeping the page drawn and the source", async () => {
+      const source = await mountPage(confirmedHead(HEAD_WITH_SCRIPT, 1), {});
+      const server = serverOf(source);
+      expect(textOf(await server.serve(entryRequestOf(source)))).toContain(
+        PAGE_MARKER,
+      );
+      holdPinPending();
+
+      const waiting = read(source, SHA_B);
+
+      expect(sessionReads.filter((r) => r.sha256 === SHA_B)).toEqual([]);
+      expect(textOf(await server.serve(entryRequestOf(source)))).toContain(
+        PAGE_MARKER,
+      );
+      act(() => {
+        rig.lane.flush();
+      });
+      expect(deliveredBytes(await waiting)).toEqual(FIRST_PAGE_BYTES);
+      expect(sessionReads.filter((r) => r.sha256 === SHA_B)).toHaveLength(1);
+      expect(latestSource()).toBe(source);
+    });
+
+    it("sends nothing when the answer no longer names the object", async () => {
+      const source = await mountPage(confirmedHead(HEAD_WITH_SCRIPT, 1), {});
+      holdPinPending();
+      const waiting = read(source, SHA_B);
+
+      rig.lane.upsert([
+        pageEntry(confirmedHead({ "index.html": PAGE_SHA }, 2), {}),
+      ]);
+      act(() => {
+        rig.lane.flush();
+      });
+
+      expect(await waiting).toEqual({ unavailable: "failed" });
+      expect(sessionReads.filter((r) => r.sha256 === SHA_B)).toEqual([]);
+    });
+  });
+
+  it("reads under a new reader after a context swap of the task session's requester", async () => {
+    const readsA: typeof sessionReads = [];
+    const readsB: typeof sessionReads = [];
+    const requesterA = sessionRequester(rig.questions.hostClient, readsA);
+    const requesterB = sessionRequester(rig.questions.hostClient, readsB);
+    const treeOf = (requester: typeof requesterA) => (
+      <rig.Wrapper>
+        <EpicSessionHostClientContext.Provider value={requester}>
+          <WhenSessionOpen>
+            <TabHostContext.Provider value="host-tile">
+              <ObjectArtifactTile node={NODE} epicId={EPIC_ID} />
+            </TabHostContext.Provider>
+          </WhenSessionOpen>
+        </EpicSessionHostClientContext.Provider>
+      </rig.Wrapper>
+    );
+    rig.lane.upsert([
+      pageEntry(confirmedHead({ "index.html": PAGE_SHA }, 1), {}),
+    ]);
+    const view = render(treeOf(requesterA));
+    await screen.findByTestId("sandbox-frame");
+    const first = latestSource();
+    const held = await readHeldInFlight(first, PAGE_SHA);
+    expect(readsA).toHaveLength(1);
+
+    view.rerender(treeOf(requesterB));
+    held.open();
+
+    expect(await held.result).toEqual({ unavailable: "failed" });
+    const next = latestSource();
+    expect(next.readSpan).not.toBe(first.readSpan);
+    expect(deliveredBytes(await read(next, PAGE_SHA))).toEqual(
+      FIRST_PAGE_BYTES,
+    );
+    expect(readsB.map((r) => r.sha256)).toEqual([PAGE_SHA]);
+    expect(readsA).toHaveLength(1);
+  });
+
+  it("shows no frame for content that is unavailable after an authority change, whatever was shown before", async () => {
+    await mountPage(confirmedHead({ "index.html": PAGE_SHA }, 1), {});
+    act(() => {
+      rig.lane.upsert([pageEntry(null, {})]);
+    });
+    expect(screen.queryByTestId("sandbox-frame")).not.toBeNull();
+
+    act(() => {
+      rig.lane.changeAuthorityEpoch("epoch-2");
+    });
+
+    expect(
+      await screen.findByText("Its content can't be shown here yet."),
+    ).toBeTruthy();
+    expect(screen.queryByTestId("sandbox-frame")).toBeNull();
+  });
+
+  it("splits a file-layout artifact under a folder-layout parent into its folder and its file", async () => {
+    payloads.set(SHA_B, new TextEncoder().encode("console.log(1)"));
+    rig.lane.upsert([
+      placed(
+        {
+          id: "plan",
+          kind: "spec",
+          folderName: "plan",
+          layout: "folder",
+          relativePath: null,
+          parentId: null,
+        },
+        null,
+      ),
+      pageEntry(confirmedHead({ "page.html": PAGE_SHA, "app.js": SHA_B }, 1), {
+        layout: "file",
+        relativePath: "pages/page.html",
+        parentId: "plan",
+      }),
+    ]);
+    mountTile(NODE);
+    await screen.findByTestId("sandbox-frame");
+    const source = latestSource();
+
+    expect([source.treePath, source.entryPath]).toEqual([
+      "plan/pages",
+      "page.html",
+    ]);
+    const server = serverOf(source);
+    const page = await server.serve(requestOf("plan/pages/page.html"));
+    const script = await server.serve(requestOf("plan/pages/app.js"));
+    expect(textOf(page)).toContain(PAGE_MARKER);
+    expect(textOf(script)).toBe("console.log(1)");
+    expect(sessionReads.map((r) => r.sha256).sort()).toEqual(
+      [PAGE_SHA, SHA_B].sort(),
+    );
+    expect(rig.questions.requests("resolvePaths")).toEqual([]);
+  });
+
+  it("mounts a file-layout page at the root with an empty tree path", async () => {
+    const source = await mountPage(
+      confirmedHead({ "page.html": PAGE_SHA }, 1),
+      { layout: "file", relativePath: "page.html" },
+    );
+
+    expect([source.treePath, source.entryPath]).toEqual(["", "page.html"]);
+  });
+
+  it("mounts a folder-layout page under its parent at the parent's folder and the artifact's own", async () => {
+    rig.lane.upsert([
+      placed(
+        {
+          id: "plan",
+          kind: "spec",
+          folderName: "plan",
+          layout: "folder",
+          relativePath: null,
+          parentId: null,
+        },
+        null,
+      ),
+      pageEntry(confirmedHead({ "index.html": PAGE_SHA }, 1), {
+        parentId: "plan",
+      }),
+    ]);
+    mountTile(NODE);
+    await screen.findByTestId("sandbox-frame");
+
+    expect([latestSource().treePath, latestSource().entryPath]).toEqual([
+      "plan/report",
+      "index.html",
+    ]);
+  });
+
+  it("reads a captured version through the tile's own host, mounted at the row's folder, with no outside lookup", async () => {
+    rig.lane.upsert([
+      pageEntry(confirmedHead({ "index.html": PAGE_SHA }, 1), {}),
+    ]);
+    mountTile({
+      ...NODE,
+      htmlVersion: {
+        manifest: {
+          files: {
+            "index.html": {
+              sha256: SHA_C,
+              byteLength: PAGE_BYTES.length,
+              mediaType: "text/html",
+            },
+          },
+          capturedAt: 5,
+        },
+        entryPath: "index.html",
+      },
+    });
+    await screen.findByTestId("sandbox-frame");
+    const source = latestSource();
+
+    expect(source.manifest.files["index.html"]?.sha256).toBe(SHA_C);
+    expect([source.treePath, source.entryPath]).toEqual([
+      "report",
+      "index.html",
+    ]);
+    expect(await read(source, SHA_C)).toEqual({ unavailable: "missing" });
+    const outside = await serverOf(source).serve(
+      requestOf("report/outside.bin"),
+    );
+    expect(outside.kind).toBe("unavailable");
+    expect(mocks.tabHostReads).toHaveLength(1);
+    expect(sessionReads).toEqual([]);
+    expect(rig.questions.requests("resolvePaths")).toEqual([]);
+  });
+
+  it("reads a confirmed file through the session's requester and shows it", async () => {
+    rig.lane.upsert([notesEntry(textObject())]);
+    mountTile(FILE_NODE);
+
+    expect(await screen.findByText(/hello file/)).toBeTruthy();
+    expect(sessionReads.map((r) => r.sha256)).toEqual([FILE_SHA]);
+    expect(mocks.tabHostReads).toEqual([]);
+  });
+
+  it("says a local file with missing bytes can't load, through the session's requester", async () => {
+    refused.set(FILE_SHA, "missing");
+    rig.lane.upsert([notesEntry(null)]);
+    rig.lane.setLocalContent("doc", {
+      refs: "object",
+      object: objectRef(FILE_SHA, "text/plain", "unknown"),
+    });
+    mountTile(FILE_NODE);
+
+    expect(await screen.findByText("Couldn't load this file.")).toBeTruthy();
+    expect(screen.queryByText("Artifact unavailable.")).toBeNull();
+    expect(sessionReads.length).toBeGreaterThan(0);
+    expect(mocks.tabHostReads).toEqual([]);
+  });
+
+  it("reads a file again when the authority changes with the same object", async () => {
+    rig.lane.upsert([notesEntry(textObject())]);
+    mountTile(FILE_NODE);
+    await screen.findByText(/hello file/);
+    expect(sessionReads.filter((r) => r.sha256 === FILE_SHA)).toHaveLength(1);
+
+    act(() => {
+      rig.lane.changeAuthorityEpoch("epoch-2");
+    });
+
+    await waitFor(() =>
+      expect(sessionReads.filter((r) => r.sha256 === FILE_SHA)).toHaveLength(2),
+    );
+    expect(await screen.findByText(/hello file/)).toBeTruthy();
+  });
+
+  describe("own bytes at delivery", () => {
+    it.each([
+      [
+        "the authority epoch changes with the same head",
+        () => rig.lane.changeAuthorityEpoch("epoch-2"),
+      ],
+      ["the artifact is removed", () => rig.lane.remove([markerOf("page")])],
+      [
+        "the pin answers a head that no longer names the object",
+        () =>
+          rig.lane.upsert([
+            pageEntry(confirmedHead({ "index.html": SHA_B }, 2), {}),
+          ]),
+      ],
+    ] as const)(
+      "serves a warmed page no more once %s",
+      async (_name, retire) => {
+        const source = await mountPage(
+          confirmedHead({ "index.html": PAGE_SHA }, 1),
+          {},
+        );
+        const server = serverOf(source);
+        const warmed = await server.serve(entryRequestOf(source));
+        expect(textOf(warmed)).toContain(PAGE_MARKER);
+
+        act(() => {
+          retire();
+        });
+
+        expect(
+          textOf(await server.serve(entryRequestOf(source))),
+        ).not.toContain(PAGE_MARKER);
+      },
+    );
+
+    it("tells the hand-off the reply is no longer current once the authority retires", async () => {
+      const source = await mountPage(
+        confirmedHead({ "index.html": PAGE_SHA }, 1),
+        {},
+      );
+      const reply = await serverOf(source).serve(entryRequestOf(source));
+      expect(textOf(reply)).toContain(PAGE_MARKER);
+      expect(reply.isCurrent?.()).toBe(true);
+
+      act(() => {
+        rig.lane.changeAuthorityEpoch("epoch-2");
+      });
+
+      expect(reply.isCurrent?.()).toBe(false);
+    });
+
+    it("attaches no check to an own file read through a reader with no fence", async () => {
+      const server = new ArtifactServer({
+        treePath: "report",
+        manifest: {
+          files: {
+            "index.html": {
+              sha256: PAGE_SHA,
+              byteLength: PAGE_BYTES.length,
+              mediaType: "text/html",
+            },
+          },
+        },
+        readSpan: (_sha256, offset, length) =>
+          Promise.resolve({
+            bytes: PAGE_BYTES.slice(offset, offset + length),
+            totalBytes: PAGE_BYTES.length,
+            mediaType: "text/html",
+          }),
+        document: DOCUMENT_OPTIONS,
+      });
+
+      const reply = await server.serve(requestOf("report/index.html"));
+
+      expect(textOf(reply)).toContain(PAGE_MARKER);
+      expect(reply.isCurrent).toBeUndefined();
+    });
   });
 });

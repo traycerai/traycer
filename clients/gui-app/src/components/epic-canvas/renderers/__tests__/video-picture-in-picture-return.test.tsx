@@ -176,6 +176,7 @@ function videoTileElement(props: VideoTileProps) {
             }}
             kind="video"
             readSpan={() => Promise.reject(new Error("streams from the URL"))}
+            readScope={null}
           />
         ))}
       </TileMinimapContext>

@@ -6,13 +6,28 @@ import { FileArtifactViewer } from "./file-artifact-viewer";
 import { CanvasSelectionProvider } from "@/components/canvas-artifact/canvas-selection-provider";
 import { useEpicViewTabId } from "@/components/epic-canvas/view-tab-context";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
-import type { ArtifactProjection } from "@/stores/epics/open-epic/types";
+import type {
+  ArtifactProjection,
+  ArtifactsSlice,
+} from "@/stores/epics/open-epic/types";
 import { CanvasArtifactSurface } from "@/components/canvas-artifact/canvas-artifact-surface";
 import { HtmlArtifactDownloadMenuItem } from "@/components/html-artifact/html-artifact-download-button";
 import { HtmlArtifactVersionPicker } from "@/components/html-artifact/html-artifact-version-picker";
 import { FileArtifactVersionPicker } from "./file-artifact-version-picker";
-import { useEpicHtmlArtifactVersion } from "@/hooks/epic/use-epic-html-artifact-version";
-import { useEpicFileArtifactVersion } from "@/hooks/epic/use-epic-file-artifact-version";
+import {
+  projectedHtmlArtifactSelection,
+  useEpicHtmlArtifactVersion,
+  type HtmlArtifactVersionState,
+} from "@/hooks/epic/use-epic-html-artifact-version";
+import {
+  useEpicFileArtifactVersion,
+  type FileArtifactVersionState,
+} from "@/hooks/epic/use-epic-file-artifact-version";
+import {
+  useIndexArtifactContent,
+  type IndexArtifactContent,
+  type IndexShownContent,
+} from "@/hooks/epic/use-index-artifact-content";
 import { HtmlArtifactFrame } from "@/components/html-artifact/html-artifact-frame";
 import {
   HtmlArtifactCommentSurface,
@@ -22,7 +37,13 @@ import { HtmlArtifactLinks } from "@/components/html-artifact/html-artifact-link
 import { isMobileApp } from "@/lib/mobile-app";
 import { resolveDesktopPlatform } from "@/lib/windows/desktop-capabilities";
 import { useRunnerHostOrNull } from "@/providers/use-runner-host";
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
+import type {
+  EpicIndexLocalHead,
+  EpicIndexLocalObjectRef,
+  EpicIndexPinnedRow,
+} from "@traycer/protocol/host/epic/index-subscribe";
+import type { ArtifactHead } from "@traycer/protocol/persistence/epic/artifacts";
 import type { SandboxSource } from "@/components/sandbox/sandbox-frame";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import { useEpicStore } from "@/hooks/use-epic-store";
@@ -35,13 +56,60 @@ import {
   artifactFileName,
   artifactSourcePathsFor,
 } from "@/lib/artifacts/artifact-object-paths";
+import {
+  indexArtifactOwnSegment,
+  indexArtifactSourcePaths,
+} from "@/lib/artifacts/index-artifact-paths";
 import { useStableOutsideReferenceResolver } from "@/lib/artifacts/use-stable-outside-reference-resolver";
+import type {
+  ArtifactManifest,
+  ArtifactReadSpan,
+} from "@/lib/sandbox/artifact-serving";
 import { createHostObjectReader } from "@/lib/sandbox/artifact-serving/host-object-reader";
+import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
 import type { EpicArtifactRef } from "@/stores/epics/canvas/types";
+
+type ArtifactSource = Extract<SandboxSource, { kind: "artifact" }>;
+
+/** A head a content pin answers: `confirmed`, or `local`. */
+type ShownHead = ArtifactHead | EpicIndexLocalHead;
 
 const noop = (): void => undefined;
 
+/** An indexed task's outside references resolve on the lane, never here. */
+const NO_PROJECTED_ARTIFACTS: ArtifactsSlice = { byId: {}, allIds: [] };
+
 export function ObjectArtifactTile(props: {
+  readonly node: EpicArtifactRef;
+  readonly epicId: string;
+}) {
+  const indexed = useArtifactIndexSession() !== null;
+  if (indexed && props.node.type === "html")
+    return <IndexedHtmlTile node={props.node} epicId={props.epicId} />;
+  if (indexed && props.node.type === "file")
+    return <IndexedFileTile node={props.node} epicId={props.epicId} />;
+  return (
+    <ProjectedObjectArtifactTile node={props.node} epicId={props.epicId} />
+  );
+}
+
+/** Reads through the tile's own host, as captured versions are read. */
+function useTabHostReadSpan(epicId: string): ArtifactReadSpan {
+  const client = useTabHostClient();
+  return useMemo(
+    () =>
+      createHostObjectReader({
+        epicId,
+        request: (method, params, signal) =>
+          client === null
+            ? Promise.resolve({ kind: "unavailable", reason: "missing" })
+            : client.requestWithSignal(method, params, signal),
+      }),
+    [client, epicId],
+  );
+}
+
+function ProjectedObjectArtifactTile(props: {
   readonly node: EpicArtifactRef;
   readonly epicId: string;
 }) {
@@ -54,12 +122,14 @@ export function ObjectArtifactTile(props: {
   const version = useEpicHtmlArtifactVersion({
     epicId: props.epicId,
     node: props.node,
-    artifact,
+    html: artifact?.kind === "html",
+    live: projectedHtmlArtifactSelection(artifact),
   });
   const fileVersion = useEpicFileArtifactVersion({
     epicId: props.epicId,
     node: props.node,
-    artifact,
+    file: artifact?.kind === "file",
+    live: projectedFileObject(artifact),
   });
   const commentScope = usePresentationCommentScope(
     props.epicId,
@@ -75,18 +145,7 @@ export function ObjectArtifactTile(props: {
   // canvas tile leases through its surface; a presentation needs only its comment room.
   useEpicArtifactBodyLease(artifact?.kind === "html" ? artifact.id : null);
   const artifacts = useEpicStore((state) => state.artifacts);
-  const client = useTabHostClient();
-  const readSpan = useMemo(
-    () =>
-      createHostObjectReader({
-        epicId: props.epicId,
-        request: (method, params, signal) =>
-          client === null
-            ? Promise.resolve({ kind: "unavailable", reason: "missing" })
-            : client.requestWithSignal(method, params, signal),
-      }),
-    [client, props.epicId],
-  );
+  const readSpan = useTabHostReadSpan(props.epicId);
   const latest = version.selectedVersion === null;
   const resolveOutsideReference = useStableOutsideReferenceResolver(
     artifacts,
@@ -114,10 +173,7 @@ export function ObjectArtifactTile(props: {
     version.manifest,
     version.entryPath,
   ]);
-  if (artifact === null)
-    return (
-      <div className="p-4 text-muted-foreground">Artifact unavailable.</div>
-    );
+  if (artifact === null) return <ArtifactUnavailable />;
   if (artifact.kind === "file" && fileVersion.object !== null) {
     return (
       <PresentationCommentContext value={commentScope}>
@@ -128,6 +184,7 @@ export function ObjectArtifactTile(props: {
           name={artifactFileName(artifact)}
           object={fileVersion.object}
           readSpan={readSpan}
+          readScope={null}
           toolbarControls={<FileArtifactVersionPicker version={fileVersion} />}
         />
       </PresentationCommentContext>
@@ -150,59 +207,382 @@ export function ObjectArtifactTile(props: {
       />
     );
   }
-  if (source?.kind === "artifact") {
-    const toolbarControls = <HtmlArtifactVersionPicker version={version} />;
-    const menuItems = (
-      <HtmlArtifactDownloadMenuItem
+  if (source?.kind === "artifact")
+    return (
+      <HtmlTileBody
+        node={props.node}
+        epicId={props.epicId}
         source={source}
         title={artifact.title}
-        hostId={hostId}
+        version={version}
       />
     );
-    // Comments anchor to the live page: an older version is read-only here.
-    // Its links still open what they name in the tree as it is now.
-    if (viewTabId === null || !latest)
-      return (
-        <HtmlArtifactLinks epicId={props.epicId} viewTabId={viewTabId}>
-          <HtmlArtifactFrame
-            key={artifact.id}
-            source={source}
-            title={artifact.title}
-            toolbarControls={
-              <>
-                {toolbarControls}
-                <HtmlArtifactOlderVersionComments viewTabId={viewTabId} />
-              </>
-            }
-            menuItems={menuItems}
-          />
-        </HtmlArtifactLinks>
-      );
+  return <ArtifactMetadata artifact={artifact} />;
+}
+
+function projectedFileObject(
+  artifact: ArtifactProjection | null,
+): EpicIndexLocalObjectRef | null {
+  return artifact?.kind === "file" ? (artifact.object ?? null) : null;
+}
+
+/** A served html artifact, with its versions, links and comments. */
+function HtmlTileBody(props: {
+  readonly node: EpicArtifactRef;
+  readonly epicId: string;
+  readonly source: ArtifactSource;
+  readonly title: string;
+  readonly version: HtmlArtifactVersionState;
+}) {
+  const { node, epicId, source, title, version } = props;
+  const hostId = useTabHostId();
+  const viewTabId = useEpicViewTabId();
+  const toolbarControls = <HtmlArtifactVersionPicker version={version} />;
+  const menuItems = (
+    <HtmlArtifactDownloadMenuItem
+      source={source}
+      title={title}
+      hostId={hostId}
+    />
+  );
+  // Comments anchor to the live page: an older version is read-only here.
+  // Its links still open what they name in the tree as it is now.
+  if (viewTabId === null || version.selectedVersion !== null)
     return (
-      <HtmlArtifactLinks epicId={props.epicId} viewTabId={viewTabId}>
-        <HtmlArtifactCommentSurface
-          draftOwner={props.node.instanceId}
-          key={artifact.id}
-          epicId={props.epicId}
-          artifactId={artifact.id}
-          artifactTitle={artifact.title}
-          hostId={hostId}
-          viewTabId={viewTabId}
+      <HtmlArtifactLinks epicId={epicId} viewTabId={viewTabId}>
+        <HtmlArtifactFrame
+          key={node.id}
           source={source}
-          caption={null}
-          height={null}
-          className="h-full w-full"
-          onSize={noop}
-          onStatus={noop}
-          toolbarControls={toolbarControls}
+          title={title}
+          toolbarControls={
+            <>
+              {toolbarControls}
+              <HtmlArtifactOlderVersionComments viewTabId={viewTabId} />
+            </>
+          }
           menuItems={menuItems}
-          raiseToComment={false}
-          commentable
         />
       </HtmlArtifactLinks>
     );
-  }
-  return <ArtifactMetadata artifact={artifact} />;
+  return (
+    <HtmlArtifactLinks epicId={epicId} viewTabId={viewTabId}>
+      <HtmlArtifactCommentSurface
+        draftOwner={node.instanceId}
+        key={node.id}
+        epicId={epicId}
+        artifactId={node.id}
+        artifactTitle={title}
+        hostId={hostId}
+        viewTabId={viewTabId}
+        source={source}
+        caption={null}
+        height={null}
+        className="h-full w-full"
+        onSize={noop}
+        onStatus={noop}
+        toolbarControls={toolbarControls}
+        menuItems={menuItems}
+        raiseToComment={false}
+        commentable
+      />
+    </HtmlArtifactLinks>
+  );
+}
+
+/**
+ * The manifest of `head` as a page serves it, kept across answers that name
+ * the same files: an answer that only restates them (`confirmed` after
+ * `local`, a later capture time) reloads nothing.
+ */
+function useServedManifest(head: ShownHead | null): ArtifactManifest | null {
+  const fresh = useMemo(
+    () =>
+      head === null
+        ? null
+        : {
+            files: Object.fromEntries(
+              Object.entries(head.files).map(
+                ([path, { sha256, byteLength, mediaType }]) => [
+                  path,
+                  { sha256, byteLength, mediaType },
+                ],
+              ),
+            ),
+          },
+    [head],
+  );
+  const [kept, setKept] = useState(fresh);
+  const same =
+    kept === fresh ||
+    (kept !== null && fresh !== null && sameServedFiles(kept, fresh));
+  if (!same) setKept(fresh);
+  return same ? kept : fresh;
+}
+
+function sameServedFiles(a: ArtifactManifest, b: ArtifactManifest): boolean {
+  const paths = Object.keys(a.files);
+  if (paths.length !== Object.keys(b.files).length) return false;
+  return paths.every((path) => {
+    if (!Object.hasOwn(b.files, path)) return false;
+    const before = a.files[path];
+    const after = b.files[path];
+    return (
+      before.sha256 === after.sha256 &&
+      before.byteLength === after.byteLength &&
+      before.mediaType === after.mediaType
+    );
+  });
+}
+
+/** The current row of `content`, where the pin has answered with one. */
+function rowOf(
+  content: IndexArtifactContent | null,
+): EpicIndexPinnedRow | null {
+  return content?.state === "shown" || content?.state === "unavailable"
+    ? content.row
+    : null;
+}
+
+/** The head a shown answer carries. */
+function shownHeadOf(content: IndexArtifactContent | null): ShownHead | null {
+  return content?.state === "shown" &&
+    content.shown.content.refs.refs === "head"
+    ? content.shown.content.refs.head
+    : null;
+}
+
+/** What a served page needs from one shown answer, kept while it holds. */
+interface ServedHead {
+  readonly manifest: ArtifactManifest;
+  readonly treePath: string;
+  readonly entryPath: string;
+  readonly readSpan: ArtifactReadSpan;
+}
+
+/**
+ * The shown answer's head, mounted where its own row places it and read
+ * through its reader.
+ */
+function useServedHead(
+  content: IndexArtifactContent | null,
+  head: ShownHead | null,
+): ServedHead | null {
+  const manifest = useServedManifest(head);
+  const shown = content?.state === "shown" ? content.shown : null;
+  const paths = shown === null ? null : indexArtifactSourcePaths(shown.row);
+  const treePath = paths?.treePath ?? null;
+  const entryPath = paths?.entryPath ?? null;
+  const readSpan = shown?.reader.readSpan ?? null;
+  return useMemo(
+    () =>
+      manifest === null ||
+      treePath === null ||
+      entryPath === null ||
+      readSpan === null
+        ? null
+        : { manifest, treePath, entryPath, readSpan },
+    [manifest, treePath, entryPath, readSpan],
+  );
+}
+
+/**
+ * An html artifact on a task read through the index lane: its head, mount
+ * folder and entry page from one content pin answer, read through the task
+ * session's requester. A captured version keeps its own manifest and entry
+ * page, read through the tile's host with no outside lookup.
+ */
+function IndexedHtmlTile(props: {
+  readonly node: EpicArtifactRef;
+  readonly epicId: string;
+}) {
+  const { node, epicId } = props;
+  useEpicArtifactBodyLease(node.id);
+  const content = useIndexArtifactContent(node.id);
+  const head = shownHeadOf(content);
+  const served = useServedHead(content, head);
+  const capturedAt = head?.capturedAt ?? null;
+  const live = useMemo(
+    () =>
+      served === null || capturedAt === null
+        ? null
+        : {
+            manifest: { files: served.manifest.files, capturedAt },
+            entryPath: served.entryPath,
+          },
+    [served, capturedAt],
+  );
+  const version = useEpicHtmlArtifactVersion({
+    epicId,
+    node,
+    html: true,
+    live,
+  });
+  const selected = version.selectedVersion;
+  const resolveOutsideReference = useStableOutsideReferenceResolver(
+    NO_PROJECTED_ARTIFACTS,
+    epicId,
+    selected === null,
+  );
+  const tabReadSpan = useTabHostReadSpan(epicId);
+  const row = rowOf(content);
+  const capturedTreePath =
+    row === null ? null : (indexArtifactSourcePaths(row)?.treePath ?? null);
+  const captured = useMemo(
+    (): ServedHead | null =>
+      selected === null || capturedTreePath === null
+        ? null
+        : {
+            manifest: selected.manifest,
+            treePath: capturedTreePath,
+            entryPath: selected.entryPath,
+            readSpan: tabReadSpan,
+          },
+    [selected, capturedTreePath, tabReadSpan],
+  );
+  const chosen = selected === null ? served : captured;
+  const source = useMemo(
+    (): ArtifactSource | null =>
+      chosen === null
+        ? null
+        : {
+            kind: "artifact",
+            artifactId: node.id,
+            ...chosen,
+            resolveOutsideReference,
+          },
+    [chosen, node.id, resolveOutsideReference],
+  );
+  if (content?.state === "closed") return <ArtifactUnavailable />;
+  if (source === null || row === null)
+    return <IndexedContentAbsent row={row} />;
+  return (
+    <HtmlTileBody
+      node={node}
+      epicId={epicId}
+      source={source}
+      title={row.artifact.title}
+      version={version}
+    />
+  );
+}
+
+/**
+ * A file artifact on a task read through the index lane: its object from one
+ * content pin answer, read through the task session's requester. A captured
+ * version is read through the tile's host.
+ */
+function IndexedFileTile(props: {
+  readonly node: EpicArtifactRef;
+  readonly epicId: string;
+}) {
+  const { node, epicId } = props;
+  const tabHostId = useTabHostId();
+  const viewTabId = useEpicViewTabId();
+  const content = useIndexArtifactContent(node.id);
+  const shown = content?.state === "shown" ? content.shown : null;
+  const fileVersion = useEpicFileArtifactVersion({
+    epicId,
+    node,
+    file: true,
+    live: shownObjectOf(shown),
+  });
+  const commentScope = usePresentationCommentScope(
+    epicId,
+    node,
+    viewTabId,
+    fileVersion,
+  );
+  const tabReadSpan = useTabHostReadSpan(epicId);
+  const row = rowOf(content);
+  const viewed = viewedFile(fileVersion, shown, {
+    hostId: tabHostId,
+    readSpan: tabReadSpan,
+  });
+  if (content?.state === "closed") return <ArtifactUnavailable />;
+  if (viewed === null || row === null)
+    return <IndexedContentAbsent row={row} />;
+  return (
+    <PresentationCommentContext value={commentScope}>
+      <FileArtifactViewer
+        key={`${node.id}:${viewed.readScope ?? ""}:${viewed.object.sha256}`}
+        epicId={epicId}
+        hostId={viewed.hostId}
+        name={indexArtifactOwnSegment(row.artifact)}
+        object={viewed.object}
+        readSpan={viewed.readSpan}
+        readScope={viewed.readScope}
+        toolbarControls={<FileArtifactVersionPicker version={fileVersion} />}
+      />
+    </PresentationCommentContext>
+  );
+}
+
+function shownObjectOf(
+  shown: IndexShownContent | null,
+): EpicIndexLocalObjectRef | null {
+  return shown?.content.refs.refs === "object"
+    ? shown.content.refs.object
+    : null;
+}
+
+/**
+ * The object a file tile shows and how it is read: a captured version
+ * through the tile's host, else the shown object through its pin's reader.
+ */
+function viewedFile(
+  fileVersion: FileArtifactVersionState,
+  shown: IndexShownContent | null,
+  tabHost: { readonly hostId: string; readonly readSpan: ArtifactReadSpan },
+): {
+  readonly object: EpicIndexLocalObjectRef;
+  readonly hostId: string;
+  readonly readSpan: ArtifactReadSpan;
+  readonly readScope: string | null;
+} | null {
+  if (fileVersion.selectedVersion !== null)
+    return fileVersion.object === null
+      ? null
+      : { object: fileVersion.object, ...tabHost, readScope: null };
+  const object = shownObjectOf(shown);
+  if (shown === null || object === null) return null;
+  const { reader } = shown;
+  return {
+    object,
+    hostId: reader.hostId,
+    readSpan: reader.readSpan,
+    readScope: reader.scope,
+  };
+}
+
+function ArtifactUnavailable() {
+  return <div className="p-4 text-muted-foreground">Artifact unavailable.</div>;
+}
+
+/**
+ * An indexed artifact with nothing to show yet: waiting for its pin's
+ * answer, or, once answered, naming it and saying its content cannot be
+ * shown here yet.
+ */
+function IndexedContentAbsent(props: {
+  readonly row: EpicIndexPinnedRow | null;
+}) {
+  if (props.row === null)
+    return (
+      <div role="status" className="p-4 text-muted-foreground">
+        Loading…
+      </div>
+    );
+  const { artifact } = props.row;
+  return (
+    <div role="status" className="flex min-w-0 flex-col gap-2 p-4">
+      <div className="truncate">
+        {artifact.title || EPIC_NODE_LABELS[artifact.kind]}
+      </div>
+      <div className="text-sm text-muted-foreground">
+        Its content can't be shown here yet.
+      </div>
+    </div>
+  );
 }
 
 function ArtifactMetadata({

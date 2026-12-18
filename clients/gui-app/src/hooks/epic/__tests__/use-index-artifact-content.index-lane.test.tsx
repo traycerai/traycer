@@ -1,0 +1,207 @@
+/**
+ * A pinned artifact's content, read through the index lane: one reader serves
+ * the answers of one authority, and the pair shown under an earlier one is
+ * never carried to the next.
+ */
+import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
+import type { ReactNode } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import type { FakeIndexEntry } from "@traycer-clients/shared/epic-lanes/__testing__/fake-epic-index-lane";
+import { entryOf } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
+import { useIndexArtifactContent } from "@/hooks/epic/use-index-artifact-content";
+import {
+  createIndexLaneRig,
+  disposeIndexLaneRig,
+  type IndexLaneRig,
+} from "@/lib/host/test-support/index-lane-session-rig";
+import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
+import { readArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
+import { setTestEpicSessionHostClientResolver } from "@/lib/registries/test-support/epic-session-controller-test-support";
+import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
+
+const EPIC_ID = "epic-content-hook";
+const SHA = "a".repeat(64);
+
+const mocks = vi.hoisted(() => ({
+  client: null as HostClient<import("@/lib/host").HostRpcRegistry> | null,
+}));
+
+vi.mock("@/lib/host", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/host")>()),
+  useHostBinding: () => null,
+  useAuthService: () => ({
+    revalidateCurrentContext: () => Promise.resolve({ kind: "valid" as const }),
+  }),
+}));
+vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
+  useHostClientForHostId: () => mocks.client,
+}));
+vi.mock("@/lib/host/use-durable-stream-transport", async () => {
+  const { fakeDurableStreamTransports } =
+    await import("@/lib/host/test-support/fake-durable-stream-transport");
+  return {
+    useDurableStreamTransportFactory: () =>
+      fakeDurableStreamTransports().opener,
+  };
+});
+vi.mock("@/hooks/host/use-effective-host-id", async () => {
+  const { mockLocalHostEntry } =
+    await import("@traycer-clients/shared/host-client/mock/mock-host-directory");
+  return {
+    useEffectiveHostId: () => mockLocalHostEntry.hostId,
+    useDerivedEffectiveHostId: () => mockLocalHostEntry.hostId,
+  };
+});
+
+let rig: IndexLaneRig;
+
+function WhenSessionOpen(props: { readonly children: ReactNode }): ReactNode {
+  return useMaybeOpenEpicHandle() === null ? null : props.children;
+}
+
+function headEntry(content: FakeIndexEntry["content"]): FakeIndexEntry {
+  const base = entryOf("page", { kind: "html" });
+  return { artifact: { ...base.artifact, layout: "folder" }, content };
+}
+
+const HEAD = {
+  refs: "head" as const,
+  head: {
+    files: {
+      "index.html": {
+        sha256: SHA,
+        byteLength: 10,
+        mediaType: "text/html",
+        status: "published" as const,
+      },
+    },
+    capturedAt: 1,
+  },
+};
+
+function pinnedCoverage(): string | null {
+  const session = getEpicSessionController().readArtifactIndexSession(EPIC_ID);
+  if (session === null) throw new Error("No index session.");
+  const view = readArtifactPin(session, "page", "content");
+  return view.state === "live" ? (view.content?.coverage ?? null) : null;
+}
+
+function mountHook() {
+  return renderHook(() => useIndexArtifactContent("page"), {
+    wrapper: (props) => (
+      <rig.Wrapper>
+        <WhenSessionOpen>{props.children}</WhenSessionOpen>
+      </rig.Wrapper>
+    ),
+  });
+}
+
+describe("useIndexArtifactContent on the index lane", () => {
+  beforeEach(() => {
+    rig = createIndexLaneRig({
+      epicId: EPIC_ID,
+      tabId: "tab-hook",
+      lane: true,
+    });
+    mocks.client = rig.questions.hostClient;
+    setTestEpicSessionHostClientResolver(() => mocks.client);
+  });
+
+  afterEach(() => {
+    cleanup();
+    disposeIndexLaneRig();
+    mocks.client = null;
+  });
+
+  it("hands out one reader through confirmed, local and unavailable answers of one authority", async () => {
+    rig.lane.upsert([headEntry(HEAD)]);
+    const view = mountHook();
+    await waitFor(() => expect(view.result.current?.state).toBe("shown"));
+    const shown = view.result.current;
+    if (shown?.state !== "shown") throw new Error("not shown");
+
+    act(() => {
+      rig.lane.setLocalContent("page", {
+        refs: "head",
+        head: {
+          files: {
+            "index.html": {
+              ...HEAD.head.files["index.html"],
+              status: "unknown",
+            },
+          },
+          capturedAt: null,
+        },
+      });
+    });
+    const local = view.result.current;
+    if (local?.state !== "shown") throw new Error(`state ${local?.state}`);
+    expect(local.shown.content.coverage).toBe("local");
+    // The local answer still wins over confirmed content that has no
+    // references; dropping it leaves the answer without any.
+    act(() => {
+      rig.lane.upsert([headEntry(null)]);
+    });
+    act(() => {
+      rig.lane.setLocalContent("page", null);
+    });
+    expect(pinnedCoverage()).toBe("unavailable");
+
+    const now = view.result.current;
+    if (now?.state !== "shown") throw new Error(`state ${now?.state}`);
+    expect(now.shown.reader).toBe(shown.shown.reader);
+    expect(now.shown.content).toBe(local.shown.content);
+  });
+
+  it("shows nothing when the pin retains newer content than the one last drawn and its answer has no references", async () => {
+    const NEWER = {
+      refs: "head" as const,
+      head: {
+        files: {
+          "index.html": {
+            ...HEAD.head.files["index.html"],
+            sha256: "b".repeat(64),
+          },
+        },
+        capturedAt: 2,
+      },
+    };
+    rig.lane.upsert([headEntry(HEAD)]);
+    const view = mountHook();
+    await waitFor(() => expect(view.result.current?.state).toBe("shown"));
+
+    // One render sees both answers: the newer content is retained, never drawn.
+    act(() => {
+      rig.lane.upsert([headEntry(NEWER)]);
+      rig.lane.upsert([headEntry(null)]);
+    });
+
+    expect(pinnedCoverage()).toBe("unavailable");
+    expect(view.result.current?.state).toBe("unavailable");
+  });
+
+  it("names the content unavailable, under a new reader scope, once the authority changes after an answer without references", async () => {
+    rig.lane.upsert([headEntry(HEAD)]);
+    const view = mountHook();
+    await waitFor(() => expect(view.result.current?.state).toBe("shown"));
+    const before = view.result.current;
+    if (before?.state !== "shown") throw new Error("not shown");
+    act(() => {
+      rig.lane.upsert([headEntry(null)]);
+    });
+    expect(view.result.current?.state).toBe("shown");
+
+    act(() => {
+      rig.lane.changeAuthorityEpoch("epoch-2");
+    });
+
+    expect(view.result.current?.state).toBe("unavailable");
+    act(() => {
+      rig.lane.upsert([headEntry(HEAD)]);
+    });
+    const after = view.result.current;
+    if (after?.state !== "shown") throw new Error(`state ${after?.state}`);
+    expect(after.shown.reader.scope).not.toBe(before.shown.reader.scope);
+  });
+});

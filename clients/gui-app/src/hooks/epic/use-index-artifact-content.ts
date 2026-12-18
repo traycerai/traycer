@@ -1,0 +1,345 @@
+/**
+ * A pinned artifact's content, for a viewer on a task read through the index
+ * lane: the row and the references of one content pin answer, and a byte
+ * reader bound to the requester and authority they were answered under.
+ *
+ * - An answer with references (`confirmed` or `local`, drawn alike) is shown
+ *   with its own row, which says where the content sits.
+ * - An answer without them keeps the pair shown last, its row with it, while
+ *   the pin still retains exactly that content: a later answer is never
+ *   paired with earlier references. A viewer that showed nothing says the
+ *   content is unavailable.
+ * - `deleted` and `unknownId` close it; a pin not answered yet waits.
+ *
+ * A read is sent only while the requester, the session and its authority
+ * epoch are the ones the reader was made for, and the pin's own answer names
+ * the object; while the pin waits, the read waits for its answer. A reply
+ * is dropped, whatever bytes it carries, once any of them moves or the pin
+ * names the object no longer. The reader is fenced
+ * (`fenceArtifactReadSpan`), so a server keeping its bytes serves them under
+ * the same check up to the hand-off. A new requester or authority makes a
+ * new reader, under a new `scope`, so nothing read under the old one is
+ * reused.
+ */
+import {
+  useLayoutEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+} from "react";
+import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
+import type { EpicReadArtifactObjectResponse } from "@traycer/protocol/host/epic/artifact-objects";
+import type {
+  EpicIndexContent,
+  EpicIndexPinnedRow,
+} from "@traycer/protocol/host/epic/index-subscribe";
+import type { HostRpcRegistry } from "@traycer/protocol/host/registry";
+import { useIndexArtifactPathSource } from "@/hooks/epic/use-index-artifact-path-source";
+import {
+  readHostReadiness,
+  useReactiveHostReadiness,
+} from "@/hooks/host/use-reactive-host-readiness";
+import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
+import {
+  fenceArtifactReadSpan,
+  type ArtifactReadSpan,
+} from "@/lib/sandbox/artifact-serving/artifact-server";
+import { createHostObjectReader } from "@/lib/sandbox/artifact-serving/host-object-reader";
+import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
+import type { IndexPinContentWithRefs } from "@/stores/epics/artifact-index/artifact-index-store";
+import {
+  readArtifactPin,
+  useArtifactPinOn,
+  type ArtifactPinView,
+} from "@/stores/epics/artifact-index/use-artifact-pin";
+
+/** Reads a pinned artifact's objects from the serving computer. */
+export interface IndexContentReader {
+  /**
+   * Names the requester and authority the reads are made under. Key what
+   * keeps read bytes by it.
+   */
+  readonly scope: string;
+  /** The serving computer the reads go to. */
+  readonly hostId: string;
+  readonly readSpan: ArtifactReadSpan;
+}
+
+/** References with the row they were answered with, and how to read them. */
+export interface IndexShownContent {
+  /** Where the content sits: the row of the answer that carried it. */
+  readonly row: EpicIndexPinnedRow;
+  readonly content: IndexPinContentWithRefs;
+  readonly reader: IndexContentReader;
+}
+
+export type IndexArtifactContent =
+  | { readonly state: "waiting" }
+  | { readonly state: "closed" }
+  /** The current row, for naming what cannot be shown. */
+  | { readonly state: "unavailable"; readonly row: EpicIndexPinnedRow }
+  | {
+      readonly state: "shown";
+      /** The current row, for naming; `shown.row` places the content. */
+      readonly row: EpicIndexPinnedRow;
+      readonly shown: IndexShownContent;
+    };
+
+interface ShownPair {
+  readonly row: EpicIndexPinnedRow;
+  readonly content: IndexPinContentWithRefs;
+}
+
+const SUPERSEDED: EpicReadArtifactObjectResponse = {
+  kind: "unavailable",
+  reason: "failed",
+};
+const NO_SUBSCRIPTION = (): (() => void) => () => undefined;
+const tokens = new WeakMap<object, number>();
+let lastToken = 0;
+
+/** A number naming `value` for as long as it lives. */
+function tokenOf(value: object): number {
+  const known = tokens.get(value);
+  if (known !== undefined) return known;
+  lastToken += 1;
+  tokens.set(value, lastToken);
+  return lastToken;
+}
+
+/** The answer `view` draws from: its own, or the last while it waits. */
+function answerOf(view: ArtifactPinView): {
+  readonly row: EpicIndexPinnedRow;
+  readonly content: EpicIndexContent | null;
+} | null {
+  if (view.state === "live") return view;
+  if (view.state === "pending" && view.previous?.state === "live")
+    return view.previous;
+  return null;
+}
+
+function contentNames(
+  content: EpicIndexContent | null,
+  sha256: string,
+): boolean {
+  if (content === null || content.coverage === "unavailable") return false;
+  const { refs } = content;
+  if (refs.refs === "object") return refs.object.sha256 === sha256;
+  if (refs.refs === "head")
+    return Object.values(refs.head.files).some(
+      (file) => file.sha256 === sha256,
+    );
+  return false;
+}
+
+/** Whether the pin still names `sha256`, in its answer or what it retains. */
+function pinNames(
+  session: ArtifactIndexSession,
+  artifactId: string,
+  sha256: string,
+): boolean {
+  const view = readArtifactPin(session, artifactId, "content");
+  if (view.state === "deleted" || view.state === "unknownId") return false;
+  return (
+    contentNames(answerOf(view)?.content ?? null, sha256) ||
+    contentNames(view.retained, sha256)
+  );
+}
+
+/**
+ * Whether the pin's own answer names `sha256`, waiting for it while the pin
+ * is pending: what a previous answer or retained content names keeps bytes
+ * already read servable, but starts no read.
+ */
+async function liveAnswerNames(
+  session: ArtifactIndexSession,
+  artifactId: string,
+  sha256: string,
+  signal: AbortSignal,
+): Promise<boolean> {
+  const view = readArtifactPin(session, artifactId, "content");
+  const answer =
+    view.state === "pending"
+      ? await session.awaitPinAnswer(artifactId, "content", signal)
+      : view;
+  return answer.state === "live" && contentNames(answer.content, sha256);
+}
+
+/**
+ * The pair to show for `view`: its answer's row and references, else `last`
+ * while the pin retains exactly the content shown with it.
+ */
+function pairToShow(
+  view: ArtifactPinView,
+  last: ShownPair | null,
+): ShownPair | null {
+  if (view.state === "deleted" || view.state === "unknownId") return null;
+  const answer = answerOf(view);
+  const content = answer?.content ?? null;
+  if (
+    answer !== null &&
+    content !== null &&
+    content.coverage !== "unavailable"
+  ) {
+    return last?.row === answer.row && last.content === content
+      ? last
+      : { row: answer.row, content };
+  }
+  return last !== null && view.retained === last.content ? last : null;
+}
+
+function createIndexContentReader(input: {
+  readonly session: ArtifactIndexSession;
+  readonly client: HostClient<HostRpcRegistry>;
+  readonly binding: {
+    readonly hostId: string;
+    readonly userId: string | null;
+    readonly epoch: string | null;
+  };
+  readonly artifactId: string;
+}): {
+  readonly reader: IndexContentReader;
+  /** Whether this reader is the one handed out: only that one reads. */
+  readonly setHandedOut: (handedOut: boolean) => void;
+} {
+  const { session, client, binding, artifactId } = input;
+  let handedOut = true;
+  // What bytes already read are served under: they stay servable through a
+  // reconnect and while the pin waits or retains them.
+  const authorityHolds = (sha256: string): boolean => {
+    const ready = readHostReadiness(client);
+    return (
+      handedOut &&
+      ready.hostId === binding.hostId &&
+      ready.requestContextUserId === binding.userId &&
+      getEpicSessionController().readArtifactIndexSession(session.epicId) ===
+        session &&
+      session.store.getState().authorityEpoch === binding.epoch &&
+      pinNames(session, artifactId, sha256)
+    );
+  };
+  const readSpan = createHostObjectReader({
+    epicId: session.epicId,
+    request: async (method, params, signal) => {
+      const { sha256 } = params;
+      const holds = (): boolean => authorityHolds(sha256);
+      // A new read is sent only on the pin's own answer naming the object,
+      // to a host ready to take it.
+      const maySend = (): boolean => {
+        const view = readArtifactPin(session, artifactId, "content");
+        return (
+          holds() &&
+          view.state === "live" &&
+          contentNames(view.content, sha256) &&
+          readHostReadiness(client).canExecute
+        );
+      };
+      if (
+        !holds() ||
+        !(await liveAnswerNames(session, artifactId, sha256, signal))
+      )
+        return SUPERSEDED;
+      try {
+        const response = await client.requestWithOptions(method, params, {
+          signal,
+          dispatchSignal: guardHostDispatch(AbortSignal.any([signal]), maySend),
+          responseTimeoutMs: null,
+          requiredHostMethodVersion: null,
+          idempotencyKey: null,
+        });
+        return holds() ? response : SUPERSEDED;
+      } catch (error) {
+        if (!holds()) return SUPERSEDED;
+        throw error;
+      }
+    },
+  });
+  return {
+    reader: {
+      scope: JSON.stringify([
+        tokenOf(session),
+        tokenOf(client),
+        binding.hostId,
+        binding.userId,
+        binding.epoch,
+      ]),
+      hostId: binding.hostId,
+      readSpan: fenceArtifactReadSpan(readSpan, authorityHolds),
+    },
+    setHandedOut: (next) => {
+      handedOut = next;
+    },
+  };
+}
+
+/** The reader for `artifactId`'s objects under the task session's requester. */
+function useIndexContentReader(artifactId: string): IndexContentReader | null {
+  const source = useIndexArtifactPathSource();
+  const session = source?.session ?? null;
+  const client = source?.client ?? null;
+  const hostId = source?.hostId ?? null;
+  const userId = useReactiveHostReadiness(client).requestContextUserId;
+  const epoch = useSyncExternalStore(
+    session === null ? NO_SUBSCRIPTION : session.store.subscribe,
+    () => session?.store.getState().authorityEpoch ?? null,
+  );
+  const made = useMemo(
+    () =>
+      session === null || client === null || hostId === null
+        ? null
+        : createIndexContentReader({
+            session,
+            client,
+            binding: { hostId, userId, epoch },
+            artifactId,
+          }),
+    [session, client, hostId, userId, epoch, artifactId],
+  );
+  // Only the reader handed out last reads; an unmounted one reads nothing.
+  useLayoutEffect(() => {
+    if (made === null) return undefined;
+    made.setHandedOut(true);
+    return () => made.setHandedOut(false);
+  }, [made]);
+  return made?.reader ?? null;
+}
+
+/**
+ * `artifactId`'s content, pinned at the `content` grade while mounted;
+ * `null` where the task is not read through the index lane.
+ */
+export function useIndexArtifactContent(
+  artifactId: string,
+): IndexArtifactContent | null {
+  const source = useIndexArtifactPathSource();
+  const view = useArtifactPinOn(source?.session ?? null, artifactId, "content");
+  const reader = useIndexContentReader(artifactId);
+  const scope = reader?.scope ?? null;
+  const [last, setLast] = useState<{
+    readonly pair: ShownPair;
+    readonly scope: string | null;
+  } | null>(null);
+  const kept = last !== null && last.scope === scope ? last.pair : null;
+  const pair = view === null ? null : pairToShow(view, kept);
+  if (
+    last === null ? pair !== null : last.pair !== pair || last.scope !== scope
+  )
+    setLast(pair === null ? null : { pair, scope });
+  return useMemo((): IndexArtifactContent | null => {
+    if (view === null) return null;
+    if (view.state === "deleted" || view.state === "unknownId")
+      return { state: "closed" };
+    const row = answerOf(view)?.row ?? pair?.row ?? null;
+    if (row === null) return { state: "waiting" };
+    if (pair !== null && reader !== null)
+      return {
+        state: "shown",
+        row,
+        shown: { row: pair.row, content: pair.content, reader },
+      };
+    return view.state === "pending"
+      ? { state: "waiting" }
+      : { state: "unavailable", row };
+  }, [view, pair, reader]);
+}

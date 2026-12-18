@@ -4,7 +4,7 @@ import { MediaArtifactContent } from "./media-artifact-content";
 import { useEffect, useState, type ReactNode } from "react";
 import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
 import { MAX_ASSET_BYTES } from "@traycer/protocol/host/asset-stream-schemas";
-import type { ArtifactObjectRef } from "@traycer/protocol/persistence/epic/artifacts";
+import type { EpicIndexLocalObjectRef } from "@traycer/protocol/host/epic/index-subscribe";
 import type { IFileSaveHost } from "@traycer-clients/shared/platform/runner-host";
 import { Button } from "@/components/ui/button";
 import {
@@ -101,8 +101,14 @@ export function FileArtifactViewer(props: {
   readonly epicId: string;
   readonly hostId: string;
   readonly name: string;
-  readonly object: ArtifactObjectRef;
+  /** An `unknown` status reads like any unpublished object: from the host. */
+  readonly object: EpicIndexLocalObjectRef;
   readonly readSpan: ArtifactReadSpan;
+  /**
+   * The authority `readSpan` reads under, `null` for the tile's own host:
+   * bytes read under another are not served from cache.
+   */
+  readonly readScope: string | null;
   /** Shown first among the file's actions, in whichever toolbar it has. */
   readonly toolbarControls: ReactNode;
 }) {
@@ -141,7 +147,12 @@ export function FileArtifactViewer(props: {
   const fullBlobOptions = queryOptions({
     queryKey: [
       ...hostQueryKeys.methodScope(props.hostId, "epic.readArtifactObject"),
-      { epicId: props.epicId, content, want: "blob" },
+      {
+        epicId: props.epicId,
+        content,
+        want: "blob",
+        readScope: props.readScope,
+      },
       viewerUserId,
     ],
     queryFn: fullBlobQueryFn,
@@ -245,6 +256,7 @@ export function FileArtifactViewer(props: {
             object={object}
             kind={mediaKind}
             readSpan={props.readSpan}
+            readScope={props.readScope}
           />
         </>
       )}
@@ -319,7 +331,7 @@ export function FileArtifactActions(props: { readonly children: ReactNode }) {
 function useCloudDownload(input: {
   readonly hostId: string;
   readonly epicId: string;
-  readonly object: ArtifactObjectRef;
+  readonly object: EpicIndexLocalObjectRef;
   readonly name: string;
   readonly fileSave: IFileSaveHost | null;
   readonly viewerUserId: string;
