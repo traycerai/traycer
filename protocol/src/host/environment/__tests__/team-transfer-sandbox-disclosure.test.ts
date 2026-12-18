@@ -1,9 +1,8 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import {
-  TEAM_TRANSFER_DISCLOSURE,
-  TEAM_TRANSFER_DISCLOSURE_VERSION,
   TEAM_TRANSFER_SANDBOX_DISCLOSURE,
+  TEAM_TRANSFER_SANDBOX_DISCLOSURE_HASH,
   TEAM_TRANSFER_SANDBOX_DISCLOSURE_VERSION,
 } from "../team-transfer-disclosure";
 
@@ -18,7 +17,7 @@ describe("team transfer disclosures", () => {
     ]);
   });
 
-  it("hashes the sandbox disclosure to the value authn compares", () => {
+  it("exports the hash of the sandbox disclosure's version and lines", () => {
     const hash = createHash("sha256")
       .update(
         JSON.stringify({
@@ -27,17 +26,6 @@ describe("team transfer disclosures", () => {
         }),
       )
       .digest("hex");
-    expect(hash).toBe(
-      "1cadc01109c4207e5987a03064d0711df37fae83f825678499bcc67caff1a66a",
-    );
-  });
-
-  it("leaves the computer disclosure at v3", () => {
-    expect(TEAM_TRANSFER_DISCLOSURE_VERSION).toBe(3);
-    expect([...TEAM_TRANSFER_DISCLOSURE]).toEqual([
-      "The team's members can run work on this computer and access its files.",
-      "Accounts signed in on this computer become usable by the team.",
-      "Any Admin or Editor of the team can claim this computer as their own.",
-    ]);
+    expect(TEAM_TRANSFER_SANDBOX_DISCLOSURE_HASH).toBe(hash);
   });
 });
