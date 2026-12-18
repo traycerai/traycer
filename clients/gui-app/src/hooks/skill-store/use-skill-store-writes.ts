@@ -109,7 +109,8 @@ export function useSkillStoreWrite<TVariables>(
     ) => SkillWrite | null | Promise<SkillWrite | null>;
     readonly otherSkillId: string | null;
     readonly onWritten:
-      ((variables: TVariables, answer: SkillWritten) => void) | null;
+      | ((variables: TVariables, answer: SkillWritten) => void)
+      | null;
     readonly onFailed?: (variables: TVariables) => void;
   },
 ): UseMutationResult<SkillWriteResult, Error, TVariables> {
