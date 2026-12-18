@@ -229,6 +229,7 @@ async function renderCard(input: {
           tabId: "tab-1",
           factoryBadge: null,
           environmentName: input.environmentName,
+          counts: null,
           close: {
             label: "Close",
             testId: "tab-close-task-1",

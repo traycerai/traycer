@@ -83,6 +83,7 @@ export class ViewReplicaService<Page> {
   readonly service: string;
   readonly canonicalVersion: string;
   readonly #spec: ViewReplicaServiceSpec<Page>;
+  readonly #pages = new WeakMap<ViewReplicaPageParts, Page>();
   #contribution: {
     readonly token: ViewReplicaContributionToken;
     readonly value: ViewReplicaLocalContribution<Page>;
@@ -106,6 +107,28 @@ export class ViewReplicaService<Page> {
 
   asCached(page: Page, withdrawnScopes: readonly ViewReplicaRowScope[]): Page {
     return this.#spec.asCached(page, withdrawnScopes);
+  }
+
+  /**
+   * A write or scope withdrawal replaces the record. Reuse its validated
+   * page across unrelated stream updates, but always apply local contributions
+   * separately: those can change while the record stays the same.
+   */
+  readCached(
+    record: ViewReplicaPageParts & {
+      readonly withdrawnScopes: readonly ViewReplicaRowScope[];
+    },
+  ): Page | null {
+    const held = this.#pages.get(record);
+    if (held !== undefined) return held;
+    const joined = this.join(
+      record.shell,
+      record.rows.map((row) => row.value),
+    );
+    if (joined === null) return null;
+    const page = this.asCached(joined, record.withdrawnScopes);
+    this.#pages.set(record, page);
+    return page;
   }
 
   /**

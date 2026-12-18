@@ -316,14 +316,15 @@ export function useOpenTaskBots(epicId: string): ReadonlyArray<TaskBotSummary> {
 }
 
 /**
- * Whether anything in the open task shows an unread failure, as its bots'
- * rows read it: a bot whose own chat, a thread or a worker it lists failed
+ * How many of the open task's bots show an unread failure, as their rows read
+ * it: a bot whose own chat, a thread or a worker it lists failed
  * (`TaskBotState.failed`, the same value the bot row's Failed shows). Reads
  * without meeting the task's threads, so a row that only shows the task
  * leaves its threads unread.
  */
-export function useOpenTaskFailed(epicId: string): boolean {
-  return useOpenTaskBotSummaries(epicId).some((bot) => bot.state.failed);
+export function useOpenTaskFailedCount(epicId: string): number {
+  return useOpenTaskBotSummaries(epicId).filter((bot) => bot.state.failed)
+    .length;
 }
 
 /**
