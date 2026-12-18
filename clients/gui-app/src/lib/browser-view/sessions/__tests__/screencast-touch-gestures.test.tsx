@@ -13,6 +13,7 @@ import {
   armViaGesture,
   mountController,
   presentedAt,
+  textFocusFrame,
   type MountedController,
 } from "@/lib/browser-view/sessions/__tests__/screencast-controller-harness";
 import {
@@ -20,6 +21,7 @@ import {
   field,
   mirroredPhone,
   physical,
+  tap,
   typingFrames,
 } from "@/lib/browser-view/sessions/__tests__/screencast-typing-places-kit";
 
@@ -118,6 +120,19 @@ function framesOf<K extends BrowserScreencastClientFrame["kind"]>(
   return mounted.sent.filter(
     (frame): frame is ClientFrame<K> => frame.kind === kind,
   );
+}
+
+/** A `ClipboardItem` whose items are the promises it was made with. */
+class FakeClipboardItem {
+  readonly items: Record<string, Promise<Blob>>;
+  constructor(items: Record<string, Promise<Blob>>) {
+    this.items = items;
+  }
+  getType(type: string): Promise<Blob> {
+    return type in this.items
+      ? this.items[type]
+      : Promise.reject(new Error(`no ${type} item`));
+  }
 }
 
 const originalClipboard = Object.getOwnPropertyDescriptor(
@@ -378,17 +393,6 @@ describe("clipboard", () => {
   });
 
   it("starts the promised-text write at the press, before the text arrives", async () => {
-    class FakeClipboardItem {
-      readonly items: Record<string, Promise<Blob>>;
-      constructor(items: Record<string, Promise<Blob>>) {
-        this.items = items;
-      }
-      getType(type: string): Promise<Blob> {
-        return type in this.items
-          ? this.items[type]
-          : Promise.reject(new Error(`no ${type} item`));
-      }
-    }
     vi.stubGlobal("ClipboardItem", FakeClipboardItem);
     const mounted = mountPhone();
     const writes: ClipboardItem[] = [];
@@ -493,6 +497,78 @@ describe("a menu choice made behind held typing", () => {
       ...typedAfterAnswer,
       "menu paste pasted",
     ]);
+  });
+});
+
+/**
+ * A phone whose caret read for a typed letter is unanswered, with an arrow
+ * held behind it: the field's queue holds no text, so a menu choice made now
+ * is the only text-changing input in it.
+ */
+function mirroredPhoneHoldingAnArrow(): MountedController {
+  const mounted = mirroredPhone();
+  physical(mounted, { key: "b", code: "KeyB", value: "ab", caret: 2 });
+  tap(mounted, "ArrowLeft", "ArrowLeft");
+  return mounted;
+}
+
+describe("a menu choice the field's queue drops", () => {
+  it("tells the person once for a paste dropped alone, and never sends it", async () => {
+    const mounted = mirroredPhoneHoldingAnArrow();
+    const clipboardRead = Promise.resolve("pasted");
+    stubClipboard({ readText: () => clipboardRead });
+    mounted.controller.chooseTouchMenuAction("paste");
+    await clipboardRead;
+    expect(mounted.fieldConflicts.filter(Boolean)).toEqual([]);
+
+    mounted.controller.noteArmDisplaced();
+
+    expect(framesOf(mounted, "touchMenuAction")).toEqual([]);
+    expect(mounted.fieldConflicts.filter(Boolean)).toEqual([true]);
+  });
+
+  it("leaves no clipboard write open for a cut a navigation drops from the queue", async () => {
+    vi.stubGlobal("ClipboardItem", FakeClipboardItem);
+    const error = vi.spyOn(toast, "error");
+    const mounted = mirroredPhoneHoldingAnArrow();
+    const writes: ClipboardItem[] = [];
+    stubClipboard({
+      write: (items) => {
+        writes.push(...items);
+        return Promise.resolve();
+      },
+    });
+    mounted.controller.chooseTouchMenuAction("cut");
+    expect(writes).toHaveLength(1);
+
+    mounted.controller.requestNav({
+      kind: "navigate",
+      url: "https://example.com/next",
+    });
+
+    await expect(writes[0].getType("text/plain")).rejects.toThrow();
+    expect(framesOf(mounted, "touchMenuAction")).toEqual([]);
+    expect(error).not.toHaveBeenCalled();
+  });
+});
+
+describe("a text focus of a newer document", () => {
+  it("leaves the selection up", () => {
+    const mounted = mountPhone();
+    mounted.controller.noteTouchGestureFrame(selectionFrame(VIEW, SELECTION));
+    const reports = mounted.touchGestureReports.length;
+
+    mounted.controller.noteTextFocus(
+      textFocusFrame({
+        armEpoch: 1,
+        documentRevision: VIEW.documentRevision + 1,
+        settledTapId: null,
+        editable: true,
+      }),
+    );
+
+    expect(lastState(mounted).selection).toEqual(SELECTION);
+    expect(mounted.touchGestureReports).toHaveLength(reports);
   });
 });
 
